@@ -1,10 +1,11 @@
 //! `Debug` of the types this audit changed: fake values in, none of them out.
 
-use std::fmt;
+use core::fmt;
 
 use jiff::civil::date;
 use monobank_types::{Currency, Money};
 
+use crate::prelude::*;
 use crate::salary::{
     NewSalaryContact, RegistryReference, RegistryTypeAlias, SalaryRecipient, SalaryRegistryBatch,
     SalaryRegistryRequest,

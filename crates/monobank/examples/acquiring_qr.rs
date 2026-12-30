@@ -5,24 +5,25 @@
 //! ```sh
 //! export MONO_ACQUIRING_TEST_TOKEN=...   # a test token from https://api.monobank.ua/
 //! cargo run -p monobank --features acquiring --example acquiring_qr -- list
-//! cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE 4200
+//! cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE sale-7 4200
 //! cargo run -p monobank --features acquiring --example acquiring_qr -- reset OBJE
 //! ```
 //!
 //! `list` prints the desks of the merchant (they are registered in the web cabinet).
 //! `charge` takes a desk by its short id (`shortQrId`, printed on the stand) or its
-//! `qrId`, puts the amount in kopiykas on it, waits up to 3 minutes for the payment and
-//! takes the amount off if nobody paid. `reset` takes the amount off by hand. The
-//! client is built with `Mode::Test` and the program reads no other token, so it takes
-//! no money.
+//! `qrId` and your number of the sale, puts the amount in kopiykas on it, waits up to 3
+//! minutes for the payment and takes the amount off if nobody paid. `reset` takes the
+//! amount off by hand. The client is built with `Mode::Test` and the program reads no
+//! other token, so it takes no money.
 
 use std::error::Error;
 use std::time::Duration;
 
-use monobank::acquiring::invoice::{InvoiceRequest, InvoiceStatus};
+use monobank::acquiring::invoice::{Invoice, InvoiceRequest, InvoiceStatus};
+use monobank::acquiring::order::MerchantPaymInfo;
 use monobank::acquiring::poll::{PollOptions, PollOutcome};
 use monobank::acquiring::qr::{QrAmountType, QrCashDesk};
-use monobank::acquiring::{Client, Mode, error_code};
+use monobank::acquiring::{Client, InvoiceId, Mode, error_code};
 use monobank::{Currency, Money};
 
 const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
@@ -46,6 +47,62 @@ fn pick_desk<'a>(desks: &'a [QrCashDesk], wanted: &str) -> Result<&'a QrCashDesk
 }
 // endregion
 
+// region: lost
+/// Whose invoice is on the desk, when the answer to yours was lost.
+#[derive(Debug, PartialEq, Eq)]
+enum OnDesk {
+    /// Yours: it was made. Go on with this id, and do not charge again.
+    Ours(InvoiceId),
+    /// Somebody else's, or one whose `reference` the bank did not give.
+    Other,
+    /// None is there now; yours may still appear.
+    Nothing,
+}
+
+/// `reference` is the one you gave your invoice; `invoice` is what the desk holds.
+fn on_desk(reference: &str, invoice: Option<&Invoice>) -> OnDesk {
+    match invoice {
+        Some(invoice) if invoice.reference.as_deref() == Some(reference) => {
+            OnDesk::Ours(invoice.invoice_id.clone())
+        }
+        Some(_) => OnDesk::Other,
+        None => OnDesk::Nothing,
+    }
+}
+
+/// Errors after which the invoice may exist although no answer with its id came.
+fn outcome_open(error: &monobank::Error) -> bool {
+    match error {
+        monobank::Error::Transport(_)
+        | monobank::Error::Decode(_)
+        | monobank::Error::ResponseTooLarge(_) => true,
+        monobank::Error::Api(api) => api.status().is_server_error(),
+        _ => false,
+    }
+}
+
+/// The id of the invoice whose answer was lost, if the desk holds it. An amount on a
+/// printed code can be paid by anyone who scans it, so it is not left there unknown, and
+/// a second invoice is not made before looking.
+async fn find_lost(
+    client: &Client,
+    desk: &QrCashDesk,
+    reference: &str,
+) -> Result<InvoiceId, Box<dyn Error>> {
+    let invoice = match client.qr_details(&desk.qr_id).await?.invoice_id {
+        Some(id) => Some(client.invoice_status(&id).await?),
+        None => None,
+    };
+    match on_desk(reference, invoice.as_ref()) {
+        OnDesk::Ours(id) => Ok(id),
+        OnDesk::Other => Err("the desk holds another invoice: leave it alone".into()),
+        OnDesk::Nothing => {
+            Err("no invoice on the desk yet: look again before charging once more".into())
+        }
+    }
+}
+// endregion
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -54,8 +111,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let client = Client::builder(token).mode(Mode::Test).build()?;
     match args.as_slice() {
         [command] if command == "list" => list(&client).await,
-        [command, desk, amount] if command == "charge" => {
-            charge(&client, desk, amount.parse()?).await
+        [command, desk, order, amount] if command == "charge" => {
+            if order.trim().is_empty() {
+                return Err("the order number is blank".into());
+            }
+            charge(&client, desk, order, amount.parse()?).await
         }
         [command, desk] if command == "reset" => {
             let desks = client.qr_list().await?;
@@ -65,7 +125,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             println!("the amount is off the desk");
             Ok(())
         }
-        _ => Err("usage: acquiring_qr list | charge <desk> <kopiykas> | reset <desk>".into()),
+        _ => Err(
+            "usage: acquiring_qr list | charge <desk> <order number> <kopiykas> | reset <desk>"
+                .into(),
+        ),
     }
 }
 
@@ -81,16 +144,28 @@ async fn list(client: &Client) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn charge(client: &Client, wanted: &str, amount: i64) -> Result<(), Box<dyn Error>> {
+async fn charge(
+    client: &Client,
+    wanted: &str,
+    reference: &str,
+    amount: i64,
+) -> Result<(), Box<dyn Error>> {
     // region: charge
     let desks = client.qr_list().await?;
     let desk = pick_desk(&desks, wanted)?;
     // An invoice with `qrId` puts its amount on the desk; the buyer scans the code.
-    let created = client
-        .create_invoice(
-            &InvoiceRequest::new(Money::new(amount, Currency::UAH)).qr_id(desk.qr_id.clone()),
-        )
-        .await?;
+    // `reference` is your number of this sale, by which a lost invoice is known.
+    let request = InvoiceRequest::new(Money::new(amount, Currency::UAH))
+        .qr_id(desk.qr_id.clone())
+        .merchant_paym_info(MerchantPaymInfo::new().reference(reference));
+    let invoice_id = match client.create_invoice(&request).await {
+        Ok(created) => created.invoice_id,
+        Err(error) if outcome_open(&error) => {
+            println!("sale {reference}: no readable answer ({error}); looking at the desk");
+            find_lost(client, desk, reference).await?
+        }
+        Err(error) => return Err(error.into()),
+    };
     // Only a check: a failed read must not skip the wait below, which frees the desk.
     match client
         .qr_details(&desk.qr_id)
@@ -108,7 +183,7 @@ async fn charge(client: &Client, wanted: &str, amount: i64) -> Result<(), Box<dy
 
     // region: wait
     let options = PollOptions::new(Duration::from_secs(3 * 60));
-    match client.poll_invoice(&created.invoice_id, options).await? {
+    match client.poll_invoice(&invoice_id, options).await? {
         PollOutcome::Done(invoice) => {
             println!("invoice {}: {}", invoice.invoice_id, invoice.status);
         }
@@ -121,9 +196,16 @@ async fn charge(client: &Client, wanted: &str, amount: i64) -> Result<(), Box<dy
                     desk.short_qr_id
                 );
             })?;
-            if details.invoice_id.as_ref() != Some(&created.invoice_id) {
-                println!("not paid in 3 minutes; the desk holds another invoice now");
-                return Ok(());
+            match details.invoice_id {
+                Some(id) if id == invoice_id => {}
+                Some(_) => {
+                    println!("not paid in 3 minutes; the desk holds another invoice now");
+                    return Ok(());
+                }
+                None => {
+                    println!("not paid in 3 minutes; the desk is already empty");
+                    return Ok(());
+                }
             }
             match client.qr_reset_amount(&desk.qr_id).await {
                 Ok(()) => println!("not paid in 3 minutes: the amount is off the desk"),
@@ -145,6 +227,28 @@ async fn charge(client: &Client, wanted: &str, amount: i64) -> Result<(), Box<dy
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn invoice(reference: Option<&str>) -> Invoice {
+        serde_json::from_value(serde_json::json!({
+            "invoiceId": "p2_9ZgpZVsl3", "status": "created", "amount": 4200, "ccy": 980,
+            "reference": reference,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_lost_invoice_is_known_on_the_desk_by_its_reference() {
+        assert_eq!(
+            on_desk("sale-7", Some(&invoice(Some("sale-7")))),
+            OnDesk::Ours(InvoiceId::new("p2_9ZgpZVsl3"))
+        );
+        assert_eq!(
+            on_desk("sale-7", Some(&invoice(Some("sale-70")))),
+            OnDesk::Other
+        );
+        assert_eq!(on_desk("sale-7", Some(&invoice(None))), OnDesk::Other);
+        assert_eq!(on_desk("sale-7", None), OnDesk::Nothing);
+    }
 
     fn desk(short: &str, qr: &str, amount_type: &str) -> QrCashDesk {
         serde_json::from_value(serde_json::json!({

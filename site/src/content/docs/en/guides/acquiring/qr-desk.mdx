@@ -26,7 +26,7 @@ The program is
 ```sh
 export MONO_ACQUIRING_TEST_TOKEN=...
 cargo run -p monobank --features acquiring --example acquiring_qr -- list
-cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE 4200
+cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE sale-7 4200
 ```
 
 ## 1. Find the desk
@@ -49,6 +49,13 @@ amount:
 - `qr_details` shows the amount on the desk and its invoice; it works for activated desks
   only.
 - `with_app_url` is not supported for QR payments (spec v2412).
+- `create_invoice` is sent once, and here a lost answer is not harmless: the amount may
+  already be on a printed code that anyone can scan. After an error that leaves the
+  outcome open (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge`, or
+  `Error::Api` with a 5xx status), read `qr_details` and compare the reference of the
+  desk's invoice with yours before you reset the desk or charge again:
+
+<Example example="monobank/acquiring_qr#lost" />
 
 ## 3. Wait, and free the desk
 

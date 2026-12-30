@@ -7,27 +7,33 @@
 //! cargo run -p monobank --features acquiring --example acquiring_wallet -- save buyer-1042
 //! cargo run -p monobank --features acquiring --example acquiring_wallet -- list buyer-1042
 //! cargo run -p monobank --features acquiring --example acquiring_wallet -- charge buyer-1042 order-1043 4200
+//! cargo run -p monobank --features acquiring --example acquiring_wallet -- find order-1043
 //! cargo run -p monobank --features acquiring --example acquiring_wallet -- delete buyer-1042
 //! ```
 //!
 //! `save` makes a card verification invoice (amount 0) that saves the card into the
-//! wallet you name, prints its page and waits until the buyer has entered the card;
-//! then it prints the wallet id to keep, which the bank may change. The other commands
-//! take that wallet id; `charge` also takes your order number, one per order, which
-//! goes to the bank as the payment's `reference`. Saving cards is off until monobank's support turns it on for a
-//! merchant. The client is built with `Mode::Test` and the program reads no other
-//! token, so `charge` takes no money.
+//! wallet you name, prints its page and waits until the buyer has entered the card; then
+//! it prints the wallet id to keep, which the bank may change. The other commands take
+//! that wallet id; `charge` also takes your order number, one per order, which goes to
+//! the bank as the payment's `reference`. `find` looks an order up in the statement by
+//! it, for a charge whose answer was lost. Saving cards is off until monobank's support
+//! turns it on for a merchant. The client is built with `Mode::Test` and the program
+//! reads no other token, so `charge` takes no money.
 
 use std::error::Error;
 use std::time::Duration;
 
+use jiff::SignedDuration;
 use monobank::acquiring::invoice::{
     InvoiceRequest, InvoiceStatus, PaymentResult, PaymentStatus, WalletData, WalletStatus,
 };
+use monobank::acquiring::merchant::{StatementItem, StatementQuery};
 use monobank::acquiring::order::MerchantPaymInfo;
 use monobank::acquiring::poll::{PollOptions, PollOutcome};
 use monobank::acquiring::wallet::{WalletPaymentRequest, WalletPaymentSource};
-use monobank::acquiring::{Client, InitiationKind, Mode, PaymentType, SaveCardData, WalletId};
+use monobank::acquiring::{
+    Client, InitiationKind, Mode, PaymentType, SaveCardData, Timestamp, WalletId,
+};
 use monobank::{Currency, Money};
 
 const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
@@ -55,6 +61,48 @@ fn saving(data: &WalletData) -> Saving {
 }
 // endregion
 
+// region: found
+/// What the statement says about an order whose charge got no readable answer.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    /// The money is taken.
+    Paid,
+    /// The money is blocked on the card (a hold): capture or release it.
+    Held,
+    /// Still in progress, or a status this SDK does not know: look again later.
+    Wait,
+    /// Every attempt listed failed: none of them took money.
+    Failed,
+    /// No row, which proves nothing: one may still come. Look again later.
+    NotListed,
+}
+
+/// What one row's status means. Only `success` proves the payment: the statement also
+/// lists failed attempts.
+fn row_means(status: &InvoiceStatus) -> Found {
+    match status {
+        InvoiceStatus::Success => Found::Paid,
+        InvoiceStatus::Hold => Found::Held,
+        InvoiceStatus::Failure => Found::Failed,
+        _ => Found::Wait,
+    }
+}
+
+/// All the rows with your `reference` together: paid if any of them is.
+fn find_order(statement: &[StatementItem], reference: &str) -> Found {
+    let rows: Vec<Found> = statement
+        .iter()
+        .filter(|item| item.reference.as_deref() == Some(reference))
+        .map(|item| row_means(&item.status))
+        .collect();
+    // The first of these that any row says; one failed attempt does not undo a paid one.
+    [Found::Paid, Found::Held, Found::Wait, Found::Failed]
+        .into_iter()
+        .find(|means| rows.contains(means))
+        .unwrap_or(Found::NotListed)
+}
+// endregion
+
 // region: charged
 /// What a charge's answer means for the order.
 #[derive(Debug, PartialEq, Eq)]
@@ -70,14 +118,13 @@ enum Charge {
 }
 
 fn charge_result(result: &PaymentResult) -> Charge {
-    if let Some(url) = &result.tds_url {
-        return Charge::Confirm(url.clone());
-    }
-    match result.status {
-        PaymentStatus::Success => Charge::Paid,
-        PaymentStatus::Failure => {
+    match (&result.status, &result.tds_url) {
+        // A settled payment needs no confirmation, whatever else the answer has.
+        (PaymentStatus::Success, _) => Charge::Paid,
+        (PaymentStatus::Failure, _) => {
             Charge::Refused(result.failure_reason.clone().unwrap_or_default())
         }
+        (_, Some(url)) => Charge::Confirm(url.clone()),
         _ => Charge::Pending,
     }
 }
@@ -108,11 +155,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
             )
             .await
         }
+        [command, order] if command == "find" => find(&client, order).await,
         [command, wallet] if command == "delete" => {
             delete(&client, &WalletId::new(wallet.as_str())).await
         }
         _ => Err("usage: acquiring_wallet save|list|delete <wallet> \
-                  | charge <wallet> <order number> <kopiykas>"
+                  | charge <wallet> <order number> <kopiykas> | find <order number>"
             .into()),
     }
 }
@@ -184,13 +232,16 @@ async fn charge(
         // The shop charges without the buyer at hand, as for a regular payment.
         InitiationKind::Merchant,
     )
-    .merchant_paym_info(MerchantPaymInfo::new().reference(reference));
+    .merchant_paym_info(MerchantPaymInfo::new().reference(reference))
+    // Your webhook receiver (its path has a secret segment): after a lost answer the
+    // webhook still says how the payment ended.
+    .webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
     println!("charging order {reference}");
     // Sent once, never repeated by the program: a repeat could charge twice. After an
     // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
-    // `Error::ResponseTooLarge`, a 5xx `Error::Api`), look for `reference` in the
-    // statement (`Client::statement`): a row is proof of payment, a missing row is not (it
-    // may come later). Wait for the webhook, look again, and decide by hand.
+    // `Error::ResponseTooLarge`, a 5xx `Error::Api`), wait for the webhook and look for
+    // `reference` in the statement (`find_order`): only a `success` row proves the
+    // payment, and a missing row proves nothing.
     let result = client.wallet_payment(&request).await?;
     match charge_result(&result) {
         Charge::Confirm(url) => {
@@ -198,6 +249,16 @@ async fn charge(
         }
         other => println!("invoice {}: {other:?}", result.invoice_id),
     }
+    // endregion
+    Ok(())
+}
+
+async fn find(client: &Client, reference: &str) -> Result<(), Box<dyn Error>> {
+    // region: find
+    // The last three days: enough for a charge whose answer was just lost.
+    let since = Timestamp::now() - SignedDuration::from_hours(3 * 24);
+    let statement = client.statement(&StatementQuery::since(since)).await?;
+    println!("order {reference}: {:?}", find_order(&statement, reference));
     // endregion
     Ok(())
 }
@@ -245,6 +306,71 @@ mod tests {
         assert_eq!(saving(&wallet_data("buyer-1042", "failed")), Saving::Failed);
         // A status this SDK does not know is not taken for a failure.
         assert_eq!(saving(&wallet_data("buyer-1042", "later")), Saving::NotYet);
+    }
+
+    fn row(reference: Option<&str>, status: &str) -> StatementItem {
+        serde_json::from_value(serde_json::json!({
+            "invoiceId": "2210012MPLYwJjVUzchj", "status": status, "amount": 4200,
+            "ccy": 980, "date": "2026-12-24T10:00:00Z", "reference": reference,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_a_success_row_proves_the_payment() {
+        // The four statuses of the bank's `MerchantStatementItem`, and a new one.
+        for (status, means) in [
+            ("success", Found::Paid),
+            ("hold", Found::Held),
+            ("processing", Found::Wait),
+            ("failure", Found::Failed),
+            ("a-status-from-the-future", Found::Wait),
+        ] {
+            assert_eq!(row_means(&row(None, status).status), means, "{status}");
+            assert_eq!(
+                find_order(&[row(Some("order-1"), status)], "order-1"),
+                means
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_row_is_not_a_failure_and_other_orders_do_not_count() {
+        assert_eq!(find_order(&[], "order-1"), Found::NotListed);
+        let others = [row(Some("order-10"), "success"), row(None, "success")];
+        assert_eq!(find_order(&others, "order-1"), Found::NotListed);
+    }
+
+    #[test]
+    fn of_several_attempts_the_one_that_took_money_decides() {
+        let rows = |statuses: &[&str]| -> Vec<StatementItem> {
+            statuses.iter().map(|s| row(Some("order-1"), s)).collect()
+        };
+        for (statuses, means) in [
+            (&["failure", "success"][..], Found::Paid),
+            (&["success", "failure"][..], Found::Paid),
+            (&["hold", "success"][..], Found::Paid),
+            (&["processing", "hold"][..], Found::Held),
+            (&["failure", "processing"][..], Found::Wait),
+            (&["processing", "failure"][..], Found::Wait),
+            (&["failure", "failure"][..], Found::Failed),
+        ] {
+            assert_eq!(
+                find_order(&rows(statuses), "order-1"),
+                means,
+                "{statuses:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_settled_answer_wins_over_a_3_d_secure_address() {
+        let url = Some("https://example.com/tds");
+        assert_eq!(charge_result(&result("success", url, None)), Charge::Paid);
+        assert_eq!(
+            charge_result(&result("failure", url, Some("declined"))),
+            Charge::Refused("declined".to_owned())
+        );
     }
 
     #[test]

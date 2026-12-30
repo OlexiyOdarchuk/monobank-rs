@@ -75,15 +75,31 @@ store it, and then the token is written in clear, on purpose.
   twice. After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
   `Error::ResponseTooLarge`, or `Error::Api` with a 5xx status) there is no invoice id to
   read, so the charge carries your order number as its reference
-  (`MerchantPaymInfo::reference`), printed before sending. A row with it in the
-  [statement](/rust/en/guides/acquiring/reconcile/) proves the payment; a missing row
-  proves nothing, as the bank documents no delay for the statement and a payment waiting
-  for 3-D Secure may not be there yet. Wait for the webhook, look again, and decide by
-  hand.
+  (`MerchantPaymInfo::reference`), printed before sending. Set `webhook_url` too: wait
+  for the webhook, and look for the order in the statement (below).
 - No `expired` webhook is promised for these payments: follow them with
   [`poll_invoice`](/rust/en/guides/acquiring/wait-for-status/) if no webhook comes.
 
 <Example example="monobank/acquiring_wallet#charged" />
+
+### After a lost answer
+
+The [statement](/rust/en/guides/acquiring/reconcile/) lists failed attempts too, so the
+row's status decides, not the row itself:
+
+| Row with your reference | What it means |
+|---|---|
+| `success` | The payment went through |
+| `hold` | The money is blocked: capture or release it |
+| `processing` | Wait and look again |
+| `failure` | That attempt failed |
+| none | Nothing yet: the bank documents no delay for the statement, and a payment waiting for 3-D Secure may not be there |
+
+<Example example="monobank/acquiring_wallet#found" />
+
+<Example example="monobank/acquiring_wallet#find" />
+
+Never repeat a charge automatically: decide by hand once you know how the first one ended.
 
 ## 5. Delete the card
 
@@ -122,11 +138,11 @@ Check what the buyer typed before sending it:
 
 Both are sent once and never repeated by the program: after an error that leaves the
 outcome open (step 4) the card may have been charged, and there is no invoice id to read.
-So each request carries your order number as its reference, printed before sending. A row
-with it in the [statement](/rust/en/guides/acquiring/reconcile/) proves the payment; a
-missing row proves nothing (no delay is documented, and a payment waiting for 3-D Secure
-may not be there yet). Wait for the webhook, look again, and decide by hand. `Debug` of
-both requests masks the card data. Keep none of it after the call.
+So each request carries your order number as its reference, printed before sending: look
+for it in the statement as in step 4, where only a `success` row proves the payment.
+`payment_direct` also takes `webhook_url`, so wait for its webhook; `sync_payment` takes
+no webhook address, so only the statement can tell. `Debug` of both requests masks the
+card data. Keep none of it after the call.
 
 ## Links
 

@@ -46,21 +46,23 @@ charges; `subscription_payments` gives its charges from a date on, a page at a t
 Pass the number of successful charges (`summary.total_paid`) to `classify_charge`.
 The example uses zero if the summary is missing. Until the first successful
 charge, a pending, failed or unknown charge gives no access or grace period.
-A successful charge counts even before the summary catches up.
+A successful charge counts even before the summary catches up: if the list has one, pass
+at least 1.
 
 <Example example="monobank/acquiring_subscription#access" />
 
-- Access needs one charge that went through: a first charge still `new`, or failed,
-  gives `NotPaid`, not a grace period. `summary.total_paid` counts the paid charges, also
-  those older than the ones read.
+- `summary.total_paid` also counts paid charges older than the ones read. If no charge is
+  listed, the summary and the card decide.
 - One failed charge is not the end: the buyer may top up the card, and the bank charges
   again at the next interval. The bank does not say whether it retries sooner.
+  `Grace` has no end of its own: how long to wait is your shop's decision.
 - A card that could not be saved is the end: no call binds another card to a
   subscription, so the buyer needs a new one.
 - A cancelled subscription keeps access to the end of the interval its last paid charge
   covers (`Ending`): the example counts it from that charge's `charged_at` and the
-  interval, as `next_charge_date` is not documented after a cancel. If the charge failed
-  or either value cannot be read, access stops at once.
+  interval, as `next_charge_date` is not documented after a cancel. A failed or
+  pending charge after it does not take that interval away. If no charge was paid, or
+  either value cannot be read, access stops at once.
 - The example reads the charges of the last two intervals (400 days if the interval
   cannot be read), so a yearly subscriber's latest charge is in the list.
 - The bank gives no "paid until" date. Read `next_charge_date`, and keep the dates as the
@@ -82,6 +84,10 @@ currency per row: read the subscription for it.
 
 - `cancel_subscription(id, None)` stops the charges. `Some(amount)` also refunds that
   many kopiykas; 0 or less is refused, not taken for "no refund". It is sent once.
+  After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
+  `Error::ResponseTooLarge`, or `Error::Api` with a 5xx status), read
+  `subscription_status` first: it says whether the subscription is cancelled. No field
+  says whether the refund was made, so never send the amount again blindly.
 - `remove_subscription(id)` deletes a subscription that has no charges yet (its first
   payment was never made).
 

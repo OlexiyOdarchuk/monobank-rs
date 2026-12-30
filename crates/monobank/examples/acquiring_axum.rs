@@ -193,6 +193,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     // region: invoice
     let amount = Money::new(100, Currency::UAH);
+    // For the demo only: a process id repeats. In a shop this is your order number.
     let reference = format!("acquiring-axum-{}", std::process::id());
     let created = client
         .create_invoice(

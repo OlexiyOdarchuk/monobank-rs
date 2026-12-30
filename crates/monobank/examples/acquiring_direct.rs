@@ -111,21 +111,26 @@ async fn direct(client: &Client, reference: &str, amount: Money) -> Result<(), B
         DirectPaymentRequest::new(amount, CardData::new(TEST_CARD, TEST_EXPIRY, TEST_CVV))
             .merchant_paym_info(MerchantPaymInfo::new().reference(reference))
             .initiation_kind(InitiationKind::Client)
-            .redirect_url("https://shop.example/paid");
+            .redirect_url("https://shop.example/paid")
+            // Your webhook receiver (its path has a secret segment): after a lost answer
+            // the webhook still says how the payment ended.
+            .webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
     println!("paying order {reference}");
     // Sent once, never repeated by the program: a repeat could charge twice. After an
     // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
-    // `Error::ResponseTooLarge`, a 5xx `Error::Api`), look for `reference` in the
-    // statement (`Client::statement`): a row is proof of payment, a missing row is not (it
-    // may come later). Wait for the webhook, look again, and decide by hand.
+    // `Error::ResponseTooLarge`, a 5xx `Error::Api`), wait for the webhook and look for
+    // `reference` in the statement: only a `success` row proves the payment, and a missing
+    // row proves nothing (`find_order` in the `acquiring_wallet` example).
     let result = client.payment_direct(&request).await?;
-    match (&result.tds_url, &result.status) {
-        (Some(url), _) => println!(
+    match (&result.status, &result.tds_url) {
+        // A settled payment needs no confirmation, whatever else the answer has.
+        (PaymentStatus::Success, _) => println!("paid: invoice {}", result.invoice_id),
+        (PaymentStatus::Failure, _) => println!("refused: invoice {}", result.invoice_id),
+        (_, Some(url)) => println!(
             "invoice {}: send the buyer to {url} for 3-D Secure",
             result.invoice_id
         ),
-        (None, PaymentStatus::Success) => println!("paid: invoice {}", result.invoice_id),
-        (None, status) => println!("invoice {}: {status}", result.invoice_id),
+        (status, None) => println!("invoice {}: {status}", result.invoice_id),
     }
     // endregion
     Ok(())
@@ -143,8 +148,9 @@ async fn sync(client: &Client, reference: &str, amount: Money) -> Result<(), Box
     // Sent once, never repeated by the program: a repeat could charge twice. After an
     // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
     // `Error::ResponseTooLarge`, a 5xx `Error::Api`), look for `reference` in the
-    // statement (`Client::statement`): a row is proof of payment, a missing row is not (it
-    // may come later). Wait for the webhook, look again, and decide by hand.
+    // statement, and again later: only a `success` row proves the payment, and a missing
+    // row proves nothing (`find_order` in the `acquiring_wallet` example). This request
+    // takes no webhook address, so no webhook will say it.
     let invoice = client.sync_payment(&request).await?;
     println!("invoice {}: {}", invoice.invoice_id, invoice.status);
     // endregion

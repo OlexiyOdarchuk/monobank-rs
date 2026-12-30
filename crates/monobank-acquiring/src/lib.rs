@@ -34,7 +34,7 @@
 //! | Wait for an invoice to settle; see `expired` without a webhook | [`poll_invoice`](Client::poll_invoice) |
 //! | A basket checked against the amount | [`basket::Basket`] |
 //! | Compare the statement with your records | [`reconcile::reconcile`] |
-//! | What a failed subscription charge means | [`subscription::classify_charge`] |
+//! | What a subscription charge means for access: first payment, failed renewal, lost card | [`subscription::classify_charge`] |
 //! | Sign the order of the monopay button | [`monopay::MonopaySigningKey`] |
 //!
 //! # First invoice

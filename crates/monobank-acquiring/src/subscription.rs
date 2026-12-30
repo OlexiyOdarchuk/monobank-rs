@@ -869,7 +869,8 @@ impl SubscriptionHealth {
 /// [`SubscriptionHealth`].
 ///
 /// Pass `summary.totalPaid` from [`Client::subscription_status`] as `total_paid`.
-/// It counts successful charges. Use zero when the summary is missing.
+/// It counts successful charges. Use zero when the summary is missing. The summary may
+/// lag: if [`Client::subscription_payments`] shows a successful charge, pass at least 1.
 ///
 /// | Card | Charge | Successful charges | Health |
 /// |---|---|---|---|

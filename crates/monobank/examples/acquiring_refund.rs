@@ -12,11 +12,13 @@
 //! cargo run -p monobank --features acquiring --example acquiring_refund -- pos 060189181768 2500
 //! ```
 //!
-//! The refund id is yours (keep it with the order): a rerun with the same id does not
-//! refund again. The amount is in kopiykas; without it the whole payment is refunded. With the
-//! shop's own token in `MONO_ACQUIRING_TOKEN` the refund is real money going back to a
-//! card, so the program also needs `MONO_ALLOW_REFUND=yes-refund-real-money`; without it
-//! it stops before reading the token.
+//! The refund id is yours (keep it with the order): once the invoice lists it, a rerun
+//! with the same id does not refund again. After a lost answer do not rerun until the
+//! webhook or the invoice has shown what happened. The amount is in kopiykas; without it
+//! the whole payment is refunded. With the shop's own token in `MONO_ACQUIRING_TOKEN` the
+//! refund is real money going back to a card, so the program also needs
+//! `MONO_ALLOW_REFUND=yes-refund-real-money`; without it it stops before reading the
+//! token.
 
 use std::error::Error;
 use std::time::Duration;
@@ -61,8 +63,9 @@ fn client(var: impl Fn(&str) -> Option<String>) -> Result<Client, String> {
 
 // region: plan
 /// The refund to ask for: the whole payment, or `asked` kopiykas of it. `ext_ref` is
-/// your id of the refund, kept in your records before sending: the invoice's refunds
-/// list it, so a rerun after a lost answer finds it there instead of refunding again.
+/// your id of the refund, kept in your records before sending. An id the invoice's
+/// refunds list was taken by the bank, so it is not sent again. An id they do not list
+/// proves nothing yet: after a lost answer it may still appear.
 fn plan(invoice: &Invoice, asked: Option<i64>, ext_ref: &str) -> Result<CancelRequest, String> {
     if ext_ref.trim().is_empty() {
         return Err("give the refund an id of your own".to_owned());
@@ -147,12 +150,13 @@ async fn refund(
     // region: refund
     let invoice = client.invoice_status(&id).await?;
     // `ext_ref` is your id of this refund, from your records (such as `order-7-refund-1`):
-    // a rerun with the same id finds the refund in the invoice and stops.
+    // once the invoice lists it, a rerun with the same id stops here.
     let request = plan(&invoice, asked, ext_ref)?;
     println!("asking for refund {ext_ref}");
     // Sent once. After an error that leaves the outcome open (`Error::Transport`,
-    // `Error::Decode`, `Error::ResponseTooLarge` or a 5xx `Error::Api`), the refund may have been made:
-    // rerun with the same id, which reads the invoice's refunds first.
+    // `Error::Decode`, `Error::ResponseTooLarge` or a 5xx `Error::Api`), the refund may
+    // have been made and not be listed yet, so do not rerun at once: a partial refund
+    // could be paid twice. Wait for the webhook, or read the invoice again later.
     let accepted = client.cancel_invoice(&request).await?;
     println!("refund {ext_ref}: {}", accepted.status);
     // endregion
