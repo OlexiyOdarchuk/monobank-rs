@@ -942,6 +942,7 @@ pub struct RecipientSearchResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_reference: Option<RegistryReference>,
     /// Where the registry is (`registryState`).
+    #[serde(deserialize_with = "not_blank")]
     pub registry_state: RegistryProcessingState,
     /// The rows found, in the registry's order (`recipients`): one person may be in a
     /// registry more than once, say with two accounts.

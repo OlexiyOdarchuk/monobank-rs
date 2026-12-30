@@ -22,5 +22,14 @@
   row instead of walking on.
 - `monobank-core`: an answer to a change that is larger than the limit says the action may
   have been done.
+- `monobank-core`: on a repeated DELETE a 429 does not count as an earlier attempt, a 404
+  that is not the bank's says the outcome is unknown, and another 4xx says the earlier
+  attempt may have been carried out.
+- `monobank-core`: the error of any call that is not a read says when the change may have
+  been made all the same.
+- `monobank-core`: webhook addresses with a host or path the URL parser would change are
+  refused.
+- `monobank-business`: a blank registry state of a recipient search is refused, and contacts
+  without an id are all yielded.
 - `monobank-core`: `IdempotencyKey` takes any text of 3 to 256 characters without
   whitespace at its ends or control characters, as the spec of `payment/prepare` says.

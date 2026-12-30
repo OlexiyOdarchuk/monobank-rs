@@ -250,12 +250,21 @@ impl Serialize for PersonId {
 
 /// The `inn` and the document fields of a request where the spec requires neither and
 /// forbids neither: each may be given.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Identity {
     #[serde(flatten)]
     inn: Option<PersonId>,
     #[serde(flatten)]
     document: Option<PersonId>,
+}
+
+/// What was given, without the name of this type.
+impl fmt::Debug for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.inn.iter().chain(&self.document))
+            .finish()
+    }
 }
 
 impl Identity {
