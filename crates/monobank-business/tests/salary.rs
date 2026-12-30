@@ -849,8 +849,21 @@ async fn recipient_search_by_reference_and_inn() {
     assert_eq!(row.amount(), Some(uah(1_100_000)));
     assert_eq!(row.receipt_id.as_deref(), Some("XXXX-XXXX-XXXX-XXXX"));
     assert_eq!(row.errors.len(), 1);
-    let debug = format!("{row:?}");
-    for private in ["Шевченко", "3096889974", "123456", "1100000", "Перевірте"] {
+    assert_eq!(
+        format!("{row:?}"),
+        "RegistryRecipient { status: Done, errors: 1 }"
+    );
+    let debug = format!("{row:#?}");
+    for private in [
+        "Шевченко",
+        "3096889974",
+        "123456",
+        "1100000",
+        "Перевірте",
+        "9b2f1c3e",
+        "XXXX",
+        "6001",
+    ] {
         assert!(!debug.contains(private), "{private} in {debug}");
     }
 
@@ -884,6 +897,9 @@ async fn recipient_search_by_id_and_document_and_its_error_codes() {
             .series("АБ")
             .into(),
     );
+    for debug in [format!("{search:?}"), format!("{search:#?}")] {
+        assert!(!debug.contains(CONTACT_ID), "{debug}");
+    }
     let error = client
         .search_salary_registry_recipients(&search)
         .await

@@ -36,7 +36,7 @@ tests miss. Each target checks a property, not only that nothing panics.
 |---|---|---|
 | `personal_parse` | body | no panic; an `Ok` event round-trips through its serde form (#102); `dedup_key` and `Debug` do not panic |
 | `personal_unparsed` | body | `UnparsedEvent::from_body(..).report()` does not panic; the issue link is at most 6144 bytes |
-| `personal_verify` | `X-Sign`, body | with a fixed key (go-monobank-sdk's test key): `Ok` only for the one body the seeds hold signatures of (a signature cannot be forged), no panic |
+| `personal_verify` | `X-Sign`, body | with a fixed key (go-monobank-sdk's test key): `Ok` only for the signed test body. A flag supplies the known body and signature to cover success, no panic |
 | `acquiring_parse`, `acquiring_verify` | body; `X-Sign`, body | as for personal, with a p256 key |
 | `installment_callback` | body, signature | `parse_callback` does not panic; `verify_callback` is `Ok` exactly for the HMAC the target computes itself |
 | `corporate_signature_callback` | body | `parse_callback` does not panic |

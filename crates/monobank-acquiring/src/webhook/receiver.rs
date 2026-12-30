@@ -56,7 +56,7 @@ struct StampedKey {
 ///
 /// - **Recommended:** [`handle`](Self::handle), one call that runs your closure on a
 ///   new state of an invoice; if the closure succeeds, the state is confirmed, and if
-///   it fails, the state is released and the answer is 500, so the bank's redelivery
+///   it fails, the state is released and the answer is 500, so a redelivery
 ///   is processed. With the `axum` feature, `into_router` gives a ready axum router
 ///   built on it.
 /// - [`receive`](Self::receive) returns a [`Pending`] invoice for you to process; then
@@ -65,10 +65,10 @@ struct StampedKey {
 ///
 /// A new state is claimed in the deduper for a lease
 /// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s): a delivery of the same state
-/// while the lease holds is answered 503 ([`WebhookError::InProgress`]), and the bank
-/// tries again later. If the processing never ends (the process crashed, the request
-/// was dropped), the lease runs out and the bank's next attempt is processed: the state
-/// is not lost.
+/// while the lease holds is answered 503 ([`WebhookError::InProgress`]).
+/// Acquiring may retry a delivery that did not get a 200.
+/// If processing stops before confirmation, the lease expires and the receiver
+/// can process a later attempt.
 ///
 /// **Run `handle` and `receive` in a task of their own** (`tokio::spawn`, then await
 /// the handle), as `into_router` does. When the bank stops waiting for the answer,
@@ -114,7 +114,7 @@ struct StampedKey {
 ///
 /// Every failure of `handle`, `receive` and `into_router` is logged as a `tracing`
 /// event with its variant and status only (no body, URL, id or error text): `debug`
-/// for what anyone on the internet can cause (401, 413, and the 503s of a key it
+/// for what anyone on the internet can cause (401, 408, 413, and the 503s of a key it
 /// cannot get and of a state in progress), `warn` for the rest (400, a failed deduper,
 /// a failed handler; a failed fetch of the key is a `warn` of its own). To count or
 /// alert on them, give [`on_rejected`](ReceiverBuilder::on_rejected).
@@ -197,6 +197,7 @@ struct Inner {
     dedup: Arc<dyn Deduper>,
     lease: Duration,
     max_body: usize,
+    body_timeout: Duration,
     key_timeout: Duration,
     max_age: Option<Duration>,
     on_rejected: Option<RejectionHook>,
@@ -210,6 +211,7 @@ impl fmt::Debug for Receiver {
             .field("keys", &self.inner.keys)
             .field("dedup_lease", &self.inner.lease)
             .field("max_body_bytes", &self.inner.max_body)
+            .field("body_timeout", &self.inner.body_timeout)
             .field("key_timeout", &self.inner.key_timeout)
             .field("max_age", &self.inner.max_age)
             .field("on_rejected", &self.inner.on_rejected.is_some())
@@ -255,6 +257,7 @@ impl Receiver {
             dedup: None,
             lease: DEFAULT_LEASE,
             max_body: DEFAULT_MAX_BODY_BYTES,
+            body_timeout: monobank_core::webhook::DEFAULT_BODY_TIMEOUT,
             min_refresh: DEFAULT_MIN_REFRESH_INTERVAL,
             key_timeout: DEFAULT_KEY_TIMEOUT,
             max_age: None,
@@ -297,6 +300,7 @@ impl Receiver {
                 dedup,
                 lease: builder.lease,
                 max_body: builder.max_body,
+                body_timeout: builder.body_timeout,
                 key_timeout: builder.key_timeout,
                 max_age: builder.max_age,
                 on_rejected: builder.on_rejected,
@@ -314,7 +318,7 @@ impl Receiver {
     /// [`max_age`](ReceiverBuilder::max_age) (in the last two the handler does not
     /// run): answer all with 200. To see old states, use [`receive`](Self::receive).
     /// If the handler fails, the state is released and the result is
-    /// [`WebhookError::Handler`] (500), so the bank's redelivery runs the handler
+    /// [`WebhookError::Handler`] (500), so a redelivery runs the handler
     /// again. A delivery that comes while another delivery of the state is being
     /// handled gets [`WebhookError::InProgress`] (503). The handler runs inside the
     /// request: answer quickly, put long work on a queue, and keep it well inside the
@@ -677,6 +681,7 @@ pub struct ReceiverBuilder {
     dedup: Option<Arc<dyn Deduper>>,
     lease: Duration,
     max_body: usize,
+    body_timeout: Duration,
     min_refresh: Duration,
     key_timeout: Duration,
     max_age: Option<Duration>,
@@ -690,6 +695,7 @@ impl fmt::Debug for ReceiverBuilder {
             .field("client", &self.client)
             .field("dedup_lease", &self.lease)
             .field("max_body_bytes", &self.max_body)
+            .field("body_timeout", &self.body_timeout)
             .field("min_key_refresh_interval", &self.min_refresh)
             .field("key_timeout", &self.key_timeout)
             .field("max_age", &self.max_age)
@@ -748,6 +754,16 @@ impl ReceiverBuilder {
         self
     }
 
+    /// Time to read the whole body in the ready axum and actix-web routes.
+    /// The default is 10 seconds from the first read. [`Duration::ZERO`] disables
+    /// this limit. Expiry is logged and reported to [`on_rejected`](Self::on_rejected)
+    /// as an incomplete body (408). The limit excludes processing and does not
+    /// apply when your server reads the body itself.
+    pub fn body_timeout(mut self, timeout: Duration) -> Self {
+        self.body_timeout = timeout;
+        self
+    }
+
     /// The shortest time between two fetches of the key. Default:
     /// [`DEFAULT_MIN_REFRESH_INTERVAL`] (30 s).
     ///
@@ -797,8 +813,8 @@ impl ReceiverBuilder {
 
     /// Calls `hook` with every failure of [`handle`](Receiver::handle),
     /// [`receive`](Receiver::receive), `into_router` (feature `axum`) and
-    /// `into_actix_resource` (feature `actix-web`; a body over the limit, refused while
-    /// it is read, included), before it is answered: to
+    /// `into_actix_resource` (feature `actix-web`; including an oversized body (413)
+    /// or an incomplete body (408)), before it is answered: to
     /// count them in your metrics or to alert on them. Unset by default; the failures
     /// are logged either way (see [`Receiver`]).
     ///
@@ -899,12 +915,11 @@ impl Receiver {
 #[cfg(feature = "axum")]
 mod with_axum {
     use axum::Router;
-    use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
-    use axum::extract::rejection::BytesRejection;
     use axum::response::IntoResponse as _;
     use axum::routing::get;
     use http::{HeaderMap, StatusCode};
+    use monobank_core::webhook::__body::{BodyError, read_axum};
 
     use super::Receiver;
     use crate::invoice::Invoice;
@@ -917,7 +932,7 @@ mod with_axum {
         /// [`Router::nest`]. Bodies over
         /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused
         /// with 413 while they are read. A handler error answers 500 and the state is
-        /// released, so the bank delivers it again; other failures answer
+        /// released, allowing a later retry; other failures answer
         /// [`WebhookError::status`](crate::webhook::WebhookError::status) with a short
         /// fixed text (503 for a delivery of a
         /// state another one is processing). A state older than
@@ -926,16 +941,19 @@ mod with_axum {
         /// `nest("/webhooks/monobank/acquiring/<secret>", ..)` answers that path but
         /// not the path with a trailing slash, so give `webHookUrl` without one.
         ///
+        /// [`body_timeout`](super::ReceiverBuilder::body_timeout) gives the whole body
+        /// 10 seconds by default. A timeout is reported as an incomplete body (408).
+        /// The handler runs outside this limit.
+        ///
         /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
         /// even when the bank stops waiting and axum drops the request, and is not
         /// stopped halfway. If the handler panics, the answer is 500 and the state is
-        /// released, so the redelivery runs it again.
+        /// released, so a redelivery can run it again.
         ///
         /// Every failure (a body over the limit included) is logged with its variant
         /// and status, and given to
-        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. Other failures
-        /// to read the body, such as a client that disconnects halfway, are answered
-        /// as axum answers them and not reported.
+        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. A body cut off mid-request
+        /// gets the same reporting and a 408 (`IncompleteBody`).
         ///
         /// Needs the `axum` feature.
         ///
@@ -965,19 +983,21 @@ mod with_axum {
             E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
         {
             let limit = self.inner.max_body;
-            let post = move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
+            let post = move |headers: HeaderMap, request: axum::extract::Request| {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
-                    let body = match body {
+                    let body = match read_axum(request, receiver.inner.body_timeout).await {
                         Ok(body) => body,
                         // `DefaultBodyLimit` refuses it before `handle` sees it; it is
                         // reported here, so the hook sees every failure.
-                        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                        Err(BodyError::TooLarge) => {
                             return receiver.refuse_too_large().into_response();
                         }
                         // axum's own answer would be 400.
-                        Err(_) => return receiver.refuse_incomplete_body().into_response(),
+                        Err(BodyError::Incomplete) => {
+                            return receiver.refuse_incomplete_body().into_response();
+                        }
                     };
                     match receiver.deliver(headers, body, handler).await {
                         Ok(()) => StatusCode::OK.into_response(),

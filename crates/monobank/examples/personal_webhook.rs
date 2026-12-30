@@ -30,8 +30,8 @@ fn webhook_path(secret: &str) -> Result<String, &'static str> {
 // endregion
 
 // region: handler
-/// Runs once for each new event. A failure here (not possible in this one) answers 500,
-/// and the bank delivers the event again.
+/// Runs once for each new event. A failure here (not possible in this one) answers 500
+/// and releases the event for a later delivery.
 async fn on_event(event: WebhookEvent) -> Result<(), Infallible> {
     match event {
         WebhookEvent::StatementItem(event) => {

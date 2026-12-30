@@ -38,7 +38,7 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// # Errors
 ///
 /// [`Error::Deduper`](monobank::Error::Deduper) when the store cannot be read or written:
-/// the receiver answers 503 and the bank delivers the webhook again. Each failure also
+/// the receiver answers 503 (whether the bank delivers again depends on the API). Each failure also
 /// logs one warning with the operation (`claim`, `confirm` or `release`), the store's
 /// name and the class of the error (its type and, when an I/O error is anywhere in the
 /// chain, its kind, such as `ConnectionRefused`), never the error's text, which may name a

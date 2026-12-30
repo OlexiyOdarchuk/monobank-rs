@@ -1,0 +1,86 @@
+---
+title: "Split payments with monobank acquiring in Rust"
+description: "One payment paid out to several receivers in Rust: list the split receivers, name a receiver on each basket line, refund part of a split payment, and read the split in the statement."
+sidebar:
+  order: 9
+  label: "Split payments"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** one payment from the buyer, paid out to several receivers: a marketplace whose
+order holds goods of several sellers. monobank calls it splitting (multi-merchant): each
+line of the basket names the receiver it is paid out to.
+
+**What you need:** a merchant whose split scheme the bank has set up, with the receivers
+registered. **Do not try it on a test token you need:** developers report that one split
+call switches split mode on for a test token for good. A client in `Mode::Test` refuses
+these calls; the [testing guide](/rust/en/guides/acquiring/testing/#split-payments) says
+why and how to test anyway.
+
+The program is
+[`examples/acquiring_split_live.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_split_live.rs).
+It runs only with `MONO_ALLOW_SPLIT` set to exactly `yes-switch-split-on-for-good`:
+
+<Example example="monobank/acquiring_split_live#consent" />
+
+With the shop's own token, build the client with `Client::new` (production): nothing is
+refused there.
+
+## 1. The receivers
+
+<Example example="monobank/acquiring_split_live#receivers" />
+
+- `split_receivers` lists the receivers that can be paid: an `id`, and the tax number and
+  name, which `Debug` hides (a receiver may be a person).
+- `split_receiver(id)` reads one receiver in any status (`active`, `processing`,
+  `not_active`, `blocked`, `restricted`), with its IBAN. The bank shortens the name to its
+  first two words.
+
+## 2. An invoice paid out to receivers
+
+The basket is required, and every line names its receiver with
+`BasketItem::split_receiver`. `Basket` checks the lines against the amount before
+anything is sent:
+
+<Example example="monobank/acquiring_split_live#invoice" />
+
+`wallet_payment` and `payment_direct` take a basket with receivers too.
+
+## 3. Refunds
+
+The bank refunds a split payment in full, or in part for one or more lines of the basket
+(the split invoice/create page). For a partial refund, list the refunded lines with
+their receivers:
+
+```rust
+use monobank::acquiring::invoice::CancelRequest;
+use monobank::acquiring::order::FiscalItem;
+use monobank::acquiring::{Decimal, InvoiceId, SplitReceiverId};
+
+let refund = CancelRequest::partial(InvoiceId::new("p2_9ZgpZVsl3"), 45000).item(
+    FiscalItem::new("Stool", Decimal::from(1), 45000, "stool-1")
+        .split_receiver(SplitReceiverId::new("sr_aB3dC5eF7g")),
+);
+```
+
+`name`, `qty`, `sum`, `code` and `splitReceiverId` are all required there.
+[Refunds](/rust/en/guides/acquiring/refunds/) shows the rest of the flow.
+
+## 4. The split afterwards
+
+- The statement (`Client::statement`) lists each receiver's part of an operation in
+  `split_receiver_list`: its `amount`, the `profit` after settlement and the `agent_fee`.
+- `fiscal_checks` of a split invoice holds the checks of every receiver whose cash
+  register is connected, each naming its receiver (see
+  [Receipts](/rust/en/guides/acquiring/receipts/)).
+
+## Links
+
+- Rustdoc: [`split`](https://docs.rs/monobank/latest/monobank/acquiring/split/index.html),
+  [`BasketItem::split_receiver`](https://docs.rs/monobank/latest/monobank/acquiring/order/struct.BasketItem.html#method.split_receiver),
+  [`Mode`](https://docs.rs/monobank/latest/monobank/acquiring/enum.Mode.html).
+- The bank: [splitting](https://monobank.ua/api-docs/acquiring/methods/split),
+  [split-receiver/list](https://monobank.ua/api-docs/acquiring/methods/split/get--api--merchant--split-receiver--list),
+  [split-receiver/get-by-id](https://monobank.ua/api-docs/acquiring/methods/split/get--api--merchant--split-receiver--get-by-id),
+  [invoice/create with a split](https://monobank.ua/api-docs/acquiring/methods/split/post--api--merchant--invoice--create).

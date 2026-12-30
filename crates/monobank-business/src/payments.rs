@@ -249,7 +249,7 @@ impl fmt::Debug for PaymentRequest {
             .field("receiver", &self.receiver)
             .field("destination", &Redacted)
             .field("amount", &self.amount)
-            .field("pay_code", &self.pay_code)
+            .field("pay_code", &self.pay_code.as_ref().map(|_| Redacted))
             .field(
                 "additional_info",
                 &self.additional_info.as_ref().map(|_| Redacted),
@@ -355,8 +355,8 @@ endpoints! {
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not in
     ///   hryvnias or not 1 to 10 000 000 000 kopiyky, the sender's IBAN, the purpose,
-    ///   the receiver's IBAN, code or name, or the payer's id (`ultimateDebit.id`) is
-    ///   empty or blank, or a text is outside its length (purpose 6 to 420 characters,
+    ///   the receiver's IBAN, code or name, the payer's id (`ultimateDebit.id`) or
+    ///   `externalReference` is empty or blank, or a text is outside its length (purpose 6 to 420 characters,
     ///   `payCode` 3, `additionalInfo` 6 to 130 and no line break,
     ///   `externalReference` 3 to 256, the payer's name 3 to 240); nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a request the bank refuses (its
@@ -431,6 +431,11 @@ endpoints! {
                 &payer.id,
                 "the payer's id (ultimateDebit.id) is empty or blank",
             )?;
+        }
+        // Three spaces pass the spec's length, but neither lookup could then find the
+        // payment.
+        if let Some(reference) = &payment.external_reference {
+            require_text(reference.as_str(), "externalReference is empty or blank")?;
         }
         payment.check_texts()?;
         ApiRequest::post(PREPARE)
@@ -508,13 +513,15 @@ mod tests {
             "Зарплата Петренку",
             Money::new(100, Currency::UAH),
         )
+        .pay_code("987")
         .ultimate_debit(UltimateDebit::new("3096889974", "Петренко Петро"));
-        let debug = format!("{payment:?}");
+        let debug = format!("{payment:?} {payment:#?}");
         for secret in [
             "3096889974",
             "Петренко",
             "Зарплата",
             "2132231300000260072335",
+            "987",
         ] {
             assert!(!debug.contains(secret), "{debug}");
         }

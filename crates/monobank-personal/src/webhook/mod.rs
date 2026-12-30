@@ -16,8 +16,8 @@
 //!    with the URL afterwards.
 //! 3. For each transaction the bank POSTs `{"type": "StatementItem", "data":
 //!    {"account": ..., "statementItem": ...}}`, a [`WebhookEvent`]. Answer 200 within
-//!    5 s. According to the spec, the bank retries after 60 and 600 s and
-//!    disables the webhook after the third failure. Bank support confirmed on
+//!    5 s. According to the spec, with no reply the bank retries after 60 and 600 s
+//!    and disables the webhook after the third failure. Bank support confirmed on
 //!    2026-12-24 that sending stops after the failures, and said on 2026-12-30 that
 //!    the webhook has to be registered again for later transactions. Fix the
 //!    endpoint, then call [`Client::set_webhook`](crate::Client::set_webhook) again.
@@ -81,8 +81,7 @@
 //!   redelivery is processed), but a task of its own lets the processing finish.
 //!   The examples below do this; `Receiver::into_router` does it for you.
 //! - A delivery of an event that another delivery is processing right now is answered
-//!   503 ([`WebhookError::InProgress`]), so the bank tries again later, when the first
-//!   one has finished.
+//!   503 ([`WebhookError::InProgress`]), allowing a later attempt.
 //! - A request that names an unknown key id in `X-Key-Id` makes the receiver fetch the
 //!   bank's key again, at most once per 30 s. Only the current key is accepted: after
 //!   a fetch, a key id that is not the bank's is 401. Inside the throttle, or when the
@@ -317,7 +316,7 @@
 //!     match event {
 //!         WebhookEvent::StatementItem(event) => println!("{}", event.statement_item.amount),
 //!         WebhookEvent::Unparsed(event) => {
-//!             // Keep the bytes first: an error here answers 500 and the bank retries.
+//!             // Keep the bytes first: an error here answers 500 and releases the event.
 //!             keep(event.body()).await?;
 //!             tracing::error!("{}", event.report());
 //!         }

@@ -5,7 +5,7 @@ use core::fmt;
 use jiff::civil::date;
 use monobank_types::{Currency, Money};
 
-use crate::common::UrlOrigin;
+use crate::common::{Initial, UrlOrigin};
 use crate::guarantee::GuaranteeLetter;
 use crate::order::{CreateOrderRequest, OrderInvoice, Product, SalesChannel};
 use crate::prelude::*;
@@ -77,8 +77,10 @@ fn order_requests_hide_phones_goods_merchant_data_and_callback_paths() {
             EDRPOU,
             IBAN,
             "s3cret",
+            "Ш***",
         ],
         &[
+            "store_name: Some(***)",
             "ORD-1042",
             "INV-77",
             "249999",
@@ -161,6 +163,37 @@ fn order_details_hide_the_card_and_account() {
     );
 }
 
+#[test]
+fn initials_hide_single_characters() {
+    for (name, shown) in [("", "***"), ("A", "***"), ("Ї", "***"), ("Їж", "Ї***")] {
+        assert_eq!(format!("{:?}", Initial(name)), shown);
+    }
+}
+
+#[test]
+fn iban_mask_boundaries() {
+    for (iban, shown) in [
+        ("UA12345", "Iban(***)"),
+        ("UA123456", "Iban(***)"),
+        ("UA1234567", "Iban(UA***4567)"),
+        ("UA123Ї4567", "Iban(***)"),
+    ] {
+        assert_eq!(format!("{:?}", Iban::new(iban)), shown);
+    }
+}
+
+#[test]
+fn card_mask_boundaries() {
+    for (card, shown) in [
+        ("12345", "MaskedCard(***)"),
+        ("123456", "MaskedCard(***)"),
+        ("1234567", "MaskedCard(***4567)"),
+        ("12Ї34567", "MaskedCard(***)"),
+    ] {
+        assert_eq!(format!("{:?}", crate::MaskedCard::new(card)), shown);
+    }
+}
+
 /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
 /// an app URL with `//`, nothing of anything else.
 #[test]
@@ -175,7 +208,14 @@ fn url_origin_cases() {
         ("", "\"\""),
         ("not a url", "***"),
         ("mailto:ivan@e.example", "***"),
-        ("myapp://x", "myapp://***"),
+        ("myapp://shop/x", "myapp://***"),
+        ("HTTPS://Shop.Example:443/x", "https://shop.example/***"),
+        ("https:x", "***"),
+        ("https:/x/y", "***"),
+        ("https:///x/y", "***"),
+        ("http:///x", "***"),
+        ("blob:https://h/x", "***"),
+        ("file:///etc/passwd", "***"),
         ("MyApp://pay/1042?code=77", "myapp://***"),
         ("myapp:done", "***"),
         // A mistyped URL: its "scheme" is a user name.

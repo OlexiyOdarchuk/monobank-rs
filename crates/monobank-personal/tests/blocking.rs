@@ -4,7 +4,8 @@
 
 #![allow(
     clippy::unwrap_used,
-    reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
+    clippy::panic,
+    reason = "helpers outside #[test] functions: clippy.toml allows these only inside them"
 )]
 
 use std::time::Duration;
@@ -13,7 +14,8 @@ use futures_util::StreamExt as _;
 use monobank_personal::jar::{JarClient, LongJarId, ShortJarId};
 use monobank_personal::payment::{ExternalId, Payee, PaymentId, PaymentRequest};
 use monobank_personal::{
-    AccountId, Client, Currency, Money, PublicClient, RetryPolicy, Secret, Timestamp, blocking,
+    AccountId, Client, Currency, Error, Money, PublicClient, RetryPolicy, Secret, Timestamp,
+    blocking,
 };
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -479,4 +481,88 @@ async fn the_application_name_goes_out_from_every_blocking_client() {
             assert_eq!(request.headers["user-agent"], expected.as_str());
         }
     }
+}
+
+/// An empty value, spaces, a no-break space.
+const BLANK: [&str; 3] = ["", "   ", "\u{a0}"];
+
+fn assert_refused<T: std::fmt::Debug>(result: monobank_personal::Result<T>, field: &str) {
+    match result {
+        Err(Error::InvalidRequest(refused)) => {
+            let text = refused.to_string();
+            assert!(text.contains(field), "{text}");
+        }
+        other => panic!("{field}: {other:?}"),
+    }
+}
+
+fn order_with(external_id: &str) -> PaymentRequest {
+    PaymentRequest::new(
+        ExternalId::new(external_id),
+        Payee::Card {
+            card: Secret::new("4441111111111112"),
+        },
+        Money::new(15000, Currency::UAH),
+        "Оплата за послуги",
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blank_body_id_is_refused_before_sending() {
+    let api = MockServer::start().await;
+    let send = MockServer::start().await;
+    let c = clients(&api, &send);
+    for blank in BLANK {
+        let (short, payment) = (ShortJarId::new(blank), PaymentId::new(blank));
+        let order = order_with(blank);
+        assert_refused(c.jar.by_short_id(&short).await, "short jar id");
+        assert_refused(c.client.payment_status(&payment).await, "paymentId");
+        assert_refused(c.client.cancel_payment(&payment).await, "paymentId");
+        assert_refused(c.client.create_payment(&order).await, "externalId");
+        let from_account = order_with("order-1").account(AccountId::new(blank));
+        assert_refused(c.client.create_payment(&from_account).await, "account");
+        let (jar, client) = (c.blocking_jar.clone(), c.blocking.clone());
+        tokio::task::spawn_blocking(move || {
+            assert_refused(jar.by_short_id(&short), "short jar id");
+            assert_refused(client.payment_status(&payment), "paymentId");
+            assert_refused(client.cancel_payment(&payment), "paymentId");
+            assert_refused(client.create_payment(&order), "externalId");
+            assert_refused(client.create_payment(&from_account), "account");
+        })
+        .await
+        .unwrap();
+    }
+    assert!(api.received_requests().await.unwrap().is_empty());
+    assert!(send.received_requests().await.unwrap().is_empty());
+}
+
+/// Spaces around or between other text are part of the id: it is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_id_with_spaces_inside_is_sent() {
+    let api = MockServer::start().await;
+    let send = MockServer::start().await;
+    let c = clients(&api, &send);
+    let (short, payment) = (ShortJarId::new(" a b "), PaymentId::new(" a b "));
+    let order = order_with(" a b ").account(AccountId::new(" a b "));
+    // Nothing is mounted, so the mock server answers 404: the request reached it.
+    let is_sent = |error| matches!(error, Error::Api(_));
+    assert!(is_sent(c.jar.by_short_id(&short).await.unwrap_err()));
+    assert!(is_sent(
+        c.client.payment_status(&payment).await.unwrap_err()
+    ));
+    assert!(is_sent(
+        c.client.cancel_payment(&payment).await.unwrap_err()
+    ));
+    assert!(is_sent(c.client.create_payment(&order).await.unwrap_err()));
+    let (jar, client) = (c.blocking_jar.clone(), c.blocking.clone());
+    tokio::task::spawn_blocking(move || {
+        assert!(is_sent(jar.by_short_id(&short).unwrap_err()));
+        assert!(is_sent(client.payment_status(&payment).unwrap_err()));
+        assert!(is_sent(client.cancel_payment(&payment).unwrap_err()));
+        assert!(is_sent(client.create_payment(&order).unwrap_err()));
+    })
+    .await
+    .unwrap();
+    assert_eq!(api.received_requests().await.unwrap().len(), 6);
+    assert_eq!(send.received_requests().await.unwrap().len(), 2);
 }

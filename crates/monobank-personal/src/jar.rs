@@ -446,7 +446,7 @@ monobank_core::endpoints! {
     ///   `send.monobank.ua` sends some of these with HTTP 200 (go-monobank-sdk saw
     ///   `NOT_FOUND` and `TMR`, too many requests); such an answer is an error too, with
     ///   [`status`](ApiError::status) 200.
-    /// - [`Error::InvalidRequest`]: `id` is empty; nothing was sent.
+    /// - [`Error::InvalidRequest`]: `id` is empty or blank; nothing was sent.
     /// - [`Error::Transport`]: no answer.
     /// - [`Error::Decode`]: the answer has another shape.
     /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
@@ -454,8 +454,8 @@ monobank_core::endpoints! {
     #[doc(alias = "/api/handler")]
     #[doc(alias = "send.monobank.ua")]
     pub fn by_short_id(&self, id: &ShortJarId) -> JarPage {
-        if id.as_str().is_empty() {
-            return Err(InvalidRequest::new("the short jar id is empty").into());
+        if monobank_core::is_blank(id.as_str()) {
+            return Err(InvalidRequest::new("the short jar id is empty or blank").into());
         }
         short_id_call(id)?
     }
@@ -505,10 +505,10 @@ mod with_tokio {
     use core::fmt;
 
     use monobank_core::{Call, NoAuth, Result, Transport, TransportBuilder};
-    use url::Url;
 
     use super::{SEND_BASE_URL, SHORT_ID_ROUTE};
     use crate::public::API_BASE_URL;
+    use crate::redact::UrlOrigin;
     // Names the docs link to; the code needs them only through paths.
     #[cfg(doc)]
     use crate::Error;
@@ -615,12 +615,7 @@ mod with_tokio {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             // Only the origin: the text is not checked yet and may hold a password or a
             // query string.
-            let send_origin = self.send_base_url.as_deref().map(|url| {
-                Url::parse(url).map_or_else(
-                    |_| "<invalid>".to_owned(),
-                    |u| u.origin().ascii_serialization(),
-                )
-            });
+            let send_origin = self.send_base_url.as_deref().map(UrlOrigin);
             f.debug_struct("JarClientBuilder")
                 .field("transport", &self.transport)
                 .field("send_base_url", &send_origin)

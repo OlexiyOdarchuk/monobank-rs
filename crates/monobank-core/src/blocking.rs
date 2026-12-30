@@ -52,7 +52,11 @@ struct Inner {
 impl fmt::Debug for Transport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("blocking::Transport")
-            .field("base_url", &self.base_url().map(Url::as_str))
+            .field(
+                "base_url",
+                // Only the origin: the path of a proxy or a test server can be a secret.
+                &self.base_url().map(|url| url_origin(url.as_str())),
+            )
             .field("retry", &self.inner.retry)
             .field("rate_limiter", &self.inner.limiter.is_some())
             .finish_non_exhaustive()

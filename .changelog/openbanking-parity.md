@@ -12,5 +12,5 @@
 - Open Banking: an amount or merchant code sent as a number, or a payment purpose that is
   not a list, no longer fails the answer. An amount keeps every digit.
 - Open Banking: `Debug` of `TransactionsQuery` and `TransactionsPager` hides the page
-  cursor; a one-letter name shows as `***`.
+  cursor.
 - Open Banking docs: repeated reads may count towards a consent's `frequencyPerDay`.

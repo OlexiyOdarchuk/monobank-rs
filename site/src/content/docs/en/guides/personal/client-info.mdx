@@ -104,10 +104,11 @@ your accounts and jars to `url`. The rules of the bank, as the SDK documents the
   address is accepted and saved, and later events go to it. Three developers reported a
   successful response without a saved URL, so even after `200 ok`, compare
   `client_info().await?.web_hook_url` with the URL you sent. Respect the 60-second limit.
-- Each event is then a `POST` that must be answered `200` **within 5 seconds**. The bank
-  tries again after 60 and after 600 seconds, and after the third failure turns the
-  webhook off. Asked about delivery attempts, monobank's support answered "after three
-  attempts" on 2026-12-23. Call `set_webhook` again to turn it back on.
+- Each event is then a `POST` that must be answered `200` **within 5 seconds**. With no
+  reply, the bank tries again after 60 and after 600 seconds, and after the third failure
+  turns the webhook off. The spec does not say whether an answer other than `200` is
+  followed by another attempt. Asked about delivery attempts, monobank's support answered
+  "after three attempts" on 2026-12-23. Call `set_webhook` again to turn it back on.
 - Events of a managed client's accounts are not sent.
 - `Client::delete_webhook()` turns the webhook off: it sends an empty `webHookUrl`, as the
   spec describes. `set_webhook` refuses an empty URL. A token has one webhook, so this
@@ -147,7 +148,7 @@ For another framework or API, `monobank::webhook` has the pieces a receiver is b
 `handle_with` and `WebhookError`, which knows the status to answer with. If your server
 reads the body for `Receiver::handle` itself, report a body it refused while reading
 to the receiver: `refuse_too_large()` (413) or `refuse_incomplete_body()` (408, the
-body broke off). The refusal then reaches the log and `on_rejected`; the acquiring,
+body broke off or timed out). The refusal then reaches the log and `on_rejected`; the acquiring,
 Покупка частинами and corp-api receivers do the same.
 
 ### A receiver on actix-web
@@ -181,7 +182,7 @@ Store the body and alert someone, and expect such events after the bank changes 
 
 ```rust
 WebhookEvent::Unparsed(event) => {
-    save_raw(event.body()).await?; // an error here answers 500, and the bank retries
+    save_raw(event.body()).await?; // an error here answers 500 and releases the event
     tracing::error!("{}", event.report());
 }
 ```

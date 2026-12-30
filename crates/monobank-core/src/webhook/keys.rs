@@ -187,8 +187,7 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
     /// [`DEFAULT_MIN_REFRESH_INTERVAL`] (30 s).
     ///
     /// A shorter one picks up a rotated key sooner, but lets forged requests cause more
-    /// calls to the bank. The bank retries a webhook it could not deliver after about a
-    /// minute, so a refresh missed now is not a lost event.
+    /// calls to the bank. A refresh missed now is made for a later webhook.
     ///
     /// A fetch still running is replaced only after this interval or 60 seconds,
     /// whichever is longer, so a slow key endpoint gets time to answer even with a
@@ -215,8 +214,7 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
     /// Call it with the `X-Key-Id` of a webhook. The id is not checked against
     /// anything: a forged request can name any id, which is why fetches are throttled.
     /// Inside the throttle, or when the fetch fails, the cached key is returned even
-    /// though its id differs; verifying the signature with it then fails, and the bank
-    /// delivers the webhook again later.
+    /// though its id differs; verifying the signature with it then fails.
     ///
     /// # Errors
     ///
@@ -354,9 +352,9 @@ impl<K> KeyCache<K> {
 /// webhook names could not be had in time.
 ///
 /// A receiver answers it with HTTP 503 (see
-/// [`WebhookError::KeyUnavailable`](super::WebhookError::KeyUnavailable)), so the bank
-/// delivers the webhook again later. The error of the failed fetch, if any, is its
-/// [`source`](std::error::Error::source).
+/// [`WebhookError::KeyUnavailable`](super::WebhookError::KeyUnavailable)); whether the bank
+/// delivers the webhook again depends on the API. The error of the failed fetch, if any,
+/// is its [`source`](std::error::Error::source).
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("the bank's webhook key is not available yet")]
 pub struct KeyUnavailable {
@@ -374,8 +372,8 @@ impl KeyUnavailable {
     /// One without a fetch error, for a receiver that cannot verify now but may later:
     /// the webhook names a key other than the cached one and the cache would not fetch
     /// again yet (throttled, or the fetch failed), or the fetch is still running when
-    /// the receiver stops waiting for it. Answered with 503, so the bank delivers the
-    /// webhook again, instead of 401 for a webhook that may be genuine.
+    /// the receiver stops waiting for it. Answered with 503 (try again
+    /// later) instead of 401 for a webhook that may be genuine.
     #[must_use]
     pub fn new() -> Self {
         Self::never_fetched()

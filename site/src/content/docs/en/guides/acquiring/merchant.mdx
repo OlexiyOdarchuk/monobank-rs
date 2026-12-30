@@ -1,0 +1,76 @@
+---
+title: "The merchant and its terminals in monobank acquiring with Rust"
+description: "Read the merchant behind a monobank acquiring token in Rust: its details, the bank's webhook key, submerchant terminals, terminals in smartphones (T2P) and a T2P payment's status."
+sidebar:
+  order: 12
+  label: "Merchant and terminals"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** see what a token belongs to and what it can use: the merchant itself, the key
+that signs its webhooks, its submerchants' terminals and its terminals in smartphones
+(tap to phone, T2P). Every call here only reads.
+
+The program is
+[`examples/acquiring_merchant.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_merchant.rs).
+It takes the shop's token or a test token, never both:
+
+```sh
+MONO_ACQUIRING_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_merchant
+```
+
+<Example example="monobank/acquiring_merchant#client" />
+
+## 1. The merchant
+
+<Example example="monobank/acquiring_merchant#details" />
+
+`merchant_details` gives `merchant_id`, `merchant_name` and `edrpou`: the cheapest way to
+check that a token works. It cannot tell a test token from a production one.
+
+## 2. The webhook key
+
+<Example example="monobank/acquiring_merchant#pubkey" />
+
+`pubkey` gives the bank's public key that signs webhooks (`X-Sign`): base64 of a PEM
+document with an ECDSA P-256 key. It changes rarely. The webhook `Receiver` fetches it,
+keeps it and fetches it again when a signature does not verify, so you need this call
+only to check signatures yourself with `webhook::verify`.
+
+## 3. Terminals
+
+<Example example="monobank/acquiring_merchant#terminals" />
+
+- `submerchants` lists the submerchants' terminals, for the few merchants who were told
+  to name one in an invoice (`InvoiceRequest::submerchant`). `Debug` hides the owner's
+  name, tax number and IBAN.
+- `t2p_terminals` lists the merchant's terminals in smartphones: `code`, `name` and the
+  terminal id.
+
+## 4. A T2P payment
+
+The bank posts a T2P payment to your `callbackSuccess` or `callbackFail` address. When
+that callback did not come, read the payment by your id of it:
+
+<Example example="monobank/acquiring_merchant#t2p" />
+
+- It finds payments of the last 90 days. The bank asks for at most one request in 5
+  seconds per payment; a client rate limiter keyed per call gets the payment id as its
+  key.
+- The card fields (`masked_pan`, `card_mask`, `approval_code`, `rrn`, `response_code`,
+  `country_card`) come 10 to 30 seconds after `success`, once the bank has built the
+  statement entry. On a failed payment most fields may be missing and `error_message` says
+  why.
+- `ccy` here is an alpha-3 code (`"UAH"`), unlike the rest of acquiring; `amount()` and
+  `currency()` read it.
+
+## Links
+
+- Rustdoc: [`merchant`](https://docs.rs/monobank/latest/monobank/acquiring/merchant/index.html),
+  [`t2p`](https://docs.rs/monobank/latest/monobank/acquiring/t2p/index.html).
+- The bank: [details](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--details),
+  [pubkey](https://monobank.ua/api-docs/acquiring/dev/webhooks/get--api--merchant--pubkey),
+  [submerchant/list](https://monobank.ua/api-docs/acquiring/integrations/marketplace-and-agents/get--api--merchant--submerchant--list),
+  [t2p terminal list](https://monobank.ua/api-docs/acquiring/integrations/t2p-android/get--api--merchant--t2p--terminal--list),
+  [T2P payment status](https://monobank.ua/api-docs/acquiring/integrations/t2p-android/get--api--merchant--t2p--terminal--payment--external--status).

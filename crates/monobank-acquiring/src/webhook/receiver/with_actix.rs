@@ -21,11 +21,15 @@ impl Receiver {
     /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused with 413
     /// while they are read (by their `Content-Length` before any of it), whatever the
     /// app's `PayloadConfig`. A handler error answers 500 and the state is released, so
-    /// the bank delivers it again; other failures answer
+    /// a retry can run the handler again; other failures answer
     /// [`WebhookError::status`](crate::webhook::WebhookError::status) with
     /// a short fixed text (503 for a delivery of a state another one is processing). A
     /// state older than [`max_age`](super::ReceiverBuilder::max_age) answers 200
     /// without running the handler.
+    ///
+    /// [`body_timeout`](super::ReceiverBuilder::body_timeout) gives the whole body
+    /// 10 seconds by default. A timeout is reported as an incomplete body (408).
+    /// The handler runs outside this limit.
     ///
     /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime), so
     /// the handler must be `Send` here too. A bank that hangs up does not stop it:
@@ -33,13 +37,12 @@ impl Receiver {
     /// the delivery even when a request is dropped. A server that stops does: at the
     /// shutdown timeout each worker's runtime is dropped with its tasks, and the claim
     /// stays until its lease runs out. If the handler panics, the answer is 500
-    /// and the state is released, so the redelivery runs it again.
+    /// and the state is released, so a redelivery can run it again.
     ///
     /// Every failure (a body over the limit and a panic outside the handler included)
     /// is logged with its variant and status, and given to
-    /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. Other failures to
-    /// read the body, such as a client that disconnects halfway, are answered as
-    /// actix-web answers them and not reported.
+    /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. A body cut off mid-request
+    /// gets the same reporting and a 408 (`IncompleteBody`).
     ///
     /// actix-web builds the app once per worker thread, so clone the receiver and the
     /// handler into the factory. Needs the `actix-web` feature.
@@ -84,17 +87,18 @@ impl Receiver {
                 let Some(headers) = request_headers(&request) else {
                     return malformed_headers();
                 };
-                let body = match read_body(&request, payload, limit).await {
-                    Ok(body) => body,
-                    // Refused before `handle` sees it, so reported here.
-                    Err(BodyError::TooLarge) => {
-                        return receiver.refuse_too_large().error_response();
-                    }
-                    // actix-web's own answer would be 400.
-                    Err(BodyError::Broken(_)) => {
-                        return receiver.refuse_incomplete_body().error_response();
-                    }
-                };
+                let body =
+                    match read_body(&request, payload, limit, receiver.inner.body_timeout).await {
+                        Ok(body) => body,
+                        // Refused before `handle` sees it, so reported here.
+                        Err(BodyError::TooLarge) => {
+                            return receiver.refuse_too_large().error_response();
+                        }
+                        // actix-web's own answer would be 400.
+                        Err(BodyError::Incomplete) => {
+                            return receiver.refuse_incomplete_body().error_response();
+                        }
+                    };
                 match receiver.deliver(headers, body, handler).await {
                     Ok(()) => accepted(),
                     Err(error) => error.error_response(),

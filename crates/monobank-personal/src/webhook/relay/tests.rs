@@ -600,11 +600,74 @@ fn a_relay_source_shows_only_its_origin() {
     for hidden in ["s3cret", "token", "abc", "mrk_"] {
         assert!(!debug.contains(hidden), "{debug}");
     }
-    let broken = Source::Relay {
-        api_url: "not a url s3cret".to_owned(),
-        key: "k".into(),
-    };
-    assert!(!format!("{broken:?}").contains("s3cret"));
+    for (api_url, shown) in ODD_URLS {
+        let source = Source::Relay {
+            api_url: (*api_url).to_owned(),
+            key: "k".into(),
+        };
+        assert_eq!(
+            format!("{source:?}"),
+            format!("Relay {{ api_url: {shown}, key: \"***\" }}")
+        );
+    }
+}
+
+/// URLs whose parsed host is a part of their path, or that have none: `Debug` shows
+/// nothing of them but an app's scheme.
+const ODD_URLS: &[(&str, &str)] = &[
+    ("not a url s3cret", "***"),
+    ("https:/s3cret/x", "***"),
+    ("https:///s3cret/x", "***"),
+    ("blob:https://h/s3cret", "***"),
+    ("myapp://s3cret/x", "myapp://***"),
+];
+
+#[test]
+fn the_relay_api_and_its_bodies_mask_odd_urls() {
+    for (url, shown) in ODD_URLS {
+        let api = format!("{:?}", RelayApi::new(*url));
+        assert!(
+            api.contains(&format!("ingress_url: {shown},")),
+            "{url}: {api}"
+        );
+        assert_eq!(masked_url(url), *shown, "{url}");
+    }
+    assert_eq!(
+        masked_url("https://h.example:8443/s3cret?k=v"),
+        "https://h.example:8443/***"
+    );
+}
+
+#[test]
+fn a_target_url_without_two_slashes_is_refused_unquoted() {
+    for url in [
+        "http:/s3cret/x",
+        "http:///s3cret/x",
+        "http:s3cret/x",
+        "https:/s3cret/v1",
+        "https:///s3cret/v1",
+        "https:s3cret/x",
+        "https:\\s3cret\\x",
+    ] {
+        for allow in [false, true] {
+            let error = TargetUrl::parse(url, allow).unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{url}: {error:?}"
+            );
+            assert!(!format!("{error} {error:?}").contains("s3cret"), "{url}");
+        }
+        assert!(TargetUrl::registered(url).is_none(), "{url}");
+    }
+    for url in [
+        "HTTPS://T.example/hook",
+        "https://t.example:8443/hook",
+        "https://[2001:db8::1]/hook",
+        "http://127.0.0.1/hook",
+    ] {
+        assert!(TargetUrl::parse(url, false).is_ok(), "{url}");
+        assert!(TargetUrl::registered(url).is_some(), "{url}");
+    }
 }
 
 #[test]
@@ -1509,6 +1572,41 @@ async fn a_shutdown_while_the_apps_choice_works_refuses_the_event_and_records_no
     let key = format!("relay|{}", event("tx1").dedup_key().unwrap());
     let claim = record.claim(&key, LEASE).await.unwrap();
     assert!(matches!(claim, monobank_core::webhook::Claim::Claimed(_)));
+}
+
+#[test]
+fn what_a_filter_dropped_is_timed_from_the_first_loss_not_logged() {
+    let first = Instant::now();
+    let later = first + Duration::from_secs(300);
+    let mut refused = Refused::default();
+    refused.add(RefusedBy::Filter, first);
+    refused.add(RefusedBy::Key, later);
+    refused.add(RefusedBy::Filter, later);
+    assert_eq!(refused.since, Some(first));
+    let id = TargetId::of_static("https://t.example/", 0);
+    let logged: Vec<_> = refused.take(&id).collect();
+    assert!(
+        matches!(
+            logged.as_slice(),
+            [
+                Notice::Refused {
+                    by: RefusedBy::Filter,
+                    lost: 2,
+                    ..
+                },
+                Notice::Refused {
+                    by: RefusedBy::Key,
+                    lost: 1,
+                    ..
+                },
+            ]
+        ),
+        "{logged:?}"
+    );
+    // Logged: the next loss starts the time again.
+    assert_eq!(refused.since, None);
+    refused.add(RefusedBy::Key, later);
+    assert_eq!(refused.since, Some(later));
 }
 
 #[tokio::test(start_paused = true)]

@@ -23,8 +23,8 @@ use monobank_business::salary::{
 use monobank_business::statement::{PaymentLookup, StatementQuery};
 use monobank_business::webhooks::WebhookSettings;
 use monobank_business::{
-    Currency, ExternalReference, Iban, IdempotencyKey, Inn, Money, Page, PaymentId, RetryPolicy,
-    Secret, Timestamp, blocking,
+    Currency, Error, ExternalReference, Iban, IdempotencyKey, Inn, Money, Page, PaymentId,
+    RetryPolicy, Secret, Timestamp, blocking,
 };
 use support::{TOKEN, mount, setup};
 use wiremock::{MockServer, Request};
@@ -374,7 +374,7 @@ async fn an_error_status_is_the_same_error() {
     let blocking = tokio::task::spawn_blocking(move || blocking_client.accounts())
         .await
         .unwrap();
-    let Err(monobank_business::Error::Api(api)) = &asynchronous else {
+    let Err(Error::Api(api)) = &asynchronous else {
         panic!("{asynchronous:?}");
     };
     assert_eq!(api.status(), 403);
@@ -629,4 +629,50 @@ async fn both_clients_return_the_limit_of_the_same_response_as_the_value() {
         assert_eq!(response.rate_limit_remaining, Some(33));
         assert_eq!(response.value[0].iban.as_str(), IBAN);
     }
+}
+
+/// An `externalReference` that is empty, spaces or a no-break space is refused by both
+/// clients with nothing sent (three spaces pass the spec's length, but neither lookup
+/// could find the payment); one with spaces inside is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blank_external_reference_is_refused_before_sending() {
+    fn refused<T: std::fmt::Debug>(result: monobank_business::Result<T>) {
+        match result {
+            Err(Error::InvalidRequest(refused)) => {
+                let text = refused.to_string();
+                assert!(text.contains("externalReference"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let with = |reference: &str| payment().external_reference(ExternalReference::new(reference));
+    let (server, client) = setup().await;
+    let blocking_client = blocking_on(&server);
+    for blank in ["", "   ", "\u{a0}", "\u{a0}\u{a0}\u{a0}"] {
+        let request = with(blank);
+        refused(client.prepare_payment(&request, &key()).await);
+        let blocking_client = blocking_client.clone();
+        tokio::task::spawn_blocking(move || {
+            refused(blocking_client.prepare_payment(&request, &key()));
+        })
+        .await
+        .unwrap();
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    // Nothing is mounted, so the mock server answers 404: the request reached it.
+    let request = with(" a b ");
+    assert!(matches!(
+        client.prepare_payment(&request, &key()).await,
+        Err(Error::Api(_))
+    ));
+    tokio::task::spawn_blocking(move || {
+        assert!(matches!(
+            blocking_client.prepare_payment(&request, &key()),
+            Err(Error::Api(_))
+        ));
+    })
+    .await
+    .unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }

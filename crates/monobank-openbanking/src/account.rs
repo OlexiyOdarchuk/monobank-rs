@@ -871,7 +871,7 @@ mod tests {
 
     /// As both clients do with the address pinned by `with_psu_ip_address`.
     #[test]
-    fn debug_of_the_pager_hides_the_customers_address() {
+    fn debug_of_the_pager_hides_the_customers_address_and_account() {
         let pager = |ip: Option<&str>| {
             TransactionsPager::new(
                 ConsentId::new("c1"),
@@ -883,9 +883,11 @@ mod tests {
         let with = pager(Some("203.0.113.7"));
         for debug in [format!("{with:?}"), format!("{with:#?}")] {
             assert!(!debug.contains("203.0.113.7"), "{debug}");
-            assert!(debug.contains("***"), "{debug}");
-            assert!(debug.contains("acc-1"), "{debug}");
+            // The account id is masked as everywhere; the consent's stays.
+            assert!(!debug.contains("acc-1"), "{debug}");
+            assert!(debug.contains("c1"), "{debug}");
         }
+        assert!(format!("{with:?}").contains("psu_ip_address: Some(***)"));
         // Whether there is an address stays visible.
         let without = format!("{:?}", pager(None));
         assert!(without.contains("psu_ip_address: None"), "{without}");
