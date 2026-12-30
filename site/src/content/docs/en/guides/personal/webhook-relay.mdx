@@ -100,8 +100,11 @@ target unchanged, and the relay cannot forge or change an event. It adds
 | An event of an account that is not yours or listed | Processed by your handler, not relayed. |
 
 Proxies from the environment (`HTTP_PROXY`, `HTTPS_PROXY`) are never used. Dropped
-deliveries are logged with the host only, never the path, which is often the target's
-secret.
+deliveries are logged at `warn`. A delivery given up on, or pushed out of a full queue, is
+logged with the target's host. What is dropped because the target was removed or paused, or
+its key revoked or expired, is logged with the target's id and the number; what a changed
+filter or key scope no longer lets through, also with the reason. The path is never logged:
+it is often the target's secret.
 
 The queue is in memory. The record of relayed events protects against repeats; it does
 not guarantee delivery: if the process dies while an event is queued and the targets have

@@ -109,8 +109,9 @@
 //! - What a target has not accepted when it is removed or paused, or its URL is replaced,
 //!   is dropped, with a `warn` event: the target's id and the number.
 //! - A changed filter or key scope also holds for what is queued: each delivery is checked
-//!   again when it is due. What is refused is gathered in one `warn` event: the target's
-//!   id, the reason and the number.
+//!   again when it is due. What is refused is gathered in one `warn` event for each
+//!   reason (the target's filter, the key's scope): the target's id, the reason and the
+//!   number.
 //! - An event no target and no device wants when it comes is finished: a target
 //!   registered later does not get it.
 //! - Redirects are never followed, and the proxies of the environment (`HTTP_PROXY`,
@@ -882,7 +883,8 @@ pub struct TargetStatus {
     pub delivered: u64,
     /// Events dropped for the target: failed three times, refused with an answer that
     /// is not retried, pushed out of a full queue, queued when it was paused or removed,
-    /// or not sent by [`shutdown`](Relay::shutdown) in time.
+    /// no longer let through by a changed filter or key scope, or not sent by
+    /// [`shutdown`](Relay::shutdown) in time.
     pub dropped: u64,
 }
 

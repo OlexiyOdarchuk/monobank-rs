@@ -72,8 +72,8 @@ impl Notice {
                     RefusedBy::Key => "the key's permissions",
                 },
                 lost,
-                "monobank relay: queued deliveries were dropped: they no longer pass what was \
-                 changed since"
+                "monobank relay: queued deliveries were dropped: a changed filter or key scope \
+                 no longer lets them through"
             ),
             Self::QueueFull { host } => tracing::warn!(
                 host,

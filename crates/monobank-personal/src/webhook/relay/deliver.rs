@@ -430,7 +430,8 @@ pub(super) fn settle(
 }
 
 /// How long what a changed filter dropped may go unlogged: the longest pause before a retry
-/// and one attempt. By then what was queued when the first was dropped has been tried.
+/// and one attempt. By then what was queued when the first was dropped has normally been
+/// tried.
 fn report_after() -> std::time::Duration {
     let pause = RETRY_DELAYS.into_iter().max().unwrap_or_default();
     pause.saturating_add(DELIVERY_TIMEOUT)
