@@ -48,10 +48,11 @@ Spec drift found on 2026-12-16 against the Go SDK's last check (2026-11-16):
 Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
 `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
 a public layer of calls that build requests and parse answers without I/O. Built so far:
-the calls layer (#162), core's blocking transport (#163), and the calls, `no_std` build
-and blocking client of `monobank-business` (#168) and `monobank-installment` (#166). The
-other API crates follow one by one ("Per-API notes" says what each has); the device
-front-end is not built yet. Design: `plans/embedded-and-blocking.md`.
+the calls layer (#162), core's blocking transport (#163), the calls, `no_std` build and
+blocking client of `monobank-business` (#168), of `monobank-acquiring` (#165) and of
+`monobank-installment` (#166), and personal's calls (part of #164). The other API crates
+follow one by one ("Per-API notes" says what each has); the device front-end is not built
+yet. Design: `plans/embedded-and-blocking.md`.
 
 ### Out of scope (each has an issue for votes and pull requests)
 
@@ -102,9 +103,9 @@ Rules:
   `RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core"`: `jiff` needs
   `portable-atomic`'s CAS on a chip without atomics, and only the firmware can choose
   single-core or critical-section mode (esp-hal turns one on). An API crate has
-  the same `std`/`tokio`/`blocking` features, passed on to core (`monobank-business`,
-  #168; `monobank-installment`, #166), or turns on core's `tokio` until it gets them
-  (#164, #165, #167, #174).
+  the same `std`/`tokio`/`blocking` features, passed on to core (`monobank-acquiring`,
+  #165; `monobank-installment`, #166; `monobank-business`, #168), or turns on core's
+  `tokio` until it gets them (#164, #167, #174).
   A third feature, `blocking` (off by default, implies `std`; #163), is the blocking
   front-end on ureq 3: `blocking::Transport`, the `BlockingRateLimiter` trait. It pulls
   no tokio and no reqwest: `cargo tree -p monobank-core --no-default-features
@@ -153,7 +154,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. The installment signature (with `alloc` only in the `no_std` build). Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
-| `url` | (core: with `tokio` or `blocking`; business and installment: with `std`, as url does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `url` | (core: with `tokio` or `blocking`; acquiring, business and installment: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build of acquiring shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
@@ -1804,6 +1805,27 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   refused before sending. `GET invoice/receipt` with `email` is never resent (each
   request mails the buyer); the other GETs are `Safe`, every POST `Never`. Basket
   quantities and percents are `Decimal` (thousandths, sent as a JSON number), not `f64`.
+  The `calls` layer and the blocking client (#165, step 3 of
+  `plans/embedded-and-blocking.md`): every endpoint is written once in an `endpoints!`
+  list next to its models, which makes the async method, the blocking one
+  (`blocking::Client`, `blocking` feature) and a pure `calls::x`; the lists are gathered
+  into one public `calls` module. Features: `std` (default), `tokio` (default: the async
+  `Client` and the webhook receiver), `blocking`. Without `std` the crate builds
+  `no_std` + `alloc` (checked on `riscv32imc-unknown-none-elf`): the models, the calls,
+  `webhook::verify` and `WebhookEvent::parse`, `MonopaySigningKey` (not
+  `from_pem_file`), `InvoicePoll`; `reconcile` needs `std` (its `HashMap`). What a
+  client adds from its settings (`settings.rs`, shared by both clients): the test-mode
+  refusals, as guards that each guarded endpoint names with `#[guard(..)]` (core's
+  `endpoints!` runs them in both client forms before the endpoint's body, so a refused
+  call says it is refused, not that its amount or id is wrong), and the `X-Cms` headers,
+  added in `send` by method and route. The pure calls have neither. The invoice poll is a pure machine, `poll::InvoicePoll` (`time_left`,
+  `take`, `timed_out`, time passed in as the time since the start); the async
+  `poll_invoice` runs it on tokio's clock and drops a read at the deadline, the blocking
+  one sleeps the thread and lets a read that started before the deadline finish. The
+  client's timeout bounds one attempt of that read, not the read: retries, their pauses
+  and the rate limiter come on top, so a short poll can hold the thread for minutes
+  (`RetryPolicy::none()` or a shorter timeout for tight polls). `tests/blocking.rs` runs every endpoint through both
+  clients against one mock and compares the requests and the results.
 - **installment**: `store-id` + HMAC-SHA256 `signature` header over the exact body bytes
   (computed in the `Authorizer`, so a repeat carries the same bytes and signature); an
   empty secret is refused, before sending and when verifying. An order's `total_sum` and
