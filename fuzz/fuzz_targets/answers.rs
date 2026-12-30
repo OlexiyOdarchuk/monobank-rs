@@ -57,6 +57,18 @@ fuzz_target!(|input: Input<'_>| {
     for (name, value) in input.headers.into_iter().take(16) {
         headers.append(name, value);
     }
+    // Give the remaining-count parser a successful body even when the input is not JSON.
+    if let Ok(text) = std::str::from_utf8(input.body) {
+        let mut limits = Headers::new();
+        limits.append("x-rate-limit-remaining", text.to_owned());
+        let call = monobank_business::calls::accounts().unwrap();
+        let result = monobank_business::calls::with_metadata(call)
+            .finish(&Answer::new(StatusCode::OK, &limits, b"[]"), None)
+            .unwrap();
+        if let Some(count) = result.rate_limit_remaining {
+            assert_eq!(text.trim().parse::<u64>(), Ok(count));
+        }
+    }
     let answer = Answer::new(status, &headers, input.body);
     let now = input
         .now
