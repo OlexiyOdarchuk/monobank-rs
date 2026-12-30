@@ -2,6 +2,7 @@
 #![no_main]
 
 extern crate alloc;
+mod poll;
 use alloc::{string::String, vec};
 use embassy_executor::Spawner;
 use embassy_net::{Runner, Stack, StackResources, dns::DnsQueryType, tcp::TcpSocket};
@@ -179,12 +180,13 @@ async fn run(spawner: Spawner) -> Option<()> {
         .as_second();
     let boot = Instant::now();
     let mut client = client.authorize(TokenAuth::new(Secret::new(token)));
+    let mut window = poll::PollWindow::default();
     let mut cursor = saved.unwrap_or_else(|| Cursor::new(epoch - 60));
     loop {
         watchdog.feed();
         let now =
             Timestamp::from_second(epoch + i64::try_from(boot.elapsed().as_secs()).ok()?).ok()?;
-        let from = Timestamp::from_second(cursor.from()).ok()?;
+        let from = Timestamp::from_second(window.start(cursor.from(), now.as_second())).ok()?;
         let call = calls::statement(&AccountId::default_account(), from, None, now).ok()?;
         let mut next = cursor.clone();
         let mut count = 0;
@@ -199,8 +201,7 @@ async fn run(spawner: Spawner) -> Option<()> {
             })
             .await;
         // A full newest-first page can have older, unseen rows. Never skip them.
-        if result.is_ok()
-            && count < 500
+        if window.record(now.as_second(), result.is_ok(), count)
             && let Some(bytes) = next.checkpoint().ok()?
         {
             storage
