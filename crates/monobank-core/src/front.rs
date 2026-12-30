@@ -9,7 +9,7 @@ use url::{Host, Url};
 
 use crate::call::Answer;
 use crate::error::{ApiError, Error, Result};
-use crate::request::ApiRequest;
+use crate::request::{ApiRequest, RetryClass};
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
 use crate::url_text::{ensure_explicit_host, has_explicit_host};
@@ -141,12 +141,27 @@ pub(crate) fn announced_too_large(
             .is_some_and(|len| len > u64::try_from(request.read_limit(status)).unwrap_or(u64::MAX))
 }
 
+/// How reading the body of an answer ended.
+#[derive(Debug)]
+pub(crate) enum BodyEnd {
+    /// All of it was read.
+    Whole,
+    /// It went past the limit; the rest was not read.
+    Exceeded,
+    /// The connection broke, or the time ran out, before its end.
+    Broken(TransportError),
+}
+
 /// What an answer means for the call, once its body was read up to
 /// [`ApiRequest::read_limit`].
 #[derive(Debug)]
 pub(crate) enum Verdict {
-    /// An expected status with the whole body: the call's step reads it.
+    /// An expected status with the whole body, or a call that does not need it: the
+    /// call's step reads it.
     Expected,
+    /// An expected status whose body the call needs, and the body broke off: not
+    /// repeated, as the host has the request.
+    Broken(Error),
     /// An expected status whose body went past the limit: not repeated.
     TooLarge(Error),
     /// A temporary failure: repeated if the policy has attempts left.
@@ -156,7 +171,7 @@ pub(crate) enum Verdict {
         hint: Option<Duration>,
     },
     /// The final answer with a status the request does not expect. `whole` is false for
-    /// a body cut at the limit, which is not looked at (for a message or a report).
+    /// a body cut at the limit or broken off, which is not reported.
     Failed {
         error: ApiError,
         // The async front-end's report reads it; the blocking one has no reports.
@@ -165,27 +180,40 @@ pub(crate) enum Verdict {
     },
 }
 
-/// Judges an answer with `status`, `headers` and `body` (at most the read limit;
-/// `exceeded` if there was more). `now` reads a `Retry-After` given as a date.
+/// Judges an answer with `status`, `headers` and what was read of its body: at most the
+/// read limit, `end` says how it ended. `needs_body` is [`Call`](crate::Call)'s; `now`
+/// reads a `Retry-After` given as a date.
+///
+/// The status decides whatever became of the body: once it is known, the caller learns
+/// it, so a refusal does not look like an unknown outcome.
 pub(crate) fn judge(
     request: &ApiRequest,
+    needs_body: bool,
     status: StatusCode,
     headers: &Headers,
     body: &[u8],
-    exceeded: bool,
+    end: BodyEnd,
     now: Option<jiff::Timestamp>,
 ) -> Verdict {
     if request.expects(status) {
-        return if exceeded {
-            Verdict::TooLarge(request.too_large(status))
-        } else {
-            Verdict::Expected
+        return match end {
+            BodyEnd::Exceeded => Verdict::TooLarge(request.too_large(status)),
+            BodyEnd::Broken(error) if needs_body => {
+                // Not `is_replay_safe`: a key makes the SDK's own repeat safe, but a loop
+                // around the SDK may make a new key.
+                let write = !matches!(request.retry_class(), RetryClass::Safe);
+                Verdict::Broken(Error::Transport(error.after_status(status, write)))
+            }
+            BodyEnd::Broken(_) | BodyEnd::Whole => Verdict::Expected,
         };
     }
     // An error body cut at the limit is not parsed for a message (`ApiError` skips any
     // that reaches it: a short object followed by blanks would still parse); the status
     // classifies it, as it does any other.
-    let error = request.error(&answer(status, headers, body), now);
+    let mut error = request.error(&answer(status, headers, body), now);
+    if matches!(end, BodyEnd::Broken(_)) {
+        error.body_broke_off();
+    }
     if request.should_retry(&error) {
         let hint = error.retry_after();
         Verdict::Retry {
@@ -196,7 +224,7 @@ pub(crate) fn judge(
     } else {
         Verdict::Failed {
             error,
-            whole: !exceeded,
+            whole: matches!(end, BodyEnd::Whole),
         }
     }
 }
@@ -675,21 +703,53 @@ mod tests {
         let get = ApiRequest::get("/bank/currency");
         let none = Headers::new();
         assert!(matches!(
-            judge(&get, StatusCode::OK, &none, b"[]", false, now()),
+            judge(
+                &get,
+                true,
+                StatusCode::OK,
+                &none,
+                b"[]",
+                BodyEnd::Whole,
+                now()
+            ),
             Verdict::Expected
         ));
         assert!(matches!(
-            judge(&get, StatusCode::OK, &none, b"[", true, now()),
+            judge(
+                &get,
+                true,
+                StatusCode::OK,
+                &none,
+                b"[",
+                BodyEnd::Exceeded,
+                now()
+            ),
             Verdict::TooLarge(Error::ResponseTooLarge(_))
         ));
         let created = ApiRequest::post("/x").expect(&[StatusCode::CREATED]);
         assert!(matches!(
-            judge(&created, StatusCode::CREATED, &none, b"", false, now()),
+            judge(
+                &created,
+                true,
+                StatusCode::CREATED,
+                &none,
+                b"",
+                BodyEnd::Whole,
+                now()
+            ),
             Verdict::Expected
         ));
         // 200 is not expected by this request: an error, not a success.
         assert!(matches!(
-            judge(&created, StatusCode::OK, &none, b"{}", false, now()),
+            judge(
+                &created,
+                true,
+                StatusCode::OK,
+                &none,
+                b"{}",
+                BodyEnd::Whole,
+                now()
+            ),
             Verdict::Failed { .. }
         ));
     }
@@ -699,7 +759,15 @@ mod tests {
         let get = ApiRequest::get("/bank/currency");
         for status in [429u16, 500, 502, 503, 504] {
             let status = StatusCode::from_u16(status).unwrap();
-            match judge(&get, status, &Headers::new(), ERROR_BODY, false, now()) {
+            match judge(
+                &get,
+                true,
+                status,
+                &Headers::new(),
+                ERROR_BODY,
+                BodyEnd::Whole,
+                now(),
+            ) {
                 Verdict::Retry {
                     error,
                     status: s,
@@ -715,10 +783,11 @@ mod tests {
         let hinted = headers(&[("retry-after", "7")]);
         match judge(
             &get,
+            true,
             StatusCode::TOO_MANY_REQUESTS,
             &hinted,
             b"",
-            false,
+            BodyEnd::Whole,
             now(),
         ) {
             Verdict::Retry { hint, .. } => assert_eq!(hint, Some(Duration::from_secs(7))),
@@ -728,10 +797,11 @@ mod tests {
         let dated = headers(&[("retry-after", "Thu, 01 Jan 2026 00:01:40 GMT")]);
         match judge(
             &get,
+            true,
             StatusCode::SERVICE_UNAVAILABLE,
             &dated,
             b"",
-            false,
+            BodyEnd::Whole,
             now(),
         ) {
             Verdict::Retry { hint, .. } => assert_eq!(hint, Some(Duration::from_secs(100))),
@@ -743,10 +813,11 @@ mod tests {
         assert!(matches!(
             judge(
                 &keyed,
+                true,
                 StatusCode::BAD_GATEWAY,
                 &Headers::new(),
                 b"",
-                false,
+                BodyEnd::Whole,
                 now()
             ),
             Verdict::Retry { .. }
@@ -766,7 +837,15 @@ mod tests {
             (&post, StatusCode::SERVICE_UNAVAILABLE),
             (&post, StatusCode::TOO_MANY_REQUESTS),
         ] {
-            match judge(request, status, &none, ERROR_BODY, false, now()) {
+            match judge(
+                request,
+                true,
+                status,
+                &none,
+                ERROR_BODY,
+                BodyEnd::Whole,
+                now(),
+            ) {
                 Verdict::Failed { error, whole } => {
                     assert_eq!(error.status(), status);
                     assert_eq!(error.code(), Some("X"));
@@ -779,13 +858,48 @@ mod tests {
         // when what was read is JSON followed by blanks.
         let mut cut = ERROR_BODY.to_vec();
         cut.resize(get.read_limit(StatusCode::BAD_REQUEST), b' ');
-        match judge(&get, StatusCode::BAD_REQUEST, &none, &cut, true, now()) {
+        match judge(
+            &get,
+            true,
+            StatusCode::BAD_REQUEST,
+            &none,
+            &cut,
+            BodyEnd::Exceeded,
+            now(),
+        ) {
             Verdict::Failed { error, whole } => {
                 assert_eq!(error.code(), None);
                 assert!(!whole);
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    // Once the status is known it decides (issue #453): the body matters only for a
+    // success that the call reads.
+    #[test]
+    fn a_broken_body_does_not_hide_the_status() {
+        let get = ApiRequest::get("/x");
+        let none = Headers::new();
+        let broken = || BodyEnd::Broken(TransportError::timeout_for_tests());
+        let judged =
+            |needs_body, status| judge(&get, needs_body, status, &none, b"{", broken(), now());
+        for needs_body in [true, false] {
+            assert!(matches!(
+                judged(needs_body, StatusCode::BAD_GATEWAY),
+                Verdict::Retry { .. }
+            ));
+            // Not whole: nothing to report as undocumented.
+            assert!(matches!(
+                judged(needs_body, StatusCode::BAD_REQUEST),
+                Verdict::Failed { whole: false, .. }
+            ));
+        }
+        assert!(matches!(judged(false, StatusCode::OK), Verdict::Expected));
+        assert!(matches!(
+            judged(true, StatusCode::OK),
+            Verdict::Broken(Error::Transport(_))
+        ));
     }
 
     #[test]

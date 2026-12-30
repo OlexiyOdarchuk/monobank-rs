@@ -383,7 +383,7 @@ fn post_webhook_call<F: Serialize>(url: &str, filter: Option<&F>) -> Result<Call
         web_hook_url: url,
         filter,
     })?;
-    Ok(Call::new(request, |_| Ok(())))
+    Ok(Call::empty(request))
 }
 
 fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {

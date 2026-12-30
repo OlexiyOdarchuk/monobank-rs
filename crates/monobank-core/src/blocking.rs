@@ -15,7 +15,7 @@ use crate::auth::{Authorizer, SignableRequest};
 use crate::call::Call;
 use crate::error::{Error, Result};
 use crate::front::{
-    CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large, answer,
+    BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large, answer,
     check_proxy_url, checked_base_url, judge, request_headers, request_span, request_url,
     transport_failure, url_origin, user_agent_value,
 };
@@ -102,7 +102,8 @@ impl Transport {
     /// - [`Error::RateLimiter`] if the rate limiter fails before the first attempt;
     ///   nothing is sent. If it fails before a repeat, the error is that of the attempt
     ///   before.
-    /// - [`Error::Transport`] if the last attempt got no answer.
+    /// - [`Error::Transport`] if the last attempt got no answer, or an expected status
+    ///   whose body the call needs and it could not be read to its end.
     /// - [`Error::Api`] if the last answer had a status the request does not expect.
     /// - [`Error::ResponseTooLarge`] if the body of an expected answer is past the
     ///   limit. Not repeated.
@@ -111,7 +112,8 @@ impl Transport {
     pub fn execute_call<T>(&self, call: Call<T>, auth: &dyn Authorizer) -> Result<T> {
         let span = request_span(call.request());
         let _entered = span.enter();
-        let (status, headers, body) = self.send_attempts(call.request(), auth, &span)?;
+        let (status, headers, body) =
+            self.send_attempts(call.request(), call.needs_body(), auth, &span)?;
         // The time, as for an unexpected status: an API that answers some errors with an
         // expected status may send a `Retry-After` date in them (`Call::new_at`).
         call.parse_at(
@@ -124,6 +126,7 @@ impl Transport {
     fn send_attempts(
         &self,
         request: &ApiRequest,
+        needs_body: bool,
         auth: &dyn Authorizer,
         span: &tracing::Span,
     ) -> Result<(StatusCode, Headers, Vec<u8>)> {
@@ -197,24 +200,19 @@ impl Transport {
                 span.record("status", status.as_u16());
                 return Attempt::Done(Err(request.too_large(status)));
             }
-            let read = match read_capped(response_body.as_reader(), request.read_limit(status)) {
-                Ok(read) => read,
-                // The answer began: the host has the request, so it is not repeated.
-                Err(e) => {
-                    return Attempt::Done(Err(Error::Transport(TransportError::from_ureq_body(e))));
-                }
-            };
+            let (body, end) = read_capped(response_body.as_reader(), request.read_limit(status));
             span.record("status", status.as_u16());
             match judge(
                 request,
+                needs_body,
                 status,
                 &response_headers,
-                &read.body,
-                read.exceeded,
+                &body,
+                end,
                 Some(jiff::Timestamp::now()),
             ) {
-                Verdict::Expected => Attempt::Done(Ok((status, response_headers, read.body))),
-                Verdict::TooLarge(error) => Attempt::Done(Err(error)),
+                Verdict::Expected => Attempt::Done(Ok((status, response_headers, body))),
+                Verdict::TooLarge(error) | Verdict::Broken(error) => Attempt::Done(Err(error)),
                 Verdict::Retry {
                     error,
                     status,
@@ -232,23 +230,24 @@ impl Transport {
     }
 }
 
-/// What came of reading a body up to a limit.
-struct CappedBody {
-    /// All of the body, or its first `limit` bytes if `exceeded`.
-    body: Vec<u8>,
-    /// The body had more than `limit` bytes; the rest was not read.
-    exceeded: bool,
-}
-
-/// Reads at most `limit` bytes and one more, to know whether there was more. The rest
-/// is not read: ureq then closes the connection instead of reusing it.
-fn read_capped(reader: impl Read, limit: usize) -> std::io::Result<CappedBody> {
+/// Reads at most `limit` bytes and one more, to know whether there was more; returns what
+/// was read (at most `limit` bytes) and how it ended. The rest is not read: ureq then
+/// closes the connection instead of reusing it.
+fn read_capped(reader: impl Read, limit: usize) -> (Vec<u8>, BodyEnd) {
     let mut body = Vec::new();
     let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-    reader.take(cap).read_to_end(&mut body)?;
-    let exceeded = body.len() > limit;
-    body.truncate(limit);
-    Ok(CappedBody { body, exceeded })
+    // What came before an error stays in `body`.
+    let result = reader.take(cap).read_to_end(&mut body);
+    let end = if body.len() > limit {
+        body.truncate(limit);
+        BodyEnd::Exceeded
+    } else {
+        match result {
+            Ok(_) => BodyEnd::Whole,
+            Err(e) => BodyEnd::Broken(TransportError::from_ureq_body(e)),
+        }
+    };
+    (body, end)
 }
 
 /// The settings of a blocking [`Transport`], shared by the blocking `Client::builder`

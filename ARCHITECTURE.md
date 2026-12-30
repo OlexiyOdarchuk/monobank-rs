@@ -472,7 +472,7 @@ One error type for the whole family, re-exported by each crate as `monobank_x::E
 #[non_exhaustive]
 pub enum Error {
     Api(ApiError),               // the bank answered with an unexpected status
-    Transport(TransportError),   // connect, TLS, timeout, broken answer (opaque)
+    Transport(TransportError),   // connect, TLS, timeout, a success whose body was lost (opaque)
     Decode(DecodeError),         // success status, body of another shape
     ResponseTooLarge(ResponseTooLarge), // answer past the size limit; rest not read
     InvalidRequest(InvalidRequest), // rejected locally before sending
@@ -543,8 +543,18 @@ size, and the limit also counts what a user's HTTP client decompresses.
 ### Retries and rate limits
 
 - Retried: transport errors before a response, 429, 500, 502, 503, 504. Never 4xx
-  otherwise. A connection that breaks while the body is read is not retried
-  (`TransportError::is_body`): the host has the request.
+  otherwise. Once the status is known it decides, whatever became of the body (#453,
+  2026-12-30, as go-monobank-sdk does): an error answer whose body breaks off or times out
+  is an `ApiError` with what was read, repeated by the same rule as a whole one, and a call
+  that does not need the body of a success (`Call::empty`) succeeds. Only a success whose
+  body the call needs is `Error::Transport` (`TransportError::is_body`); it is not
+  retried: the host has the request.
+- A success to a write whose body is lost must not look like an ordinary failure to a retry
+  loop around the SDK: its text names the status and says that the operation may have been
+  done, and `is_timeout()` is false for it even when the time ran out. A write here is any
+  request but a `RetryClass::Safe` one; one with a key counts too, as the loop may make a
+  new key. A timeout before the status stays `is_timeout()`: whether the bank got the
+  request is then not known.
 - Every retry class, including `Never`, can retry a connection failure before sending
   (DNS, connection refused, TLS handshake). This requires `is_connect()` and excludes
   `is_timeout()`. The usual attempt limit and backoff apply.
@@ -2031,6 +2041,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | What fails | What happens |
 |---|---|
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
+| An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
+| A success's body breaks off or times out | A call that needs no body succeeds. Else `Error::Transport` with `is_body()`, not retried. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
 | 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. |
 | Own rate limiter's store down | Before the first attempt `Error::RateLimiter`, nothing sent; before a repeat the failure that caused the repeat, and a `warn` event. |
 | 403 with HTML, or a body neither blank nor JSON | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |

@@ -462,7 +462,7 @@ monobank_core::endpoints! {
     pub fn cancel_signature(&self, request_id: &SignatureRequestId) -> () {
         non_empty(request_id.as_str(), "the signing request id")?;
         let request = ApiRequest::delete(SIGNATURE_CANCEL).query("requestId", request_id.as_str());
-        Call::new(request, |_: &Answer<'_>| Ok(()))
+        Call::empty(request)
     }
 }
 
@@ -475,7 +475,7 @@ fn webhook(url: &str) -> Result<Call<()>> {
         web_hook_url: &'a str,
     }
     let request = ApiRequest::post(WEBHOOK).json(&Body { web_hook_url: url })?;
-    Ok(Call::new(request, |_: &Answer<'_>| Ok(())))
+    Ok(Call::empty(request))
 }
 
 /// The answer to `GET /personal/auth/request`: 200 is the grant, the documented 401

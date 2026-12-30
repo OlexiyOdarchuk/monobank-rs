@@ -6,7 +6,7 @@ arm. Printing it is safe (no token, body, query string or personal data).
 | Variant | Meaning | Do |
 |---|---|---|
 | `Api` | The bank answered with an unexpected status | Ask the `ApiError` |
-| `Transport` | No answer | Retry later; for a payment, read its state first |
+| `Transport` | No answer, or (`is_body()`) a success whose body was lost | Retry later; for a payment, read its state first: with `is_body()` it may have been made (`is_timeout()` is then false) |
 | `Decode` | Success status, body of another shape | Report it; do not repeat a payment |
 | `ResponseTooLarge` | Answer past the size limit (a proxy, a wrong URL) | Check the network |
 | `InvalidRequest` | Refused locally, nothing sent | Fix the input |

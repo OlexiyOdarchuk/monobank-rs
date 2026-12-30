@@ -14,9 +14,9 @@ use crate::auth::{Authorizer, SignableRequest};
 use crate::call::{Answer, Call, decode_json};
 use crate::error::{Error, Result};
 use crate::front::{
-    CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large, check_proxy_url,
-    checked_base_url, judge, request_headers, request_span, request_url, transport_failure,
-    url_origin, user_agent_value,
+    BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large,
+    check_proxy_url, checked_base_url, judge, request_headers, request_span, request_url,
+    transport_failure, url_origin, user_agent_value,
 };
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
@@ -175,7 +175,7 @@ impl Transport {
     ) -> Result<ApiResponse<T>> {
         let span = request_span(&request);
         let (response, attempt) = self
-            .send_attempts(&request, auth, &span)
+            .send_attempts(&request, true, auth, &span)
             .instrument(span.clone())
             .await?;
         let (method, route) = (*request.method(), request.route());
@@ -202,10 +202,11 @@ impl Transport {
     /// As [`execute_bytes`](Self::execute_bytes), and what the call's step returns for
     /// the body ([`Error::Decode`] for JSON of another shape).
     pub async fn execute_call<T>(&self, call: Call<T>, auth: &dyn Authorizer) -> Result<T> {
+        let needs_body = call.needs_body();
         let (request, parse, model) = call.into_parts();
         let span = request_span(&request);
         let (response, attempt) = self
-            .send_attempts(&request, auth, &span)
+            .send_attempts(&request, needs_body, auth, &span)
             .instrument(span.clone())
             .await?;
         self.decode(&request, &response, attempt, parse, model)
@@ -282,7 +283,8 @@ impl Transport {
     /// - [`Error::RateLimiter`] if the rate limiter fails before the first attempt;
     ///   nothing is sent. If it fails before a repeat, the error is that of the attempt
     ///   before.
-    /// - [`Error::Transport`] if the last attempt got no answer.
+    /// - [`Error::Transport`] if the last attempt got no answer, or an expected status
+    ///   whose body could not be read to its end.
     /// - [`Error::Api`] if the last answer had a status `request` does not expect. A
     ///   body past 64 KiB is cut there; the status still classifies it.
     /// - [`Error::ResponseTooLarge`] if the body of an expected answer is past the
@@ -293,7 +295,7 @@ impl Transport {
         auth: &dyn Authorizer,
     ) -> Result<ApiResponse<Bytes>> {
         let span = request_span(&request);
-        self.send_attempts(&request, auth, &span)
+        self.send_attempts(&request, true, auth, &span)
             .instrument(span.clone())
             .await
             .map(|(response, _)| response)
@@ -303,6 +305,7 @@ impl Transport {
     async fn send_attempts(
         &self,
         request: &ApiRequest,
+        needs_body: bool,
         auth: &dyn Authorizer,
         span: &tracing::Span,
     ) -> Result<(ApiResponse<Bytes>, u32)> {
@@ -376,23 +379,16 @@ impl Transport {
             }
             // An unexpected status gets the small error limit, so a proxy's page cannot
             // fill memory before the status is looked at.
-            let read = match read_capped(response, request.read_limit(status)).await {
-                Ok(read) => read,
-                // The answer began: the host has the request, so it is not repeated.
-                Err(e) => {
-                    return Attempt::Done(Err(Error::Transport(
-                        TransportError::from_reqwest_body(e),
-                    )));
-                }
-            };
+            let (body, end) = read_capped(response, request.read_limit(status)).await;
             span.record("status", status.as_u16());
             let own_headers = Headers::from(&response_headers);
             let verdict = judge(
                 request,
+                needs_body,
                 status,
                 &own_headers,
-                &read.body,
-                read.exceeded,
+                &body,
+                end,
                 Some(jiff::Timestamp::now()),
             );
             match verdict {
@@ -400,11 +396,11 @@ impl Transport {
                     ApiResponse {
                         status: http_status,
                         headers: response_headers,
-                        body: read.body,
+                        body,
                     },
                     attempt,
                 ))),
-                Verdict::TooLarge(error) => Attempt::Done(Err(error)),
+                Verdict::TooLarge(error) | Verdict::Broken(error) => Attempt::Done(Err(error)),
                 Verdict::Retry {
                     error,
                     status,
@@ -416,7 +412,7 @@ impl Transport {
                 },
                 Verdict::Failed { error, whole } => {
                     // The final answer: a report if the spec does not list it. The body
-                    // of one cut at the limit is not looked at, as for the message.
+                    // of one cut at the limit or broken off is not looked at.
                     if whole {
                         let seen = report::Seen {
                             place: report::Place::Request {
@@ -433,7 +429,7 @@ impl Transport {
                             via: &inner.via,
                         };
                         let known_format = error.description().is_some() || error.code().is_some();
-                        report::check_status(&seen, &read.body, known_format);
+                        report::check_status(&seen, &body, known_format);
                     }
                     Attempt::Done(Err(Error::Api(error)))
                 }
@@ -477,40 +473,29 @@ fn same_url(request: &Url, answered: &Url) -> std::result::Result<(), TransportE
     }
 }
 
-/// What came of reading a body up to a limit.
-struct CappedBody {
-    /// All of the body, or its first `limit` bytes if `exceeded`.
-    body: Bytes,
-    /// The body had more than `limit` bytes; the rest was not read.
-    exceeded: bool,
-}
-
-/// Reads the body piece by piece and stops as soon as it is past `limit`. The response
+/// Reads the body piece by piece and stops as soon as it is past `limit`; returns what
+/// was read (at most `limit` bytes) and how it ended. The response
 /// is dropped on return, which discards the rest: HTTP/1.1 closes a connection whose
 /// body was not read to its end, HTTP/2 resets the stream and keeps the connection.
 ///
 /// The limit is on what the SDK holds, so it also counts a body the HTTP client
 /// decompresses (a client the user passed in may), not only what travels.
-async fn read_capped(
-    mut response: reqwest::Response,
-    limit: usize,
-) -> std::result::Result<CappedBody, reqwest::Error> {
+async fn read_capped(mut response: reqwest::Response, limit: usize) -> (Bytes, BodyEnd) {
     let mut body = BytesMut::new();
-    while let Some(chunk) = response.chunk().await? {
+    let end = loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break BodyEnd::Whole,
+            Err(e) => break BodyEnd::Broken(TransportError::from_reqwest_body(e)),
+        };
         let room = limit.saturating_sub(body.len());
         if chunk.len() > room {
             body.extend_from_slice(chunk.get(..room).unwrap_or_default());
-            return Ok(CappedBody {
-                body: body.freeze(),
-                exceeded: true,
-            });
+            break BodyEnd::Exceeded;
         }
         body.extend_from_slice(&chunk);
-    }
-    Ok(CappedBody {
-        body: body.freeze(),
-        exceeded: false,
-    })
+    };
+    (body.freeze(), end)
 }
 
 /// The settings of a [`Transport`], shared by the `Client::builder` of every API crate

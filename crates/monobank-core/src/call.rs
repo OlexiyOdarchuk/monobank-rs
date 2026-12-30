@@ -99,6 +99,10 @@ type Parse<T> = Box<dyn FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T
 pub struct Call<T> {
     request: ApiRequest,
     parse: Parse<T>,
+    /// Whether `parse` looks at the body; without it a success stays one when the body
+    /// breaks off ([`empty`](Call::empty)).
+    #[cfg_attr(not(any(feature = "tokio", feature = "blocking")), allow(dead_code))]
+    needs_body: bool,
     /// The report check of the model the body decodes into (`crate::report`).
     #[cfg(feature = "tokio")]
     pub(crate) model: Option<crate::report::ModelCheck>,
@@ -134,6 +138,7 @@ impl<T> Call<T> {
         Self {
             request,
             parse: Box::new(parse),
+            needs_body: true,
             #[cfg(feature = "tokio")]
             model: None,
         }
@@ -224,6 +229,7 @@ impl<T> Call<T> {
             parse: Box::new(move |answer: &Answer<'_>, now| {
                 parse(answer, now).map(|value| f(value, answer.headers()))
             }),
+            needs_body: self.needs_body,
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -238,6 +244,7 @@ impl<T> Call<T> {
         Call {
             request: self.request,
             parse: Box::new(move |answer: &Answer<'_>, now| parse(answer, now).and_then(f)),
+            needs_body: self.needs_body,
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -274,11 +281,40 @@ impl<T> Call<T> {
         (self.parse)(answer, now)
     }
 
+    /// Whether the call reads the body of a success.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn needs_body(&self) -> bool {
+        self.needs_body
+    }
+
     /// The request and the parse step apart, for a front-end that needs to keep the
     /// request after it has sent it.
     #[cfg(feature = "tokio")]
     pub(crate) fn into_parts(self) -> (ApiRequest, Parse<T>, Option<crate::report::ModelCheck>) {
         (self.request, self.parse, self.model)
+    }
+}
+
+impl Call<()> {
+    /// A call that needs only the status: for an endpoint whose success has no body, or
+    /// one that says nothing. Whatever body a success has is not looked at, and a
+    /// connection that breaks while it is read does not fail the call: the bank has
+    /// already said that it worked.
+    ///
+    /// ```
+    /// use monobank_core::{Answer, ApiRequest, Call, Headers, StatusCode};
+    ///
+    /// # fn main() -> monobank_core::Result<()> {
+    /// let call = Call::empty(ApiRequest::delete("/x/{id}").param("id", "1"));
+    /// let headers = Headers::new();
+    /// call.finish(&Answer::new(StatusCode::OK, &headers, b"<deleted>"), None)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn empty(request: ApiRequest) -> Self {
+        let mut call = Self::new(request, |_| Ok(()));
+        call.needs_body = false;
+        call
     }
 }
 

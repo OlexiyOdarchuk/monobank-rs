@@ -22,7 +22,6 @@ use core::fmt;
 
 use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
 use monobank_types::Money;
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 #[allow(
@@ -682,7 +681,7 @@ monobank_core::endpoints! {
             .param("paymentProduct", product.as_str())
             .param("paymentId", payment.as_str())
             .expect(NO_CONTENT);
-        Call::<IgnoredAny>::json(call).map(drop)
+        Call::empty(call)
     }
 
     /// Starts the customer's confirmation (SCA) of a payment.

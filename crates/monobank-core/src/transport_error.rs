@@ -3,6 +3,8 @@
 use alloc::boxed::Box;
 use core::fmt;
 
+use crate::wire::StatusCode;
+
 /// The error of the HTTP library, kept for the `source()` chain only.
 type Source = Box<dyn core::error::Error + Send + Sync + 'static>;
 
@@ -27,13 +29,23 @@ type Source = Box<dyn core::error::Error + Send + Sync + 'static>;
 /// it is [`is_request`](Self::is_request), not [`is_connect`](Self::is_connect), and a
 /// request that is not safe to repeat is not repeated after it.
 ///
-/// Whether the request reached the bank is not known: a payment that failed here may
-/// still have gone through, so check its status before sending it again. The SDK has
-/// already repeated the requests that are safe to repeat (see
-/// [`RetryPolicy`](crate::RetryPolicy)).
+/// # Before you repeat a payment
+///
+/// - [`is_connect`](Self::is_connect): nothing was sent.
+/// - [`is_body`](Self::is_body): the bank answered with a success status, and only its
+///   answer was lost. A payment most likely **went through**. The text says so and names
+///   the status.
+/// - Anything else, a timeout too: whether the request reached the bank is not known.
+///
+/// So after anything but `is_connect` read the state of a payment before you send it
+/// again. The SDK has already repeated the requests that are safe to repeat (see
+/// [`RetryPolicy`](crate::RetryPolicy)). An error status is not here: it is
+/// [`Error::Api`](crate::Error::Api), also when its body was lost.
 #[non_exhaustive]
 pub struct TransportError {
     kind: Kind,
+    /// The expected status that arrived before the body broke off.
+    status: Option<StatusCode>,
     source: Option<Source>,
 }
 
@@ -44,6 +56,8 @@ struct Kind {
     connect: bool,
     request: bool,
     body: bool,
+    /// With `body`: the call may have changed something at the bank.
+    write: bool,
     /// The SDK's own HTTP client could not be built; nothing was sent.
     setup: bool,
     /// The answer came from another URL than the request: not read.
@@ -55,9 +69,23 @@ struct Kind {
 
 impl TransportError {
     /// The request, or connecting for it, took longer than the timeout.
+    ///
+    /// False for a call that changes something at the bank when the bank answered it with
+    /// a success status and only the body did not come in time: the operation may have
+    /// been done, so it is no case for sending it again. That is
+    /// [`is_body`](Self::is_body), and the text says that the time ran out. A read whose
+    /// body did not come in time is both.
+    ///
+    /// True for a write means that no status came: the bank may still have done the
+    /// work, unless [`is_connect`](Self::is_connect) is true too.
     #[must_use]
     pub fn is_timeout(&self) -> bool {
-        self.kind.timeout
+        self.kind.timeout && !self.answered_write()
+    }
+
+    /// A success status to a write came, its body did not.
+    fn answered_write(&self) -> bool {
+        self.kind.body && self.kind.write
     }
 
     /// No connection was made: the name did not resolve, the host refused or did not
@@ -80,8 +108,14 @@ impl TransportError {
         self.kind.request
     }
 
-    /// The answer began (its status arrived), but its body could not be read to the
-    /// end: the connection broke or the time ran out. The request reached the host.
+    /// The bank answered with a success status, but the body, which the call needs, could
+    /// not be read to the end: the connection broke or the time ran out. The bank handled
+    /// the request, so for a payment, or another call that changes something, **the
+    /// operation may have been done**: read its state, do not send it again. The text
+    /// names the status.
+    ///
+    /// An error status whose body was lost is [`Error::Api`](crate::Error::Api), and a
+    /// call that returns nothing succeeds without the body.
     #[must_use]
     pub fn is_body(&self) -> bool {
         self.kind.body
@@ -112,6 +146,7 @@ impl TransportError {
             // reqwest's `is_body` here is about the request's body: still sending.
             request: error.is_request() || error.is_body(),
             body: false,
+            write: false,
             setup: error.is_builder(),
             redirected: error.is_redirect(),
             // Building the request or the client, a redirect, a status turned into an
@@ -124,8 +159,18 @@ impl TransportError {
         };
         Self {
             kind,
+            status: None,
             source: Some(Box::new(error.without_url())),
         }
+    }
+
+    /// The status that arrived before the body broke off, and whether the call may have
+    /// changed something at the bank.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn after_status(mut self, status: StatusCode, write: bool) -> Self {
+        self.status = Some(status);
+        self.kind.write = write;
+        self
     }
 
     /// From reqwest, for a failure while the answer's body was read. reqwest reports
@@ -140,6 +185,7 @@ impl TransportError {
                 body: true,
                 ..Kind::default()
             },
+            status: None,
             source: Some(Box::new(error.without_url())),
         }
     }
@@ -239,7 +285,11 @@ impl TransportError {
             ),
         };
         let source: Option<Source> = if keep { Some(Box::new(error)) } else { None };
-        Self { kind, source }
+        Self {
+            kind,
+            status: None,
+            source,
+        }
     }
 
     #[cfg(feature = "blocking")]
@@ -271,6 +321,7 @@ impl TransportError {
                 body: true,
                 ..Kind::default()
             },
+            status: None,
             source: Some(Box::new(error)),
         }
     }
@@ -284,6 +335,7 @@ impl TransportError {
                 redirected: true,
                 ..Kind::default()
             },
+            status: None,
             source: None,
         }
     }
@@ -298,8 +350,23 @@ impl TransportError {
                 retryable: true,
                 ..Kind::default()
             },
+            status: None,
             source: None,
         }
+    }
+
+    /// The text for an answer whose status came and whose body did not.
+    fn fmt_answered(&self, status: StatusCode, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the bank answered HTTP {status}, but ")?;
+        f.write_str(if self.kind.timeout {
+            "reading the body of the answer timed out"
+        } else {
+            "the connection broke while the body of the answer was read"
+        })?;
+        if self.answered_write() {
+            f.write_str(": the operation may have been done, so check it before you repeat it")?;
+        }
+        Ok(())
     }
 
     fn message(&self) -> &'static str {
@@ -329,7 +396,10 @@ impl TransportError {
 
 impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message())
+        match self.status {
+            Some(status) => self.fmt_answered(status, f),
+            None => f.write_str(self.message()),
+        }
     }
 }
 
@@ -337,10 +407,11 @@ impl fmt::Debug for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let k = self.kind;
         f.debug_struct("TransportError")
-            .field("timeout", &k.timeout)
+            .field("timeout", &self.is_timeout())
             .field("connect", &k.connect)
             .field("request", &k.request)
             .field("body", &k.body)
+            .field("status", &self.status)
             .field("setup", &k.setup)
             .field("redirected", &k.redirected)
             // The library's error without its URL (see `from_reqwest`).
@@ -422,6 +493,7 @@ mod tests {
                 retryable: true,
                 ..Kind::default()
             },
+            status: None,
             source: None,
         };
         assert!(!error.is_retryable(false));

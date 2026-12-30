@@ -533,7 +533,7 @@ pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
 /// A call whose success has no body to read: the calls whose answer the spec documents
 /// as empty or as `{}`.
 pub(crate) fn empty(request: ApiRequest) -> Call<()> {
-    Call::bytes(request).map(|_| ())
+    Call::empty(request)
 }
 
 /// Refuses an idempotency key that is not a UUID, for the endpoints whose spec types

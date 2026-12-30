@@ -801,7 +801,11 @@ fn raw_server(scheme: &str, scripts: Vec<Script>) -> Raw {
                 Script::Stall(bytes, hold) => {
                     let _ = stream.write_all(&bytes);
                     let _ = stream.flush();
-                    std::thread::sleep(hold);
+                    // Not on this thread: the client may connect again meanwhile.
+                    std::thread::spawn(move || {
+                        std::thread::sleep(hold);
+                        drop(stream);
+                    });
                 }
             }
         }
@@ -901,6 +905,188 @@ async fn a_body_cut_short_is_a_body_error_not_repeated() {
             "{transport:?}"
         );
         assert_eq!(connections, 1);
+    }
+}
+
+/// An answer whose head announces more body than comes: `body`, then the connection
+/// closes, or (with `stall`) nothing more until the client's timeout.
+fn broken_answer(head: &str, body: &str, stall: bool) -> Script {
+    let bytes = format!("HTTP/1.1 {head}\r\ncontent-length: 1000\r\n\r\n{body}").into_bytes();
+    if stall {
+        Script::Stall(bytes, Duration::from_secs(2))
+    } else {
+        Script::Write(bytes)
+    }
+}
+
+/// `call` through both clients on a server that gives `scripts`, with a timeout of 300 ms.
+async fn on_broken<T: Send + 'static>(
+    scripts: Vec<Script>,
+    call: impl Fn() -> Call<T> + Send + Sync + Clone + 'static,
+) -> [(Result<T>, usize); 2] {
+    on_both(
+        || raw_server("http", scripts.clone()),
+        fast_retries(),
+        Duration::from_millis(300),
+        call,
+    )
+    .await
+}
+
+fn json_call(request: ApiRequest) -> Call<serde_json::Value> {
+    Call::json(request)
+}
+
+// Issue #453, item 1: the status is known, so it is what the caller learns.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_answer_whose_body_breaks_off_keeps_its_status() {
+    for stall in [false, true] {
+        for (head, body) in [
+            ("400 Bad Request", "{\"errorDescr"),
+            ("401 Unauthorized", ""),
+            // A POST is not repeated after a 5xx either; the status says so.
+            ("503 Service Unavailable", "<html>"),
+        ] {
+            let script = broken_answer(head, body, stall);
+            for (result, connections) in
+                on_broken(vec![script], || json_call(ApiRequest::post("/pay"))).await
+            {
+                let err = result.unwrap_err();
+                let api = err.api_error().unwrap_or_else(|| panic!("{head}: {err:?}"));
+                assert_eq!(api.status().as_u16().to_string(), head[..3]);
+                assert_eq!(api.body(), body, "what was read");
+                assert_eq!(api.description(), None);
+                assert_eq!(connections, 1, "{head}");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_came_whole_is_read_although_the_body_broke_off_after_it() {
+    let script = broken_answer("400 Bad Request", r#"{"errorDescription":"no"}"#, false);
+    for (result, _) in on_broken(vec![script], || json_call(ApiRequest::post("/pay"))).await {
+        let err = result.unwrap_err();
+        assert_eq!(err.api_error().unwrap().description(), Some("no"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_temporary_status_with_a_broken_body_is_repeated_by_the_usual_rule() {
+    for stall in [false, true] {
+        let scripts = vec![
+            broken_answer("500 Internal Server Error", "{\"a", stall),
+            ok_answer(),
+        ];
+        for (result, connections) in on_broken(scripts, || json_call(ApiRequest::get("/x"))).await {
+            assert_eq!(result.unwrap(), serde_json::json!({}));
+            assert_eq!(connections, 2);
+        }
+    }
+    // The headers came whole: a wait longer than `max_delay` is returned, not waited.
+    let script = broken_answer("429 Too Many Requests\r\nretry-after: 60", "", false);
+    for (result, connections) in on_broken(vec![script], || json_call(ApiRequest::get("/x"))).await
+    {
+        let err = result.unwrap_err();
+        let api = err.api_error().unwrap();
+        assert_eq!(api.retry_after(), Some(Duration::from_secs(60)));
+        assert_eq!(connections, 1);
+    }
+}
+
+// `is_edge_block` is "a body neither blank nor JSON"; of a body that broke off nobody
+// knows what it was, unless it starts as a page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_403_whose_json_broke_off_is_not_an_edge_block() {
+    for (body, edge) in [("{\"errorDescr", false), ("<html><bo", true)] {
+        let script = broken_answer("403 Forbidden", body, false);
+        for (result, _) in on_broken(vec![script], || json_call(ApiRequest::get("/x"))).await {
+            let err = result.unwrap_err();
+            assert_eq!(err.api_error().unwrap().is_edge_block(), edge, "{body}");
+        }
+    }
+}
+
+// Issue #453, item 2.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_success_whose_body_is_not_needed_stays_one_when_the_body_breaks_off() {
+    for stall in [false, true] {
+        for body in ["", "{\"a"] {
+            let script = broken_answer("200 OK", body, stall);
+            for (result, connections) in on_broken(vec![script], || {
+                Call::empty(ApiRequest::post("/x")).map(|()| "done")
+            })
+            .await
+            {
+                assert_eq!(result.unwrap(), "done");
+                assert_eq!(connections, 1);
+            }
+        }
+    }
+    // Only a success: a refusal is one whatever the call reads.
+    let script = broken_answer("400 Bad Request", "", false);
+    for (result, _) in on_broken(vec![script], || Call::empty(ApiRequest::post("/x"))).await {
+        assert_eq!(result.unwrap_err().api_error().unwrap().status(), 400);
+    }
+}
+
+// A write that the bank answered with a success, whose body then breaks off or does not
+// come in time: `if err.is_timeout() { retry }` around the SDK must not send it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_the_bank_answered_is_not_a_timeout_when_its_body_is_lost() {
+    let writes: [fn() -> ApiRequest; 4] = [
+        || ApiRequest::post("/pay").expect(&[StatusCode::OK, StatusCode::CREATED]),
+        || ApiRequest::delete("/x").expect(&[StatusCode::OK, StatusCode::CREATED]),
+        // With a key the SDK's own repeat is safe; one from outside may make a new key.
+        || {
+            ApiRequest::post("/pay")
+                .expect(&[StatusCode::OK, StatusCode::CREATED])
+                .idempotency_key(IdempotencyKey::from_random_bytes([1; 16]))
+        },
+        // A GET that does something besides reading.
+        || {
+            ApiRequest::get("/cancel")
+                .expect(&[StatusCode::OK, StatusCode::CREATED])
+                .retry(RetryClass::Never)
+        },
+    ];
+    for stall in [false, true] {
+        for write in writes {
+            let script = broken_answer("201 Created", "{\"invoiceId\":", stall);
+            for (result, connections) in on_broken(vec![script], move || json_call(write())).await {
+                let err = result.unwrap_err();
+                let Error::Transport(e) = &err else {
+                    panic!("{err:?}");
+                };
+                assert!(e.is_body() && !e.is_timeout(), "{e:?}");
+                assert!(!e.is_connect() && !e.is_request(), "{e:?}");
+                let text = err.to_string();
+                assert!(text.contains("HTTP 201"), "{text}");
+                assert!(text.contains("may have been done"), "{text}");
+                assert_eq!(connections, 1);
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_whose_body_does_not_come_in_time_is_a_timeout() {
+    let reads: [fn() -> ApiRequest; 2] = [
+        || ApiRequest::get("/x"),
+        || ApiRequest::post("/search").retry(RetryClass::Safe),
+    ];
+    for read in reads {
+        let script = broken_answer("200 OK", "{", true);
+        for (result, _) in on_broken(vec![script], move || json_call(read())).await {
+            let err = result.unwrap_err();
+            let Error::Transport(e) = &err else {
+                panic!("{err:?}");
+            };
+            assert!(e.is_body() && e.is_timeout(), "{e:?}");
+            let text = err.to_string();
+            assert!(text.contains("HTTP 200"), "{text}");
+            assert!(!text.contains("may have been done"), "{text}");
+        }
     }
 }
 

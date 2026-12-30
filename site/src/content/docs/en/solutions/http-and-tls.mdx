@@ -49,9 +49,10 @@ library's error is its `source()`, for logs.
 - `is_connect()`: no connection (the name did not resolve, the host refused, the TLS
   handshake failed). The request was not sent, so the SDK may try again for any method,
   but not after a connect timeout: then only a request that is safe to repeat is repeated.
-- `is_timeout()`: the time ran out, while connecting or later.
-- `is_body()`: the answer began and broke off. The bank has the request; the SDK does not
-  repeat it.
+- `is_timeout()`: the time ran out, while connecting or later. False for a call that
+  changes something once the bank has answered success.
+- `is_body()`: the bank answered success, but the body broke off or did not come in time.
+  A call that changes something may have done it: read the state before you repeat it.
 
 ## TLS: rustls or native-tls
 

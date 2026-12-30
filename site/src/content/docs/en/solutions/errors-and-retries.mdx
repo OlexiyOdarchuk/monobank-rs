@@ -28,7 +28,7 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | Variant | What happened | What to do |
 |---|---|---|
 | `Api` | The bank answered with a status the call does not expect. | Ask the `ApiError` (below). |
-| `Transport` | No answer: DNS, connect, TLS, timeout, a broken connection. Rarely: the SDK's HTTP client could not be built. `TransportError` says which (below). | Retry later. The SDK has already retried what is safe to repeat. A payment that failed here may have reached the bank: check its status before sending it again. |
+| `Transport` | No answer: DNS, connect, TLS, timeout, a broken connection; or a success whose body broke off. Rarely: the SDK's HTTP client could not be built. `TransportError` says which (below). | Retry later. The SDK has already retried what is safe to repeat. A payment that failed here may have reached the bank: check its status before sending it again. |
 | `Decode` | The bank answered with success, but the body is not what the SDK expects. | Report it as a bug of the SDK: the bank changed its format. Do **not** repeat a payment: it went through. |
 | `ResponseTooLarge` | A successful answer is bigger than the SDK reads (8 MiB, or the request's own limit). The rest was discarded. An error answer is cut at 64 KiB and still comes back as `Api`. | Check the base URL, the proxy and the network. The bank's own answers are far smaller. |
 | `InvalidRequest` | The SDK refused to send the request: an empty id, a bad header value, an empty token, a period that is not valid. Nothing was sent. | Fix the input. Repeating does not help. |
@@ -64,9 +64,12 @@ error, with the details (an OS error, a TLS alert), is its `source()`, for logs.
 | Method | Meaning |
 |---|---|
 | `is_connect()` | No connection: the name did not resolve, the host refused or did not answer, the TLS handshake failed. The request was not sent. |
-| `is_timeout()` | The time ran out, while connecting (`is_connect()` too) or later. |
+| `is_timeout()` | The time ran out, while connecting (`is_connect()` too) or later. False for a call that changes something if the bank had already answered success: see `is_body()`. |
 | `is_request()` | It failed before an answer began: connecting, sending, waiting for the status. |
-| `is_body()` | The answer began, but its body broke off. The request reached the bank, so the SDK does not repeat it. |
+| `is_body()` | The bank answered success, but the body, which the call needs, broke off or did not come in time. A payment **may have been made**: read its state, do not send it again. The text names the status. |
+
+An error status is `Error::Api` even when its body broke off, and a call that returns
+nothing succeeds without the body.
 
 Timeouts and the proxy are settings of the client builder: `timeout` (one attempt, 60 s by
 default), `connect_timeout` (10 s), `proxy("http://host:port")` (without it the

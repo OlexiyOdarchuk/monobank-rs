@@ -484,7 +484,7 @@ pub(crate) fn require_no_verification(
 /// A call whose answer the spec documents as empty: whatever body a success has is not
 /// read.
 pub(crate) fn empty(request: ApiRequest) -> Call<()> {
-    Call::new(request, |_| Ok(()))
+    Call::empty(request)
 }
 
 #[cfg(test)]
