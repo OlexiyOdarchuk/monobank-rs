@@ -566,10 +566,26 @@ size, and the limit also counts what a user's HTTP client decompresses.
   (maintainer, 2026-12-16): the context (`#[non_exhaustive]`, read through methods) has
   the method, the route template and the optional key, and can grow; a limiter that
   cannot decide (a shared store is down) returns `Error::RateLimiter` and nothing is
-  sent. Called once per logical request (not per retry). Built in: `IntervalLimiter` (minimum
+  sent. Built in: `IntervalLimiter` (minimum
   interval, optionally per key, idle keys dropped lazily on access, no background task).
+- The limiter is asked before every attempt, repeats included (#437, 2026-12-30; before
+  that once per call): the bank counts every request, and go-monobank-sdk does the same. A
+  repeat waits for its pause (backoff or `Retry-After`) first and then asks, with the same
+  key, so `IntervalLimiter` and the pause overlap instead of adding up. The credentials
+  come after the limiter, so a signature is fresh however long the wait was. If the limiter
+  fails before a repeat, the call returns the failure that caused the repeat and logs the
+  limiter's error (`warn`, without its source, which is the user's): `Error::RateLimiter`
+  always means that nothing was sent. A repeated call takes up to (attempts - 1) × interval
+  more; `RetryPolicy::none()` avoids it (advised for long intervals, as Open Banking's).
+- The personal and acquiring webhook receivers fetch the bank's key with the user's client
+  but without its limiter (`Transport::without_rate_limiter`; #437, 2026-12-30): after a
+  failed fetch the repeat would wait for a slot an interval away, `KeyCache` gives a fetch up
+  after 60 s, and the next one would wait again, so with an interval of 60 s or more no key
+  might come. `KeyCache` limits these calls itself: one fetch in 30 s.
 - Personal statements: the bank allows one call per 60 s. Range iterators wait between
-  their own pages (`statement_pacing`, default 60 s, `Duration::ZERO` turns it off).
+  their own pages (`statement_pacing`, default 60 s, `Duration::ZERO` turns it off). The
+  wait counts from the end of the call before, and a limiter's interval from that call's
+  last attempt, so with a limiter of the same interval the pages stay one interval apart.
 
 ### Why the SDK does not fan out requests on its own
 
@@ -972,8 +988,8 @@ key client, `monobank::personal::PublicClient`, which the provider registers wit
 `Receiver::builder(client).deduper(..)` in `with_services`. An app replaces the
 personal key client with its own `PublicClient` in `with_services` or in a provider added
 after this one (#186; maintainer, 2026-12-24: a container service rather than a provider
-option or a newtype). Handlers can inject it for exchange rates; it shares its rate limiter
-and retries with the key fetch, so rates that need a limiter get a client of their own.
+option or a newtype). Handlers can inject it for exchange rates; the key fetch shares its
+retries, and goes past its rate limiter.
 Each handler gives the raw body to the API's receiver and, for a new
 delivery, dispatches `PersonalWebhook`, `AcquiringWebhook` or `InstallmentCallback`
 inside `laravel::task::spawn`, so a bank that hangs up does not cut the listeners off. A
@@ -1929,7 +1945,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `poll_invoice` runs it on tokio's clock and drops a read at the deadline, the blocking
   one sleeps the thread and lets a read that started before the deadline finish. The
   client's timeout bounds one attempt of that read, not the read: retries, their pauses
-  and the rate limiter come on top, so a short poll can hold the thread for minutes
+  and the rate limiter before each attempt come on top, so a short poll can hold the thread for minutes
   (`RetryPolicy::none()` or a shorter timeout for tight polls). `tests/blocking.rs` runs every endpoint through both
   clients against one mock and compares the requests and the results.
 - **installment**: `store-id` + HMAC-SHA256 `signature` header over the exact body bytes
@@ -2015,7 +2031,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | What fails | What happens |
 |---|---|
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
-| 429 | Retried with backoff if allowed; else `ApiError` with `retry_after`. |
+| 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. |
+| Own rate limiter's store down | Before the first attempt `Error::RateLimiter`, nothing sent; before a repeat the failure that caused the repeat, and a `warn` event. |
 | 403 with HTML, or a body neither blank nor JSON | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
 | 400 `VPN_BLOCKED` | `is_vpn_blocked()`, never retried. Try another network. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |

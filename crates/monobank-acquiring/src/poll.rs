@@ -327,7 +327,7 @@ impl crate::blocking::Client {
     /// one that started before it runs to its end, and its answer still counts. The
     /// client's [`timeout`](crate::blocking::ClientBuilder::timeout) (60 s by default)
     /// limits each attempt, not the read: the client's retries, the pauses between them
-    /// and the wait for its rate limiter come on top. With the default settings (3
+    /// and the wait for its rate limiter before each attempt come on top. With the default settings (3
     /// attempts, pauses of up to 30 s) a poll of 5 s can hold the thread for minutes when
     /// the bank does not answer.
     ///

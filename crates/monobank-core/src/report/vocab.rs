@@ -242,8 +242,8 @@ pub(crate) const CONTENT_TYPES: [&str; 8] = [
 
 pub(crate) const OTHER_CONTENT_TYPE: &str = "other";
 
-/// The query parameters the SDKs' clients set: Go's list and the ones only Rust sets
-/// (`cursor`, `requestId`, `withBalance`). A report names a parameter only when it is here.
+/// The query parameters the SDKs' clients set, this one's and go-monobank-sdk's. A report
+/// names a parameter only when it is here.
 pub(crate) const QUERY_NAMES: [&str; 29] = [
     "bookingStatus",
     "cancelRef",

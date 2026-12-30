@@ -35,7 +35,8 @@ Rules that are easy to get wrong:
   `Cancelled` are final failures.
 - A consent's frequency per day is the budget of account calls; the account calls pass the
   consent id to the client's rate limiter as its key, so `IntervalLimiter::per_key` keeps each
-  consent within it. Each page of `transactions_stream` is one call.
+  consent within it. With such a long interval build the client with
+  `.retry(RetryPolicy::none())`: a repeat waits for the limiter too, 6 hours at 4 calls a day. Each page of `transactions_stream` is one call.
 - A currency other than the account's gets `CURRENCY_MISMATCH`.
 - A missing, expired or refused certificate usually ends the TLS handshake: `Error::Transport`,
   not an HTTP status. Each environment needs its own certificate.

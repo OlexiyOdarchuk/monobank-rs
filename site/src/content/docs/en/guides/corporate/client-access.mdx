@@ -145,8 +145,9 @@ with `MONO_ALLOW_CORPORATE_REVOKE=yes-revoke-the-access`.
   [monoКЕП page](/rust/en/guides/corporate/signature/).
 - `Client::grants` has a limit of 10 requests a minute per key. For statements the spec
   documents no limit, only HTTP 429 for too many requests from one IP. Give the client a
-  rate limiter if you call it often. It counts calls, not repeats: with the default retry
-  policy one `grants` call can spend 3 of the 10, so leave room or turn retries off.
+  rate limiter if you call it often: it is asked before every request, the client's own
+  repeats included. Without one, a `grants` call can spend 3 of the 10 with the default
+  retry policy.
 - Reads are repeated after a temporary failure; calls that change something are sent once.
 - Names, IBANs, card numbers and taxpayer numbers are masked in `Debug`, and the key's
   `Debug` shows only its id.

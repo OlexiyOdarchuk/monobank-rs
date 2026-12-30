@@ -107,7 +107,7 @@ One variable per credential, only for the APIs you use:
   so your own (a proxy, another base URL), registered in `with_services` or in a provider
   added after this one, serves the route too. Point it only at the bank or a proxy you
   trust: the key that checks the events comes through it. A rate limiter on this client
-  also delays the webhook key: give rates their own client if you limit them. Jars are
+  paces the rates only: the receiver fetches the key past it. Jars are
   `monobank::personal::jar::JarClient`, which the package does not register.
 - The corporate key and the Open Banking certificate are files: the variable holds a path,
   absolute or relative to the app's base path (the directory it starts from, or
