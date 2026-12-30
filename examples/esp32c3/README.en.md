@@ -29,3 +29,8 @@ validity dates without a trusted clock. See `Tls::with_clock` before deploying.
 The display hook in `src/main.rs` can see a row again after an interrupted response.
 A full page of 500 rows, a cursor over 1 KiB or a gap beyond the statement window
 needs manual reconciliation. No checkpoint is advanced in those cases.
+
+During continuous polling the tracker remembers the last complete, non-full page's
+request time in RAM. On quiet accounts it slides the start of the statement window
+through that covered period without writing flash. A reboot loses this progress.
+If the saved transaction is then older than 31 days and one hour, reconcile manually.

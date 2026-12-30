@@ -4,3 +4,5 @@ extern crate alloc;
 #[macro_use]
 extern crate std;
 pub mod cursor;
+#[cfg(test)]
+mod poll;
