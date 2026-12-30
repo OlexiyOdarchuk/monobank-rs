@@ -198,7 +198,6 @@ enum Framework {
 /// never ends, checks that the answer is the relay's own refusal of a body that did not
 /// arrive whole, and returns what `on_rejected` saw.
 #[cfg(any(feature = "axum", feature = "actix-web"))]
-#[allow(clippy::unwrap_used)] // a test helper, outside a `#[test]` fn
 async fn refused_relay_body(
     framework: Framework,
     chunks: Vec<Option<&'static [u8]>>,
@@ -282,8 +281,7 @@ async fn refused_relay_body(
             "errText": "the body did not arrive whole",
         })
     );
-    let seen = rejected.lock().unwrap().clone();
-    seen
+    rejected.lock().unwrap().clone()
 }
 
 #[cfg(any(feature = "axum", feature = "actix-web"))]

@@ -65,7 +65,7 @@ impl Receiver {
                 let room = API_BODY_CAP - out.len();
                 out.extend_from_slice(chunk.get(..room.min(chunk.len())).unwrap_or_default());
             }
-            Ok(out)
+            Ok::<_, BodyError>(out)
         })
         .await;
         match read {
