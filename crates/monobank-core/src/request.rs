@@ -111,6 +111,8 @@ pub struct ApiRequest {
     pub(crate) limiter_key: Option<String>,
     pub(crate) max_body: Option<usize>,
     pub(crate) repeat_404: Option<Repeat404>,
+    /// See [`note_when_unknown`](Self::note_when_unknown).
+    unknown_note: Option<&'static str>,
 }
 
 impl fmt::Debug for ApiRequest {
@@ -157,6 +159,7 @@ impl ApiRequest {
             limiter_key: None,
             max_body: None,
             repeat_404: None,
+            unknown_note: None,
         }
     }
 
@@ -318,6 +321,15 @@ impl ApiRequest {
         self
     }
 
+    /// For a call that changes something: `note` goes into the text of an error answer
+    /// that leaves open whether it was done (408, 429, a 5xx, or a 2xx the request does
+    /// not expect). Any other 4xx is a refusal and gets no note.
+    #[doc(hidden)]
+    pub fn note_when_unknown(mut self, note: &'static str) -> Self {
+        self.unknown_note = Some(note);
+        self
+    }
+
     /// What the client's rate limiter counts this request under.
     pub fn limiter_key(mut self, key: impl Into<String>) -> Self {
         self.limiter_key = Some(key.into());
@@ -467,7 +479,18 @@ impl ApiRequest {
         now: Option<jiff::Timestamp>,
     ) -> ApiError {
         let path = self.path().unwrap_or_else(|_| String::from(self.route));
-        ApiError::from_answer(self.method, self.route, &path, answer, now)
+        let error = ApiError::from_answer(self.method, self.route, &path, answer, now);
+        let status = answer.status();
+        match self.unknown_note {
+            Some(note)
+                if status.is_success()
+                    || status.is_server_error()
+                    || matches!(status.as_u16(), 408 | 429) =>
+            {
+                error.with_note(note)
+            }
+            _ => error,
+        }
     }
 
     /// Whether a front-end repeats the request after `error`: it may be repeated

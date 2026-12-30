@@ -241,3 +241,39 @@ async fn an_error_status_is_the_same_error() {
     assert_eq!(format!("{asynchronous:?}"), format!("{blocking:?}"));
     same_requests(&server, "/api/order/state").await;
 }
+
+/// The report's limit is the same on both clients: a day of 9 MiB is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_past_8_mib() {
+    let (server, _) = setup().await;
+    let body = format!(
+        r#"{{"orders":[{{"order_id":"a"}}]{}}}"#,
+        " ".repeat(9 << 20)
+    );
+    mount(&server, "/api/store/report", 200, &body).await;
+    let client = blocking_on(&server);
+    let rows = tokio::task::spawn_blocking(move || client.daily_report(date(2024, 1, 15)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+}
+
+/// The bank's failure after a confirm says on both clients that it may be done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_confirm_says_it_may_be_done() {
+    let (server, client) = setup().await;
+    mount(&server, "/api/order/confirm", 500, r#"{"message":"m"}"#).await;
+    let asynchronous = client.confirm_order(&order_id()).await.unwrap_err();
+    let blocking_client = blocking_on(&server);
+    let blocking = tokio::task::spawn_blocking(move || blocking_client.confirm_order(&order_id()))
+        .await
+        .unwrap()
+        .unwrap_err();
+    for error in [asynchronous, blocking] {
+        assert!(
+            error.to_string().contains("may have been confirmed"),
+            "{error}"
+        );
+    }
+}
