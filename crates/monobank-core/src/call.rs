@@ -1,6 +1,8 @@
 //! A call without I/O: the request to send and how to read the answer.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -344,7 +346,8 @@ impl Call<Vec<u8>> {
     }
 }
 
-/// Reads one JSON value from an answer to `method route`; an empty body is `null`.
+/// Reads one JSON value from an answer to `method route`; an empty body is `null`. A
+/// broken character of a text is U+FFFD, so it does not lose the whole answer.
 pub(crate) fn decode_json<T: DeserializeOwned>(
     method: Method,
     route: &'static str,
@@ -356,15 +359,57 @@ pub(crate) fn decode_json<T: DeserializeOwned>(
     } else {
         raw
     };
-    serde_json::from_slice(json).map_err(|source| {
-        Error::Decode(DecodeError::new(
-            method,
-            route,
-            answer.status(),
-            source,
-            answer.body(),
-        ))
-    })
+    serde_json::from_slice(json)
+        .or_else(|source| {
+            // Only once it failed, so a good answer is read once.
+            repaired_text(json)
+                .and_then(|json| serde_json::from_slice(&json).ok())
+                .ok_or(source)
+        })
+        .map_err(|source| {
+            Error::Decode(DecodeError::new(
+                method,
+                route,
+                answer.status(),
+                source,
+                answer.body(),
+            ))
+        })
+}
+
+/// `json` with U+FFFD for each byte sequence that is not UTF-8 and each escaped surrogate
+/// without its pair, which `serde_json` refuses; `None` if it has neither.
+fn repaired_text(json: &[u8]) -> Option<Vec<u8>> {
+    const REPLACEMENT: &[u8] = b"\\ufffd";
+    let text = String::from_utf8_lossy(json);
+    let mut repaired = matches!(text, Cow::Owned(_));
+    let mut rest = text.as_bytes();
+    let mut out = Vec::with_capacity(rest.len());
+    while let Some(at) = rest.iter().position(|b| *b == b'\\') {
+        let (before, escape) = rest.split_at(at);
+        out.extend_from_slice(before);
+        let (length, lone) = match (escaped_unit(escape), escape.get(6..).and_then(escaped_unit)) {
+            (Some(0xd800..=0xdbff), Some(0xdc00..=0xdfff)) => (12, false),
+            (Some(0xd800..=0xdfff), _) => (6, true),
+            // Another escape: with the character after the backslash, which may be one.
+            _ => (2, false),
+        };
+        repaired |= lone;
+        let (escape, after) = escape.split_at(length.min(escape.len()));
+        out.extend_from_slice(if lone { REPLACEMENT } else { escape });
+        rest = after;
+    }
+    out.extend_from_slice(rest);
+    repaired.then_some(out)
+}
+
+/// The UTF-16 unit of the `\uXXXX` that `json` starts with.
+fn escaped_unit(json: &[u8]) -> Option<u16> {
+    let digits = json.strip_prefix(b"\\u")?.get(..4)?;
+    if !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u16::from_str_radix(core::str::from_utf8(digits).ok()?, 16).ok()
 }
 
 impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
@@ -692,6 +737,49 @@ mod tests {
             assert!(unit.finish(&answer(200, &h, body), None).is_ok());
             let none: Call<Option<Info>> = Call::json(ApiRequest::post("/x"));
             assert_eq!(none.finish(&answer(200, &h, body), None).unwrap(), None);
+        }
+    }
+
+    fn name_in(body: &[u8]) -> Result<String> {
+        let call: Call<Info> = Call::json(ApiRequest::get("/x"));
+        call.finish(&answer(200, &Headers::new(), body), None)
+            .map(|info| info.name)
+    }
+
+    // Issue #453: one broken character of a text (a description cut in the middle, say)
+    // must not lose the whole answer.
+    #[test]
+    fn a_broken_character_becomes_the_replacement_character() {
+        let bodies: [(&[u8], &str); 8] = [
+            (b"{\"name\":\"a\xffb\"}", "a\u{fffd}b"),
+            (b"{\"name\":\"\xd0\"}", "\u{fffd}"),
+            (br#"{"name":"a\ud83db"}"#, "a\u{fffd}b"),
+            (br#"{"name":"\uDE00"}"#, "\u{fffd}"),
+            (br#"{"name":"\ud83d\ud83d\ude00"}"#, "\u{fffd}\u{1f600}"),
+            (br#"{"name":"\ud83d\n"}"#, "\u{fffd}\n"),
+            // An escaped backslash before `ud83d` is no surrogate.
+            (b"{\"name\":\"\\\\ud83d\xff\"}", "\\ud83d\u{fffd}"),
+            // The key of another field.
+            (b"{\"\xff\":1,\"name\":\"a\"}", "a"),
+        ];
+        for (body, name) in bodies {
+            let shown = String::from_utf8_lossy(body);
+            assert_eq!(name_in(body).unwrap(), name, "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_is_broken_otherwise_stays_an_error() {
+        for body in [
+            &b"{\"name\":\"\xff"[..],
+            b"\xff",
+            br#"{"name":"\ud8"}"#,
+            br#"{"name":"\"#,
+        ] {
+            let Err(Error::Decode(e)) = name_in(body) else {
+                panic!("{}", String::from_utf8_lossy(body));
+            };
+            assert_eq!(e.body(), String::from_utf8_lossy(body));
         }
     }
 
