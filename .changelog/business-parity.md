@@ -3,7 +3,7 @@
   done. So does an answer to a change (payslips included) that breaks off.
 - `monobank-business`: a list, a flag or a description sent as `null` reads as missing.
 - `monobank-business`: webhook URLs with a user name, fragment, backslash, space, control
-  character or broken `%` escape are refused.
+  character or broken `%` escape are refused, international host names included.
 - `monobank-business`, breaking: `PayslipUpload::period`, `PayslipsSent::period` and
   `DailyBalance::date` are `Option`, `None` when unreadable; `Period` is `TryFrom<Date>`
   instead of `From<Date>`.

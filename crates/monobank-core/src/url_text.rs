@@ -1,9 +1,18 @@
 //! The one check of a URL's text that has to come before parsing.
 
 use alloc::format;
+#[cfg(feature = "__url-check")]
+use alloc::string::String;
+#[cfg(feature = "__url-check")]
 use core::net::Ipv4Addr;
 
 use crate::error::{Error, Result};
+#[cfg(feature = "__url-check")]
+use icu_normalizer::ComposingNormalizerBorrowed;
+#[cfg(feature = "__url-check")]
+use icu_properties::CodePointMapData;
+#[cfg(feature = "__url-check")]
+use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 
 /// Refuses a URL whose text does not have `//` and a host right after the scheme. Call
 /// it before parsing: the parser repairs `https:/x`, `https:///x`, `https:x` and
@@ -37,17 +46,20 @@ pub fn ensure_explicit_host(url: &str, what: &str) -> Result<()> {
 /// - in the host: invisible characters (Unicode's category `Cf`), the dots U+3002,
 ///   U+FF0E and U+FF61, the full-width forms U+FF01 to U+FF5E, `%`, and a number that is
 ///   not a dotted IPv4 address as usually written (`127.1`, `0x7f.1`, `2130706433`);
+/// - in a non-ASCII host also: anything but letters, decimal digits and marks, variation
+///   selectors, U+034F, and whatever the parser's mapping replaces or drops;
 /// - in the path: the segments `.` and `..`, also written with `%2e`.
 ///
 /// The parser may still change the letter case of the scheme and host, drop a default or
-/// empty port and a dot after an IPv4 address, rewrite the text of an IPv6 address, map
-/// other compatibility characters of an international host name, and percent-encode
+/// empty port and a dot after an IPv4 address, rewrite the text of an IPv6 address,
+/// compose the letters of an international host name, and percent-encode
 /// characters of the path and query.
 ///
 /// # Errors
 ///
 /// [`Error::InvalidRequest`], which never quotes the URL.
 #[doc(hidden)]
+#[cfg(feature = "__url-check")]
 pub fn ensure_url_as_written(url: &str, what: &str) -> Result<()> {
     ensure_explicit_host(url, what)?;
     let refuse = |rule: &str| Err(Error::invalid(format!("{what} must not have {rule}")));
@@ -90,6 +102,9 @@ pub fn ensure_url_as_written(url: &str, what: &str) -> Result<()> {
     if authority.contains('%') {
         return refuse("a `%` in the host");
     }
+    if !host_labels_read_as_written(authority) {
+        return refuse("characters in the host that are not letters, digits or marks as read");
+    }
     if !is_the_host_as_read(authority) {
         return refuse("an IP address in a short or numeric form");
     }
@@ -101,6 +116,7 @@ pub fn ensure_url_as_written(url: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "__url-check")]
 /// `false` for a host that the parser reads as an IPv4 address and writes another way:
 /// one that ends in a number, unless it is the dotted form. A dot at the end is allowed.
 fn is_the_host_as_read(authority: &str) -> bool {
@@ -121,6 +137,38 @@ fn is_the_host_as_read(authority: &str) -> bool {
     !number || host.parse::<Ipv4Addr>().is_ok()
 }
 
+/// `false` for a host with a non-ASCII label that holds anything but letters, decimal
+/// digits and marks (no variation selector, no U+034F), or that the parser's mapping
+/// (UTS 46) turns into another text than the written one in small letters and composed
+/// form: a circled or double-struck letter, an invisible filler.
+#[cfg(feature = "__url-check")]
+fn host_labels_read_as_written(authority: &str) -> bool {
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    let letters_digits_marks = GeneralCategoryGroup::Letter
+        .union(GeneralCategoryGroup::Mark)
+        .union(GeneralCategoryGroup::DecimalNumber);
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _)| host);
+    host.split('.')
+        .filter(|label| !label.is_ascii())
+        .all(|label| {
+            let allowed = label.chars().all(|c| {
+                (c.is_ascii() || letters_digits_marks.contains(categories.get(c)))
+                    && !matches!(
+                        c,
+                        '\u{34f}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}'
+                            | '\u{e0100}'..='\u{e01ef}'
+                    )
+            });
+            // Letter by letter: a whole word would end a Greek name in the final sigma.
+            let small: String = label.chars().flat_map(char::to_lowercase).collect();
+            let composed = ComposingNormalizerBorrowed::new_nfc().normalize(&small);
+            allowed && idna::domain_to_unicode(label).0 == composed
+        })
+}
+
+#[cfg(feature = "__url-check")]
 /// `.` or `..` as the parser reads them, which it removes from a path.
 fn is_dot_segment(segment: &str) -> bool {
     let mut rest = segment;
@@ -138,6 +186,7 @@ fn is_dot_segment(segment: &str) -> bool {
     dots == 1 || dots == 2
 }
 
+#[cfg(feature = "__url-check")]
 /// Whether `c` is in the general category `Cf` (format) of Unicode 16.0.
 fn is_format(c: char) -> bool {
     matches!(
@@ -176,6 +225,7 @@ pub(crate) fn has_explicit_host(url: &str) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(feature = "__url-check")]
 mod tests {
     extern crate std;
 
@@ -329,6 +379,15 @@ mod tests {
             "2130706433",
             "017700000001",
             "127.000.000.001",
+            "0x7f000001",
+            // Neither a letter, a digit nor a mark, or one the mapping replaces or drops.
+            "ⓗ.укр",
+            "★.укр",
+            "ℂ.example",
+            "²\u{2460}.укр",
+            "пр\u{fe0f}иклад.укр",
+            "пр\u{34f}иклад.укр",
+            "пр\u{115f}иклад.укр",
             "127.1.",
             "h.example.0x",
         ] {
@@ -351,6 +410,15 @@ mod tests {
             "приклад.укр",
             "ПРИКЛАД.УКР",
             "bücher.example",
+            "उदाहरण.परीक्षा",
+            "ตัวอย่าง.ไทย",
+            "ΟΔΟΣ.ελ",
+            "οδος.ελ",
+            "faß.example",
+            "xn--80aikifvh.укр",
+            // Decomposed letters.
+            "и\u{306}од.укр",
+            "bu\u{308}cher.example",
         ] {
             allowed(&format!("https://{host}/t"));
         }

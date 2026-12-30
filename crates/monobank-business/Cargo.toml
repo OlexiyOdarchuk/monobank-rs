@@ -21,6 +21,7 @@ std = [
     "serde_json/std",
     "jiff/std",
     "dep:url",
+    "monobank-core/__url-check",
 ]
 # The async client on tokio and reqwest (`Client`), its streams and the webhook
 # `Receiver` with the token endpoint.

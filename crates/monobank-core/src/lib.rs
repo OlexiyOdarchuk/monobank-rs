@@ -240,7 +240,10 @@ pub use retry::{is_retryable_status, retry_after};
 #[cfg(feature = "tokio")]
 pub use transport::{ApiResponse, Transport, TransportBuilder};
 #[doc(hidden)]
-pub use url_text::{ensure_explicit_host, ensure_url_as_written};
+pub use url_text::ensure_explicit_host;
+#[cfg(feature = "__url-check")]
+#[doc(hidden)]
+pub use url_text::ensure_url_as_written;
 #[doc(hidden)]
 pub use walk::statement_walk_end;
 
