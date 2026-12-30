@@ -522,7 +522,6 @@ endpoints! {
         let request = ApiRequest::post(BATCH).json(batch)?;
         Call::json(request)
             .map(|wrapped: Wrapped<PayslipUpload>| wrapped.result)
-            .may_have_applied()
     }
 
     /// Deletes the payslips of some employees from a month's import. Employees not in
@@ -579,6 +578,7 @@ endpoints! {
             .expect(DELETED)
             // Repeating a delete is safe, but the path names no one object.
             .retry(RetryClass::Safe)
+            .changes_state(None)
             .unknown_if_repeated(
                 "an earlier attempt may have deleted them, so the outcome is unknown: read \
                  the import's status before you try again",
@@ -631,6 +631,7 @@ endpoints! {
             .expect(DELETED)
             // The month's one import: a 404 after a repeat means it is gone.
             .retry(RetryClass::Safe)
+            .changes_state(None)
             .gone_if_repeated();
         empty(request)
     }
@@ -657,7 +658,6 @@ endpoints! {
         let request = ApiRequest::post(SEND).query("period", period.to_string());
         Call::json(request)
             .map(|wrapped: Wrapped<PayslipsSent>| wrapped.result)
-            .may_have_applied()
     }
 
     /// One employee's payslip for a month, as a PDF document.

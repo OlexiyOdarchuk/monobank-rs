@@ -1115,6 +1115,7 @@ endpoints! {
                 .param("id", id.as_str())
                 // One contact: a 404 after a repeat means it is gone.
                 .retry(RetryClass::Safe)
+                .changes_state(None)
                 .gone_if_repeated(),
         )
     }
@@ -1152,6 +1153,7 @@ endpoints! {
             // Repeating a delete is safe, but a 404 may mean that one id never existed
             // and nothing was deleted.
             .retry(RetryClass::Safe)
+            .changes_state(None)
             .unknown_if_repeated(
                 "an earlier attempt may have deleted them, so the outcome is unknown: read \
                  the contacts before you try again",
@@ -1267,7 +1269,7 @@ endpoints! {
         let request = ApiRequest::post(REGISTRIES)
             .json(registry)?
             .idempotency_key(key.clone());
-        Call::json(request).may_have_applied()
+        Call::json(request)
     }
 
     /// The types of salary registry the company may create.
@@ -1393,7 +1395,7 @@ endpoints! {
         let request = ApiRequest::post(BATCH)
             .json(batch)?
             .idempotency_key(key.clone());
-        Call::json(request).may_have_applied()
+        Call::json(request)
     }
 
     /// Finalizes a registry uploaded in batches. If every batch is processed, it

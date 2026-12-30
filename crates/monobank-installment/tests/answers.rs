@@ -1,0 +1,518 @@
+//! How answers and bodies that are incomplete or odd are read. Every call goes through
+//! the pure `calls`, which both clients run.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
+)]
+
+use jiff::civil::date;
+use monobank_core::{Answer, Headers, StatusCode};
+use monobank_installment::calls::{self, Call};
+use monobank_installment::guarantee::{GuaranteeLetter, GuaranteeLetterRequest, extract_pdf};
+use monobank_installment::order::{
+    CreateOrderRequest, OrderInvoice, Product, RefundMethod, ReturnRequest, SalesChannel,
+};
+use monobank_installment::qr::QrCartRequest;
+use monobank_installment::{
+    BankTime, Currency, Error, Iban, Money, OrderId, Phone, QrId, StoreOrderId, StoreReturnId,
+};
+
+const ORDER: &str = "fa4a8249-336e-4e6d-9b85-79bc8be62377";
+
+fn finish<T>(call: Call<T>, status: u16, body: &[u8]) -> monobank_installment::Result<T> {
+    let status = StatusCode::from_u16(status).unwrap();
+    call.finish(&Answer::new(status, &Headers::new(), body), None)
+}
+
+fn order_id() -> OrderId {
+    OrderId::new(ORDER)
+}
+
+fn create() -> CreateOrderRequest {
+    let price = Money::new(10_000, Currency::UAH);
+    CreateOrderRequest::new(
+        StoreOrderId::new("ORD-1"),
+        Phone::new("+380501234567"),
+        price,
+        OrderInvoice::new("INV-1", date(2024, 1, 15), SalesChannel::Internet),
+        [3],
+        [Product::new("a", 1, price)],
+    )
+}
+
+fn cart() -> QrCartRequest {
+    QrCartRequest::new(
+        QrId::new("P42U3Z"),
+        StoreOrderId::new(ORDER),
+        [Product::new("a", 1, Money::new(100, Currency::UAH))],
+        "https://shop.example/cb",
+    )
+}
+
+fn refund() -> ReturnRequest {
+    ReturnRequest::new(
+        order_id(),
+        Money::new(10_000, Currency::UAH),
+        StoreReturnId::new("RET-1"),
+        RefundMethod::Cash,
+    )
+}
+
+/// The decode error's text.
+#[allow(clippy::panic, reason = "the assertion of a test helper")]
+fn refused<T: std::fmt::Debug>(result: monobank_installment::Result<T>) -> String {
+    match result {
+        Err(error @ Error::Decode(_)) => error.to_string(),
+        other => panic!("expected a decode error, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_report_without_orders_or_an_order_id_is_not_an_empty_day() {
+    let call = || calls::daily_report(date(2024, 1, 15)).unwrap();
+    assert!(finish(call(), 200, br#"{"orders":[]}"#).unwrap().is_empty());
+    for body in [
+        "",
+        "null",
+        "{}",
+        r#"{"orders":null}"#,
+        r#"{"orders":[{}]}"#,
+        r#"{"orders":[{"order_id":""}]}"#,
+        r#"{"orders":[{"order_id":"a"},{"order_id":"  "}]}"#,
+        r#"{"orders":[{"order_id":null}]}"#,
+    ] {
+        refused(finish(call(), 200, body.as_bytes()));
+    }
+}
+
+#[test]
+#[allow(deprecated, reason = "the deprecated call is tested too")]
+fn an_order_answer_without_any_of_its_fields_is_refused() {
+    for body in [
+        "{}",
+        "null",
+        r#"{"unrelated":1}"#,
+        r#"{"total_sum":null,"reverse_list":null}"#,
+        r#"{"reverse_list":[],"store_order_id":"  ","invoice_number":"","invoice_date":""}"#,
+    ] {
+        refused(finish(
+            calls::order_data(&order_id()).unwrap(),
+            200,
+            body.as_bytes(),
+        ));
+        refused(finish(
+            calls::order_info(&order_id()).unwrap(),
+            200,
+            body.as_bytes(),
+        ));
+    }
+    // Any one of them is enough.
+    for body in [
+        r#"{"total_sum":0}"#,
+        r#"{"store_order_id":"ORD-1"}"#,
+        r#"{"iban":"UA123456789012345678901234567"}"#,
+        r#"{"invoice_date":"15.01.2024"}"#,
+        r#"{"reverse_list":[{"sum":1}]}"#,
+    ] {
+        finish(
+            calls::order_data(&order_id()).unwrap(),
+            200,
+            body.as_bytes(),
+        )
+        .unwrap();
+        finish(
+            calls::order_info(&order_id()).unwrap(),
+            200,
+            body.as_bytes(),
+        )
+        .unwrap();
+    }
+}
+
+/// Answers without a usable id or state.
+const NO_STATE: [&str; 8] = [
+    "{}",
+    "null",
+    "<html>",
+    r#"{"order_id":"","state":"SUCCESS"}"#,
+    r#"{"order_id":" ","state":"SUCCESS"}"#,
+    r#"{"order_id":"a","state":""}"#,
+    r#"{"order_id":"a","state":" "}"#,
+    r#"{"order_id":"a","state":null}"#,
+];
+
+#[test]
+fn confirm_and_reject_without_a_state_say_it_may_be_done() {
+    for body in NO_STATE {
+        let text = refused(finish(
+            calls::confirm_order(&order_id()).unwrap(),
+            200,
+            body.as_bytes(),
+        ));
+        assert!(text.contains("may have been confirmed"), "{text}");
+        assert!(text.contains("order_state"), "{text}");
+        let text = refused(finish(
+            calls::reject_order(&order_id()).unwrap(),
+            200,
+            body.as_bytes(),
+        ));
+        assert!(text.contains("may have been rejected"), "{text}");
+        assert!(text.contains("order_state"), "{text}");
+        // Reading changes nothing, so there is nothing to warn of.
+        let text = refused(finish(
+            calls::order_state(&order_id()).unwrap(),
+            200,
+            body.as_bytes(),
+        ));
+        assert!(!text.contains("may have been"), "{text}");
+    }
+}
+
+#[test]
+fn create_without_an_id_says_the_order_may_exist() {
+    for body in ["{}", "<html>", r#"{"order_id":""}"#, r#"{"order_id":"  "}"#] {
+        for status in [200, 201] {
+            let text = refused(finish(
+                calls::create_order(&create()).unwrap(),
+                status,
+                body.as_bytes(),
+            ));
+            assert!(text.contains("may have been created"), "{text}");
+            assert!(text.contains("state"), "{text}");
+        }
+        let text = refused(finish(
+            calls::create_qr_cart(&cart()).unwrap(),
+            201,
+            body.replace("order_id", "id").as_bytes(),
+        ));
+        assert!(text.contains("may have been created"), "{text}");
+        assert!(text.contains("cancel_qr_cart"), "{text}");
+    }
+}
+
+#[test]
+fn a_return_without_a_status_says_it_may_be_done() {
+    for body in ["{}", "<html>", r#"{"status":""}"#, r#"{"status":" "}"#] {
+        let text = refused(finish(
+            calls::return_order(&refund()).unwrap(),
+            200,
+            body.as_bytes(),
+        ));
+        assert!(text.contains("may have been accepted"), "{text}");
+        assert!(text.contains("order_data"), "{text}");
+    }
+}
+
+#[test]
+fn a_null_header_or_expansion_is_a_missing_one() {
+    for body in [
+        r#"{"header":null,"expansion":null}"#,
+        r#"{"header":null}"#,
+        r#"{"expansion":null}"#,
+        "{}",
+    ] {
+        let letter: GuaranteeLetter = serde_json::from_str(body).unwrap();
+        assert_eq!(letter, GuaranteeLetter::default(), "{body}");
+    }
+}
+
+#[test]
+fn empty_optional_texts_are_not_sent() {
+    let order = create()
+        .result_callback("")
+        .merchant_store_name("")
+        .merchant_iban(Iban::new(""));
+    let call = calls::create_order(&order).unwrap();
+    let sent = std::str::from_utf8(call.request().body_bytes().unwrap()).unwrap();
+    for field in [
+        "result_callback",
+        "store_name",
+        "iban_account",
+        "financial_company_merchant_info",
+    ] {
+        assert!(!sent.contains(field), "{field}: {sent}");
+    }
+}
+
+#[test]
+fn an_unreadable_date_keeps_its_text() {
+    let body = br#"{"create_timestamp":"2024-01-16T16:49:51Z","invoice_date":"15.01.2024","reverse_list":[{"sum":1,"timestamp":1705416591},{"sum":2,"timestamp":""},{"sum":3,"timestamp":null},{"sum":4,"timestamp":"2024-01-16T16:49:51"}]}"#;
+    let details = finish(calls::order_data(&order_id()).unwrap(), 200, body).unwrap();
+    let created = details.create_timestamp.as_ref().unwrap();
+    assert_eq!(created.unread(), Some("2024-01-16T16:49:51Z"));
+    assert_eq!(created.get(), None);
+    let invoiced = details.invoice_date.as_ref().unwrap();
+    assert_eq!(invoiced.unread(), Some("15.01.2024"));
+    let times: Vec<_> = details.reverse_list.iter().map(|r| &r.timestamp).collect();
+    assert_eq!(times[0], &Some(BankTime::Unread("1705416591".into())));
+    assert_eq!(times[1], &None);
+    assert_eq!(times[2], &None);
+    let read = date(2024, 1, 16).at(16, 49, 51, 0);
+    assert_eq!(times[3].as_ref().unwrap().get(), Some(read));
+    assert_eq!(times[3].as_ref().unwrap().unread(), None);
+    // Written back as it came, or in the form that was read.
+    let written = serde_json::to_string(&details).unwrap();
+    for text in [
+        r#""create_timestamp":"2024-01-16T16:49:51Z""#,
+        r#""invoice_date":"15.01.2024""#,
+        r#""timestamp":"2024-01-16T16:49:51""#,
+    ] {
+        assert!(written.contains(text), "{written}");
+    }
+
+    let report =
+        br#"{"orders":[{"order_id":"a","order_date":"2024-01-15","operation_timestamp":"soon"}]}"#;
+    let rows = finish(calls::daily_report(date(2024, 1, 15)).unwrap(), 200, report).unwrap();
+    assert_eq!(
+        rows[0].order_date.as_ref().unwrap().get(),
+        Some(date(2024, 1, 15))
+    );
+    assert_eq!(
+        rows[0].operation_timestamp.as_ref().unwrap().unread(),
+        Some("soon")
+    );
+}
+
+/// A PDF, and the same in CMS `SignedData` as `openssl cms -sign` writes it: DER, BER
+/// with indefinite lengths and the content in chunks (`-stream`), and detached.
+const PDF: &[u8] = include_bytes!("data/letter.pdf");
+const SIGNED_DER: &[u8] = include_bytes!("data/letter-der.p7s");
+const SIGNED_BER: &[u8] = include_bytes!("data/letter-ber.p7s");
+const DETACHED: &[u8] = include_bytes!("data/letter-detached.p7s");
+
+fn letter(body: &[u8]) -> monobank_installment::Result<Vec<u8>> {
+    let request = GuaranteeLetterRequest::new(order_id());
+    finish(calls::guarantee_letter_pdf(&request).unwrap(), 200, body)
+}
+
+#[test]
+fn a_letter_is_a_pdf_or_signed_data_whatever_its_type() {
+    for body in [PDF, SIGNED_DER, SIGNED_BER, DETACHED, b"%PDF"] {
+        assert_eq!(letter(body).unwrap(), body);
+    }
+    let request = GuaranteeLetterRequest::new(order_id());
+    let mut labelled = Headers::new();
+    labelled.insert("content-type", "application/pdf");
+    for body in [
+        &b""[..],
+        b"<html>",
+        b"\n%PDF-1.7",
+        br#"{"message":"no letter"}"#,
+        // A SEQUENCE that is not SignedData (its content type is `data`).
+        b"\x30\x0b\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x01",
+        &SIGNED_DER[..10],
+    ] {
+        refused(letter(body));
+        let call = calls::guarantee_letter_pdf(&request).unwrap();
+        let answer = Answer::new(StatusCode::OK, &labelled, body);
+        refused(call.finish(&answer, None));
+    }
+}
+
+#[test]
+fn the_pdf_comes_out_of_a_signed_letter() {
+    assert_eq!(&*extract_pdf(PDF).unwrap(), PDF);
+    assert_eq!(&*extract_pdf(SIGNED_DER).unwrap(), PDF);
+    assert_eq!(&*extract_pdf(SIGNED_BER).unwrap(), PDF);
+    assert!(extract_pdf(DETACHED).is_err());
+}
+
+#[test]
+fn a_cut_or_padded_envelope_is_refused() {
+    for signed in [SIGNED_DER, SIGNED_BER] {
+        for end in 0..signed.len() {
+            assert!(extract_pdf(&signed[..end]).is_err(), "cut at {end}");
+        }
+        let mut padded = signed.to_vec();
+        padded.push(0);
+        assert!(extract_pdf(&padded).is_err());
+    }
+}
+
+/// `SignedData` around `content`, the OCTET STRING element of the encapsulated content.
+fn envelope(content: &[u8]) -> Vec<u8> {
+    fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+        let body = parts.concat();
+        let mut out = vec![tag, 0x84];
+        out.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+    let signed_data_oid = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02";
+    let data_oid = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x01";
+    let eci = der(0x30, &[data_oid, &der(0xa0, &[content])]);
+    let signed_data = der(0x30, &[b"\x02\x01\x01", b"\x31\x00", &eci]);
+    der(0x30, &[signed_data_oid, &der(0xa0, &[&signed_data])])
+}
+
+#[test]
+fn hand_built_envelopes() {
+    let pdf = |content: &[u8]| {
+        extract_pdf(&envelope(content))
+            .map(std::borrow::Cow::into_owned)
+            .ok()
+    };
+    assert_eq!(pdf(b"\x04\x04%PDF").unwrap(), b"%PDF");
+    // In chunks, one of them in chunks itself.
+    assert_eq!(
+        pdf(b"\x24\x80\x04\x02%P\x24\x04\x04\x02DF\x00\x00").unwrap(),
+        b"%PDF"
+    );
+    for bad in [
+        &b"\x04\x04text"[..],
+        b"\x02\x04%PDF",
+        b"\x04\x05%PDF",
+        b"\x04\x80%PDF\x00\x00",
+        b"\x04\x04%PDF\x04\x00",
+        b"\x04\x88\xff\xff\xff\xff\xff\xff\xff\xff%PDF",
+        b"\x24\x04\x02\x02%P",
+        b"\x24\x80\x04\x04%PDF",
+        b"",
+    ] {
+        assert_eq!(pdf(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn deep_nesting_is_refused_without_a_deep_stack() {
+    // Far past any envelope: constructed octet strings inside one another.
+    let mut content = b"\x24\x80".repeat(200_000);
+    content.extend_from_slice(b"\x04\x04%PDF");
+    content.extend(b"\x00\x00".repeat(200_000));
+    assert!(extract_pdf(&envelope(&content)).is_err());
+    // And an outer element of nothing but openings.
+    assert!(extract_pdf(&b"\x30\x80".repeat(1_000_000)).is_err());
+}
+
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+/// A store id no request could carry: blank, or not a header value.
+const BAD_STORE_IDS: [&str; 4] = ["", "  ", "store\nid", "store\r"];
+
+#[cfg(feature = "tokio")]
+#[test]
+fn build_refuses_a_bad_store_id() {
+    for id in BAD_STORE_IDS {
+        let built = monobank_installment::Client::builder(id, "secret").build();
+        assert!(matches!(built, Err(Error::InvalidRequest(_))), "{id:?}");
+    }
+    assert!(
+        monobank_installment::Client::builder("test_store_with_confirm", "secret")
+            .build()
+            .is_ok()
+    );
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn the_blocking_build_refuses_a_bad_store_id() {
+    for id in BAD_STORE_IDS {
+        let built = monobank_installment::blocking::Client::builder(id, "secret").build();
+        assert!(matches!(built, Err(Error::InvalidRequest(_))), "{id:?}");
+    }
+}
+
+/// The error of the bank's answer with `status`.
+#[allow(clippy::panic, reason = "the assertion of a test helper")]
+fn banks<T: std::fmt::Debug>(call: Call<T>, status: u16) -> String {
+    match finish(call, status, br#"{"message":"m"}"#) {
+        Err(error @ Error::Api(_)) => error.to_string(),
+        other => panic!("expected the bank's error, got {other:?}"),
+    }
+}
+
+/// A failure of the bank, or a success that is not the expected one, leaves open whether
+/// the money moved; a refusal (4xx) does not.
+#[test]
+fn an_unexpected_status_of_a_money_call_says_it_may_be_done() {
+    let says = |text: String, done: &str| {
+        assert!(text.contains(done), "{text}");
+        assert!(text.contains("may have been"), "{text}");
+    };
+    let silent = |text: String| assert!(!text.contains("may have been"), "{text}");
+    for status in [500, 502, 503, 504, 202, 204] {
+        says(
+            banks(calls::create_order(&create()).unwrap(), status),
+            "created",
+        );
+        says(
+            banks(calls::confirm_order(&order_id()).unwrap(), status),
+            "order_state",
+        );
+        says(
+            banks(calls::reject_order(&order_id()).unwrap(), status),
+            "order_state",
+        );
+        says(
+            banks(calls::return_order(&refund()).unwrap(), status),
+            "order_data",
+        );
+        says(
+            banks(calls::create_qr_cart(&cart()).unwrap(), status),
+            "cancel_qr_cart",
+        );
+        silent(banks(calls::order_state(&order_id()).unwrap(), status));
+    }
+    says(
+        banks(calls::create_qr_cart(&cart()).unwrap(), 200),
+        "new store_order_id",
+    );
+    for status in [400, 401, 403, 404, 409, 429] {
+        silent(banks(calls::create_order(&create()).unwrap(), status));
+        silent(banks(calls::confirm_order(&order_id()).unwrap(), status));
+        silent(banks(calls::reject_order(&order_id()).unwrap(), status));
+        silent(banks(calls::return_order(&refund()).unwrap(), status));
+        silent(banks(calls::create_qr_cart(&cart()).unwrap(), status));
+    }
+}
+
+#[test]
+fn an_unreadable_report_does_not_say_the_day_was_empty() {
+    for body in ["{}", "<html>", r#"{"orders":[{}]}"#] {
+        let call = calls::daily_report(date(2024, 1, 15)).unwrap();
+        let text = refused(finish(call, 200, body.as_bytes()));
+        assert!(text.contains("no usable list of operations"), "{text}");
+        assert!(
+            text.contains("does not mean that the day had none"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_decode_error_keeps_its_note_in_debug_and_claims_no_place_it_has_not() {
+    let call = calls::order_data(&order_id()).unwrap();
+    let Err(Error::Decode(error)) = finish(call, 200, b"{}") else {
+        panic!("expected a decode error");
+    };
+    let text = error.to_string();
+    assert!(!text.contains("line 0"), "{text}");
+    assert!(text.contains("details of the order"), "{text}");
+    assert!(
+        format!("{error:?}").contains("details of the order"),
+        "{error:?}"
+    );
+}
+
+/// A value of the wrong JSON type may hold anything (a name, an account), so `Debug`
+/// does not print it; a text that only looks like no date is printed.
+#[test]
+fn debug_of_an_unread_value_masks_what_was_not_a_string() {
+    for (sent, secret) in [
+        (r#"{"name":"Secret"}"#, "Secret"),
+        (r#"["UA123456789012345678901234567"]"#, "UA12345"),
+        ("1705416591", "1705416591"),
+        ("true", "true"),
+    ] {
+        let body = format!(r#"{{"create_timestamp":{sent}}}"#);
+        let call = calls::order_data(&order_id()).unwrap();
+        let details = finish(call, 200, body.as_bytes()).unwrap();
+        let debug = format!("{details:?}");
+        assert!(!debug.contains(secret), "{debug}");
+        assert!(debug.contains("Unread(***)"), "{debug}");
+    }
+    for text in ["15.01.2024", "soon", "2024-01-16T16:49:51Z"] {
+        let value: BankTime<jiff::civil::Date> = BankTime::Unread(text.into());
+        assert!(format!("{value:?}").contains(text), "{value:?}");
+    }
+}

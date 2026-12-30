@@ -1878,7 +1878,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (`handle` does not run its handler for it); one without `modifiedDate` is let
   through as new; both are logged as `warn`, age only (maintainer, 2026-12-17). The
   `axum` feature adds
-  `into_router(handler)`: GET 200, POST `handle` in `tokio::spawn`, with the handler
+  `into_router(handler)`: POST only (other methods, GET and HEAD too, 405 with
+  `Allow: POST`, as the docs name no other; #446), `handle` in `tokio::spawn`, with the handler
   in a task of its own, as personal: a panicking handler answers 500 and its claim is
   released by token; body limit on the router. Every failure of `handle`, `receive`
   and the router (the router's own 413 and 408 included) is a `tracing` event with the variant
@@ -1988,10 +1989,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `receive_callback` over core's `WebhookError`; `OrderStateInfo` is a `DedupKey`
   (`order_id|state|sub_state`). Guarantee-letter signed string per the docs; checking
   the bank's ДСТУ 4145 signature itself is out of scope. The PDF is `Bytes`, up to
-  50 MiB, with `Accept: application/pdf, application/json`. Timestamps without an
-  offset (`2024-01-16T16:49:51`) are `Option<jiff::civil::DateTime>` (Kyiv time, not
-  converted), read leniently: an empty, `Z`/offset or unreadable value is `None`, so one
-  odd row does not fail a report; dates likewise. Money stays strict. A callback is a
+  50 MiB, with `Accept: application/pdf, application/json`. An answer is a letter if
+  its body begins with `%PDF` or is CMS `SignedData` (`Content-Type` decides nothing);
+  `guarantee::extract_pdf` takes the PDF out without verifying anything (#446). Its BER
+  reader is the crate's own, for untrusted bytes: lengths checked, no recursion, chunks
+  nested at most 16 deep; fuzzed (`installment_letter`). Timestamps without an
+  offset (`2024-01-16T16:49:51`) are `Option<BankTime<jiff::civil::DateTime>>` (Kyiv
+  time, not converted), read leniently: a `Z`/offset or unreadable value is
+  `BankTime::Unread` with its text, so one odd row does not fail a report and nothing is
+  lost; an empty one is `None`; dates likewise. Money stays strict. A callback is a
   hint (its signature covers only the body, so it can be replayed): the crate docs tell
   stores to confirm with the bank before handing over goods. `webhook::Receiver` (see
   "Webhooks") is `receive_callback` plus a `Deduper`: size 413, `signature` 401, empty
@@ -1999,13 +2005,20 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   handler 500 (claim released, so the redelivery runs again). `monobank_installment::webhook`
   is the crate's own module, with the core items a receiver's user needs re-exported
   (as acquiring's); the rest of core's webhook module stays at `monobank::webhook`. The
-  `axum` feature adds `into_router(handler)`: GET 200 (the docs describe no such
-  request; it is for checking the URL), POST `handle` in `tokio::spawn`, the body limit
+  `axum` feature adds `into_router(handler)`: POST only (other methods, GET and HEAD
+  too, 405 with `Allow: POST`, as the docs name no other; #446), `handle` in
+  `tokio::spawn`, the body limit
   set on the router (a body that breaks off 408), a handler panic answered 500 with the
   claim released, every failure
   logged by variant and status only (`debug` for 401, 413 and in progress, `warn` for the
   rest) and passed once to `on_rejected` (a panic in the hook is caught). `create_order` takes 201
-  or 200 (a repeat of a `store_order_id`); the PDF answer must be a PDF.
+  or 200 (a repeat of a `store_order_id`). What an answer must have, or it is a decode
+  error (#446): order ids, states and a return's status, not blank (also in a callback:
+  400); `orders` in the daily report (up to 32 MiB) and an id in each row; at least one
+  field of an order in `data` and `info`. A decode error of create, QR cart, confirm,
+  reject and return says the action may have been done, and so does their `ApiError` for
+  a 5xx or an unexpected 2xx (not for a 4xx, a refusal). A blank or invalid store id is
+  refused by `build()`; an empty `result_callback`, store name or IBAN is not sent.
   Requests are checked before sending (phone `+` and 1 to 15 digits, positive UAH
   amounts, 3 to 25 parts, field lengths of the spec).
   The 16 calls are written once in `endpoints!` lists (#166): `calls::x` is pure and

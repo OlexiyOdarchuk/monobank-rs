@@ -77,9 +77,9 @@ struct StampedKey {
 /// task runs to the end whatever happens to the request.
 ///
 /// Answer the bank with 200 when they succeed (a duplicate too), and with
-/// [`WebhookError::status`] when they fail. A GET to the same URL is answered 200 by
-/// `into_router`; the acquiring docs describe no such request, so it is only for
-/// checking the URL yourself.
+/// [`WebhookError::status`] when they fail. The acquiring docs name only `POST`, so
+/// `into_router` answers other methods, `GET` and `HEAD` too, with 405 and
+/// `Allow: POST`.
 ///
 /// **The webhook, not the redirect, is the source of truth.** The buyer's browser may
 /// never come back to `redirectUrl`, and anyone can open that URL; only a signed webhook
@@ -925,7 +925,7 @@ mod with_axum {
     use axum::Router;
     use axum::extract::DefaultBodyLimit;
     use axum::response::IntoResponse as _;
-    use axum::routing::get;
+    use axum::routing::post as post_only;
     use http::{HeaderMap, StatusCode};
     use monobank_core::webhook::__body::{BodyError, read_axum};
 
@@ -933,7 +933,7 @@ mod with_axum {
     use crate::invoice::Invoice;
 
     impl Receiver {
-        /// A ready [`axum::Router`] for the webhook URL: GET answers 200, POST runs
+        /// A ready [`axum::Router`] for the webhook URL: POST runs
         /// [`handle`](Self::handle) with `handler`.
         ///
         /// The route is `/`: mount it where `webHookUrl` points with
@@ -945,7 +945,7 @@ mod with_axum {
         /// fixed text (503 for a delivery of a
         /// state another one is processing). A state older than
         /// [`max_age`](super::ReceiverBuilder::max_age) answers 200 without running the
-        /// handler. Other methods get 405.
+        /// handler. Other methods, `GET` and `HEAD` too, get 405 with `Allow: POST`.
         /// `nest("/webhooks/monobank/acquiring/<secret>", ..)` answers that path but
         /// not the path with a trailing slash, so give `webHookUrl` without one.
         ///
@@ -1014,7 +1014,7 @@ mod with_axum {
                 }
             };
             Router::new()
-                .route("/", get(async || StatusCode::OK).post(post))
+                .route("/", post_only(post))
                 .layer(DefaultBodyLimit::max(limit))
         }
     }

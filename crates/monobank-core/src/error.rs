@@ -291,7 +291,7 @@ struct DecodeErrorInner {
     status: StatusCode,
     source: serde_json::Error,
     body: String,
-    after_write: bool,
+    note: Option<&'static str>,
 }
 
 impl DecodeError {
@@ -311,14 +311,21 @@ impl DecodeError {
             status: status.into(),
             source,
             body: truncated_text(body),
-            after_write: false,
+            note: None,
         }))
     }
 
-    /// Marks the answer to a change, which [`Display`](fmt::Display) then says may have
-    /// been done.
-    pub(crate) fn after_write(mut self) -> Self {
-        self.0.after_write = true;
+    /// Whether a note was added.
+    pub(crate) fn has_note(&self) -> bool {
+        self.0.note.is_some()
+    }
+
+    /// Adds `note` to the error's text: what the caller should know although the
+    /// answer was not read. Never a value from the body.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
         self
     }
 
@@ -386,15 +393,15 @@ impl fmt::Display for DecodeError {
         };
         write!(
             f,
-            "the answer of monobank to {} {} (HTTP {}) {what}, at line {}, column {}",
-            e.method,
-            e.route,
-            e.status,
-            self.line(),
-            self.column()
+            "the answer of monobank to {} {} (HTTP {}) {what}",
+            e.method, e.route, e.status
         )?;
-        if e.after_write {
-            f.write_str("; the action may have been done: check before you repeat it")?;
+        // A refusal by the SDK's own rules has no place in the body.
+        if self.line() > 0 {
+            write!(f, ", at line {}, column {}", self.line(), self.column())?;
+        }
+        if let Some(note) = e.note {
+            write!(f, "; {note}")?;
         }
         Ok(())
     }
@@ -411,6 +418,7 @@ impl fmt::Debug for DecodeError {
             .field("line", &self.line())
             .field("column", &self.column())
             .field("body", &Omitted(e.body.len()))
+            .field("note", &e.note)
             .finish()
     }
 }
@@ -436,13 +444,13 @@ struct ResponseTooLargeInner {
     route: &'static str,
     status: StatusCode,
     limit: usize,
-    after_write: bool,
+    note: Option<&'static str>,
 }
 
 impl ResponseTooLarge {
-    /// Marks the answer to a change, as [`DecodeError::after_write`].
-    pub(crate) fn after_write(mut self) -> Self {
-        self.0.after_write = true;
+    /// Adds `note` to the error's text, as [`DecodeError::with_note`].
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
         self
     }
 
@@ -455,7 +463,7 @@ impl ResponseTooLarge {
             route,
             status,
             limit,
-            after_write: false,
+            note: None,
         }))
     }
 
@@ -493,8 +501,8 @@ impl fmt::Display for ResponseTooLarge {
              the SDK stopped reading it",
             e.method, e.route, e.status, e.limit
         )?;
-        if e.after_write {
-            f.write_str("; the action may have been done: check before you repeat it")?;
+        if let Some(note) = e.note {
+            write!(f, "; {note}")?;
         }
         Ok(())
     }
@@ -571,12 +579,6 @@ struct ApiErrorInner {
 
 impl ApiError {
     /// Adds `note` to the error's text.
-    #[cfg(any(feature = "tokio", feature = "blocking"))]
-    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
-        self.0.note = Some(note);
-        self
-    }
-
     /// Reads an error answer to `method route`; `path` is the route filled in, without
     /// the query string. `now` reads a `Retry-After` given as a date; without it only
     /// one in seconds counts.
@@ -615,6 +617,12 @@ impl ApiError {
             edge_block,
             note: None,
         }))
+    }
+
+    /// Adds `note` to the error's text, as [`DecodeError::with_note`].
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
+        self
     }
 
     /// [`from_answer`](Self::from_answer) for the async front-end and the API crates'
@@ -871,6 +879,7 @@ impl fmt::Debug for ApiError {
             .field("trace_id", &e.trace_id)
             .field("retry_after", &e.retry_after)
             .field("body", &Omitted(e.body.len()))
+            .field("note", &e.note)
             .finish()
     }
 }

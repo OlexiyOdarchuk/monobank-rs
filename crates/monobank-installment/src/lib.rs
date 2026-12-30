@@ -204,7 +204,7 @@ extern crate alloc;
 /// every name.
 #[allow(unused_imports)]
 mod prelude {
-    pub(crate) use alloc::borrow::ToOwned;
+    pub(crate) use alloc::borrow::{Cow, ToOwned};
     pub(crate) use alloc::boxed::Box;
     pub(crate) use alloc::format;
     pub(crate) use alloc::string::{String, ToString};
@@ -219,6 +219,7 @@ mod callback;
 pub mod calls;
 #[cfg(feature = "tokio")]
 mod client;
+mod cms;
 mod common;
 mod environment;
 pub mod guarantee;
@@ -248,7 +249,7 @@ use client::Client as LinkClient;
 pub use callback::parse_callback;
 #[cfg(feature = "tokio")]
 pub use client::{Client, ClientBuilder};
-pub use common::{Iban, MaskedCard, OrderId, Phone, QrId, StoreOrderId, StoreReturnId};
+pub use common::{BankTime, Iban, MaskedCard, OrderId, Phone, QrId, StoreOrderId, StoreReturnId};
 pub use environment::Environment;
 pub use money::{LetterAmount, ParsePercentError, Percent};
 pub use order::{OrderState, OrderStateInfo, OrderSubState};

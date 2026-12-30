@@ -5,3 +5,6 @@ site/** linguist-detectable=false
 edge/** linguist-detectable=false
 scripts/** linguist-detectable=false
 skills/** linguist-detectable=false
+# Test letters: compared byte for byte, so no line-ending conversion on checkout.
+crates/monobank-installment/tests/data/* binary
+fuzz/corpus/installment_letter/* binary

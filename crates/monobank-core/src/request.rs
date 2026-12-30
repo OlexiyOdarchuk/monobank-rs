@@ -110,9 +110,10 @@ pub struct ApiRequest {
     pub(crate) expect: Cow<'static, [StatusCode]>,
     pub(crate) limiter_key: Option<String>,
     pub(crate) max_body: Option<usize>,
-    /// The call changes something: an answer that breaks off leaves the outcome
-    /// unknown ([`Call::may_have_applied`](crate::Call::may_have_applied)).
-    pub(crate) changes: bool,
+    /// Marked with [`changes_state`](Self::changes_state).
+    changes: bool,
+    /// The call's own words for an outcome left unknown.
+    change_note: Option<&'static str>,
     pub(crate) repeat_404: Option<Repeat404>,
 }
 
@@ -160,6 +161,7 @@ impl ApiRequest {
             limiter_key: None,
             max_body: None,
             changes: false,
+            change_note: None,
             repeat_404: None,
         }
     }
@@ -322,6 +324,60 @@ impl ApiRequest {
         self
     }
 
+    /// Marks a call that changes something, and gives it its own words for an outcome
+    /// left unknown (`note`; `None` keeps the general sentence). The error's text then
+    /// ends with them when the answer breaks off, times out, is past the size limit or
+    /// cannot be read, and on 408, 429, 5xx or a success the request does not expect.
+    ///
+    /// A request whose class is not [`RetryClass::Safe`] counts as such a call without
+    /// this. Mark a change whose class is `Safe` (a repeated `DELETE`), and one with
+    /// words of its own.
+    #[doc(hidden)]
+    pub fn changes_state(mut self, note: impl Into<Option<&'static str>>) -> Self {
+        self.changes = true;
+        self.change_note = note.into();
+        self
+    }
+
+    /// The words of the call for an outcome left unknown: `None` for a read.
+    pub(crate) fn unknown_note(&self) -> Option<&'static str> {
+        if !self.changes && self.retry == RetryClass::Safe {
+            return None;
+        }
+        Some(self.change_note.unwrap_or(match self.retry {
+            RetryClass::Idempotent(_) => {
+                "the action may have been done: repeat it only with the same idempotency key"
+            }
+            _ => "the action may have been done: check before you repeat it",
+        }))
+    }
+
+    /// `read`, the result of the call's parse step, with what to say about the outcome
+    /// added to a decode error of a change: the call's own words, or the general
+    /// sentence if the error has none yet.
+    pub(crate) fn noted<T>(&self, read: Result<T>) -> Result<T> {
+        let Some(note) = self.unknown_note() else {
+            return read;
+        };
+        read.map_err(|error| match error {
+            Error::Decode(e) if self.change_note.is_some() || !e.has_note() => {
+                Error::Decode(e.with_note(note))
+            }
+            other => other,
+        })
+    }
+
+    /// [`unknown_note`](Self::unknown_note), if an answer with `status` leaves open
+    /// whether a change was made: a success whose body is not read or not expected, 408,
+    /// 429 or 5xx. Every other status is a refusal.
+    pub(crate) fn note_for(&self, status: StatusCode) -> Option<&'static str> {
+        let open = status.is_success()
+            || status.is_server_error()
+            || status == StatusCode::REQUEST_TIMEOUT
+            || status == StatusCode::TOO_MANY_REQUESTS;
+        open.then(|| self.unknown_note()).flatten()
+    }
+
     /// What the client's rate limiter counts this request under.
     pub fn limiter_key(mut self, key: impl Into<String>) -> Self {
         self.limiter_key = Some(key.into());
@@ -429,12 +485,6 @@ impl ApiRequest {
         self.expect.contains(&status)
     }
 
-    /// Whether an answer with `status` that could not be read leaves a change that may
-    /// have been made.
-    pub(crate) fn may_have_changed(&self, status: StatusCode) -> bool {
-        self.changes && self.expects(status)
-    }
-
     /// The statuses that mean success.
     #[must_use]
     pub fn expected_statuses(&self) -> &[StatusCode] {
@@ -459,8 +509,8 @@ impl ApiRequest {
     pub fn too_large(&self, status: StatusCode) -> Error {
         let mut error =
             ResponseTooLarge::new(self.method, self.route, status, self.read_limit(status));
-        if self.may_have_changed(status) {
-            error = error.after_write();
+        if let Some(note) = self.note_for(status) {
+            error = error.with_note(note);
         }
         Error::ResponseTooLarge(error)
     }
@@ -477,7 +527,12 @@ impl ApiRequest {
         now: Option<jiff::Timestamp>,
     ) -> ApiError {
         let path = self.path().unwrap_or_else(|_| String::from(self.route));
-        ApiError::from_answer(self.method, self.route, &path, answer, now)
+        let error = ApiError::from_answer(self.method, self.route, &path, answer, now);
+        let status = answer.status();
+        match self.note_for(status) {
+            Some(note) => error.with_note(note),
+            None => error,
+        }
     }
 
     /// Whether a front-end repeats the request after `error`: it may be repeated

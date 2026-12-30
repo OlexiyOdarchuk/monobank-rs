@@ -111,3 +111,10 @@ path = "fuzz_targets/answers.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "installment_letter"
+path = "fuzz_targets/installment_letter.rs"
+test = false
+doc = false
+bench = false

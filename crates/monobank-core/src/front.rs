@@ -182,6 +182,12 @@ pub(crate) fn after_repeat(request: &ApiRequest, status: StatusCode, verdict: Ve
     }
 }
 
+/// Whether a `status` on a repeated attempt has a meaning of its own for `request`
+/// ([`after_repeat`]), whatever the answer's body.
+pub(crate) fn repeat_says(request: &ApiRequest, status: StatusCode) -> bool {
+    status == StatusCode::NOT_FOUND && request.repeat_404.is_some()
+}
+
 /// Judges an answer with `status`, `headers` and `body` (at most the read limit;
 /// `exceeded` if there was more). `now` reads a `Retry-After` given as a date.
 pub(crate) fn judge(

@@ -16,10 +16,13 @@ use monobank_business::payments::{PaymentReceiver, PaymentRequest};
 use monobank_business::payslips::{
     Identification, PayslipAttribute, PayslipBatch, PayslipEmployee, Period,
 };
+use monobank_business::salary::{RecipientSearch, RegistryReference, SalaryContactId};
 use monobank_business::{
-    Client, Currency, Error, Iban, IdempotencyKey, Money, RetryPolicy, blocking,
+    Client, Currency, Error, Iban, IdempotencyKey, Inn, Money, RetryPolicy, blocking,
 };
 use support::{TOKEN, mount, setup};
+use wiremock::matchers::any;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Spaces and Cyrillic, which the spec of `payment/prepare` allows in a key.
 const KEY: &str = "замовлення 42 / №7";
@@ -155,4 +158,62 @@ async fn changes_and_reads(url: String) {
     })
     .await
     .unwrap();
+}
+
+/// Every change of corp-api answered with a status that leaves the outcome unknown says
+/// so, marked or not. A `POST` that only reads does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_leaves_a_change_unknown_says_so() {
+    for (status, unknown) in [
+        (408, true),
+        (429, true),
+        (500, true),
+        (202, true),
+        (400, false),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        let client = Client::builder(TOKEN)
+            .base_url(server.uri())
+            .retry(RetryPolicy::none())
+            .build()
+            .unwrap();
+        let says = |text: String| {
+            assert_eq!(
+                text.contains("may have been done"),
+                unknown,
+                "{status}: {text}"
+            );
+            assert!(!text.contains("same idempotency key"), "{text}");
+        };
+        let january = Period::new(2026, 1).unwrap();
+        says(client.send_payslips(january).await.unwrap_err().to_string());
+        let id = SalaryContactId::new("123e4567-e89b-12d3-a456-426614174000");
+        says(
+            client
+                .delete_salary_contact(&id)
+                .await
+                .unwrap_err()
+                .to_string(),
+        );
+        let reference = RegistryReference::new("salary-2026-09-acme-001");
+        let finalized = client.finalize_salary_registry(&reference).await;
+        says(finalized.unwrap_err().to_string());
+
+        let search = RecipientSearch::new(reference.into(), Inn::new("3096889974").into());
+        let reads = [
+            client.accounts().await.unwrap_err().to_string(),
+            client
+                .search_salary_registry_recipients(&search)
+                .await
+                .unwrap_err()
+                .to_string(),
+        ];
+        for text in reads {
+            assert!(!text.contains("may have been done"), "{status}: {text}");
+        }
+    }
 }
