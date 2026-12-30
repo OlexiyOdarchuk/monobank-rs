@@ -59,8 +59,8 @@ unknown, not failed. Rules in full:
 - Refund: before sending, record every attempt with the shop's id of the refund and a new
   `ext_ref`. A `success` entry in the invoice's `cancel_list` for any attempt means that
   refund is done, never send it again. Send nothing while any attempt for the invoice is
-  open: not refused by its own 4xx (not 408 or 429) and not listed as `success` or
-  `failure`. A new `ext_ref` does not make a repeat safe.
+  open: its own answer was no 4xx (408 and 429 do not count) and no `failure`, the list does
+  not have it as `success` or `failure`, and nobody recorded the bank's word on it. A new `ext_ref` does not make a repeat safe.
 - Still unknown: a person checks the web cabinet or asks the bank's support before anything
   is sent again. Only a lost `create_invoice` without `qr_id` may simply be made anew, never
   `wallet_payment`, `payment_direct` or `sync_payment`: they charge at once.
@@ -221,26 +221,15 @@ let sent: &[Sent<'_>] = &[];
 let earlier = sent.iter().filter(|attempt| attempt.refund == refund);
 let ext_ref = format!("{refund}-{}", earlier.count() + 1);
 let request = plan(&invoice, asked, refund, &ext_ref, sent)?;
-// Your shop records the attempt here, before sending, and its answer after.
+// Your shop records the attempt here, before sending, and its outcome after.
 println!("asking for refund {refund}, attempt {ext_ref}");
-let accepted = match client.cancel_invoice(&request).await {
-    Ok(accepted) => accepted,
-    Err(error) => {
-        let answer = match &error {
-            monobank::Error::Api(api) => Some(api.status().as_u16()),
-            _ => None,
-        };
-        println!(
-            "{ext_ref}: {}",
-            if refused(answer) {
-                "this attempt was refused"
-            } else {
-                "not known if it was made: send nothing, read the invoice later"
-            }
-        );
-        return Err(error.into());
-    }
-};
+let answer = client.cancel_invoice(&request).await;
+let outcome = outcome_of(&answer);
+println!("{ext_ref}: {outcome:?}");
+let accepted = answer?;
+if outcome == Outcome::Failed {
+    return Err("the bank refused the refund".into());
+}
 println!("{ext_ref}: {}", accepted.status);
 ```
 

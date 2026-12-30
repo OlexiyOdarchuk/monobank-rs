@@ -24,7 +24,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use monobank::acquiring::invoice::{
-    CancelOperation, CancelRequest, CancelStatus, Invoice, InvoiceStatus,
+    CancelOperation, CancelRequest, CancelResult, CancelStatus, Invoice, InvoiceStatus,
 };
 use monobank::acquiring::pos::PosCancelRequest;
 use monobank::acquiring::{Client, InvoiceId, Mode, Rrn};
@@ -64,7 +64,8 @@ fn client(var: impl Fn(&str) -> Option<String>) -> Result<Client, String> {
 // region: plan
 /// The request for a new attempt of `refund` (your id of it): the whole payment, or `asked`
 /// kopiykas of it. `ext_ref` is new for every attempt. `sent` is every attempt recorded for
-/// this invoice, of this refund and of others.
+/// this invoice, of this refund and of others. An entry in `cancel_list` with an id that is
+/// not in your records may be a refund made by hand in the web cabinet.
 fn plan(
     invoice: &Invoice,
     asked: Option<i64>,
@@ -103,7 +104,7 @@ fn plan(
         return Err("a refund of this invoice is still processing: wait for it".to_owned());
     }
     // What is left is not known while the outcome of any attempt is not.
-    if let Some(open) = sent.iter().find(|attempt| attempt.is_open(invoice)) {
+    if let Some(open) = sent.iter().find(|attempt| attempt.is_open(invoice, sent)) {
         return Err(format!(
             "not known how {} ended: send nothing, read the invoice later",
             open.ext_ref
@@ -127,37 +128,72 @@ fn plan(
 // endregion
 
 // region: resend
-/// One attempt of a refund, from your records: stored before sending, its answer after.
+/// One attempt of a refund, from your records: stored before sending, its outcome after.
 struct Sent<'a> {
     /// Your id of the refund: all its attempts have the same one.
     refund: &'a str,
-    /// The attempt's own id, never used twice, so an entry in `cancel_list` belongs to one
-    /// attempt.
+    /// The attempt's own id, new for each.
     ext_ref: &'a str,
-    /// The HTTP status of its answer; `None` if none came.
-    answer: Option<u16>,
+    outcome: Outcome,
+}
+
+/// How an attempt ended: from its own answer (`outcome_of`), or from the bank's support,
+/// written down by the person who asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// What it is before the answer, and after one that does not say.
+    Unknown,
+    Made,
+    Failed,
+}
+
+/// What the attempt's own answer says. An answer without an error is only an acceptance,
+/// unless its status is `failure`; 408, 429 and 5xx say nothing about the refund.
+fn outcome_of(answer: &monobank::Result<CancelResult>) -> Outcome {
+    let failed = match answer {
+        Ok(result) => result.status == CancelStatus::Failure,
+        Err(monobank::Error::Api(api)) => {
+            let status = api.status().as_u16();
+            (400..500).contains(&status) && ![408, 429].contains(&status)
+        }
+        // Refused by the SDK: nothing was sent.
+        Err(monobank::Error::InvalidRequest(_)) => true,
+        Err(_) => false,
+    };
+    if failed {
+        Outcome::Failed
+    } else {
+        Outcome::Unknown
+    }
 }
 
 impl Sent<'_> {
     fn went_through(&self, invoice: &Invoice) -> bool {
-        find_refund(invoice, self.ext_ref)
-            .is_some_and(|entry| entry.status == CancelStatus::Success)
+        self.outcome == Outcome::Made
+            || self
+                .listed(invoice)
+                .any(|status| *status == CancelStatus::Success)
     }
 
-    /// Nothing says how it ended: it is not in `cancel_list` as `success` or `failure`, and
-    /// was not refused.
-    fn is_open(&self, invoice: &Invoice) -> bool {
-        match find_refund(invoice, self.ext_ref).map(|entry| &entry.status) {
-            Some(CancelStatus::Success | CancelStatus::Failure) => false,
-            Some(_) => true,
-            None => !refused(self.answer),
-        }
+    /// Nothing says how it ended: neither its outcome nor a finished entry in
+    /// `cancel_list`. If `sent` has its id more than once (older records), an entry does
+    /// not say which of them it is.
+    fn is_open(&self, invoice: &Invoice, sent: &[Sent<'_>]) -> bool {
+        let same_id = sent.iter().filter(|other| other.ext_ref == self.ext_ref);
+        let finished = same_id.count() == 1
+            && self
+                .listed(invoice)
+                .any(|status| matches!(status, CancelStatus::Success | CancelStatus::Failure));
+        self.outcome == Outcome::Unknown && !finished
     }
-}
 
-/// A definite refusal of this very attempt: 408 and 429 say nothing about the refund.
-fn refused(answer: Option<u16>) -> bool {
-    answer.is_some_and(|status| (400..500).contains(&status) && ![408, 429].contains(&status))
+    fn listed<'i>(&self, invoice: &'i Invoice) -> impl Iterator<Item = &'i CancelStatus> {
+        invoice
+            .cancel_list
+            .iter()
+            .filter(|entry| entry.ext_ref.as_deref() == Some(self.ext_ref))
+            .map(|entry| &entry.status)
+    }
 }
 // endregion
 
@@ -211,26 +247,15 @@ async fn refund(
     let earlier = sent.iter().filter(|attempt| attempt.refund == refund);
     let ext_ref = format!("{refund}-{}", earlier.count() + 1);
     let request = plan(&invoice, asked, refund, &ext_ref, sent)?;
-    // Your shop records the attempt here, before sending, and its answer after.
+    // Your shop records the attempt here, before sending, and its outcome after.
     println!("asking for refund {refund}, attempt {ext_ref}");
-    let accepted = match client.cancel_invoice(&request).await {
-        Ok(accepted) => accepted,
-        Err(error) => {
-            let answer = match &error {
-                monobank::Error::Api(api) => Some(api.status().as_u16()),
-                _ => None,
-            };
-            println!(
-                "{ext_ref}: {}",
-                if refused(answer) {
-                    "this attempt was refused"
-                } else {
-                    "not known if it was made: send nothing, read the invoice later"
-                }
-            );
-            return Err(error.into());
-        }
-    };
+    let answer = client.cancel_invoice(&request).await;
+    let outcome = outcome_of(&answer);
+    println!("{ext_ref}: {outcome:?}");
+    let accepted = answer?;
+    if outcome == Outcome::Failed {
+        return Err("the bank refused the refund".into());
+    }
     println!("{ext_ref}: {}", accepted.status);
     // endregion
 
@@ -276,6 +301,7 @@ async fn refund_pos(client: &Client, rrn: &str, amount: i64) -> Result<(), Box<d
 mod tests {
     use std::collections::HashMap;
 
+    use super::Outcome::{Failed, Made, Unknown};
     use super::*;
 
     fn vars<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
@@ -391,19 +417,19 @@ mod tests {
     }
 
     /// What `plan` says to attempt `ext_ref` of `refund`, after the attempts `sent`
-    /// (refund, its attempt, the answer), with the entries `listed` (attempt, status).
+    /// (refund, its attempt, the outcome), with the entries `listed` (attempt, status).
     fn after(
-        sent: &[(&str, &str, Option<u16>)],
+        sent: &[(&str, &str, Outcome)],
         listed: &[(&str, &str)],
         refund_id: &str,
         ext_ref: &str,
     ) -> Result<CancelRequest, String> {
         let sent: Vec<Sent<'_>> = sent
             .iter()
-            .map(|(refund, ext_ref, answer)| Sent {
+            .map(|(refund, ext_ref, outcome)| Sent {
                 refund,
                 ext_ref,
-                answer: *answer,
+                outcome: *outcome,
             })
             .collect();
         let listed: Vec<_> = listed
@@ -414,11 +440,53 @@ mod tests {
         plan(&invoice, Some(100), refund_id, ext_ref, &sent)
     }
 
+    /// Whether anything may be sent then: the next attempt of the refund `A` or another
+    /// refund, which need the same unless `A` is done.
+    fn may(sent: &[(&str, &str, Outcome)], listed: &[(&str, &str)]) -> bool {
+        let same = after(sent, listed, "A", "a9").is_ok();
+        assert_eq!(same, after(sent, listed, "B", "b1").is_ok());
+        same
+    }
+
+    #[test]
+    fn the_answer_to_an_attempt_says_when_it_failed() {
+        let accepted = |status: &str| {
+            serde_json::from_value::<CancelResult>(serde_json::json!({
+                "status": status,
+                "createdDate": "2026-12-24T10:00:00Z", "modifiedDate": "2026-12-24T10:00:00Z",
+            }))
+            .unwrap()
+        };
+        assert_eq!(outcome_of(&Ok(accepted("failure"))), Failed);
+        // Only accepted: `cancel_list` says how it ends.
+        for status in ["processing", "success", "a-status-from-the-future"] {
+            assert_eq!(outcome_of(&Ok(accepted(status))), Unknown, "{status}");
+        }
+        let api = |status: u16| {
+            outcome_of(&Err(monobank::Error::from(
+                monobank::ApiError::from_response(
+                    monobank::Method::POST,
+                    "/api/merchant/invoice/cancel",
+                    "/api/merchant/invoice/cancel",
+                    http::StatusCode::from_u16(status).unwrap(),
+                    &http::HeaderMap::new(),
+                    b"{}",
+                ),
+            )))
+        };
+        for refusal in [400, 401, 403, 404, 405, 422] {
+            assert_eq!(api(refusal), Failed, "{refusal}");
+        }
+        for open in [302, 408, 429, 500, 502, 504] {
+            assert_eq!(api(open), Unknown, "{open}");
+        }
+    }
+
     #[test]
     fn a_refund_with_any_attempt_that_went_through_is_done() {
         // The answer to a1 was lost, then the invoice listed it as made.
-        for answer in [None, Some(200), Some(400), Some(500)] {
-            let sent = [("A", "a1", answer)];
+        for outcome in [Unknown, Failed, Made] {
+            let sent = [("A", "a1", outcome)];
             let listed = [("a1", "success")];
             for id in ["a2", "a1"] {
                 let text = after(&sent, &listed, "A", id).unwrap_err();
@@ -428,57 +496,78 @@ mod tests {
             assert!(after(&sent, &listed, "B", "b1").is_ok());
         }
         // Whichever attempt it was.
-        let sent = [("A", "a1", Some(400)), ("A", "a2", None)];
-        let text = after(&sent, &[("a2", "success")], "A", "a3").unwrap_err();
-        assert!(text.contains("refund A is done"), "{text}");
-        let text = after(
-            &[("A", "a1", None), sent[0]],
-            &[("a1", "success")],
-            "A",
-            "a3",
-        );
-        assert!(text.unwrap_err().contains("refund A is done"));
+        for sent in [
+            [("A", "a1", Failed), ("A", "a2", Unknown)],
+            [("A", "a2", Unknown), ("A", "a1", Failed)],
+        ] {
+            let text = after(&sent, &[("a2", "success")], "A", "a3").unwrap_err();
+            assert!(text.contains("refund A is done"), "{text}");
+        }
     }
 
     #[test]
     fn a_refund_is_sent_only_when_every_earlier_attempt_failed() {
-        // The next attempt of the same refund, and another refund, need the same.
-        let may = |sent: &[(&str, &str, Option<u16>)], listed: &[(&str, &str)]| {
-            let same = after(sent, listed, "A", "a9").is_ok();
-            assert_eq!(same, after(sent, listed, "B", "b1").is_ok());
-            same
-        };
         assert!(may(&[], &[]));
-        for refusal in [400, 401, 403, 404, 422, 499] {
-            assert!(may(&[("A", "a1", Some(refusal))], &[]), "{refusal}");
-            let processing = [("a1", "processing")];
-            assert!(!may(&[("A", "a1", Some(refusal))], &processing));
-        }
-        // No answer, or one that does not say.
-        for open in [None, Some(200), Some(408), Some(429), Some(500), Some(504)] {
-            let sent = [("A", "a1", open)];
-            assert!(!may(&sent, &[]), "{open:?}");
-            assert!(may(&sent, &[("a1", "failure")]), "{open:?}");
-            assert!(!may(&sent, &[("a1", "processing")]), "{open:?}");
-            assert!(!may(&sent, &[("a1", "a-status-from-the-future")]));
-            // Another attempt's entry explains nothing.
-            assert!(!may(&sent, &[("a2", "failure")]), "{open:?}");
-        }
+        assert!(may(&[("A", "a1", Failed)], &[]));
+        let sent = [("A", "a1", Unknown)];
+        assert!(!may(&sent, &[]));
+        assert!(may(&sent, &[("a1", "failure")]));
+        assert!(!may(&sent, &[("a1", "a-status-from-the-future")]));
+        // Another attempt's entry explains nothing.
+        assert!(!may(&sent, &[("a2", "failure")]));
         // a1 was refused and is listed too; the answer to a2 was lost.
-        let sent = [("A", "a1", Some(400)), ("A", "a2", None)];
+        let sent = [("A", "a1", Failed), ("A", "a2", Unknown)];
         assert!(!may(&sent, &[("a1", "failure")]));
         assert!(may(&sent, &[("a2", "failure")]));
         // Every attempt counts, not only the last.
-        assert!(!may(&[("A", "a1", None), ("A", "a2", Some(400))], &[]));
+        assert!(!may(&[("A", "a1", Unknown), ("A", "a2", Failed)], &[]));
+    }
+
+    #[test]
+    fn a_failed_entry_closes_no_attempt_of_a_shared_id() {
+        // Older records: two attempts with one id. The entry may be of either.
+        let shared = [("A", "old", Unknown), ("A", "old", Unknown)];
+        assert!(!may(&shared, &[("old", "failure")]));
+        assert!(!may(&shared, &[("old", "failure"), ("old", "failure")]));
+        assert!(!may(
+            &[("A", "old", Failed), ("A", "old", Unknown)],
+            &[("old", "failure")]
+        ));
+        // Their own outcomes do close them.
+        assert!(may(&[("A", "old", Failed), ("A", "old", Failed)], &[]));
+        // Made, whichever of the two it was, wherever it is in the list.
+        let listed = [("old", "failure"), ("old", "success")];
+        let text = after(&shared, &listed, "A", "a3").unwrap_err();
+        assert!(text.contains("refund A is done"), "{text}");
+        assert!(after(&shared, &listed, "B", "b1").is_err());
+    }
+
+    #[test]
+    fn a_refund_still_processing_blocks_every_other_one() {
+        for outcome in [Unknown, Failed] {
+            assert!(!may(&[("A", "a1", outcome)], &[("a1", "processing")]));
+        }
+        // Also one that is not in the records.
+        assert!(!may(&[], &[("by-hand", "processing")]));
+    }
+
+    #[test]
+    fn what_a_person_learned_from_the_bank_unblocks_the_invoice() {
+        let sent = |outcome| [("A", "a1", outcome)];
+        assert!(!may(&sent(Unknown), &[]));
+        assert!(may(&sent(Failed), &[]));
+        let text = after(&sent(Made), &[], "A", "a2").unwrap_err();
+        assert!(text.contains("refund A is done"), "{text}");
+        assert!(after(&sent(Made), &[], "B", "b1").is_ok());
     }
 
     #[test]
     fn an_attempt_id_is_never_used_twice() {
-        let refused = [("A", "a1", Some(400))];
-        let text = after(&refused, &[], "A", "a1").unwrap_err();
+        let failed = [("A", "a1", Failed)];
+        let text = after(&failed, &[], "A", "a1").unwrap_err();
         assert!(text.contains("new id"), "{text}");
-        assert!(after(&refused, &[], "B", "a1").is_err());
-        assert!(after(&refused, &[], "A", "a2").is_ok());
+        assert!(after(&failed, &[], "B", "a1").is_err());
+        assert!(after(&failed, &[], "A", "a2").is_ok());
         // Listed by the bank but missing in the records.
         assert!(after(&[], &[("a1", "failure")], "A", "a1").is_err());
         assert!(after(&[], &[("a1", "success")], "A", "a1").is_err());
