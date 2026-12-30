@@ -15,10 +15,9 @@ use crate::call::{Answer, Call, decode_json};
 use crate::error::{Error, Result};
 use crate::front::{
     BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large,
-    check_proxy_url, checked_base_url, judge, request_headers, request_span, request_url,
-    transport_failure, url_origin, user_agent_value,
+    broken_answer, check_max_response_size, check_proxy_url, checked_base_url, is_loopback, judge,
+    request_headers, request_span, request_url, transport_failure, url_origin, user_agent_value,
 };
-use crate::front::{broken_answer, check_max_response_size, is_loopback};
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
 use crate::request::ApiRequest;
@@ -282,8 +281,9 @@ impl Transport {
     ///
     /// The body is read in pieces and only up to a limit: the builder's
     /// `max_response_size` (8 MiB) for an expected status unless the request sets
-    /// [`max_body`](ApiRequest::max_body), 64 KiB for any other. A body past the limit is not read to its end: the SDK stops and
-    /// discards the rest (HTTP/1.1 closes the connection, HTTP/2 resets the stream).
+    /// [`max_body`](ApiRequest::max_body), 64 KiB for any other. A body past the limit is
+    /// not read to its end: the SDK stops and discards the rest (HTTP/1.1 closes the
+    /// connection, HTTP/2 resets the stream).
     ///
     /// # Errors
     ///

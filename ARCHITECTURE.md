@@ -522,7 +522,8 @@ for the optional ones, written by hand (no builder crate; maintainer, 2026-12-16
 The transport never holds more of an answer than it is told to. The body is read piece
 by piece (`reqwest::Response::chunk`), not whole, and the read stops at a limit chosen
 from the status: an expected status gets the client's `max_response_size` (a setting of
-every builder, 8 MiB by default, 0 refused; maintainer, 2026-12-30), or the request's own `max_body(n)` (a
+every builder, 8 MiB by default, 0 refused; maintainer, 2026-12-30), or the request's own
+`max_body(n)` (a
 hidden setting for the crates whose endpoints return documents, such as the installment
 PDFs); any other status gets 64 KiB, whatever `max_body` says. A proxy, a captive portal
 or a wrong base URL can stream a body without end; the 60 s timeout limits time, not
@@ -575,7 +576,8 @@ size, and the limit also counts what a user's HTTP client decompresses.
   corp-api's `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default
   3 attempts. A wait the bank names is at least 50 ms (`0`, or a date in the past, would
   spend the attempts at once), and one is read in seconds, with any number of digits, or
-  as a date in any of the three forms of RFC 9110. `retry_after` tells at most 24 hours. If the bank asks for a longer wait than the cap, the SDK does not wait a
+  as a date in any of the three forms of RFC 9110. `retry_after` tells at most 24 hours.
+  If the bank asks for a longer wait than the cap, the SDK does not wait a
   shorter time (it would only get another 429): it returns the `ApiError` with
   `retry_after`. `RetryPolicy::none()` turns retries off.
 - Rate limiter: `trait RateLimiter { fn acquire(&self, call: RateLimitContext<'_>) -> BoxFuture<Result<()>> }`

@@ -18,10 +18,9 @@ use crate::call::Call;
 use crate::error::{Error, Result};
 use crate::front::{
     BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large, answer,
-    check_proxy_url, checked_base_url, judge, request_headers, request_span, request_url,
-    transport_failure, url_origin, user_agent_value,
+    broken_answer, check_max_response_size, check_proxy_url, checked_base_url, is_loopback, judge,
+    request_headers, request_span, request_url, transport_failure, url_origin, user_agent_value,
 };
-use crate::front::{broken_answer, check_max_response_size, is_loopback};
 use crate::limit::{BlockingRateLimiter, RateLimitContext};
 use crate::proxy_env::{EnvProxy, proxy_for};
 use crate::request::ApiRequest;
@@ -112,7 +111,8 @@ impl Transport {
     /// `calls` layer.
     ///
     /// The body is read only up to a limit: the builder's `max_response_size` (8 MiB) for
-    /// an expected status unless the request sets [`max_body`](ApiRequest::max_body), 64 KiB for any other.
+    /// an expected status unless the request sets [`max_body`](ApiRequest::max_body),
+    /// 64 KiB for any other.
     ///
     /// # Errors
     ///
