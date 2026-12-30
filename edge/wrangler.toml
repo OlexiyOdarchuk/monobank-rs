@@ -33,12 +33,13 @@ GO_SITE_LIVE = "false"
 RUST_UPSTREAM = "https://olexiyodarchuk.github.io/monobank-rs/"
 GO_UPSTREAM = "https://olexiyodarchuk.github.io/go-monobank-sdk/"
 
-# Reports of undocumented API behaviour (POST /report/v1, src/report.js). Until the KV
-# namespace below is created and uncommented and the GITHUB_TOKEN secret is set, the
-# endpoint answers 503 and keeps nothing. The steps are in edge/README.md ("Reports").
-# [[kv_namespaces]]
-# binding = "REPORTS"
-# id = "<the id `wrangler kv namespace create monobank-reports` prints>"
+# Reports of undocumented API behaviour (POST /report/v1, src/report.js). The endpoint
+# needs the KV namespace below (`monobank-reports`; the id is not a secret) and the
+# GITHUB_TOKEN secret; without either it answers 503 and keeps nothing. See edge/README.md
+# ("Reports").
+[[kv_namespaces]]
+binding = "REPORTS"
+id = "0fc05748157d4090a51e2033456a52ed"
 
 # Every hour: opens the reports that waited, for the cap of 5 new issues a day (they open
 # on the next UTC day) or because GitHub failed.
