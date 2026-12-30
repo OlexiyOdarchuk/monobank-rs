@@ -51,21 +51,23 @@ at least 1.
 
 <Example example="monobank/acquiring_subscription#access" />
 
+| `Access` | When | What the shop does |
+|---|---|---|
+| `Grant` | The latest charge went through | Give access |
+| `Grace` | The latest charge failed after a paid one, and the card is still saved | Ask the buyer to top up the card; how long to wait is your decision |
+| `Ending` | Cancelled, but the last paid charge still covers this interval | Keep access until that instant |
+| `Stop` | Cancelled and the paid interval is past or cannot be read, or the card could not be saved | End access. For the card, cancel the subscription before you make a new one: no call binds another card, and the bank does not document that the charges stop |
+| `NotPaid` | No charge went through yet | Give no access, not even a grace period |
+
 - `summary.total_paid` counts every charge ever paid, also those older than the ones read,
   so it does not show that the current interval is paid. If no charge is listed, the
   summary and the card decide.
 - `classify_charge` does not see a cancelled subscription: check its status first.
-- One failed charge is not the end: the buyer may top up the card, and the bank charges
-  again at the next interval. The bank does not say whether it retries sooner.
-  `Grace` has no end of its own: how long to wait is your shop's decision.
-- A card that could not be saved is the end: no call binds another card to a
-  subscription. Cancel it before you make a new one: the bank does not document that its
-  charges stop.
-- A cancelled subscription keeps access to the end of the interval its last paid charge
-  covers (`Ending`): the example counts it from that charge's `charged_at` and the
-  interval, as `next_charge_date` is not documented after a cancel. A failed or
-  pending charge after it does not take that interval away. If no charge was paid, or
-  either value cannot be read, access stops at once.
+- After a failed charge the bank charges again at the next interval. It does not say
+  whether it retries sooner.
+- `Ending` is counted from the last paid charge's `charged_at` and the interval, as
+  `next_charge_date` is not documented after a cancel. A later failed or pending charge
+  does not shorten it.
 - The example reads the charges of the last two intervals (400 days if the interval
   cannot be read), so a yearly subscriber's latest charge is in the list. It reads every
   page and compares the dates, as the bank documents no order. The charges do not show

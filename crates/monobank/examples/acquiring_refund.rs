@@ -65,7 +65,9 @@ fn client(var: impl Fn(&str) -> Option<String>) -> Result<Client, String> {
 /// The refund to ask for: the whole payment, or `asked` kopiykas of it. `ext_ref` is
 /// your id of the refund, kept in your records before sending. An id the invoice's
 /// refunds list was taken by the bank, so it is not sent again. An id they do not list
-/// proves nothing yet: after a lost answer it may still appear.
+/// proves nothing yet: after a lost answer it may still appear. That is what your record
+/// is for: mark the id as sent before sending, and if it is marked and not listed, do not
+/// call `plan` again.
 fn plan(invoice: &Invoice, asked: Option<i64>, ext_ref: &str) -> Result<CancelRequest, String> {
     if ext_ref.trim().is_empty() {
         return Err("give the refund an id of your own".to_owned());
@@ -382,7 +384,9 @@ mod tests {
             10000,
             &serde_json::json!([refund("failure", 2500, "order-7-refund-1")]),
         );
-        assert!(plan(&refused, Some(2500), "order-7-refund-1").is_err());
+        let text = plan(&refused, Some(2500), "order-7-refund-1").unwrap_err();
+        assert!(text.contains("new id"), "{text}");
+        assert!(plan(&refused, Some(2500), "order-7-refund-2").is_ok());
         // A new id is a new refund.
         assert!(plan(&refunded, Some(2500), "order-7-refund-2").is_ok());
     }

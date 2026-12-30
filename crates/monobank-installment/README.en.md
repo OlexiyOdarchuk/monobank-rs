@@ -7,7 +7,9 @@ QR carts at a cash desk, client checks, guarantee letters (PDF and signed data),
 daily report, and signed callbacks: the `webhook::Receiver` checks the signature and
 filters redeliveries (with an axum router behind the `axum` feature and an actix-web resource behind `actix-web`). Requests are
 signed with HMAC-SHA256 over the exact bytes sent; amounts are exact kopecks, never
-floats.
+floats. With `blocking` there is a blocking client, `blocking::Client` (ureq; no tokio and no
+reqwest with `default-features = false, features = ["blocking", "rustls"]`); without the default features (`std`, `tokio`, `rustls`) the crate is `no_std` +
+`alloc`: the models, the pure `calls` and the request signing `StoreAuth`, for a device.
 
 ```rust
 use monobank_installment::{Client, Environment, OrderId};
@@ -30,5 +32,6 @@ the `installment` feature: `monobank::installment::Client`.
 Undocumented API behaviour (an unknown enum value, a body the SDK cannot read, an error
 status the spec does not list, a new field) is logged once at `warn` with a link to a
 prefilled issue. Turn on the `autoreport` feature in your final application to send such
-reports automatically: names and JSON types only, never a value. Details:
+reports automatically: names and JSON types only, never a value. Only the async client
+does this; the blocking client reports nothing. Details:
 [Undocumented behaviour reports](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/README.en.md#undocumented-behaviour-reports).

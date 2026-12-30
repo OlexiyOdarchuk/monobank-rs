@@ -1,15 +1,17 @@
 //! The HMAC-SHA256 that signs every request and every callback of the installment API.
 
-use std::fmt;
+use core::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
-use http::header::{HeaderName, HeaderValue};
 use monobank_core::{
-    Authorizer, Error, InvalidRequest, Result, Secret, SignableRequest, SignatureError,
+    Authorizer, Error, HeaderName, HeaderValue, InvalidRequest, Result, Secret, SignableRequest,
+    SignatureError,
 };
 use sha2::Sha256;
+
+use crate::prelude::*;
 
 /// The header with the store's id (`store-id`).
 pub const STORE_ID_HEADER: HeaderName = HeaderName::from_static("store-id");
@@ -52,24 +54,81 @@ pub(crate) fn verify(secret: &Secret, body: &[u8], signature: &[u8]) -> Result<(
         .map_err(|_| SignatureError::Mismatch.into())
 }
 
-/// Signs each request: `store-id` and `signature` over the exact body bytes sent. The
-/// transport calls it before every attempt with the same bytes, so a repeat carries the
-/// same signature.
+/// Signs each request of this API: `store-id`, and `signature` over the exact body
+/// bytes sent. The clients use it; a front-end of your own (a device, another HTTP
+/// client) runs the pure [`calls`](crate::calls) with it, through
+/// [`Authorizer::authorize`] before each attempt. A repeat with the same bytes carries
+/// the same signature.
+///
+/// A store id or secret that cannot be sent (empty, or a line break in the id) fails
+/// `authorize` with [`Error::InvalidRequest`](crate::Error::InvalidRequest). `Debug`
+/// shows the store id, never the secret.
+///
+/// ```
+/// use monobank_core::{Authorizer, Headers, SignableRequest};
+/// use monobank_installment::{OrderId, StoreAuth, calls};
+///
+/// # fn main() -> monobank_installment::Result<()> {
+/// let auth = StoreAuth::new("test_store_with_confirm", "secret_98765432--123-123");
+/// let call = calls::order_state(&OrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377"))?;
+/// let request = call.request();
+/// let mut headers = Headers::new();
+/// auth.authorize(&mut SignableRequest::new(
+///     request.method(),
+///     request.route(),
+///     None,
+///     request.body_bytes().unwrap_or_default(),
+///     &mut headers,
+/// ))?;
+/// assert_eq!(
+///     headers.get_str("signature"),
+///     Some("2OCzmDuYRtmfj6PzlWiuiQNVuOPD9SK0HdBwPnEtr4o=")
+/// );
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
-pub(crate) struct StoreAuth {
+pub struct StoreAuth {
     store_id: String,
     secret: Secret,
 }
 
 impl StoreAuth {
-    pub(crate) fn new(store_id: String, secret: Secret) -> Self {
-        Self { store_id, secret }
+    /// The authorizer of the store `store_id`, signing with `secret`.
+    #[must_use]
+    pub fn new(store_id: impl Into<String>, secret: impl Into<Secret>) -> Self {
+        Self {
+            store_id: store_id.into(),
+            secret: secret.into(),
+        }
     }
 
-    pub(crate) fn store_id(&self) -> &str {
+    /// The store id it sends (`store-id`).
+    #[must_use]
+    pub fn store_id(&self) -> &str {
         &self.store_id
     }
 
+    /// Checks that `signature` (a callback's `signature` header) is
+    /// `base64(HMAC-SHA256(secret, body))` with this store's secret over the exact
+    /// `body` received, in constant time. The clients' `verify_callback` is this check;
+    /// its docs say what a valid signature does and does not prove (it covers the body
+    /// only, so a captured callback can be posted again).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Signature`](crate::Error::Signature) with
+    ///   [`SignatureError::Malformed`]: `signature` is not base64 of 32 bytes.
+    /// - [`Error::Signature`](crate::Error::Signature) with
+    ///   [`SignatureError::Mismatch`]: not this body's signature with this secret.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the secret is empty,
+    ///   which would let anyone sign.
+    #[doc(alias = "signature")]
+    pub fn verify_callback(&self, body: &[u8], signature: &str) -> Result<()> {
+        verify(&self.secret, body, signature.as_bytes())
+    }
+
+    #[cfg(feature = "tokio")]
     pub(crate) fn secret(&self) -> &Secret {
         &self.secret
     }
