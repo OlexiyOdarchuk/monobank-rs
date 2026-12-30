@@ -11,42 +11,71 @@ categories.workspace = true
 readme = "README.md"
 
 [features]
-autoreport = ["monobank-core/autoreport"]
-default = ["rustls"]
+default = ["std", "tokio", "rustls"]
+# The standard library. Without it the crate is `no_std` + `alloc`: the models, the pure
+# calls (`calls`) and the statement walk (`calls::StatementPager`), for devices.
+std = [
+    "monobank-core/std",
+    "monobank-types/std",
+    "serde/std",
+    "serde_json/std",
+    "jiff/std",
+    "dep:url",
+]
+# The async client on tokio and reqwest (`Client`), its streams and the webhook
+# `Receiver` with the token endpoint.
+tokio = [
+    "std",
+    "monobank-core/tokio",
+    "dep:futures-util",
+    "dep:tracing",
+    "dep:http",
+    "dep:base64",
+    "dep:hmac",
+    "dep:sha2",
+    "dep:subtle",
+    "dep:uuid",
+]
+# The blocking client on ureq (`blocking::Client`). No tokio, no reqwest.
+blocking = ["std", "monobank-core/blocking"]
+autoreport = ["tokio", "monobank-core/autoreport"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
-axum = ["dep:axum", "monobank-core/axum", "dep:tokio", "tokio/rt"]
+axum = ["tokio", "dep:axum", "monobank-core/axum", "dep:tokio", "tokio/rt"]
 # `Receiver::into_actix_resource` and `impl ResponseError for WebhookError`.
-actix-web = ["dep:actix-web", "monobank-core/actix-web", "dep:tokio", "tokio/rt"]
+actix-web = ["tokio", "dep:actix-web", "monobank-core/actix-web", "dep:tokio", "tokio/rt"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
-reqwest-0_13 = ["monobank-core/reqwest-0_13"]
+reqwest-0_13 = ["tokio", "monobank-core/reqwest-0_13"]
 
 [dependencies]
-monobank-core = { workspace = true, features = ["tokio"] }
-monobank-types = { workspace = true, features = ["serde", "std"] }
-serde = { workspace = true, features = ["std"] }
+monobank-core = { workspace = true }
+monobank-types = { workspace = true, features = ["serde"] }
+serde = { workspace = true, features = ["alloc"] }
 # `raw_value`: balances are decimal JSON numbers, read from their text, never via f64.
-serde_json = { workspace = true, features = ["std", "raw_value"] }
-jiff = { workspace = true, features = ["std", "serde"] }
-http = { workspace = true }
+serde_json = { workspace = true, features = ["alloc", "raw_value"] }
+jiff = { workspace = true, features = ["alloc", "serde"] }
+# `WebhookSettings` checks its URLs and shows only their origin in `Debug`. Only with
+# `std`: url does not build for a chip without atomic read-modify-write (riscv32imc).
+url = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
 # base64url of the token endpoint's tokens (`webhook::TokenEndpoint`).
-base64 = { workspace = true }
-hmac = { workspace = true }
-sha2 = { workspace = true }
-subtle = { workspace = true }
-uuid = { workspace = true }
+base64 = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 actix-web = { workspace = true, optional = true }
-url = { workspace = true }
-futures-util = { workspace = true }
-tracing = { workspace = true }
+futures-util = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The report vocabulary check of the models (`src/report_names_tests.rs`).
 monobank-core = { workspace = true, features = ["__report-names"] }
 tower = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+futures-util = { workspace = true }
 wiremock = { workspace = true }
 proptest = { workspace = true }
 
