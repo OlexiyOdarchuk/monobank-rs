@@ -93,8 +93,14 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// `CacheDeduper` when that store is shared (any but `memory` and `discard`), and in the
 /// process's memory otherwise; see [`webhook`](crate::webhook#redeliveries).
 ///
-/// The app does not start (its `boot` fails, with no call to the bank) when a variable of
-/// a compiled-in API is set but blank, only one of the installment pair is set,
+/// `MONOBANK_USER_AGENT` (optional, for example `shop/2.0`) names the app before the SDK in
+/// the `User-Agent` of every client above, the `PublicClient` that fetches the webhook key
+/// included. It goes to the bank, so no secrets or personal data. A client the app
+/// registers itself is not changed: give it its own `user_agent`.
+///
+/// The app does not start (its `boot` fails, with no call to the bank) when
+/// `MONOBANK_USER_AGENT` holds anything but printable ASCII and spaces or only spaces, a
+/// variable of a compiled-in API is set but blank, only one of the installment pair is set,
 /// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, both
 /// `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, the Open Banking
 /// certificate or its key is set without the other, `MONOBANK_OPENBANKING_ENVIRONMENT` is
@@ -171,6 +177,27 @@ impl ServiceProvider for MonobankServiceProvider {
     }
 }
 
+// The API builders have the same setters but no common trait. Capture the
+// optional application name once, alongside each factory's own credentials.
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "business",
+    feature = "installment"
+))]
+macro_rules! client_factory {
+    ($agent:expr, $builder:expr) => {{
+        let agent = $agent;
+        move |_: Container| {
+            let mut builder = $builder;
+            if let Some(name) = &agent {
+                builder = builder.user_agent(name);
+            }
+            ready(builder.build().map_err(laravel::Error::from))
+        }
+    }};
+}
+
 #[cfg(any(
     feature = "personal",
     feature = "acquiring",
@@ -184,9 +211,10 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
     // factories now and a factory has no lookup that could fail.
     #[cfg(feature = "personal")]
     if let Some(token) = usable_secret(config.personal_token.as_ref()) {
-        app.singleton(move |_: Container| {
-            ready(Ok(monobank::personal::Client::new(token.clone())))
-        });
+        app.singleton(client_factory!(
+            config.user_agent.clone(),
+            monobank::personal::Client::builder(token.clone())
+        ));
     }
 
     // At most one of the two is registered. If both are set the boot fails, and the
@@ -194,25 +222,24 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
     // happens to be there.
     #[cfg(feature = "acquiring")]
     if let Some(token) = usable_secret(config.acquiring_token.as_ref()) {
-        app.singleton(move |_: Container| {
-            ready(Ok(monobank::acquiring::Client::new(token.clone())))
-        });
+        app.singleton(client_factory!(
+            config.user_agent.clone(),
+            monobank::acquiring::Client::builder(token.clone())
+        ));
     } else if let Some(token) = usable_secret(config.acquiring_test_token.as_ref()) {
-        app.singleton(move |_: Container| {
-            let token = token.clone();
-            async move {
-                Ok(monobank::acquiring::Client::builder(token)
-                    .mode(monobank::acquiring::Mode::Test)
-                    .build()?)
-            }
-        });
+        app.singleton(client_factory!(
+            config.user_agent.clone(),
+            monobank::acquiring::Client::builder(token.clone())
+                .mode(monobank::acquiring::Mode::Test)
+        ));
     }
 
     #[cfg(feature = "business")]
     if let Some(token) = usable_secret(config.business_token.as_ref()) {
-        app.singleton(move |_: Container| {
-            ready(Ok(monobank::business::Client::new(token.clone())))
-        });
+        app.singleton(client_factory!(
+            config.user_agent.clone(),
+            monobank::business::Client::builder(token.clone())
+        ));
     }
 
     // The files are read when the client is first asked for, which the boot does for
@@ -228,8 +255,12 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
         .filter(|path| usable(Some(path)))
         .map(|path| base.join(path))
     {
+        let agent = config.user_agent.clone();
         app.singleton(move |_: Container| {
-            ready(crate::files::corporate_client(&path).map_err(laravel::Error::msg))
+            ready(
+                crate::files::corporate_client(&path, agent.as_deref())
+                    .map_err(laravel::Error::msg),
+            )
         });
     }
 
@@ -256,8 +287,12 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
                 .filter(|path| usable(Some(path)))
                 .map(|path| base.join(path)),
         };
+        let agent = config.user_agent.clone();
         app.singleton(move |_: Container| {
-            ready(crate::files::openbanking_client(&files).map_err(laravel::Error::msg))
+            ready(
+                crate::files::openbanking_client(&files, agent.as_deref())
+                    .map_err(laravel::Error::msg),
+            )
         });
     }
 
@@ -269,12 +304,10 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
             .filter(|id| usable(Some(id))),
         usable_secret(config.installment_secret.as_ref()),
     ) {
-        app.singleton(move |_: Container| {
-            ready(Ok(monobank::installment::Client::new(
-                store_id.clone(),
-                secret.clone(),
-            )))
-        });
+        app.singleton(client_factory!(
+            config.user_agent.clone(),
+            monobank::installment::Client::builder(store_id.clone(), secret.clone())
+        ));
     }
 }
 
@@ -315,7 +348,16 @@ fn register_receivers(app: &mut Registrar) {
     // `PublicClient` in `with_services` (a proxy, another base URL, a fake bank in a
     // test) changes the key client of this receiver too: the later registration wins.
     #[cfg(feature = "personal")]
-    app.singleton(|_: Container| async { Ok(monobank::personal::PublicClient::new()) });
+    {
+        let agent = app
+            .config()
+            .get::<MonobankConfig>()
+            .and_then(|config| config.user_agent.clone());
+        app.singleton(client_factory!(
+            agent,
+            monobank::personal::PublicClient::builder()
+        ));
+    }
     #[cfg(feature = "personal")]
     app.singleton(|app: Container| async move {
         let key_client = app.resolve::<monobank::personal::PublicClient>().await?;

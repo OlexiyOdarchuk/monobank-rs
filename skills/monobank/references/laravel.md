@@ -25,6 +25,9 @@ Rules:
 5. **Replace a default by registering the same type later** (in the app's services, a `#[singleton]`, or
    a provider added after `MonobankServiceProvider`): clients, `PublicClient` (the personal route's
    key client), the receivers, `BusinessWebhookTokens`.
+6. **Name the app with `MONOBANK_USER_AGENT`** (optional, `shop/2.0`): it goes before the SDK's
+   name in the `User-Agent` of every client the provider makes. Printable ASCII and spaces only,
+   or the app does not start; the bank sees it, so no secrets or personal data.
 
 ## Card payments
 
