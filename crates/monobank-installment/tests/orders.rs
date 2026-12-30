@@ -1,6 +1,7 @@
 //! Orders against a mock server. The answers are built from the examples of the spec
 //! (`specs/installment.json`, the schemas' `example` values).
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"

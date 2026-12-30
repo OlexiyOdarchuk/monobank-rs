@@ -144,7 +144,7 @@ impl Client {
     ) -> std::result::Result<OrderStateInfo, WebhookError> {
         check_body_size(body, max_body)?;
         let signature = headers
-            .get(SIGNATURE_HEADER)
+            .get(SIGNATURE_HEADER.as_str())
             .ok_or(SignatureError::Missing)?;
         match verify(self.secret(), body, signature.as_bytes()) {
             Ok(()) => {}
