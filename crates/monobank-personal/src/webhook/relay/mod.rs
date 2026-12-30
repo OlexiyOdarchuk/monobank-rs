@@ -249,6 +249,7 @@
 //! | 404 | `NOT_FOUND` | No such key or path; any `/bank/*` path, always |
 //! | 405 | `METHOD_NOT_ALLOWED` | The path does not take the method; `Allow` lists those it takes |
 //! | 403 | `OUT_OF_SCOPE` | A target's filter cannot pass its key's scope |
+//! | 408 | `BAD_REQUEST` | The body did not arrive whole within the receiver's [`body_timeout`](super::ReceiverBuilder::body_timeout) (the ready routes) |
 //! | 409 | `KEY_FULL` | The key's targets fill its slots |
 //! | 409 | `TOO_MANY_KEYS` | [`max_keys`](RelayApi::max_keys) are issued |
 //! | 409 | `TOO_MANY_TARGETS` | The relay holds [`max_targets`](RelayApi::max_targets) targets |

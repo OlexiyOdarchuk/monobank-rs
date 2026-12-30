@@ -137,6 +137,10 @@
 //! random last segment too, as the routes above have. The startup checks below cover
 //! such a path as well.
 //!
+//! Laravel reads the body with the server's `body_timeout` (`SERVER_BODY_TIMEOUT`,
+//! 60 seconds per 16 KB on average by default). The receiver builder's 10-second
+//! limit applies only to the SDK's ready axum and actix-web routes.
+//!
 //! The routes limit the body to 1 MiB ([`body_limit`]), so Laravel stops reading it
 //! there, before the signature is checked, whatever the app's global limit. Each handler
 //! takes the body as sent (`RawDelivery`: Laravel does not parse it, whatever its
@@ -777,8 +781,8 @@ pub(crate) async fn business_if_configured(
 /// `monobank::business::webhook::Receiver` singleton and dispatches
 /// [`BusinessWebhook`](crate::BusinessWebhook).
 ///
-/// The bank retries only a 408, a 429, a 5xx or no answer: an event answered 400, 401 or
-/// 413 never comes again. So the token endpoint's tokens have to be known here. No token,
+/// The bank retries only a 3xx, a 408, a 429, a 5xx or no answer: an event answered 400,
+/// 401 or 413 never comes again. So the token endpoint's tokens have to be known here. No token,
 /// a failing token lookup, a clock more than 300 s off and an unknown signature version
 /// are answered 503, which the bank retries. A body that does not arrive whole is 408, as
 /// through `Receiver::into_router`, reported through the receiver's

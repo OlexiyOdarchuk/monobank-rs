@@ -200,6 +200,7 @@ struct Inner {
     dedup: Arc<dyn Deduper>,
     lease: Duration,
     max_body: usize,
+    body_timeout: Duration,
     key_timeout: Duration,
     relay: Relay,
     /// Events older than this are ignored; `None`: no age check.
@@ -230,6 +231,7 @@ impl fmt::Debug for Receiver {
             .field("key_client", &self.inner.key_client)
             .field("dedup_lease", &self.inner.lease)
             .field("max_body_bytes", &self.inner.max_body)
+            .field("body_timeout", &self.inner.body_timeout)
             .field("key_timeout", &self.inner.key_timeout)
             .field("relay", &self.inner.relay)
             .field("max_event_age", &self.inner.max_event_age)
@@ -275,6 +277,7 @@ impl Receiver {
             dedup: None,
             lease: DEFAULT_LEASE,
             max_body: DEFAULT_MAX_BODY_BYTES,
+            body_timeout: monobank_core::webhook::DEFAULT_BODY_TIMEOUT,
             min_refresh: DEFAULT_MIN_REFRESH_INTERVAL,
             key_timeout: DEFAULT_KEY_TIMEOUT,
             targets: Vec::new(),
@@ -322,6 +325,7 @@ impl Receiver {
                 dedup,
                 lease: builder.lease,
                 max_body: builder.max_body,
+                body_timeout: builder.body_timeout,
                 key_timeout: builder.key_timeout,
                 relay,
                 max_event_age,
@@ -902,6 +906,7 @@ pub struct ReceiverBuilder {
     dedup: Option<Arc<dyn Deduper>>,
     lease: Duration,
     max_body: usize,
+    body_timeout: Duration,
     min_refresh: Duration,
     key_timeout: Duration,
     /// Static relay targets, checked by `build`.
@@ -926,6 +931,7 @@ impl fmt::Debug for ReceiverBuilder {
             .field("key_client", &self.key_client)
             .field("dedup_lease", &self.lease)
             .field("max_body_bytes", &self.max_body)
+            .field("body_timeout", &self.body_timeout)
             .field("min_key_refresh_interval", &self.min_refresh)
             .field("key_timeout", &self.key_timeout)
             .field("relay_targets", &self.targets.len())
@@ -987,6 +993,17 @@ impl ReceiverBuilder {
     /// `Receiver::into_actix_resource` (feature `actix-web`) do.
     pub fn max_body_bytes(mut self, max: usize) -> Self {
         self.max_body = max;
+        self
+    }
+
+    /// Time to read the whole body in the ready axum and actix-web routes.
+    /// The default is 10 seconds from the first read. [`Duration::ZERO`] disables
+    /// this limit. Expiry is logged and reported to [`on_rejected`](Self::on_rejected)
+    /// as an incomplete body (408). The limit excludes processing and does not
+    /// apply when your server reads the body itself.
+    /// The relay API routes use the same limit. Waiting for an event is separate.
+    pub fn body_timeout(mut self, timeout: Duration) -> Self {
+        self.body_timeout = timeout;
         self
     }
 
@@ -1491,16 +1508,16 @@ mod with_actix;
 #[cfg(feature = "axum")]
 mod with_axum {
     use axum::Router;
-    use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
-    use axum::extract::rejection::BytesRejection;
     use axum::response::IntoResponse as _;
     use axum::routing::get;
     use http::{HeaderMap, StatusCode};
+    use monobank_core::webhook::__body::{BodyError, read_axum};
 
     use super::Receiver;
-    use super::serving::{API_BODY_CAP, deliver, read_capped};
+    use super::serving::deliver;
     use crate::webhook::WebhookEvent;
+    use crate::webhook::relay::Relay;
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -1519,6 +1536,10 @@ mod with_axum {
         /// [`WebhookError::status`](crate::webhook::WebhookError::status) with a short
         /// fixed text (503 for a delivery of an
         /// event another one is processing). Other methods get 405.
+        ///
+        /// [`body_timeout`](super::ReceiverBuilder::body_timeout) gives the whole body
+        /// 10 seconds by default. A timeout is reported as an incomplete body (408).
+        /// The handler runs outside this limit.
         ///
         /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
         /// even when the bank hangs up after 5 s and axum drops the request, and is not
@@ -1556,19 +1577,21 @@ mod with_axum {
             E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
         {
             let limit = self.inner.max_body;
-            let post = move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
+            let post = move |headers: HeaderMap, request: axum::extract::Request| {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
-                    let body = match body {
+                    let body = match read_axum(request, receiver.inner.body_timeout).await {
                         Ok(body) => body,
                         // `DefaultBodyLimit` refuses it before `handle` sees it; it is
                         // reported here, so the hook sees every failure.
-                        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                        Err(BodyError::TooLarge) => {
                             return receiver.refuse_too_large().into_response();
                         }
                         // axum's own answer would be 400.
-                        Err(_) => return receiver.refuse_incomplete_body().into_response(),
+                        Err(BodyError::Incomplete) => {
+                            return receiver.refuse_incomplete_body().into_response();
+                        }
                     };
                     match deliver(receiver, headers, body, handler).await {
                         Ok(()) => StatusCode::OK.into_response(),
@@ -1592,6 +1615,10 @@ mod with_axum {
         /// and nest the webhook in it if the ingress is on the same host. Bodies are read
         /// up to the API's limit of 64 KiB and one byte more, so a larger body gets the
         /// API's own `400 BAD_REQUEST`.
+        /// The receiver's [`body_timeout`](super::ReceiverBuilder::body_timeout)
+        /// covers reading the request, excluding the wait for an event. A timeout
+        /// or broken stream is logged, sent to `on_rejected` and answered with the API's
+        /// own `408 BAD_REQUEST`.
         ///
         /// Needs the `axum` feature.
         ///
@@ -1636,7 +1663,9 @@ mod with_axum {
                         .uri
                         .path_and_query()
                         .map_or_else(|| parts.uri.path().to_owned(), |pq| pq.as_str().to_owned());
-                    let body = read_capped(body.into_data_stream(), API_BODY_CAP).await;
+                    let Some(body) = receiver.read_relay_body(body.into_data_stream()).await else {
+                        return Relay::incomplete_body().map(axum::body::Body::from);
+                    };
                     let answer = receiver
                         .relay()
                         .serve(parts.method, &target, &parts.headers, &body, peer)

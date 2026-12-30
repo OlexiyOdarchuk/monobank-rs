@@ -107,12 +107,19 @@ actix-web gives it on its own. Behind a reverse proxy, list the proxy in
 
 ## Timeouts
 
-The bank waits 5 seconds for the answer to a personal webhook and 15 seconds to a business
-one, then delivers again later, so keep your handler short and put long work on a queue. The ready handlers finish it even
-when the bank hangs up.
+The ready webhook routes, business token endpoint and personal relay API allow
+10 seconds to read the whole body from the first read. To change this limit, call
+`body_timeout(Duration)` on `ReceiverBuilder` or `TokenEndpointBuilder`. Pass
+`Duration::ZERO` to disable it. A timeout is logged, reported to `on_rejected`
+and answered `408`.
+
+The limit excludes the handler and the wait for a relay event. The bank waits 5 seconds
+for the answer to a personal webhook and 15 seconds to a business one, then delivers again
+later, so keep your handler short and put long work on a queue. The ready handlers finish
+it even when the bank hangs up.
 
 A device that pulls its events from the relay keeps a request open for up to 25 seconds.
-A server timeout on reading or writing a request must be above 26 seconds, or it cuts a
+A server timeout for the entire request must be above 26 seconds, or it cuts a
 legal wait. `axum::serve` has no such timeout unless you add one (a `tower_http` timeout
 layer, for example). actix-web has none on the handler: its `client_request_timeout`
 covers only reading the request's head.
