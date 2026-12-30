@@ -27,8 +27,8 @@ each one found is fixed in Rust, not carried over, and the pull request lists it
 
 | API | Spec (pinned in `specs/checksums.json`) | Crate |
 |---|---|---|
-| Public: rates, bank key, jars (no token) | api.monobank.ua/docs (`v250818`); jars: no spec, go-monobank-sdk and observed behaviour | `monobank-personal` |
-| Personal Open API (X-Token) + webhooks | api.monobank.ua/docs (`v250818`) | `monobank-personal` |
+| Public: rates, bank key, jars (no token) | api.monobank.ua/docs (`v261218`); jars: no spec, go-monobank-sdk and observed behaviour | `monobank-personal` |
+| Personal Open API (X-Token) + webhooks | api.monobank.ua/docs (`v261218`) | `monobank-personal` |
 | Corporate / providers (ECDSA secp256k1) + monoКЕП | api.monobank.ua/docs/corporate.html (**`v261113`**, Go covers `v260831`) | `monobank-corporate` |
 | corp-api for legal entities | corp-api.monobank.ua (`1.0.2`, revised after Go's check) | `monobank-business` |
 | Acquiring `/api/merchant/*` + webhooks (ECDSA P-256) | monobank.ua/api-docs/acquiring (portal, pinned page by page; ReDoc `v2410` lags) | `monobank-acquiring` |
