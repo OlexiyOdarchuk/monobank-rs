@@ -463,3 +463,13 @@ fn only_a_batch_needs_exactly_one_of_tax_number_and_document() {
         assert!(text.contains("recipient 1:"), "{text}");
     }
 }
+
+#[test]
+fn a_blank_registry_state_of_a_search_is_refused() {
+    for body in [r#"{"registryState": ""}"#, r#"{"registryState": " "}"#] {
+        assert!(
+            serde_json::from_str::<RecipientSearchResult>(body).is_err(),
+            "{body}"
+        );
+    }
+}

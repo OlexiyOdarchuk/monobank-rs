@@ -41,8 +41,8 @@ GO_UPSTREAM = "https://olexiyodarchuk.github.io/go-monobank-sdk/"
 binding = "REPORTS"
 id = "0fc05748157d4090a51e2033456a52ed"
 
-# Every hour: opens the reports that waited, for the cap of 5 new issues a day (they open
-# on the next UTC day) or because GitHub failed.
+# Every hour: opens and updates the issues of the stored reports, at most 5 new ones a UTC
+# day. Nothing else asks GitHub for anything.
 [triggers]
 crons = ["5 * * * *"]
 

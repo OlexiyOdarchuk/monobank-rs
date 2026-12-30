@@ -6,7 +6,7 @@ use core::str::FromStr;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, Call, Error, Result, StatusCode, endpoints, id_type};
+use monobank_core::{ApiRequest, Call, Error, Result, RetryClass, StatusCode, endpoints, id_type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[cfg(feature = "blocking")]
@@ -522,7 +522,6 @@ endpoints! {
         let request = ApiRequest::post(BATCH).json(batch)?;
         Call::json(request)
             .map(|wrapped: Wrapped<PayslipUpload>| wrapped.result)
-            .may_have_applied()
     }
 
     /// Deletes the payslips of some employees from a month's import. Employees not in
@@ -532,11 +531,12 @@ endpoints! {
     /// [...]}`.
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/payslips/operation/batchDeletePayslips).
     ///
-    /// Sent once, never repeated by the SDK: it changes data and the spec gives it no
-    /// idempotency key. The spec says employees that are not in the import are
-    /// ignored, but not whether an import left empty still exists; a repeat after a
-    /// delete that worked might answer 404 (not checked). After [`Error::Transport`]
-    /// or a 5xx, read [`payslip_import_status`](crate::LinkClient::payslip_import_status).
+    /// Repeated after a lost connection, 429 and a temporary 5xx, as the client's
+    /// [`RetryPolicy`](crate::RetryPolicy) says: the spec says employees that are not in
+    /// the import are ignored. A 404 (no import for the month) stays an error; after an
+    /// earlier attempt that went out, its text says that the outcome is unknown: read
+    /// [`payslip_import_status`](crate::LinkClient::payslip_import_status). So after
+    /// [`Error::Transport`] or a 5xx too.
     ///
     /// # Errors
     ///
@@ -575,7 +575,14 @@ endpoints! {
                 period,
                 identifications,
             })?
-            .expect(DELETED);
+            .expect(DELETED)
+            // Repeating a delete is safe, but the path names no one object.
+            .retry(RetryClass::Safe)
+            .changes_state(None)
+            .unknown_if_repeated(
+                "an earlier attempt may have deleted them, so the outcome is unknown: read \
+                 the import's status before you try again",
+            );
         empty(request)
     }
 
@@ -604,8 +611,10 @@ endpoints! {
     /// `DELETE /ext/v1/payslip-imports?period=YYYY-MM`.
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/payslips/operation/deleteImport).
     ///
-    /// Sent once: had the bank deleted it and a proxy answered 502, a repeat would get
-    /// 404 for a delete that worked. After [`Error::Transport`] or a 5xx, read
+    /// Repeated after a lost connection, 429 and a temporary 5xx, as the client's
+    /// [`RetryPolicy`](crate::RetryPolicy) says. A 404 on a repeat is success: an earlier
+    /// attempt deleted the import, or there was none. A 404 on the first attempt is an
+    /// error. After any other error, read
     /// [`payslip_import_status`](crate::LinkClient::payslip_import_status).
     ///
     /// # Errors
@@ -619,7 +628,11 @@ endpoints! {
     pub fn delete_payslip_import(&self, period: Period) -> () {
         let request = ApiRequest::delete(IMPORT)
             .query("period", period.to_string())
-            .expect(DELETED);
+            .expect(DELETED)
+            // The month's one import: a 404 after a repeat means it is gone.
+            .retry(RetryClass::Safe)
+            .changes_state(None)
+            .gone_if_repeated();
         empty(request)
     }
 
@@ -645,7 +658,6 @@ endpoints! {
         let request = ApiRequest::post(SEND).query("period", period.to_string());
         Call::json(request)
             .map(|wrapped: Wrapped<PayslipsSent>| wrapped.result)
-            .may_have_applied()
     }
 
     /// One employee's payslip for a month, as a PDF document.

@@ -154,6 +154,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in the facade, the router of the `web_axum` example; in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. The installment signature (with `alloc` only in the `no_std` build). Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
+| `idna`, `icu_normalizer`, `icu_properties` | (core, internal `__url-check`, on with business `std`) The check of a webhook URL sent as written: which characters of an international host name are letters, digits or marks, and whether the URL parser would read the name as written. All three are in the tree through `url`, whose parser is what the check must agree with. Not public. |
 | `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; business, corporate, installment and Open Banking: with `std`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
@@ -556,7 +557,20 @@ size, and the limit also counts what a user's HTTP client decompresses.
   the bank applied a DELETE and a proxy answered 502, the retry gets 404 ("already
   cancelled") and the caller sees an error for something that worked (go-monobank-sdk
   repeats every DELETE and shows it). An endpoint that answers success for an object
-  already gone may opt in.
+  already gone may opt in, and so may one whose crate says what a repeated 404 means
+  (`gone_if_repeated`, one object; `unknown_if_repeated`, a list).
+- What a repeat of such a DELETE is told. An earlier attempt counts if it may have reached
+  the bank: a lost or broken answer, a timeout after sending, 408 or 5xx; a refused
+  connection and a 429 do not (the SDK does not repeat a 408 itself). After one:
+  a 404 with an empty or JSON body is success for one object and stays an error with the
+  crate's note for a list; a 404 with any other body (a gateway's page, one that breaks
+  off) is `Error::Api` 404 saying the outcome is unknown; another 4xx keeps its status and
+  says the earlier attempt may have been carried out. A first answer is never changed.
+- An outcome left unknown is said in the error's text: for a request whose class is not
+  `Safe`, or marked with `ApiRequest::changes_state`, when the answer breaks off, times
+  out, is past the size limit or cannot be read, and on 408, 429, 5xx or a success the
+  request does not expect. With an idempotency key it says to repeat with the same key.
+  A connection lost before any answer says nothing yet (#453).
 - Backoff: exponential with full jitter (base 500 ms), honours `Retry-After` and
   corp-api's `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default
   3 attempts. If the bank asks for a longer wait than the cap, the SDK does not wait a
@@ -1699,8 +1713,16 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (`format: uuid`, checked before sending). Those are repeated with the same key; after
   a transport error, a 5xx that outlived the retries or an unreadable answer the
   caller calls again with the same key. No other changing call has a key. Once sent,
-  these calls are never repeated, even where the spec calls a repeat harmless (payslip upload and
-  delete, webhook settings); the recipient search is a `POST` that only reads and is
+  these calls are never repeated, even where the spec calls a repeat harmless (payslip upload,
+  webhook settings). The deletes are the exception (maintainer, 2026-12-30): contacts, imports
+  and payslips are repeated after a lost connection, 429 and a temporary 5xx. Where the path
+  names one object (`/salary-contacts/{id}`, a month's `/payslip-imports`), a 404 on an attempt
+  after one that may have reached the bank is success (`ApiRequest::gone_if_repeated`; see
+  "Retries and rate limits" for what counts and which 404). For a
+  list (`/salary-contacts/batch`, `/payslips/batch`) it stays an error, since it may mean that
+  nothing was deleted, and its text says the outcome is unknown
+  (`ApiRequest::unknown_if_repeated`). A 404 on the first attempt is always an error; the
+  recipient search is a `POST` that only reads and is
   repeated like a `GET`.
   Balances are decimal JSON numbers kept as their exact text (`DecimalAmount`, read
   through `serde_json`'s `RawValue`), never `f64`; requests take `Money` and refuse
@@ -2109,7 +2131,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
 | Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
-| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries. |
+| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries (corp-api's deletes are; a 404 on the repeat means done only where the path names one object). |
 | Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |
 | Forged webhook flood | Verification fails (401); key refresh throttled to one per 30 s, and forged requests naming unknown key ids inside the throttle get 503. |
 | Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |
@@ -2406,16 +2428,16 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   `monobank.ishawyha.dev`, so nothing is served twice.
 - `POST /report/v1` (`edge/src/report.js`, #127) takes the SDKs' reports of
   undocumented behaviour: every part checked against the closed vocabulary (400
-  otherwise), the signature computed by the Worker, KV entries keyed `repo|signature`
-  (no IP or other identifier stored; a per-sender limit in memory), one issue per
-  signature opened with a fine-grained token (Issues: write on the two repositories
-  only, a Worker secret), labels `undocumented behaviour` and `autoreport`, title and body
-  written from the checked parts; repeats rewrite a counter in the body (at most once an
-  hour, never a comment); at most 5 new issues a day, the rest (and those GitHub failed)
-  opened by an hourly cron.
-  KV is eventually consistent: two first reports of one signature in the same second could
-  open two issues, accepted at this volume. Without the token or the KV binding it answers
-  503.
+  otherwise), the signature computed by the Worker, no IP or other identifier stored, a
+  per-sender limit in the memory of each running instance. A request only stores the report;
+  an hourly cron is the only place that asks GitHub for anything, because KV has no atomic
+  counter. It opens one issue per signature with a fine-grained token (Issues: write on the
+  two repositories only, a Worker secret), labels `undocumented behaviour` and `autoreport`,
+  title and body written from the checked parts, at most 5 new issues a UTC day; repeats
+  rewrite the days and versions in the body, never a comment. When a run cannot tell whether
+  an issue was opened, it leaves the report for a person rather than ask twice. At most 100
+  reports wait; past that, and without the token or the KV binding, the answer is 503. The
+  steps and the failures are in `plans/autoreport.md`.
 - The maintainer deploys the Worker by hand from `edge/` with wrangler. CI runs only its
   tests (`.github/workflows/edge.yml`); no Cloudflare token or other secret is in either
   repository (the report endpoint's GitHub token lives only in the Worker's secrets). Deploy, the Go switch and rollback: `edge/README.md`.

@@ -199,29 +199,6 @@ impl<T> Call<T> {
         self
     }
 
-    /// The same call for a change: the error of an answer that breaks off or cannot be
-    /// read says the change may have been done all the same.
-    #[doc(hidden)]
-    pub fn may_have_applied(self) -> Self
-    where
-        T: 'static,
-    {
-        let parse = self.parse;
-        let mut request = self.request;
-        request.changes = true;
-        Call {
-            request,
-            parse: Box::new(move |answer: &Answer<'_>, now| {
-                parse(answer, now).map_err(|error| match error {
-                    Error::Decode(e) => Error::Decode(e.after_write()),
-                    other => other,
-                })
-            }),
-            #[cfg(feature = "tokio")]
-            model: self.model,
-        }
-    }
-
     /// The same call, its result passed through `f` (an answer wrapped in an object,
     /// say).
     pub fn map<U>(self, f: impl FnOnce(T) -> U + Send + Sync + 'static) -> Call<U>
@@ -318,7 +295,7 @@ impl<T> Call<T> {
         if !self.request.expects(answer.status()) {
             return Err(Error::Api(self.request.error(answer, now)));
         }
-        (self.parse)(answer, now)
+        self.parse_at(answer, now)
     }
 
     /// Runs the parse step on `answer` without looking at its status: for a front-end
@@ -328,14 +305,13 @@ impl<T> Call<T> {
     ///
     /// [`Error::Decode`] for a body that is not the call's answer.
     pub fn parse(self, answer: &Answer<'_>) -> Result<T> {
-        (self.parse)(answer, None)
+        self.parse_at(answer, None)
     }
 
     /// As [`parse`](Self::parse), with the time a front-end read the answer at, for a
     /// parse step of [`new_at`](Self::new_at).
-    #[cfg(feature = "blocking")]
     pub(crate) fn parse_at(self, answer: &Answer<'_>, now: Option<jiff::Timestamp>) -> Result<T> {
-        (self.parse)(answer, now)
+        self.request.noted((self.parse)(answer, now))
     }
 
     /// The request and the parse step apart, for a front-end that needs to keep the
@@ -693,6 +669,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::request::RetryClass;
     use crate::wire::HeaderValue;
 
     #[derive(Debug, PartialEq, Deserialize)]
@@ -739,20 +716,57 @@ mod tests {
         assert_eq!(e.body(), r#"{"nom":"A"}"#);
     }
 
-    #[test]
-    fn a_write_with_an_unreadable_answer_says_it_may_be_done() {
+    /// The error text of `request` answered with `status` and a body of another shape.
+    fn told(request: ApiRequest, status: u16) -> alloc::string::String {
         let h = Headers::new();
-        let message = |call: Call<Info>| {
-            let error = call
-                .finish(&answer(200, &h, br#"{"nom":"A"}"#), None)
-                .unwrap_err();
-            assert!(matches!(error, Error::Decode(_)), "{error:?}");
-            alloc::format!("{error}")
-        };
-        let write = Call::json(ApiRequest::post("/x")).may_have_applied();
-        assert!(message(write).contains("may have been done"));
-        let read = Call::json(ApiRequest::get("/x"));
-        assert!(!message(read).contains("may have been done"));
+        let call: Call<Info> = Call::json(request);
+        let error = call
+            .finish(&answer(status, &h, br#"{"nom":"A"}"#), None)
+            .unwrap_err();
+        alloc::format!("{error}")
+    }
+
+    #[test]
+    fn a_change_left_unknown_says_so() {
+        const DONE: &str = "may have been done";
+        // Unmarked: every class but `Safe`. Marked: a `Safe` one too.
+        let writes = [
+            ApiRequest::post("/x"),
+            ApiRequest::delete("/x"),
+            ApiRequest::delete("/x")
+                .retry(RetryClass::Safe)
+                .changes_state(None),
+        ];
+        let reads = [
+            ApiRequest::get("/x"),
+            ApiRequest::post("/x").retry(RetryClass::Safe),
+        ];
+        // 200 does not decode; 201 is a success not expected.
+        for status in [200, 201, 408, 429, 500, 503] {
+            for write in &writes {
+                assert!(told(write.clone(), status).contains(DONE), "{status}");
+            }
+            for read in &reads {
+                assert!(!told(read.clone(), status).contains(DONE), "{status}");
+            }
+        }
+        for status in [400, 401, 403, 404, 409] {
+            for write in &writes {
+                assert!(!told(write.clone(), status).contains(DONE), "{status}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_words_are_the_calls_own_or_fit_its_key() {
+        let keyed = ApiRequest::post("/x").idempotency_key("abc".parse().unwrap());
+        for status in [200, 502] {
+            let text = told(keyed.clone(), status);
+            assert!(text.contains("same idempotency key"), "{text}");
+            let own = told(ApiRequest::post("/x").changes_state("ask for it"), status);
+            assert!(own.ends_with("; ask for it"), "{own}");
+            assert!(!own.contains("may have been done"), "{own}");
+        }
     }
 
     #[test]

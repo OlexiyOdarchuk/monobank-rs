@@ -291,10 +291,9 @@ struct DecodeErrorInner {
     status: StatusCode,
     source: serde_json::Error,
     body: String,
-    after_write: bool,
+    note: Option<&'static str>,
     /// The list item that did not decode, counting from 1.
     item: Option<usize>,
-    note: Option<&'static str>,
 }
 
 impl DecodeError {
@@ -314,9 +313,8 @@ impl DecodeError {
             status: status.into(),
             source,
             body: truncated_text(body),
-            after_write: false,
-            item: None,
             note: None,
+            item: None,
         }))
     }
 
@@ -329,19 +327,17 @@ impl DecodeError {
         self
     }
 
+    /// Whether a note was added.
+    pub(crate) fn has_note(&self) -> bool {
+        self.0.note.is_some()
+    }
+
     /// Adds `note` to the error's text: what the caller should know although the
     /// answer was not read. Never a value from the body.
     #[doc(hidden)]
     #[must_use]
     pub fn with_note(mut self, note: &'static str) -> Self {
         self.0.note = Some(note);
-        self
-    }
-
-    /// Marks the answer to a change, which [`Display`](fmt::Display) then says may have
-    /// been done.
-    pub(crate) fn after_write(mut self) -> Self {
-        self.0.after_write = true;
         self
     }
 
@@ -419,9 +415,6 @@ impl fmt::Display for DecodeError {
         if let Some(number) = e.item {
             write!(f, "; item {number} of the list cannot be read")?;
         }
-        if e.after_write {
-            f.write_str("; the action may have been done: check before you repeat it")?;
-        }
         if let Some(note) = e.note {
             write!(f, "; {note}")?;
         }
@@ -467,9 +460,16 @@ struct ResponseTooLargeInner {
     route: &'static str,
     status: StatusCode,
     limit: usize,
+    note: Option<&'static str>,
 }
 
 impl ResponseTooLarge {
+    /// Adds `note` to the error's text, as [`DecodeError::with_note`].
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
+        self
+    }
+
     /// An answer to `method route` with `status` that went past `limit` bytes.
     #[doc(hidden)]
     #[must_use]
@@ -479,6 +479,7 @@ impl ResponseTooLarge {
             route,
             status,
             limit,
+            note: None,
         }))
     }
 
@@ -515,7 +516,11 @@ impl fmt::Display for ResponseTooLarge {
             "the answer to {} {} (HTTP {}) is larger than the limit of {} bytes; \
              the SDK stopped reading it",
             e.method, e.route, e.status, e.limit
-        )
+        )?;
+        if let Some(note) = e.note {
+            write!(f, "; {note}")?;
+        }
+        Ok(())
     }
 }
 
@@ -584,10 +589,12 @@ struct ApiErrorInner {
     body: String,
     html: bool,
     edge_block: bool,
+    /// What the SDK knows beyond the answer, added to `Display`.
     note: Option<&'static str>,
 }
 
 impl ApiError {
+    /// Adds `note` to the error's text.
     /// Reads an error answer to `method route`; `path` is the route filled in, without
     /// the query string. `now` reads a `Retry-After` given as a date; without it only
     /// one in seconds counts.

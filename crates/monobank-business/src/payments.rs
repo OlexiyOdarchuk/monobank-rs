@@ -442,7 +442,7 @@ endpoints! {
         let request = ApiRequest::post(PREPARE)
             .json(payment)?
             .idempotency_key(key.clone());
-        Call::json(request).may_have_applied()
+        Call::json(request)
     }
 
     /// The state of a prepared payment, by the bank's id.

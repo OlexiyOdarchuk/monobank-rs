@@ -26,8 +26,8 @@ use crate::payments::{AMOUNT_RULE, is_amount};
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, initial_opt, redact_opt};
 
-const CONTACTS: &str = "/ext/v1/salary-contacts";
-const CONTACTS_SEARCH: &str = "/ext/v1/salary-contacts/search";
+pub(crate) const CONTACTS: &str = "/ext/v1/salary-contacts";
+pub(crate) const CONTACTS_SEARCH: &str = "/ext/v1/salary-contacts/search";
 const CONTACT: &str = "/ext/v1/salary-contacts/{id}";
 const CONTACTS_BATCH: &str = "/ext/v1/salary-contacts/batch";
 const REGISTRIES: &str = "/ext/v1/payments/salary/registries";
@@ -942,6 +942,7 @@ pub struct RecipientSearchResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_reference: Option<RegistryReference>,
     /// Where the registry is (`registryState`).
+    #[serde(deserialize_with = "not_blank")]
     pub registry_state: RegistryProcessingState,
     /// The rows found, in the registry's order (`recipients`): one person may be in a
     /// registry more than once, say with two accounts.
@@ -1092,23 +1093,32 @@ endpoints! {
     /// `DELETE /ext/v1/salary-contacts/{id}`.
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/delete-salary-contact-by-id).
     ///
-    /// Sent once: had the bank deleted it and a proxy answered 502, a repeat would get
-    /// 404 for a delete that worked. After [`Error::Transport`](crate::Error::Transport)
-    /// or a 5xx, read the contact to see whether it is gone.
+    /// Repeated after a lost connection, 429 and a temporary 5xx, as the client's
+    /// [`RetryPolicy`](crate::RetryPolicy) says. A 404 on a repeat is success: an earlier
+    /// attempt deleted the contact, or it was not there. A 404 on the first attempt is an
+    /// error. After any other error the contact may or may not be gone; deleting it again
+    /// is safe.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is not a UUID;
     ///   nothing was sent.
-    /// - [`Error::Api`](crate::Error::Api): 404 for an unknown id; otherwise as
-    ///   [`salary_contacts`](crate::LinkClient::salary_contacts).
+    /// - [`Error::Api`](crate::Error::Api): 404 for an unknown id (on the first attempt);
+    ///   otherwise as [`salary_contacts`](crate::LinkClient::salary_contacts).
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/salary-contacts/{id}")]
     #[doc(alias = "delete-salary-contact-by-id")]
     pub fn delete_salary_contact(&self, id: &SalaryContactId) -> () {
         require_uuid(id.as_str(), "a salary contact id is a UUID")?;
-        empty(ApiRequest::delete(CONTACT).param("id", id.as_str()))
+        empty(
+            ApiRequest::delete(CONTACT)
+                .param("id", id.as_str())
+                // One contact: a 404 after a repeat means it is gone.
+                .retry(RetryClass::Safe)
+                .changes_state(None)
+                .gone_if_repeated(),
+        )
     }
 
     /// Deletes several salary contacts in one call.
@@ -1116,7 +1126,10 @@ endpoints! {
     /// `DELETE /ext/v1/salary-contacts/batch` with `{"ids": [...]}`.
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/delete-salary-contacts-batch).
     ///
-    /// Sent once, as [`delete_salary_contact`](crate::LinkClient::delete_salary_contact).
+    /// Repeated as [`delete_salary_contact`](crate::LinkClient::delete_salary_contact),
+    /// but a 404 stays an error on a repeat too: it may mean that one id never existed
+    /// and nothing was deleted. After an earlier attempt that went out, the error's text
+    /// says that the outcome is unknown: read the contacts before you try again.
     ///
     /// # Errors
     ///
@@ -1136,7 +1149,17 @@ endpoints! {
         struct Body<'a> {
             ids: &'a [SalaryContactId],
         }
-        empty(ApiRequest::delete(CONTACTS_BATCH).json(&Body { ids })?)
+        let request = ApiRequest::delete(CONTACTS_BATCH)
+            .json(&Body { ids })?
+            // Repeating a delete is safe, but a 404 may mean that one id never existed
+            // and nothing was deleted.
+            .retry(RetryClass::Safe)
+            .changes_state(None)
+            .unknown_if_repeated(
+                "an earlier attempt may have deleted them, so the outcome is unknown: read \
+                 the contacts before you try again",
+            );
+        empty(request)
     }
 
     /// Creates a salary registry in one call.
@@ -1247,7 +1270,7 @@ endpoints! {
         let request = ApiRequest::post(REGISTRIES)
             .json(registry)?
             .idempotency_key(key.clone());
-        Call::json(request).may_have_applied()
+        Call::json(request)
     }
 
     /// The types of salary registry the company may create.
@@ -1373,7 +1396,7 @@ endpoints! {
         let request = ApiRequest::post(BATCH)
             .json(batch)?
             .idempotency_key(key.clone());
-        Call::json(request).may_have_applied()
+        Call::json(request)
     }
 
     /// Finalizes a registry uploaded in batches. If every batch is processed, it
@@ -1493,8 +1516,9 @@ impl Client {
     /// The offset grows until the bank says there are no more (`hasMore: false`; without `hasMore`, a page that is
     /// not full) or sends an empty page. The list is read by offset: a contact added or
     /// deleted while the stream runs can shift the rest, so one may be skipped; one
-    /// that comes twice is yielded once. Nothing is fetched until the stream is polled;
-    /// dropping it stops it.
+    /// that comes twice is yielded once. A third equal page in a row is an
+    /// [`Error::Decode`](crate::Error::Decode), whatever `hasMore` says: the offset is not
+    /// followed. Nothing is fetched until the stream is polled; dropping it stops it.
     ///
     /// # Errors
     ///
@@ -1518,7 +1542,7 @@ impl Client {
         &self,
     ) -> impl Stream<Item = Result<SalaryContact>> + Send + 'static {
         let client = self.clone();
-        pages::contact_rows(Page::MAX_LIMIT, move |page| {
+        pages::contact_rows(Page::MAX_LIMIT, CONTACTS, move |page| {
             let client = client.clone();
             async move { client.salary_contacts(page).await }
         })
@@ -1542,7 +1566,7 @@ impl Client {
     ) -> impl Stream<Item = Result<SalaryContact>> + Send + 'static {
         let client = self.clone();
         let query = query.to_owned();
-        pages::contact_rows(Page::MAX_LIMIT, move |page| {
+        pages::contact_rows(Page::MAX_LIMIT, CONTACTS_SEARCH, move |page| {
             let client = client.clone();
             let query = query.clone();
             async move { client.search_salary_contacts(&query, page).await }

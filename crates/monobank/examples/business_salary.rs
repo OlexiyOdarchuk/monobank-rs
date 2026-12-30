@@ -153,7 +153,8 @@ async fn add(
 // region: delete
 async fn delete(client: &Client, ids: &[&str]) -> Result<(), Box<dyn Error>> {
     let ids: Vec<SalaryContactId> = ids.iter().map(|id| SalaryContactId::new(*id)).collect();
-    // Sent once: after a network error, read the contact to see whether it is gone.
+    // Repeated after a temporary failure. For one contact a 404 on a repeat is success;
+    // for a list it stays an error: read the contacts before you try again.
     match ids.as_slice() {
         [one] => client.delete_salary_contact(one).await?,
         many => client.delete_salary_contacts(many).await?,

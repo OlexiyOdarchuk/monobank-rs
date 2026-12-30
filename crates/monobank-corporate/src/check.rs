@@ -2,8 +2,10 @@
 
 use alloc::borrow::Cow;
 
+#[cfg(feature = "std")]
+use monobank_core::ensure_url_as_written;
 use monobank_core::is_hidden_char;
-use monobank_core::{Error, InvalidRequest, Result, ensure_url_as_written};
+use monobank_core::{Error, InvalidRequest, Result, ensure_explicit_host};
 
 use crate::prelude::*;
 
@@ -122,7 +124,7 @@ fn split_scheme(text: &str) -> Option<(&str, &str)> {
 pub(crate) fn url_text(url: &str, what: &'static str) -> Result<()> {
     let not_a_url = || invalid(format!("{what} is not a valid absolute URL"));
     let not_https = || invalid(format!("{what} must be https, with a host"));
-    ensure_url_as_written(url, what)?;
+    as_written(url, what)?;
     let (scheme, rest) = url.split_once("://").ok_or_else(not_a_url)?;
     let plain = if scheme.eq_ignore_ascii_case("https") {
         false
@@ -170,6 +172,45 @@ pub(crate) fn url_text(url: &str, what: &'static str) -> Result<()> {
             "http://{}",
             authority.to_ascii_lowercase()
         )));
+    }
+    Ok(())
+}
+
+/// Core's `ensure_url_as_written` for this check, which cannot use it: it needs `std`.
+/// The rules for the host are [`host_is_valid`]'s, which takes less.
+#[cfg_attr(feature = "std", allow(dead_code))]
+fn as_written(url: &str, what: &'static str) -> Result<()> {
+    ensure_explicit_host(url, what)?;
+    let refuse = |rule: &str| Err(invalid(format!("{what} must not have {rule}")));
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return refuse("spaces, line breaks or other control characters");
+    }
+    if url.contains('\\') {
+        return refuse("backslashes");
+    }
+    if url.contains('#') {
+        return refuse("a fragment (`#`)");
+    }
+    let rest = url.split_once("//").map_or("", |(_, rest)| rest);
+    let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    if authority.contains('@') {
+        return refuse("a user name or password");
+    }
+    let escapes_end_well = url.split('%').skip(1).all(|after| {
+        matches!(after.as_bytes(), [a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
+    });
+    if !escapes_end_well {
+        return refuse("a `%` without two hex digits after it");
+    }
+    let path = path.split('?').next().unwrap_or_default();
+    let dots = |segment: &str| {
+        matches!(
+            segment.to_ascii_lowercase().as_str(),
+            "." | ".." | "%2e" | ".%2e" | "%2e." | "%2e%2e"
+        )
+    };
+    if path.split('/').any(dots) {
+        return refuse("`.` or `..` in the path");
     }
     Ok(())
 }
@@ -549,6 +590,13 @@ mod tests {
             "https://@example.com/s3cret",
             "https://example.com/s3cret%zz",
             "https://example.com/s3cret#",
+            "https://example.com/s3cret?q=a\\b",
+            "https://example.com/a/../s3cret",
+            "https://example.com/./s3cret",
+            "https://example.com/s3cret/..",
+            "https://example.com/%2e%2E/s3cret",
+            "https://example.com/.%2e/s3cret",
+            "https://example.com/s3cret%2",
         ] {
             for result in [url(bad, "u"), url_text(bad, "u")] {
                 let error = result.expect_err(bad);
