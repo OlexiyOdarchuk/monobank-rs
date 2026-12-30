@@ -461,14 +461,47 @@ impl KeyStore {
 
     /// Whether `target` gets the event in `body` now: asked before each attempt, as a
     /// retry may be due after the key was revoked or the target changed.
-    pub(crate) fn still_gets(&self, target: &Arc<Target>, body: &[u8]) -> bool {
+    pub(crate) fn still_gets(&self, target: &Arc<Target>, body: &[u8]) -> Gets {
         let raw = super::super::RawEvent::from_body(body);
         let now = self.now();
         let map = self.read();
-        map.targets
+        let Some(registration) = map
+            .targets
             .iter()
             .find(|registration| Arc::ptr_eq(&registration.target, target))
-            .is_some_and(|registration| Self::passes(&map, registration, &raw, now))
+        else {
+            return Gets::No;
+        };
+        let key = registration.owner.key();
+        if key
+            .and_then(|id| map.held_or_revoking(id))
+            .is_some_and(|key| key.expired(now))
+        {
+            Gets::KeyExpired
+        } else if Self::passes(&map, registration, &raw, now) {
+            Gets::Yes
+        } else {
+            Gets::No
+        }
+    }
+
+    /// Forgets the expired keys and drops the queues of their targets, `target` among
+    /// them, as the next change would: nothing runs at the moment a key expires, so the
+    /// first delivery due after it asks for this. `target` is held from the call on.
+    ///
+    /// It waits for the change being saved, so a new expiry on its way to the file wins:
+    /// `target` is then released and sends what it queued. Nothing is saved: the file
+    /// drops an expired key when it is loaded, or with the next change.
+    pub(crate) fn remove_expired(
+        self: Arc<Self>,
+        target: &Arc<Target>,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let held = Held::new(vec![Arc::clone(target)]);
+        async move {
+            // Released last, also when this task is dropped while it waits.
+            let _held = held;
+            self.drop_expired_now().await;
+        }
     }
 
     pub(crate) fn failure_ttl(&self) -> Duration {
@@ -598,6 +631,18 @@ impl KeyStore {
         }
         Ok(())
     }
+}
+
+/// Whether a target gets an event now: [`KeyStore::still_gets`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gets {
+    Yes,
+    /// It is gone or paused, or its filter or its key's scope does not let the event
+    /// through.
+    No,
+    /// Its key has expired. The target is there until the next change, or
+    /// [`KeyStore::remove_expired`].
+    KeyExpired,
 }
 
 /// Whether `list` has the target of `registration`.

@@ -487,9 +487,9 @@ the ones the first draft left open decided by recommendation while the owner was
   the scope as it is when pulled; one that no longer passes is skipped and counted. The
   mailbox is removed once its key's revocation is saved (until then it keeps queueing and
   hands out nothing, and after a failed save it is kept); when the key expires, at the next
-  `drop_expired` or the 24 h tidy, and nothing reaches it meanwhile; and when it has not
-  pulled for 24 h (checked on the next event or pull, no timer). In memory only. It is not a
-  target: not in `/relay/v1/targets`, not counted in `max_targets`.
+  change, the first delivery due to a target of an expired key, or the 24 h tidy, and
+  nothing reaches it meanwhile; and when it has not pulled for 24 h (checked on the next
+  event or pull, no timer). In memory only. It is not a target: not in `/relay/v1/targets`, not counted in `max_targets`.
 - **Memory.** 256 keys × 1024 events bound the count; a byte cap bounds the memory: 64
   MiB in total over every mailbox by default (`max_pull_bytes`, at least the
   receiver's body limit), each distinct body counted once (bodies
@@ -571,6 +571,13 @@ the ones the first draft left open decided by recommendation while the owner was
   `warn`: the target's id and the number of deliveries, never the URL, the body or the
   key. A pause says so in words of its own. An attempt in flight is finished; it is not
   retried. After it the target's task ends.
+- Nothing runs at the moment a key expires. The first delivery due after it removes the
+  key's targets and mailbox, as the next change would, so the whole queue goes at once
+  (Rust: in a task of its own, which waits for the change being saved; the target is held
+  meanwhile). A new expiry being saved at that moment wins: the queue is then delivered.
+  Nothing is written for it: a load, or the next change, drops the key from the file.
+- A delivery whose event its target no longer gets when it is due (the filter or the
+  key's scope changed) is dropped and counted, with a `debug` event: the target's id.
 
 ### Hops and loops
 

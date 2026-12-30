@@ -1453,6 +1453,54 @@ async fn a_second_shutdown_waits_for_the_first_and_drops_nothing() {
     assert_eq!(calls.load(Ordering::SeqCst), 8);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_while_the_apps_choice_works_refuses_the_event_and_records_nothing() {
+    let (entered, started) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (entered, wait) = (Mutex::new(entered), Mutex::new(wait));
+    let choice = Rule::Predicate(Arc::new(move |_: &StatementEvent| {
+        entered.lock().unwrap().send(()).unwrap();
+        wait.lock().unwrap().recv().unwrap();
+        true
+    }));
+    let url = TargetUrl::parse("https://code.example/", false).unwrap();
+    let script = Script::new(Outcome::Delivered);
+    let record = Arc::new(MemoryDeduper::new());
+    let relay = Arc::new(Relay::new(
+        vec![Target::new(url, choice)],
+        Some(script.sender()),
+        Arc::<MemoryDeduper>::clone(&record),
+    ));
+    let relaying = tokio::spawn({
+        let relay = Arc::clone(&relay);
+        async move {
+            let (body, event) = (body("tx1"), event("tx1"));
+            let (headers, now) = (signed_headers(), Instant::now());
+            relay
+                .relay(&headers, body.as_bytes(), Some(&event), LEASE, now)
+                .await
+        }
+    });
+    tokio::task::spawn_blocking(move || started.recv().unwrap())
+        .await
+        .unwrap();
+    // The choice holds nothing that shutdown waits for.
+    let shutdown = relay.shutdown(Duration::from_secs(5));
+    tokio::time::timeout(Duration::from_secs(2), shutdown)
+        .await
+        .unwrap();
+    go.send(()).unwrap();
+    let refused = relaying.await.unwrap().unwrap_err();
+    assert!(matches!(refused, WebhookError::ShuttingDown), "{refused:?}");
+    let status = &relay.targets()[0];
+    assert_eq!((status.queued, status.delivered, status.dropped), (0, 0, 0));
+    assert_eq!(script.attempts(), 0);
+    // The record is free: the redelivery is new to the next instance.
+    let key = format!("relay|{}", event("tx1").dedup_key().unwrap());
+    let claim = record.claim(&key, LEASE).await.unwrap();
+    assert!(matches!(claim, monobank_core::webhook::Claim::Claimed(_)));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queues() {
     // The record's claim takes 200 ms; shutdown starts 50 ms in. The event must be

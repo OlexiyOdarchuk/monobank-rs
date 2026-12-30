@@ -29,6 +29,7 @@ use tokio::time::Instant;
 pub use self::adopt::{AdoptError, BankAnswer};
 pub use self::keys::{IssuedKey, KeyError, KeyId, KeyInfo, KeyRequest, KeyUpdate};
 use self::pull::{CURSOR_HEADER, PATH_EVENTS};
+pub(crate) use self::targets::Gets;
 pub use self::targets::{DEFAULT_FAILURE_TTL, DEFAULT_MAX_TARGETS};
 use super::mailbox::{DEFAULT_MAILBOX_BYTES, Mailboxes};
 

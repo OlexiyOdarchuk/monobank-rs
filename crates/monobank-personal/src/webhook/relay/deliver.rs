@@ -4,16 +4,16 @@ use std::fmt;
 use std::pin::pin;
 use std::sync::Arc;
 
-use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
 use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt as _, StreamExt as _};
 use http::StatusCode;
 use http::header::{CONTENT_TYPE, USER_AGENT};
 use monobank_core::__private::reqwest;
 use tokio::time::Instant;
 
 use super::address::forbidden_socket;
-use super::api::Registry;
+use super::api::{Gets, Registry};
 use super::{
     DELIVERY_TIMEOUT, Forward, HOPS_HEADER, Job, MAX_IN_FLIGHT, RELAY_USER_AGENT, RETRY_DELAYS,
     Stop, Target, TargetUrl,
@@ -300,6 +300,9 @@ enum Attempted {
     Made(Outcome),
     /// The target no longer gets the event: dropped.
     Skipped,
+    /// The target's key has expired: queued again, not sent. [`run`] has the target
+    /// removed, unless a new expiry is on its way.
+    Expired,
     /// The target was held after the job was taken: queued again, not sent.
     Held,
 }
@@ -316,10 +319,12 @@ async fn attempt(
     if target.lock().held > 0 {
         return (job, Attempted::Held);
     }
-    if let Some(registry) = &registry
-        && !registry.still_gets(&target, &job.forward.body)
-    {
-        return (job, Attempted::Skipped);
+    if let Some(registry) = &registry {
+        match registry.still_gets(&target, &job.forward.body) {
+            Gets::Yes => {}
+            Gets::No => return (job, Attempted::Skipped),
+            Gets::KeyExpired => return (job, Attempted::Expired),
+        }
     }
     job.attempts = job.attempts.saturating_add(1);
     let outcome = sender.send(&target.url, &job.forward).await;
@@ -377,9 +382,19 @@ pub(crate) async fn run(
         let wait = select(woken, due);
         if in_flight.is_empty() {
             wait.await;
-        } else if let Either::Left((Some((job, outcome)), _)) = select(in_flight.next(), wait).await
-        {
-            finish(&target, registry.as_ref(), job, outcome);
+        } else if let Either::Left((mut ended, _)) = select(in_flight.next(), wait).await {
+            let mut expired = false;
+            // All that have ended, so that the jobs taken together after the key expired
+            // are back in the queue before it is dropped, and counted with it.
+            while let Some((job, attempted)) = ended {
+                expired |= matches!(attempted, Attempted::Expired);
+                finish(&target, registry.as_ref(), job, attempted);
+                ended = in_flight.next().now_or_never().flatten();
+            }
+            if expired && let Some(registry) = &registry {
+                // In a task of its own: it may have to wait for a change being saved.
+                tokio::spawn(Arc::clone(registry).remove_expired(&target));
+            }
         }
     }
 }
@@ -394,9 +409,14 @@ fn finish(target: &Arc<Target>, registry: Option<&Registry>, mut job: Job, attem
             let mut state = target.lock();
             state.in_flight = state.in_flight.saturating_sub(1);
             state.dropped += 1;
+            drop(state);
+            tracing::debug!(
+                target_id = target.id().as_str(),
+                "monobank relay: a delivery was dropped: its target no longer gets the event"
+            );
             return;
         }
-        Attempted::Held => {
+        Attempted::Held | Attempted::Expired => {
             let mut state = target.lock();
             state.in_flight = state.in_flight.saturating_sub(1);
             if !state.removed && !state.paused {
@@ -404,6 +424,11 @@ fn finish(target: &Arc<Target>, registry: Option<&Registry>, mut job: Job, attem
                 target.put_back(&mut state, job);
             } else {
                 state.dropped += 1;
+                drop(state);
+                tracing::debug!(
+                    target_id = target.id().as_str(),
+                    "monobank relay: a delivery was dropped: its target was removed or paused"
+                );
             }
             return;
         }
@@ -484,7 +509,7 @@ fn after(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use std::net::SocketAddr;
@@ -712,7 +737,7 @@ mod tests {
 
     /// Collects events as lines of text.
     #[derive(Clone, Default)]
-    struct Lines(Arc<std::sync::Mutex<Vec<String>>>);
+    pub(crate) struct Lines(pub(crate) Arc<std::sync::Mutex<Vec<String>>>);
 
     struct Line(String);
 

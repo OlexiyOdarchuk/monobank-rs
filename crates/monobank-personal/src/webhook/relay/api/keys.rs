@@ -858,6 +858,13 @@ impl KeyStore {
         .await
     }
 
+    /// [`KeyMap::drop_expired`] once no change is being made. Only memory changes, so it
+    /// needs no thread for blocking work.
+    pub(super) async fn drop_expired_now(&self) {
+        let _changing = self.changing.lock().await;
+        self.write().drop_expired(self.now());
+    }
+
     /// How many changes hold the change lock or wait for it.
     #[cfg(test)]
     pub(super) fn changes(&self) -> usize {
