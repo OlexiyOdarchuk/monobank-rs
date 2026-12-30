@@ -11,9 +11,9 @@ use super::Receiver;
 use crate::invoice::Invoice;
 
 impl Receiver {
-    /// A ready [`actix_web::Resource`] for the webhook URL at `path`: GET (and HEAD)
-    /// answers 200, POST runs [`handle`](Self::handle) with `handler`, other methods
-    /// get 405. It answers as `into_router` (feature `axum`) does.
+    /// A ready [`actix_web::Resource`] for the webhook URL at `path`: POST runs
+    /// [`handle`](Self::handle) with `handler`; other methods, `GET` and `HEAD` too,
+    /// get 405 with `Allow: POST`. It answers as `into_router` (feature `axum`) does.
     ///
     /// Give `path` with a secret segment (see the module docs), such as
     /// `/webhooks/monobank/acquiring/<secret>`, and the same URL as `webHookUrl`. It
@@ -106,9 +106,7 @@ impl Receiver {
             }
         };
         web::resource(path)
-            .route(web::get().to(async || accepted()))
-            .route(web::head().to(async || accepted()))
             .route(web::post().to(post))
-            .default_service(not_allowed("GET,HEAD,POST"))
+            .default_service(not_allowed("POST"))
     }
 }

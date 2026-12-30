@@ -362,11 +362,12 @@ mod router {
         let url = serve(framework, router).await;
         let http = reqwest::Client::new();
 
-        // A GET needs no key and gets 200.
-        let ping = http.get(&url).send().await.unwrap();
-        assert_eq!(ping.status(), StatusCode::OK);
-        let head = http.head(&url).send().await.unwrap();
-        assert_eq!(head.status(), StatusCode::OK);
+        // The docs name only POST.
+        for request in [http.get(&url), http.head(&url), http.put(&url)] {
+            let refused = request.send().await.unwrap();
+            assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+            assert_eq!(refused.headers()["allow"], "POST");
+        }
         assert_eq!(key_calls(&server).await, 0);
 
         let post =
@@ -398,7 +399,7 @@ mod router {
 
         let put = http.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
-        assert_eq!(put.headers()["allow"], "GET,HEAD,POST");
+        assert_eq!(put.headers()["allow"], "POST");
 
         // Each failure reached the hook once, the one axum refused while reading too.
         assert_eq!(*rejected.lock().unwrap(), vec![503, 500, 413]);
