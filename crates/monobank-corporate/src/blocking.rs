@@ -4,8 +4,11 @@
 //! Each method is the async client's method of the same name, without `.await`: the
 //! same checks before sending, the same request, signature, retries, rate limiting and
 //! errors. Both clients run the pure calls of [`calls`], so they cannot drift apart.
-//! The statement stream is an iterator here, run on the same walk
-//! ([`calls::StatementPager`]).
+//! The async client's `statement_stream` is an iterator here, [`Client::statement_iter`],
+//! on the same walk.
+//!
+//! This client does not report undocumented behaviour of the bank (see
+//! `monobank_core::report`): only the async client does.
 //!
 //! Not for async code: a call holds its thread until the answer (and its retries) are
 //! in. From an async task, use the async client, or run this one in
@@ -25,10 +28,11 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use monobank_core::blocking::{Transport, TransportBuilder};
 use monobank_core::{Call, Result};
+use monobank_personal::__private::statement_rows_blocking;
 use monobank_personal::{AccountId, StatementItem};
 
 #[allow(unused_imports, reason = "doc links")]
@@ -39,7 +43,7 @@ use crate::auth::CorporateAuth;
 use crate::client_info::ClientInfo;
 use crate::company::{Registration, RegistrationState, RegistrationStatus};
 use crate::key::CorporateKey;
-use crate::{Timestamp, calls};
+use crate::{Timestamp, calls, endpoints};
 
 /// The API's address (the spec's only server).
 const API_BASE_URL: &str = "https://api.monobank.ua";
@@ -210,7 +214,7 @@ impl Client {
 
     /// A client's transactions on an account or jar from `from` to `to`, at most 31 days
     /// and 1 hour (2 682 000 s), as one call returns them. For longer periods, or more
-    /// than 500 rows, use [`statement_stream`](Self::statement_stream).
+    /// than 500 rows, use [`statement_iter`](Self::statement_iter).
     ///
     /// `GET /personal/statement/{account}/{from}/{to}` with `X-Request-Id`.
     /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1statement~1{account}~1{from}~1{to}/get).
@@ -288,7 +292,7 @@ impl Client {
     /// # fn run(key: CorporateKey, id: RequestId) -> Result<(), Box<dyn std::error::Error>> {
     /// let client = Client::new(key);
     /// let from = Timestamp::from_second(1_764_633_600)?;
-    /// for row in client.statement_stream(&id, &AccountId::default_account(), from, None) {
+    /// for row in client.statement_iter(&id, &AccountId::default_account(), from, None) {
     ///     let row = row?;
     ///     println!("{} {}", row.time, row.operation_amount());
     /// }
@@ -296,96 +300,32 @@ impl Client {
     /// # }
     /// ```
     #[doc(alias = "/personal/statement/{account}/{from}/{to}")]
-    pub fn statement_stream(
+    #[doc(alias = "statement_stream")]
+    pub fn statement_iter(
         &self,
         request_id: &RequestId,
         account: &AccountId,
         from: Timestamp,
         to: Option<Timestamp>,
     ) -> impl Iterator<Item = Result<StatementItem>> + Send + 'static {
-        StatementRows {
-            client: self.clone(),
-            request_id: request_id.clone(),
-            account: account.clone(),
-            from,
-            to,
-            pager: None,
-            rows: Vec::new().into_iter(),
-            last_call: None,
-            done: false,
-        }
-    }
-}
-
-/// The statement iterator: a [`calls::StatementPager`] made at the first `next` (that
-/// is when "now" is read), its calls sent by the client.
-struct StatementRows {
-    client: Client,
-    request_id: RequestId,
-    account: AccountId,
-    from: Timestamp,
-    to: Option<Timestamp>,
-    pager: Option<calls::StatementPager>,
-    rows: std::vec::IntoIter<StatementItem>,
-    /// When the last call ended, for the pacing.
-    last_call: Option<Instant>,
-    done: bool,
-}
-
-impl StatementRows {
-    /// The next answer's rows, or the error that ends the walk; `None` at its end.
-    fn read_more(&mut self) -> Option<Result<()>> {
-        let pager = match &mut self.pager {
-            Some(pager) => pager,
-            None => match calls::StatementPager::new(
-                &self.request_id,
-                &self.account,
-                self.from,
-                self.to,
-                Timestamp::now(),
-            ) {
-                Ok(pager) => self.pager.insert(pager),
-                Err(e) => return Some(Err(e)),
+        let client = self.clone();
+        let request_id = request_id.clone();
+        let account = account.clone();
+        // personal's walk, through its blocking loop; each window is this crate's
+        // call, with `X-Request-Id`.
+        statement_rows_blocking(
+            from.as_second(),
+            to.map(Timestamp::as_second),
+            self.inner.statement_pacing,
+            move |from, to| {
+                client.send(endpoints::statement_window(
+                    &request_id,
+                    &account,
+                    from,
+                    to,
+                )?)
             },
-        };
-        let call = pager.next_call()?;
-        if let Some(last) = self.last_call {
-            let left = self
-                .client
-                .inner
-                .statement_pacing
-                .saturating_sub(last.elapsed());
-            if !left.is_zero() {
-                std::thread::sleep(left);
-            }
-        }
-        let answer = self.client.send(call);
-        self.last_call = Some(Instant::now());
-        let rows = answer.and_then(|answer| pager.take(answer));
-        Some(rows.map(|rows| self.rows = rows.into_iter()))
-    }
-}
-
-impl Iterator for StatementRows {
-    type Item = Result<StatementItem>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(row) = self.rows.next() {
-                return Some(Ok(row));
-            }
-            if self.done {
-                return None;
-            }
-            match self.read_more() {
-                None => self.done = true,
-                Some(Ok(())) => {}
-                Some(Err(e)) => {
-                    self.done = true;
-                    return Some(Err(e));
-                }
-            }
-        }
+        )
     }
 }
 
@@ -405,7 +345,7 @@ pub struct ClientBuilder {
 impl ClientBuilder {
     monobank_core::transport_builder_methods!(blocking transport);
 
-    /// How long [`Client::statement_stream`] waits between its own calls (default
+    /// How long [`Client::statement_iter`] waits between its own calls (default
     /// none: this API documents no rate limit).
     pub fn statement_pacing(mut self, pacing: Duration) -> Self {
         self.statement_pacing = pacing;

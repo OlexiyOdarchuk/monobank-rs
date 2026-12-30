@@ -48,8 +48,8 @@ Spec drift found on 2026-12-16 against the Go SDK's last check (2026-11-16):
 Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
 `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
 a public layer of calls that build requests and parse answers without I/O. Built so far:
-the calls layer (#162), core's blocking transport (#163), personal's calls, blocking
-clients and `no_std` build (#164) and acquiring's calls and blocking client (#165); the
+the calls layer (#162), core's blocking transport (#163), and the calls, blocking
+clients and `no_std` builds of personal (#164), acquiring (#165) and corporate (#167); the
 other API crates' blocking clients and the device front-end are not built yet. Design:
 `plans/embedded-and-blocking.md`.
 
@@ -1517,11 +1517,13 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   through `calls` equal the old ones byte for byte at the same time and key
   (`tests/calls.rs`). `access_status` expects 200 and 401, and its parse step
   (`Call::new_at`) tells the documented pending 401 from the others, which stay
-  errors. The statement walk is personal's machine (`__private::StatementWalk`)
-  inside `calls::StatementPager`, with `X-Request-Id` on every call. The async stream
-  still runs personal's async loop; the blocking one is an iterator over the pager,
-  paced by `statement_pacing` with `std::thread::sleep`. Features: `std` and `tokio`
-  (default), `blocking`. Without a front-end, URLs are checked on the text
+  errors; the call names its model for the 200 (`Call::with_model_on`), so the async
+  client still reports what the grant does not read. The statement walk is personal's machine (`__private::StatementWalk`)
+  inside `calls::StatementPager`, with `X-Request-Id` on every call. The clients run
+  personal's loops around it: `statement_stream` through `__private::statement_rows`,
+  the blocking `statement_iter` through `__private::statement_rows_blocking`, both
+  paced by `statement_pacing`. Features: `std` and `tokio` (default), `blocking`.
+  Without `std`, URLs are checked on the text
   (`check::url_text`). It is stricter than the parser: spaces are refused, `//` is
   required, the host is plain ASCII labels, a dotted-decimal IPv4 or an IPv6 literal
   (punycode is refused, as it cannot be verified here), and a test over about 2,800

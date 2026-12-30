@@ -51,7 +51,8 @@
 //!
 //! # Getting access to a client
 //!
-//! ```no_run
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! use monobank_corporate::{
 //!     AccessDenied, AccessRequest, AuthStatus, Client, CorporateKey, Permission,
 //! };
@@ -99,7 +100,8 @@
 //! it, and the receiver answers that 200 by itself. A new URL replaces the old one.
 //! [`Client::settings`](LinkClient::settings) returns the current URL (`webhook`), the only way to read it.
 //!
-//! ```no_run
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! # async fn run(client: monobank_corporate::Client) -> monobank_corporate::Result<()> {
 //! # let secret = "kV2x9Qm4Tz7Lp0Rs8Wn3Yb6Hc1Jd5Fg-";
 //! let url = format!("https://example.com/webhooks/monobank/corporate/{secret}");
@@ -147,15 +149,20 @@
 //! - `std` (default): the standard library. Without it the crate is `no_std` +
 //!   `alloc`: the models, the key ([`CorporateKey::from_pem`]), request signing at a
 //!   time the caller gives ([`calls::signature_headers`]), the pure calls and the
-//!   statement walk ([`calls::StatementPager`]). Without `std` the URL checks run on
-//!   the text, and `Debug` hides a whole URL rather than show its origin.
+//!   statement walk ([`calls::StatementPager`]). Without `std` the URL checks (of
+//!   the webhook and the callbacks) run on the text, and `Debug` hides a whole URL
+//!   rather than show its origin. The text check is stricter than the URL parser and
+//!   refuses some hosts the bank would take: punycode (a label starting `xn--`), a
+//!   trailing dot, `_` and other symbols, IPv4 numbers in hexadecimal or octal, and a
+//!   last label starting `0x`.
 //! - `tokio` (default): the async [`Client`] on tokio and reqwest, its statement
 //!   stream and [`webhook::Receiver`].
 //! - `blocking`: [`blocking::Client`], the same calls on the calling thread, on ureq.
 //!   With defaults off, the blocking client needs neither tokio nor reqwest.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
-//!   drop rustls.
+//!   drop rustls, and then turn on `tokio` or `blocking` too: without one there is no
+//!   client.
 //! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` implements
 //!   `axum::response::IntoResponse`.
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the

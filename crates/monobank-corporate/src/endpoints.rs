@@ -260,7 +260,9 @@ monobank_core::endpoints! {
     /// - [`Error::Api`]: 400 for permissions outside the company's, repeated, `i` with
     ///   others, `j` without `sendIds` or the reverse, unknown jars or jars of several
     ///   people; 403 ([`KeyRefused`](crate::KeyRefused)).
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::ResponseTooLarge`]: an answer past 64 KiB, a 401 too (it is read as
+    ///   an expected status, to tell the pending one from the others).
+    /// - [`Error::Transport`], [`Error::Decode`].
     #[doc(alias = "/personal/auth/request")]
     #[doc(alias = "X-Permissions")]
     #[doc(alias = "X-Callback")]
@@ -303,7 +305,9 @@ monobank_core::endpoints! {
     ///   404 `Request not found` (not confirmed within 24 hours, so deleted); 400 when
     ///   the request belongs to another key; 403 ([`KeyRefused`](crate::KeyRefused)).
     /// - [`Error::InvalidRequest`]: `request_id` is empty or not a valid header.
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::ResponseTooLarge`]: an answer past 64 KiB, a 401 too (it is read as
+    ///   an expected status, to tell the pending one from the others).
+    /// - [`Error::Transport`], [`Error::Decode`].
     #[doc(alias = "/personal/auth/request")]
     #[doc(alias = "RequestStatus")]
     pub fn access_status(&self, request_id: &RequestId) -> AuthStatus {
@@ -314,7 +318,9 @@ monobank_core::endpoints! {
         let request = with_request_id(ApiRequest::get(AUTH_REQUEST), request_id)?
             .expect(&[StatusCode::OK, StatusCode::UNAUTHORIZED])
             .max_body(64 * 1024);
-        Call::new_at(request, read_access_status)
+        // The 200 is the grant: name it so the async client reports what the model
+        // does not read, as for every JSON answer (a 401 is not checked against it).
+        Call::new_at(request, read_access_status).with_model_on::<Grant>(StatusCode::OK)
     }
 
     /// The client of an access: name, accounts, jars, as far as the permissions allow.
@@ -495,7 +501,8 @@ pub fn register(
             .into());
         }
         Ok(status)
-    }))
+    })
+    .with_model_on::<StatusOnly>(StatusCode::OK))
 }
 
 /// The state of the application made with `key`: the pure form of
