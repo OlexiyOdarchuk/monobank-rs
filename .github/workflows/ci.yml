@@ -108,7 +108,7 @@ jobs:
       - name: Tests of the builds without tokio
         if: runner.os == 'Linux'
         run: |
-          for crate in monobank-acquiring monobank-business monobank-corporate monobank-installment monobank-openbanking; do
+          for crate in monobank-acquiring monobank-business monobank-corporate monobank-installment monobank-openbanking monobank-personal; do
             cargo test -p "$crate" --no-default-features --locked
             cargo test -p "$crate" --no-default-features --features std --locked
             cargo test -p "$crate" --no-default-features --features blocking,rustls --locked

@@ -2,6 +2,7 @@
 
 use alloc::borrow::Cow;
 use alloc::format;
+use alloc::vec::Vec;
 use core::fmt;
 
 use crate::error::{Error, Result};
@@ -40,14 +41,15 @@ pub struct SignableRequest<'a> {
 
 impl fmt::Debug for SignableRequest<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The body holds personal data, the query ids: only their sizes. Header values
-        // print as is unless marked sensitive, which credentials must be.
+        // The body holds personal data, the path and the query ids: only their sizes. Of
+        // the headers only the names, as `ApiRequest` shows them.
+        let headers: Vec<&str> = self.headers.iter().map(|(name, _)| name).collect();
         f.debug_struct("SignableRequest")
             .field("method", self.method)
-            .field("path", &self.path)
+            .field("path_len", &self.path.len())
             .field("query_len", &self.query.map_or(0, str::len))
             .field("body_len", &self.body.len())
-            .field("headers", &self.headers)
+            .field("headers", &headers)
             .finish()
     }
 }
@@ -175,6 +177,25 @@ mod tests {
         assert_eq!(req.path_and_query(), "/a?b=1");
         auth.authorize(&mut req)?;
         Ok(headers)
+    }
+
+    #[test]
+    fn debug_shows_sizes_and_header_names_only() {
+        let mut headers = Headers::new();
+        headers.insert("X-Request-Id", "req-s3cret");
+        let request = SignableRequest::new(
+            &Method::GET,
+            "/personal/statement/acc-s3cret/1",
+            Some("k=s3cret"),
+            b"s3cret",
+            &mut headers,
+        );
+        let debug = format!("{request:?}").to_lowercase();
+        assert!(debug.contains("x-request-id"), "{debug}");
+        assert!(
+            !debug.contains("s3cret") && !debug.contains("/personal"),
+            "{debug}"
+        );
     }
 
     #[test]

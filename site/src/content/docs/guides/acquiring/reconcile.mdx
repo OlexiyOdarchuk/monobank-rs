@@ -1,0 +1,81 @@
+---
+title: "Звірка оплат еквайрингу monobank із замовленнями на Rust"
+description: "Порівняти виписку еквайрингу monobank за період із власними записами на Rust: пропущені оплати, записи, яких банк не знає, і розбіжності в сумах, статусах чи поверненнях."
+sidebar:
+  order: 11
+  label: "Звірка"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** переконатися, що ваші записи й банк збігаються. Вебхуки губляться, запис у
+базу може не вдатися, а повернення, зроблене у вебкабінеті, взагалі не проходить через
+ваш код. Час від часу порівнюйте виписку з тим, що маєте.
+
+Програма лежить у репозиторії як
+[`examples/acquiring_reconcile.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_reconcile.rs).
+Вона читає CSV-вивантаження ваших оплат і порівнює його з випискою за останні дні:
+
+```sh
+MONO_ACQUIRING_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_reconcile -- orders.csv 1
+```
+
+```text
+invoice_id,amount,currency,status,refunded
+p2_9ZgpZVsl3,1350.00,UAH,success,
+p2_Kq7Pw2mZx1,420.00,UAH,reversed,420.00
+```
+
+## 1. Ваші записи
+
+`reconcile` приймає ваші оплати як `HashMap<InvoiceId, LocalPayment>`:
+
+- `LocalPayment::new(amount)`: сума з валютою; порівнюються обидві.
+- `.status(status)`: статус, який у вас записано, якщо хочете його порівняти. У виписці
+  є `hold`, `processing`, `success` і `failure`; ваш `reversed` відповідає її `success`,
+  повернення якого покривають усю суму.
+- `.refunded(amount)`: скільки, за вашими даними, повернено. Без нього ви не знаєте
+  жодного повернення, і кожне повернення у виписці буде розбіжністю.
+
+Приклад будує їх із CSV і відхиляє рядок, якого не може прочитати, замість вгадувати:
+
+<Example example="monobank/acquiring_reconcile#parse" />
+
+## 2. Виписка й порівняння
+
+<Example example="monobank/acquiring_reconcile#statement" />
+
+- `StatementQuery::since(from)` читає операції від `from`, `to(to)` до `to`; обидва йдуть
+  цілими секундами Unix, новіші першими. `submerchant(code)` звужує до термінала одного
+  субмерчанта.
+- `reconcile` є чистою функцією: жодного вводу-виводу, тож вона працює і у ваших тестах, і з
+  випискою, яку ви вже отримали.
+- Просіть той самий період, що вивантажили. Рахунок, оплачений трохи поза ним, з'явиться
+  як лише ваш.
+
+## 3. Прочитайте розбіжності
+
+<Example example="monobank/acquiring_reconcile#report" />
+
+- `only_remote`: операції, про які у вас нема запису, у порядку виписки (пропущений
+  вебхук, загублений запис).
+- `only_local`: ваші рахунки, яких нема у виписці, відсортовані (інший період або так і
+  не оплачено).
+- `mismatches`: по одному запису на кожну розбіжність рахунку, що є з обох боків:
+  `Amount`, `Status` чи `Refunded`. `MismatchKind` має `#[non_exhaustive]`, тож `match`
+  потребує останньої гілки.
+- Якщо у виписці кілька операцій одного рахунку (невдала спроба, потім оплачена),
+  порівнюється найпізніша за `date`.
+
+## Що може піти не так
+
+- Рахунок у EUR чи USD розраховується в гривнях: записуйте те, що повідомляє банк, інакше
+  він з'явиться як розбіжність суми.
+- `from`, не пізніший за 1970-01-01T00:00:00Z, відхилено до надсилання: нульовий `from`
+  банк прочитав би як «без початку».
+
+## Посилання
+
+- Rustdoc: [`reconcile`](https://docs.rs/monobank/latest/monobank/acquiring/reconcile/index.html),
+  [`Client::statement`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.statement).
+- Банк: [виписка](https://monobank.ua/api-docs/acquiring/extras/statement/get--api--merchant--statement).
