@@ -199,7 +199,9 @@ Turn it on in the final application only, not in a library: Cargo unifies featur
 one crate that turns it on turns it on for the whole build.
 
 A report holds names and JSON types only, never a value: no token, amount, IBAN, name,
-id or body. An unknown enum value is sent as its character class and length. Each
+id or body. An unknown enum value is sent as its character class and length; for
+`gender` and `documentType` only the JSON type is sent: these fields describe a person,
+so nothing about their value is. Each
 behaviour is sent once per process, at most 20 reports an hour, in the background with a
 5 s timeout, through the same proxy as the client's (`.proxy(..)`); a failure is never
 your error. Nothing is sent, and the warn says why, from:
