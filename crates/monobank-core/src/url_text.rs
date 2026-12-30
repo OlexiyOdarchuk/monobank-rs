@@ -49,8 +49,10 @@ pub fn ensure_explicit_host(url: &str, what: &str) -> Result<()> {
 /// - in a non-ASCII host also: anything but letters, decimal digits, marks and the signs
 ///   U+00B7, U+3007 and U+30FB, variation selectors, U+034F, and whatever the parser's
 ///   mapping replaces or drops (mathematical and segmented digits, which it reads as an
-///   IPv4 address, among them). `ß` passes; write such a name in its `xn--` form, since
-///   old parsers read it as `ss`;
+///   IPv4 address, among them). The Thai and Lao vowels U+0E33 and U+0EB3 pass. A name
+///   with a sign that is refused (the Hebrew gershayim, the Armenian ligature `և`, a
+///   typographic apostrophe) is written in its `xn--` form; so is one with `ß`, which
+///   passes, since old parsers read it as `ss`;
 /// - in the path: the segments `.` and `..`, also written with `%2e`.
 ///
 /// The parser may still change the letter case of the scheme and host, drop a default or
@@ -170,6 +172,10 @@ fn host_labels_read_as_written(authority: &str) -> bool {
             // Letter by letter: a whole word would end a Greek name in the final sigma.
             let small: String = label.chars().flat_map(char::to_lowercase).collect();
             let composed = ComposingNormalizerBorrowed::new_nfc().normalize(&small);
+            // The one vowel of Thai and of Lao that the mapping writes as two signs.
+            let composed = composed
+                .replace('\u{e33}', "\u{e4d}\u{e32}")
+                .replace('\u{eb3}', "\u{ecd}\u{eb2}");
             allowed && idna::domain_to_unicode(label).0 == composed
         })
 }
@@ -390,6 +396,10 @@ mod tests {
             "ⓗ.укр",
             "★.укр",
             "ℂ.example",
+            // A Hebrew gershayim, an Armenian ligature, a typographic apostrophe.
+            "צה\u{5f4}ל.example",
+            "\u{587}.example",
+            "l\u{2019}eau.example",
             "²\u{2460}.укр",
             "пр\u{fe0f}иклад.укр",
             "пр\u{34f}иклад.укр",
@@ -429,6 +439,9 @@ mod tests {
             "二\u{3007}二.jp",
             "col\u{b7}legi.cat",
             "xn--80aikifvh.укр",
+            // The parser splits these two, common in Thai and Lao names.
+            "น้ำ.ไทย",
+            "ຄຳ.ລາວ",
             // Decomposed letters.
             "и\u{306}од.укр",
             "bu\u{308}cher.example",
