@@ -33,7 +33,7 @@ use crate::LinkClient as Client;
 use crate::blocking;
 use crate::common::{
     AuthorisationId, ConsentId, CurrencyCode, Href, Iban, Psu, ScaApproach, ScaStatus, UrlOrigin,
-    header_text, require,
+    header_text, null_as_default, require,
 };
 use crate::prelude::*;
 
@@ -213,6 +213,7 @@ pub struct AccountRights {
     /// The account (`account`).
     pub account: AccountReference,
     /// What may be read on it (`rights`).
+    #[serde(deserialize_with = "null_as_default")]
     pub rights: Vec<AccessRight>,
 }
 
@@ -245,16 +246,32 @@ impl AccountRights {
 #[doc(alias = "accountAccess")]
 pub struct AccountAccess {
     /// Card accounts (`cards`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_default"
+    )]
     pub cards: Vec<AccountRights>,
     /// Current accounts (`payments`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_default"
+    )]
     pub payments: Vec<AccountRights>,
     /// Savings accounts (`savings`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_default"
+    )]
     pub savings: Vec<AccountRights>,
     /// Credit accounts (`loans`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_default"
+    )]
     pub loans: Vec<AccountRights>,
 }
 
@@ -711,7 +728,7 @@ pub struct CreatedConsent {
     )]
     pub consent_status: Option<ConsentStatus>,
     /// Its links (`_links`).
-    #[serde(rename = "_links", default)]
+    #[serde(rename = "_links", default, deserialize_with = "null_as_default")]
     pub links: ConsentLinks,
     /// The URL of the new consent (the `Location` header).
     #[serde(skip)]
@@ -749,7 +766,7 @@ pub struct Authorisation {
     #[serde(rename = "scaStatus")]
     pub sca_status: ScaStatus,
     /// Where to send the customer (`_links`).
-    #[serde(rename = "_links", default)]
+    #[serde(rename = "_links", default, deserialize_with = "null_as_default")]
     pub links: AuthorisationLinks,
     /// How the customer confirms, as the bank chose (the `ASPSP-SCA-Approach`
     /// header).

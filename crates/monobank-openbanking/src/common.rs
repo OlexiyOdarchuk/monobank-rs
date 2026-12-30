@@ -266,6 +266,18 @@ fn major_units(money: Money) -> String {
         .to_owned()
 }
 
+/// `null` read as the empty value, for `_links` and the lists of the answers: the spec
+/// has nothing `nullable`, but a `null` there must not cost the caller the rest of the
+/// answer, such as the id of what was just created. A field with no `default` beside
+/// this stays required.
+pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// A link of the API's `_links` (`{"href": "..."}`).
 ///
 /// `Debug` shows the scheme and host only: a link to the bank's authorisation page
@@ -274,7 +286,8 @@ fn major_units(money: Money) -> String {
 #[non_exhaustive]
 #[doc(alias = "hrefType")]
 pub struct Href {
-    /// The URL (`href`).
+    /// The URL (`href`). Empty if the bank sent `null` or none.
+    #[serde(default, deserialize_with = "null_as_default")]
     pub href: String,
 }
 

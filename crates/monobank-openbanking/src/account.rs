@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::LinkClient as Client;
 use crate::common::{
     AccountId, Amount, ConsentId, CurrencyCode, Href, Iban, Initial, PSU_IP_ADDRESS, PageId,
-    Redacted, lenient_date, lenient_timestamp, psu_ip_header, redact_opt, require,
+    Redacted, lenient_date, lenient_timestamp, null_as_default, psu_ip_header, redact_opt, require,
 };
 use crate::prelude::*;
 
@@ -89,7 +89,11 @@ pub struct AccountDetails {
     /// Its balances, with [`Client::accounts_with_balances`] (`balances`). The spec
     /// does not say how this goes with the consent's rights, so an account may come
     /// without them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_default"
+    )]
     pub balances: Vec<Balance>,
 }
 
@@ -118,6 +122,7 @@ pub struct Balances {
     /// The account (`account`).
     pub account: AccountSummary,
     /// Its balances (`balances`).
+    #[serde(deserialize_with = "null_as_default")]
     pub balances: Vec<Balance>,
 }
 
@@ -326,7 +331,8 @@ pub struct Transaction {
     #[serde(
         rename = "remittanceInformationUnstructured",
         default,
-        skip_serializing_if = "Vec::is_empty"
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_default"
     )]
     pub remittance_information_unstructured: Vec<String>,
 }
@@ -371,15 +377,23 @@ pub struct ReportLinks {
 #[doc(alias = "accountReport")]
 pub struct AccountReport {
     /// Booked rows (`booked`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_default"
+    )]
     pub booked: Vec<Transaction>,
     /// Rows not booked yet (`pending`). Not in the spec, which lists only `booked`
     /// although `bookingStatus` can ask for pending rows; this is where the Berlin
     /// Group puts them. Empty if the bank sends none here.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_default"
+    )]
     pub pending: Vec<Transaction>,
     /// The pages (`_links`).
-    #[serde(rename = "_links", default)]
+    #[serde(rename = "_links", default, deserialize_with = "null_as_default")]
     pub links: ReportLinks,
 }
 
@@ -421,6 +435,7 @@ impl TransactionsPage {
 
 #[derive(Deserialize)]
 pub(crate) struct AccountsBody {
+    #[serde(deserialize_with = "null_as_default")]
     accounts: Vec<AccountDetails>,
 }
 

@@ -34,7 +34,7 @@ use crate::LinkClient as Client;
 use crate::blocking;
 use crate::common::{
     Amount, AuthorisationId, Href, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
-    UrlOrigin, header_text, max_chars, redact_opt, require,
+    UrlOrigin, header_text, max_chars, null_as_default, redact_opt, require,
 };
 use crate::consent::{
     ASPSP_SCA_APPROACH, AccountReference, Authorisation, authorisation, with_redirect,
@@ -446,7 +446,7 @@ pub struct CreatedPayment {
     #[serde(rename = "paymentId")]
     pub payment_id: PaymentId,
     /// Its links (`_links`).
-    #[serde(rename = "_links", default)]
+    #[serde(rename = "_links", default, deserialize_with = "null_as_default")]
     pub links: PaymentLinks,
     /// How the customer will confirm, as the bank chose (the `ASPSP-SCA-Approach`
     /// header).
@@ -498,7 +498,7 @@ pub(crate) struct StatusBody {
 
 #[derive(Deserialize)]
 pub(crate) struct AuthorisationsBody {
-    #[serde(rename = "authorisationIds")]
+    #[serde(rename = "authorisationIds", deserialize_with = "null_as_default")]
     authorisation_ids: Vec<AuthorisationId>,
 }
 
