@@ -149,7 +149,7 @@ impl<'de> Deserialize<'de> for Recurrence {
     }
 }
 
-/// An account, by its IBAN and, optionally, currency (`account`,
+/// An account, by its IBAN and currency, each optional in the spec (`account`,
 /// `accountReferencePayment`).
 ///
 /// `Debug` masks the IBAN.
@@ -176,6 +176,16 @@ impl AccountReference {
         }
     }
 
+    /// An account named without an IBAN, as the spec allows for an account of a
+    /// consent and for the payer's. The payee's account needs one.
+    #[must_use]
+    pub fn without_iban() -> Self {
+        Self {
+            iban: None,
+            currency: None,
+        }
+    }
+
     /// Its currency, alpha-3 (`"UAH"`; the spec's form is three capital letters, and a
     /// request with another is refused before sending). The bank answers
     /// `CURRENCY_MISMATCH` when it is not the account's.
@@ -185,8 +195,7 @@ impl AccountReference {
         self
     }
 
-    pub(crate) fn check(&self, what: &'static str) -> Result<()> {
-        require(self.iban.as_ref().map_or("", Iban::as_str), what)?;
+    pub(crate) fn check(&self) -> Result<()> {
         if self.iban.as_ref().is_some_and(|iban| !iban.fits_pattern()) {
             return Err(InvalidRequest::new(
                 "an account's IBAN does not fit the spec's pattern ([A-Z]{2}[0-9]{2}[a-zA-Z0-9]{1,30})",
@@ -231,7 +240,7 @@ impl AccountRights {
 }
 
 /// The accounts a consent covers, by kind of account (`access`). Each kind is
-/// optional; [`Client::create_consent`] wants at least one account.
+/// optional, as the spec has it: a consent may name no account.
 ///
 /// ```
 /// use monobank_openbanking::consent::{AccessRight, AccountAccess, AccountReference, AccountRights};
@@ -423,13 +432,8 @@ impl CreateConsentRequest {
         if self.frequency_per_day == 0 {
             return Err(InvalidRequest::new("frequencyPerDay must be at least 1").into());
         }
-        if self.access.all().next().is_none() {
-            return Err(InvalidRequest::new("a consent needs at least one account").into());
-        }
         for rights in self.access.all() {
-            rights
-                .account
-                .check("an account of the consent has no IBAN")?;
+            rights.account.check()?;
             if rights.rights.is_empty() {
                 return Err(InvalidRequest::new("an account of the consent has no rights").into());
             }
@@ -836,10 +840,10 @@ monobank_core::endpoints! {
     ///   [`CURRENCY_MISMATCH`](crate::CURRENCY_MISMATCH) when a currency is not the
     ///   account's), 401 (the certificate is not accepted), 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent:
-    ///   `frequencyPerDay` of 0, no account, an account without an IBAN or without
-    ///   rights, a right the spec does not list ([`AccessRight::Unknown`]), an IBAN
-    ///   (of an account or the PSU) that does not fit the spec's pattern, an account
-    ///   currency that is not three capital letters, a redirect URI that is not an
+    ///   `frequencyPerDay` of 0, an account without rights, a right the spec does not
+    ///   list ([`AccessRight::Unknown`]), an IBAN (of an account or the PSU) that does
+    ///   not fit the spec's pattern, an account currency that is not three capital
+    ///   letters, a redirect URI that is not an
     ///   absolute URI (see
     ///   [`CreateConsentRequest::redirect_uri`]), a header value that cannot be sent.
     /// - [`Error::MissingData`](crate::Error::MissingData): the answer began and broke

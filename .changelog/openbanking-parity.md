@@ -18,4 +18,6 @@
 - Open Banking: when the answer to a new consent, payment or authorisation breaks off or
   times out, the clients return `Error::MissingData` (the outcome is unknown) instead of
   `Error::Transport`.
+- Open Banking: a consent without accounts, and a consent's or payer's account without an
+  IBAN (`AccountReference::without_iban`), are sent, as the spec allows.
 - Open Banking docs: repeated reads may count towards a consent's `frequencyPerDay`.

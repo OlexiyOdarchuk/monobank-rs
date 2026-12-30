@@ -33,7 +33,7 @@ use crate::LinkClient as Client;
 #[cfg(feature = "blocking")]
 use crate::blocking;
 use crate::common::{
-    Amount, AuthorisationId, Href, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
+    Amount, AuthorisationId, Href, Iban, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
     UrlOrigin, header_text, max_chars, not_blank, null_as_default, redact_opt, require,
 };
 use crate::consent::{
@@ -382,10 +382,12 @@ impl CreatePaymentRequest {
             return Err(InvalidRequest::new("the payment amount must be more than zero").into());
         }
         let instructed_amount = Amount::from_money(self.amount)?;
-        self.debtor_account
-            .check("the debtor account has no IBAN")?;
-        self.creditor_account
-            .check("the creditor account has no IBAN")?;
+        self.debtor_account.check()?;
+        require(
+            self.creditor_account.iban.as_ref().map_or("", Iban::as_str),
+            "the creditor account has no IBAN",
+        )?;
+        self.creditor_account.check()?;
         self.creditor.check()?;
         if let Some(text) = &self.remittance {
             require(text, "the remittance information is empty")?;
@@ -539,8 +541,8 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: an
     ///   amount of zero or less, a currency without an alpha-3 code, an amount the
     ///   spec's pattern does not allow (more than 14 digits before the dot, or a
-    ///   currency with more than 3 decimals, such as `CLF`), an account without an
-    ///   IBAN or with a currency that is not three capital letters, an IBAN (of an
+    ///   currency with more than 3 decimals, such as `CLF`), a payee's account without
+    ///   an IBAN, an account with a currency that is not three capital letters, an IBAN (of an
     ///   account or the PSU) that does not fit the spec's pattern, a creditor without
     ///   a name or with a name over 140 characters, a creditor id type the spec does
     ///   not list ([`CreditorIdType::Unknown`]), a creditor id not of the form its type

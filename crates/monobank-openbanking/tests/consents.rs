@@ -214,13 +214,6 @@ async fn create_consent_errors() {
     for bad in [
         CreateConsentRequest::new(
             psu(),
-            AccountAccess::new(),
-            Recurrence::Recurring,
-            date(2024, 12, 31),
-            4,
-        ),
-        CreateConsentRequest::new(
-            psu(),
             AccountAccess::new().card(AccountRights::new(account(), [])),
             Recurrence::Recurring,
             date(2024, 12, 31),
@@ -662,4 +655,35 @@ async fn a_base_url_keeps_its_ext_prefix() {
         .await
         .unwrap();
     assert_eq!(only_request(&server).await.url.path(), route);
+}
+
+/// The spec requires `access` but no list in it, and no `iban` in an account.
+#[test]
+fn a_consent_without_accounts_or_ibans_is_sent_as_the_spec_allows() {
+    let sent = |access: AccountAccess| {
+        let call = monobank_openbanking::calls::create_consent(&CreateConsentRequest::new(
+            Psu::new("8.8.8.8".parse().unwrap()),
+            access,
+            Recurrence::Recurring,
+            date(2027, 12, 31),
+            4,
+        ))
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(call.request().body_bytes().unwrap()).unwrap();
+        body["access"].clone()
+    };
+    assert_eq!(sent(AccountAccess::new()), serde_json::json!({}));
+    let rights = |account| AccountRights::new(account, [AccessRight::Balances]);
+    assert_eq!(
+        sent(
+            AccountAccess::new()
+                .card(rights(AccountReference::without_iban()))
+                .current(rights(AccountReference::without_iban().currency("UAH")))
+        ),
+        serde_json::json!({
+            "cards": [{"account": {}, "rights": ["balances"]}],
+            "payments": [{"account": {"currency": "UAH"}, "rights": ["balances"]}],
+        })
+    );
 }
