@@ -147,8 +147,9 @@ fn checked_line(mut item: BasketItem) -> Result<BasketItem, BasketProblem> {
 
 /// Why [`Basket::build`] refused a basket.
 ///
-/// `Display` names the line by its place (from 0) and the problem, and the sums for a
-/// total that does not add up; never a name, code or anything else from the line.
+/// `Display` names the line by its place (from 0) and the problem, never a sum, name,
+/// code or anything else from the basket. The sums of an amount that does not match are
+/// in [`BasketProblem::AmountMismatch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BasketError {
     line: Option<usize>,
@@ -214,10 +215,9 @@ impl fmt::Display for BasketError {
             BasketProblem::NegativePrice => f.write_str("the price of a unit is negative"),
             BasketProblem::WrongTotal => f.write_str("the total is not quantity times price"),
             BasketProblem::TooLarge => f.write_str("quantity times price is too large"),
-            BasketProblem::AmountMismatch { lines, amount } => write!(
-                f,
-                "the lines add up to {lines} minor units, the invoice's amount is {amount}"
-            ),
+            BasketProblem::AmountMismatch { .. } => {
+                f.write_str("the lines do not add up to the invoice's amount")
+            }
         }
     }
 }
@@ -250,6 +250,24 @@ mod tests {
     fn problem(basket: Basket, amount: i64) -> (Option<usize>, BasketProblem) {
         let error = basket.build(uah(amount)).unwrap_err();
         (error.line(), error.problem().clone())
+    }
+
+    /// An error text names the field and the line, never a value: the sums are in
+    /// [`BasketProblem::AmountMismatch`] for a caller that wants them.
+    #[test]
+    fn the_mismatch_text_has_no_sums() {
+        let error = BasketError::new(
+            None,
+            BasketProblem::AmountMismatch {
+                lines: 12_345,
+                amount: 67_890,
+            },
+        );
+        assert_eq!(
+            error.to_string(),
+            "invalid basket: the lines do not add up to the invoice's amount"
+        );
+        assert!(!Error::from(error).to_string().contains(char::is_numeric));
     }
 
     #[test]

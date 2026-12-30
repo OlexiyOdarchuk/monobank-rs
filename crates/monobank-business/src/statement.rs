@@ -86,8 +86,8 @@ fn lenient_currency<'de, D: serde::Deserializer<'de>>(
 
 /// One operation of an account's statement (`StatementItem`).
 ///
-/// `Debug` hides the purpose, the counterparty and the real payer. The spec marks
-/// no field required; `id`, `time` and `amount` are read as required all the same,
+/// `Debug` hides the receipt id, purpose, counterparty and real payer.
+/// The spec marks no field required; `id`, `time` and `amount` are read as required all the same,
 /// as a row without them cannot be told apart or placed in time.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -169,7 +169,7 @@ impl fmt::Debug for StatementItem {
             .field("description", &Redacted)
             .field("amount", &self.amount)
             .field("currency_code", &self.currency_code)
-            .field("receipt_id", &self.receipt_id)
+            .field("receipt_id", &redact_opt(self.receipt_id.as_ref()))
             .field("counter_edrpou", &redact_opt(self.counter_edrpou.as_ref()))
             .field("counter_iban", &self.counter_iban)
             .field("counter_name", &self.counter_name.as_deref().map(Initial))

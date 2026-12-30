@@ -438,18 +438,27 @@ while the owner was away, 2026-12-24):
   registry names), e-mails, phones, tax numbers, ЄДРПОУ codes, document numbers,
   addresses, signatures. Images, logos and seals show only whether they are set (or
   their size).
-- Masked: a person's or a company's name as its first letter (`Ш***`); an IBAN as its
-  country and last four (`UA***6001`); a card number or card mask as its last four
-  (`***1111`; some crates hide a bank's mask entirely).
-- A URL as its origin, `https://host:port/***`; an app scheme with no origin and `//`
-  after it (`myshop://`) as `scheme://***`; an empty one as `""`; anything else
-  (unparsable, `mailto:`, `myapp:done`, a mistyped `ivan:secret@host` whose "scheme" is
-  a user name) as `***`. The bank's own links (payment pages, deeplinks) too: the id
-  they carry is shown on its own.
-- Visible: ids the bank or the SDK makes (invoice, order, payment ids, references),
-  amounts, currencies, statuses, timestamps, booleans, kinds, counts, the bank's own
-  texts (failure reasons, operator comments). A few ids that name one person's grant
-  (corporate's `RequestId` and `SignatureRequestId`) show only their last four.
+- A name shows at most its first letter (`Ш***`). A one-character name is `***`.
+  An IBAN shows at most the country and last four (`UA***6001`), a card mask at most
+  the last four (`***1111`). Hide non-ASCII IBANs and card masks entirely. The same
+  applies to IBANs of eight characters or fewer and card masks of six or fewer.
+  Business hides both `CardNumber` and `MaskedPan` entirely.
+- Hide account ids (including Open Banking's `AccountId`) and private jar ids.
+  The exceptions are the public `ShortJarId` of a share link and `LongJarId` of a
+  widget. Both identify a public jar and remain visible in `Debug`.
+- A URL shows at most its origin (`https://host:port/***`), an app URL only its
+  scheme (`myshop://***`). Require an explicit `scheme://` followed by a non-slash
+  character in the original text. A parser can turn a path into a host (`https:///x`)
+  or take an origin from a nested URL (`blob:https://h/x`). Both are `***`, as are
+  `mailto:`, `myapp:done` and a mistyped `ivan:secret@host`. An empty URL is `""`.
+  The same rules apply to the bank's payment pages and deep links.
+- Unless an API has stricter rules below, show ids the bank or the SDK makes
+  (invoice, order, payment ids, references), amounts, currencies, statuses,
+  timestamps, booleans, kinds, counts and the bank's own texts (failure reasons). An
+  operator's comment on an application (corporate's `cause`, Open Banking's
+  `rejectReason`) is hidden: it is free text about the applicant. A few ids that name one
+  person's grant (corporate's `RequestId` and `SignatureRequestId`) show only their last
+  four.
 
 Each crate's `redact_tests` (in acquiring, `redact.rs`) formats every such type with
 `{:?}` and `{:#?}` over fake values and checks that none of them comes out. An id
@@ -697,7 +706,8 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   confirm or release), for a receiver that does something in between: the personal
   receiver queues the event for its relay targets there (#55).
   `WebhookError::ShuttingDown` (503): the receiver takes no more events (the personal
-  relay after its `shutdown`), so the bank delivers again later.
+  relay after its `shutdown`). Whether the bank delivers again is up to its API: the
+  personal spec promises that only when no answer came.
 
 Each API crate adds `verify(key, body, x_sign)`, `parse(body)` and a `Receiver` that
 combines them. Its main way in is the closure form (maintainer, 2026-12-16):
@@ -1050,6 +1060,11 @@ a known error format) and `new-field` (a key the model does not have).
 - Plain `http://` base URLs only for loopback, unless `allow_insecure_base_url(true)`.
   Same for the corporate callback URL (`ensure_secure_url`). Base URLs with a user name,
   password, query or fragment are refused.
+- A URL the user gives must have `//` and a host right after the scheme in its own text
+  (`ensure_explicit_host`, called before parsing): `https:/x`, `https:///x`, `https:x`
+  and `https:\x` are `InvalidRequest`, unquoted. The parser would read `x` as the host,
+  so the token would go there and errors would name it. Base and proxy URLs, webhook and
+  callback URLs, relay targets and Laravel's `monobank:webhook` all go through it.
 - The SDK's own HTTP client does not follow redirects: a redirect would carry `X-Token`
   and signatures to wherever it points. A 3xx comes back as `ApiError`.
 - Signature checks are mandatory in receivers; HMAC compared in constant time; ECDSA
@@ -1225,8 +1240,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   a string or a number (the spec's example is a number). `Debug` masks client,
   account, jar and send ids, IBANs (country + last 4), card masks (last 4), names
   (first letter), the webhook URL's path, the TIN, a statement row's description,
-  comment, receipt number and counterparty, and a jar's title and description (#265;
-  corporate's `ClientInfo` reuses this `Jar` and hides `is_adult` too). The public
+  comment, receipt number, invoice id, balance and counterparty, and a jar's title
+  and description. `ClientInfo` hides permissions and shows only counts of accounts,
+  jars and managed clients. `Account` hides credit limit and cashback type (#265,
+  #388). `ManagedClient` shows how many accounts it has. Corporate's types of the same names
+  have the same masks and reuse this `Jar`. The public
   jar reads (`jar::Jar`, `JarPage`) hide the title, the description (only whether there
   is one), the owner's name and the pictures (`ownerIcon`, `avatar`) (#323). `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
@@ -1674,8 +1692,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Contact streams follow `hasMore`, or without it go on while pages are full, and
   yield each contact id once.
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first
-  letter), card numbers (last 4), salary amounts, payment purposes, registry names,
-  decline reasons and the webhook URLs' paths and secrets. Payslip calls send
+  letter), card numbers, salary amounts, payment purposes and codes, statement receipt
+  ids, registry names, decline reasons and the webhook URLs' paths and secrets.
+  `RecipientSearch` hides the registry id and `RegistryRecipient` shows only status
+  and the number of errors. Payslip calls send
   `X-Token` though the spec lists none for them. Webhook URLs must be `https` (the
   bank calls them; no loopback exception). The separate `webhook::Receiver` checks the Bearer token against
   the unexpired access tokens supplied by the company's token endpoint, the
@@ -1876,7 +1896,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `personal_payment` example asks the token's owner to pay 1 UAH to `MONO_PAYEE_IBAN`, and
   runs only with `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money`. Changing a real order
   (`installment_lifecycle`) or putting a cart at a real store's QR code
-  (`installment_qr_cart`) needs `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`.
+  (`installment_qr_cart`) needs `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`. The
+  `acquiring_receipt` example's `send` has the bank mail a real receipt, and runs only with
+  `MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt`. The `acquiring_direct` example
+  (`payment_direct`, `sync_payment` with card data) reads only `MONO_ACQUIRING_TEST_TOKEN`
+  and builds its client with `Mode::Test`.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
   refused before sending. `GET invoice/receipt` with `email` is never resent (each
@@ -2027,7 +2051,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   payment and refunds it, and the `acquiring_split_live` example needs
   `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`, the `personal_payment` example
   `MONO_PAYEE_IBAN` and `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money`, the installment examples
-  `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
+  `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`, the `acquiring_receipt` example's `send`
+  `MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
   run by hand; never in CI, never committed. The `acquiring_axum` example is run by hand too: it
   needs `MONOBANK_ACQUIRING_TEST_TOKEN` (it reads no other token), the address of a tunnel in
   `MONOBANK_PUBLIC_URL` and `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.

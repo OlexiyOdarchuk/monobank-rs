@@ -1,0 +1,93 @@
+//! The one check of a URL's text that has to come before parsing.
+
+use alloc::format;
+
+use crate::error::{Error, Result};
+
+/// Refuses a URL whose text does not have `//` and a host right after the scheme. Call
+/// it before parsing: the parser repairs `https:/x`, `https:///x`, `https:x` and
+/// `https:\x` into `https://x`, so a part of the path becomes the host, which is then
+/// connected to and named in errors and logs.
+///
+/// Ordinary URLs pass whatever their scheme; the caller checks the scheme and the rest
+/// after parsing. `what` names the URL in the message, which never quotes it.
+///
+/// # Errors
+///
+/// [`Error::InvalidRequest`].
+#[doc(hidden)]
+pub fn ensure_explicit_host(url: &str, what: &str) -> Result<()> {
+    if has_explicit_host(url) {
+        Ok(())
+    } else {
+        Err(Error::invalid(format!(
+            "{what} is not a valid absolute URL: `//` and a host must follow the scheme"
+        )))
+    }
+}
+
+/// The scheme ends at the first `:`, as the parser reads it. The parser takes `\` for
+/// `/` and drops tabs and line breaks, so none of them may stand where the host starts.
+pub(crate) fn has_explicit_host(url: &str) -> bool {
+    url.split_once(':')
+        .filter(|(scheme, _)| !scheme.is_empty())
+        .and_then(|(_, rest)| rest.strip_prefix("//"))
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(['/', '\\', '\t', '\r', '\n']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_must_follow_two_slashes() {
+        for bad in [
+            "http:/s3cret/x",
+            "http:///s3cret/x",
+            "http:s3cret/x",
+            "https:/s3cret/v1",
+            "https:///s3cret/v1",
+            "https:s3cret/x",
+            "https:\\s3cret\\x",
+            "https:\\\\s3cret\\x",
+            "https:/\\s3cret/x",
+            "https://\\s3cret/x",
+            // The parser drops tabs and line breaks, wherever they are.
+            "https:/\t/s3cret/x",
+            "https://\t/s3cret/x",
+            "https://\r\n/s3cret/x",
+            "blob:https://s3cret/x",
+            "mailto:s3cret@e.example",
+            "s3cret/x",
+            "https://",
+            "https:",
+            "://s3cret/x",
+            "",
+        ] {
+            let error = ensure_explicit_host(bad, "the base URL").unwrap_err();
+            assert!(matches!(error, Error::InvalidRequest(_)), "{bad:?}");
+            for text in [format!("{error}"), format!("{error:?}")] {
+                assert!(text.contains("the base URL"), "{text}");
+                assert!(!text.contains("s3cret"), "{bad:?}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_urls_pass() {
+        for ok in [
+            "https://api.monobank.ua",
+            "HTTPS://Api.Monobank.ua/",
+            "https://h.example:8443/prefix?k=v",
+            "https://[2001:db8::1]:8443/x",
+            "http://[::1]:9000",
+            "http://127.0.0.1",
+            "http://localhost:8080/a//b",
+            // The parser trims the space and reads the rest as written.
+            " https://h.example/x",
+            "https://h.example\\x",
+        ] {
+            assert!(ensure_explicit_host(ok, "u").is_ok(), "{ok}");
+        }
+    }
+}

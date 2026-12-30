@@ -1,0 +1,77 @@
+---
+title: "Wait for a monobank invoice to settle in Rust: lost webhooks and expired invoices"
+description: "poll_invoice in Rust: read an acquiring invoice until it is paid, failed or expired, for a webhook that never came and for the expired invoices the bank sends no webhook for."
+sidebar:
+  order: 3
+  label: "Wait for the status"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** know how an invoice ended when no webhook says so. Two cases need it:
+
+- a webhook was lost (your server was down, the bank gave up after its retries);
+- the invoice **expired unpaid**. The bank sends an `expired` webhook only for a hold not
+  captured in time and for an invoice created with `saveCardData`. The docs for
+  `payment-direct` and `wallet/payment` promise none. For every other invoice, only
+  asking shows that it is dead.
+
+Webhooks stay the main way to follow invoices (see
+[Accept a payment](/rust/en/guides/acquiring/accept-payment/)); the bank asks not to use
+the status call instead of them.
+
+The program is
+[`examples/acquiring_poll.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_poll.rs).
+On a test token it makes an invoice that can be paid for 3 minutes and waits for it; with
+an invoice id it waits for that one:
+
+```sh
+MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_poll
+```
+
+## 1. Poll
+
+<Example example="monobank/acquiring_poll#poll" />
+
+- `PollOptions::new(timeout)` is the longest wait, counted from the call; at most 30 days,
+  the longest an invoice can be paid. The time spent in the rate limiter, in retries and
+  waiting for answers counts too.
+- `interval` is the pause between reads: 2 s by default, at least 500 ms. The bank
+  documents no limit for `invoice/status`; keep it modest.
+- `stop_on_hold()` ends the wait at `hold` too, for a hold you then capture (see
+  [Holds](/rust/en/guides/acquiring/holds/)). Without it `hold` is waited through.
+- A 429, a 5xx or a transport error does not end the poll: it waits and reads again.
+  The errors that waiting will not fix do: 4xx (an unknown invoice, a bad token), an
+  answer that cannot be read, a blank invoice id.
+- Nothing runs in the background. Dropping the future stops the poll.
+
+## 2. Read the outcome
+
+`poll_invoice` answers `PollOutcome::Done(invoice)` when the status ends the wait
+(`success`, `failure`, `reversed`, `expired`, or `hold` with `stop_on_hold`), and
+`PollOutcome::TimedOut(last)` with the last state it read, if any, when the time ran out.
+The enum is `#[non_exhaustive]`, so a `match` needs a last arm.
+
+<Example example="monobank/acquiring_poll#next" />
+
+When the time runs out, only an invoice last seen as `created` is safe to take away: a
+`processing` one has a payment under way, and with nothing read you know nothing.
+
+<Example example="monobank/acquiring_poll#act" />
+
+## What can go wrong
+
+- The status you read and a webhook can cross: act on each state once (keep the state
+  with the later `modified_date`).
+- A status this version of the SDK does not know reads as `InvoiceStatus::Unknown`, and
+  `is_terminal` is `false` for it: the poll goes on until the timeout.
+- Several programs polling the same invoices share the bank's limits. Give the client a
+  [rate limiter](/rust/en/solutions/rate-limits/) if you poll many at once.
+
+## Links
+
+- Rustdoc: [`Client::poll_invoice`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.poll_invoice),
+  [`poll`](https://docs.rs/monobank/latest/monobank/acquiring/poll/index.html).
+- The bank: [invoice/status](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--status),
+  [invoice/create](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--create)
+  (when `expired` webhooks come).

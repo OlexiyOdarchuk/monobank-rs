@@ -158,8 +158,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // region: shutdown
-    // When the app stops: the receiver answers 503 from now on (the bank delivers again
-    // later), and the deliveries already queued get 10 s.
+    // When the app stops: the receiver answers 503 from now on, and the deliveries
+    // already queued get 10 s.
     receiver.relay().shutdown(Duration::from_secs(10)).await;
     for target in receiver.relay().targets() {
         println!(

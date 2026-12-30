@@ -69,7 +69,8 @@ monobank_core::string_enum! {
         Success = "success",
         /// The payment failed; see [`Invoice::failure_reason`] and [`Invoice::err_code`].
         Failure = "failure",
-        /// Paid and then refunded in full.
+        /// The payment went back after it succeeded. The bank does not document whether a
+        /// partial refund gives this status too: add up [`Invoice::cancel_list`].
         Reversed = "reversed",
         /// Not paid in time.
         Expired = "expired",

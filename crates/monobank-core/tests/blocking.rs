@@ -42,6 +42,19 @@ fn async_on(server: &MockServer) -> Transport {
         .unwrap()
 }
 
+#[test]
+fn debug_shows_only_the_origin() {
+    let transport = blocking::Transport::builder("https://api.monobank.ua")
+        .base_url("https://h.example:8443/s3cret/v1")
+        .build()
+        .unwrap();
+    for debug in [format!("{transport:?}"), format!("{transport:#?}")] {
+        assert!(debug.contains("https://h.example:8443"), "{debug}");
+        assert!(!debug.contains("s3cret"), "{debug}");
+        assert!(!debug.contains("v1"), "{debug}");
+    }
+}
+
 /// Runs `f` on a thread of its own, as a blocking client runs outside the runtime the
 /// mock server lives in.
 async fn off_runtime<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -592,6 +605,49 @@ fn a_refused_connection_is_a_connect_error_without_the_url() {
     let all = format!("{err} {err:?} {:?}", std::error::Error::source(transport));
     for hidden in ["SECRET", "token", "/personal"] {
         assert!(!all.contains(hidden), "{hidden} in {all}");
+    }
+}
+
+#[test]
+fn a_base_url_without_two_slashes_is_refused_unquoted() {
+    for url in [
+        "http:/s3cret/x",
+        "http:///s3cret/x",
+        "http:s3cret/x",
+        "https:/s3cret/v1",
+        "https:///s3cret/v1",
+        "https:s3cret/x",
+        "https:\\s3cret\\x",
+    ] {
+        for allow in [false, true] {
+            let builder = blocking::Transport::builder("https://api.monobank.ua")
+                .base_url(url)
+                .allow_insecure_base_url(allow);
+            assert!(!format!("{builder:?}").contains("s3cret"), "{url}");
+            let error = builder.build().unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{url}: {error:?}"
+            );
+            assert!(!format!("{error} {error:?}").contains("s3cret"), "{url}");
+        }
+    }
+    // As a default base URL: what the built client prints.
+    for url in ["http:/s3cret/x", "https:/s3cret/v1", "https:s3cret/x"] {
+        let debug = format!("{:?}", blocking::Transport::new(url));
+        assert!(!debug.contains("s3cret"), "{url}: {debug}");
+    }
+    for (url, shown) in [
+        ("HTTPS://H.example/v1", "https://h.example"),
+        ("https://h.example:8443/v1", "https://h.example:8443"),
+        ("https://[2001:db8::1]/v1", "https://[2001:db8::1]"),
+        ("http://127.0.0.1/v1", "http://127.0.0.1"),
+    ] {
+        let built = blocking::Transport::builder("https://api.monobank.ua")
+            .base_url(url)
+            .build()
+            .unwrap();
+        assert!(format!("{built:?}").contains(shown), "{url}: {built:?}");
     }
 }
 

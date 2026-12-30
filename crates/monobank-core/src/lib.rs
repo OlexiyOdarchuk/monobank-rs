@@ -191,6 +191,7 @@ mod tls;
 #[cfg(feature = "tokio")]
 mod transport;
 mod transport_error;
+mod url_text;
 mod walk;
 #[cfg(feature = "tokio")]
 pub mod webhook;
@@ -238,6 +239,8 @@ pub use retry::{is_retryable_status, retry_after};
 #[doc(hidden)]
 #[cfg(feature = "tokio")]
 pub use transport::{ApiResponse, Transport, TransportBuilder};
+#[doc(hidden)]
+pub use url_text::ensure_explicit_host;
 #[doc(hidden)]
 pub use walk::statement_walk_end;
 

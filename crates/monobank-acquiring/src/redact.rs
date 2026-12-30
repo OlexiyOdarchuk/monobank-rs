@@ -14,18 +14,6 @@ impl fmt::Debug for Redacted {
     }
 }
 
-/// A name as its first letter and `***`: enough to tell two apart in a log.
-pub(crate) struct Initial<'a>(pub(crate) &'a str);
-
-impl fmt::Debug for Initial<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(first) = self.0.chars().next() {
-            write!(f, "{first}")?;
-        }
-        f.write_str("***")
-    }
-}
-
 /// `Some(***)` or `None`: shows whether an optional value is there, not what it is.
 pub(crate) fn redact_opt<T>(value: Option<&T>) -> Option<Redacted> {
     value.map(|_| Redacted)
@@ -42,18 +30,20 @@ pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         #[cfg(feature = "std")]
-        if let Ok(url) = url::Url::parse(self.0) {
-            // http(s), ws(s) and ftp: scheme, host and port.
-            if url.origin().is_tuple() {
-                return write!(f, "{}/***", url.origin().ascii_serialization());
+        // Parsing alone can turn a path into a host (https:///x) or lift a nested
+        // origin out of a blob URL. Require the authority in the original text.
+        if let Ok(url) = url::Url::parse(self.0)
+            && let Some((scheme, rest)) = self.0.split_once("://")
+            && scheme.eq_ignore_ascii_case(url.scheme())
+            && !rest.is_empty()
+            && !rest.starts_with(['/', '\\', '\t', '\r', '\n'])
+        {
+            let origin = url.origin();
+            if origin.is_tuple() {
+                return write!(f, "{}/***", origin.ascii_serialization());
             }
-            // An app's own scheme (`myapp://`) has an opaque origin (`null`), and its
-            // "host" or path can carry anything: the scheme only. Without `//` after
-            // the colon the "scheme" may be a user name of a mistyped URL
-            // (`ivan:secret@host`), so nothing is shown.
-            if has_authority(self.0, url.scheme()) {
-                return write!(f, "{}://***", url.scheme());
-            }
+            // An app URL can carry personal data even in its host.
+            return write!(f, "{}://***", url.scheme());
         }
         #[cfg(not(feature = "std"))]
         return without_parser(self.0, f);
@@ -83,6 +73,9 @@ fn without_parser(text: &str, f: &mut impl fmt::Write) -> fmt::Result {
     let Some(after) = rest.strip_prefix("//").filter(|_| is_scheme) else {
         return f.write_str("***");
     };
+    if after.is_empty() || after.starts_with(['/', '\\', '\t', '\r', '\n']) {
+        return f.write_str("***");
+    }
     let scheme = scheme.to_ascii_lowercase();
     // The schemes whose origin is scheme, host and port, with their default ports.
     let default_port = match scheme.as_str() {
@@ -160,14 +153,6 @@ fn plain_host(host: &str) -> bool {
         })
 }
 
-/// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
-/// does not change its length.
-#[cfg(feature = "std")]
-fn has_authority(text: &str, scheme: &str) -> bool {
-    text.get(scheme.len()..)
-        .is_some_and(|rest| rest.starts_with("://"))
-}
-
 /// `Some(origin/***)` or `None`, for an optional URL.
 pub(crate) fn origin_opt(url: Option<&String>) -> Option<UrlOrigin<'_>> {
     url.map(|url| UrlOrigin(url))
@@ -214,6 +199,30 @@ impl fmt::Debug for PanMask<'_> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn iban_mask_boundaries() {
+        for (iban, shown) in [
+            ("UA12345", "Iban(***)"),
+            ("UA123456", "Iban(***)"),
+            ("UA1234567", "Iban(***)"),
+            ("UA123Ї4567", "Iban(***)"),
+        ] {
+            assert_eq!(format!("{:?}", crate::Iban::new(iban)), shown);
+        }
+    }
+
+    #[test]
+    fn card_mask_boundaries() {
+        for (card, shown) in [
+            ("12345", "MaskedPan(***)"),
+            ("123456", "MaskedPan(***)"),
+            ("1234567", "MaskedPan(***)"),
+            ("12Ї34567", "MaskedPan(***)"),
+        ] {
+            assert_eq!(format!("{:?}", crate::MaskedPan::new(card)), shown);
+        }
+    }
+
     /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
     /// an app URL with `//`, nothing of anything else.
     #[test]
@@ -227,7 +236,14 @@ mod tests {
             ("", "\"\""),
             ("not a url", "***"),
             ("mailto:ivan@e.example", "***"),
-            ("myapp://x", "myapp://***"),
+            ("myapp://shop/x", "myapp://***"),
+            ("HTTPS://Shop.Example:443/x", "https://shop.example/***"),
+            ("https:x", "***"),
+            ("https:/x/y", "***"),
+            ("https:///x/y", "***"),
+            ("http:///x", "***"),
+            ("blob:https://h/x", "***"),
+            ("file:///etc/passwd", "***"),
             ("MyApp://pay/1042?code=77", "myapp://***"),
             ("myapp:done", "***"),
             // A mistyped URL: its "scheme" is a user name.
@@ -255,7 +271,14 @@ mod tests {
             ("", "\"\""),
             ("not a url", "***"),
             ("mailto:ivan@e.example", "***"),
-            ("myapp://x", "myapp://***"),
+            ("myapp://shop/x", "myapp://***"),
+            ("HTTPS://Shop.Example:443/x", "https://shop.example/***"),
+            ("https:x", "***"),
+            ("https:/x/y", "***"),
+            ("https:///x/y", "***"),
+            ("http:///x", "***"),
+            ("blob:https://h/x", "***"),
+            ("file:///etc/passwd", "***"),
             ("MyApp://pay/1042?code=77", "myapp://***"),
             ("myapp:done", "***"),
             ("ivan:secret@host.example", "***"),
@@ -296,12 +319,12 @@ mod tests {
             ("https://xn--e1afmkfd.example/", "https://***"),
             ("https://магазин.example/", "https://***"),
             ("https://user@/x", "https://***"),
-            ("https:///x", "https://***"),
+            ("https:///x", "***"),
             ("https://e.example./", "https://***"),
             ("https://e..example/", "https://***"),
             ("https://e_shop.example/", "https://***"),
             // No origin of their own, or no `//`.
-            ("file:///etc/passwd", "file://***"),
+            ("file:///etc/passwd", "***"),
             ("https:/e.example", "***"),
             ("1http://e.example", "***"),
             ("a@b://e.example", "***"),
@@ -617,7 +640,11 @@ mod tests {
             r#"{{"merchantId":"m-12","merchantName":"{NAME}","edrpou":"{EDRPOU}"}}"#
         ))
         .unwrap();
-        check(&merchant, &[NAME, EDRPOU, "Тарас"], &["m-12", "Ш***"]);
+        check(
+            &merchant,
+            &[NAME, EDRPOU, "Тарас", "Ш*"],
+            &["m-12", "merchant_name: ***"],
+        );
     }
 
     #[test]

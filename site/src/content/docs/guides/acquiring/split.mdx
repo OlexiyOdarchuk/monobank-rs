@@ -1,0 +1,85 @@
+---
+title: "Розщеплення платежів в еквайрингу monobank на Rust"
+description: "Одна оплата, виплачена кільком отримувачам, на Rust: перелік отримувачів, отримувач у кожному рядку кошика, часткове повернення розщепленої оплати і розщеплення у виписці."
+sidebar:
+  order: 9
+  label: "Розщеплення"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** одна оплата покупця, виплачена кільком отримувачам: маркетплейс, у
+замовленні якого товари кількох продавців. monobank називає це розщепленням (сплітуванням,
+multi-merchant): кожен рядок кошика називає отримувача, якому його виплачують.
+
+**Що потрібно:** мерчант, якому банк налаштував схему розщеплення, із зареєстрованими
+отримувачами. **Не пробуйте на тестовому токені, який вам потрібен:** розробники
+повідомляють, що один виклик розщеплення назавжди вмикає для тестового токена режим
+розщеплення. Клієнт у `Mode::Test` ці виклики відхиляє; [гайд з
+тестування](/rust/guides/acquiring/testing/#split-payments) пояснює чому і як усе ж
+перевірити.
+
+Програма лежить у репозиторії як
+[`examples/acquiring_split_live.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_split_live.rs).
+Вона працює лише з `MONO_ALLOW_SPLIT`, рівною `yes-switch-split-on-for-good`:
+
+<Example example="monobank/acquiring_split_live#consent" />
+
+З власним токеном магазину створюйте клієнт через `Client::new` (продакшн): там нічого не
+відхиляється.
+
+## 1. Отримувачі
+
+<Example example="monobank/acquiring_split_live#receivers" />
+
+- `split_receivers` перелічує отримувачів, яким можна платити: `id`, а також податковий
+  номер та ім'я, які `Debug` ховає (отримувач може бути фізичною особою).
+- `split_receiver(id)` читає одного отримувача в будь-якому статусі (`active`,
+  `processing`, `not_active`, `blocked`, `restricted`) разом з IBAN. Ім'я банк скорочує до
+  перших двох слів.
+
+## 2. Рахунок, виплачений отримувачам
+
+Кошик обов'язковий, і кожен рядок називає свого отримувача через
+`BasketItem::split_receiver`. `Basket` звіряє рядки із сумою ще до надсилання:
+
+<Example example="monobank/acquiring_split_live#invoice" />
+
+`wallet_payment` і `payment_direct` теж приймають кошик з отримувачами.
+
+## 3. Повернення
+
+Розщеплену оплату банк повертає повністю або частково, за одним чи кількома рядками
+кошика (сторінка invoice/create розщеплення). Для часткового повернення перелічіть
+повернені рядки з їхніми отримувачами:
+
+```rust
+use monobank::acquiring::invoice::CancelRequest;
+use monobank::acquiring::order::FiscalItem;
+use monobank::acquiring::{Decimal, InvoiceId, SplitReceiverId};
+
+let refund = CancelRequest::partial(InvoiceId::new("p2_9ZgpZVsl3"), 45000).item(
+    FiscalItem::new("Табурет", Decimal::from(1), 45000, "stool-1")
+        .split_receiver(SplitReceiverId::new("sr_aB3dC5eF7g")),
+);
+```
+
+`name`, `qty`, `sum`, `code` і `splitReceiverId` там обов'язкові.
+[Повернення](/rust/guides/acquiring/refunds/) показує решту шляху.
+
+## 4. Розщеплення потім
+
+- Виписка (`Client::statement`) перелічує частку кожного отримувача в операції в
+  `split_receiver_list`: її `amount`, `profit` після розрахунку й `agent_fee`.
+- `fiscal_checks` розщепленого рахунку містить чеки кожного отримувача з підключеним
+  ПРРО, кожен з іменем свого отримувача (див. [Чеки](/rust/guides/acquiring/receipts/)).
+
+## Посилання
+
+- Rustdoc: [`split`](https://docs.rs/monobank/latest/monobank/acquiring/split/index.html),
+  [`BasketItem::split_receiver`](https://docs.rs/monobank/latest/monobank/acquiring/order/struct.BasketItem.html#method.split_receiver),
+  [`Mode`](https://docs.rs/monobank/latest/monobank/acquiring/enum.Mode.html).
+- Банк: [розщеплення](https://monobank.ua/api-docs/acquiring/methods/split),
+  [split-receiver/list](https://monobank.ua/api-docs/acquiring/methods/split/get--api--merchant--split-receiver--list),
+  [split-receiver/get-by-id](https://monobank.ua/api-docs/acquiring/methods/split/get--api--merchant--split-receiver--get-by-id),
+  [invoice/create із розщепленням](https://monobank.ua/api-docs/acquiring/methods/split/post--api--merchant--invoice--create).

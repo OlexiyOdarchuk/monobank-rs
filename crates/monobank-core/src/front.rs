@@ -12,6 +12,7 @@ use crate::error::{ApiError, Error, Result};
 use crate::request::ApiRequest;
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
+use crate::url_text::{ensure_explicit_host, has_explicit_host};
 use crate::wire::{HeaderValue, Headers, StatusCode};
 
 /// The SDK's part of the `User-Agent`: the whole header by default, and its end when the
@@ -215,18 +216,31 @@ pub(crate) fn transport_failure<T>(error: TransportError, replay_safe: bool) -> 
     }
 }
 
-/// The scheme, host and port of `url`, or `<invalid>`: what a `Debug` of a base URL
-/// that is not checked yet may show.
+/// The scheme, host and port of `url`, the scheme alone (`myapp://***`) if it has no
+/// origin, or `<invalid>`: what a `Debug` of a base URL that is not checked yet may show.
+///
+/// The same check as `UrlOrigin` of the API crates: parsing alone can turn a path into a
+/// host (`https:/x`) or lift a nested origin out of a `blob:` URL, so the text itself
+/// must have the host (`has_explicit_host`).
 pub(crate) fn url_origin(url: &str) -> String {
-    Url::parse(url).map_or_else(
-        |_| "<invalid>".to_owned(),
-        |u| u.origin().ascii_serialization(),
-    )
+    if let Ok(parsed) = Url::parse(url)
+        && has_explicit_host(url)
+    {
+        let origin = parsed.origin();
+        if origin.is_tuple() {
+            origin.ascii_serialization()
+        } else {
+            format!("{}://***", parsed.scheme())
+        }
+    } else {
+        "<invalid>".to_owned()
+    }
 }
 
 /// A proxy URL: `http://` or `https://` with a host, user name and password allowed.
 /// The messages never quote it: it may hold the password.
 pub(crate) fn check_proxy_url(url: &str) -> Result<Url> {
+    ensure_explicit_host(url, "the proxy URL")?;
     let parsed =
         Url::parse(url).map_err(|_| Error::invalid("the proxy URL is not a valid absolute URL"))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
@@ -240,6 +254,7 @@ pub(crate) fn check_proxy_url(url: &str) -> Result<Url> {
 /// Parses a base URL: absolute, `http` or `https`, with a host, and nothing that would
 /// be sent along by accident (credentials, query, fragment).
 pub(crate) fn parse_base_url(url: &str) -> Result<Url> {
+    ensure_explicit_host(url, "the base URL")?;
     let parsed =
         Url::parse(url).map_err(|_| Error::invalid("the base URL is not a valid absolute URL"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -511,6 +526,63 @@ macro_rules! __transport_builder_methods {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proxy_url_without_two_slashes_is_refused_unquoted() {
+        for bad in [
+            "http:/s3cret:3128",
+            "http:///s3cret:3128",
+            "http:s3cret:3128",
+            "https:/ivan:s3cret@proxy",
+            "https:///s3cret/v1",
+            "https:s3cret/x",
+            "https:\\s3cret\\x",
+        ] {
+            let error = check_proxy_url(bad).unwrap_err();
+            assert!(matches!(error, Error::InvalidRequest(_)), "{bad}");
+            let text = format!("{error} {error:?}");
+            assert!(
+                text.contains("the proxy URL") && !text.contains("s3cret"),
+                "{text}"
+            );
+        }
+        for ok in [
+            "http://proxy:3128",
+            "HTTPS://ivan:s3cret@Proxy.example:8080",
+            "http://[::1]:3128",
+            "http://127.0.0.1:3128",
+        ] {
+            assert!(check_proxy_url(ok).is_ok(), "{ok}");
+        }
+    }
+
+    /// The cases of `UrlOrigin` in the API crates, in this function's form.
+    #[test]
+    fn url_origin_cases() {
+        for (url, shown) in [
+            (
+                "https://e.example:8443/s3cret?o=1#x",
+                "https://e.example:8443",
+            ),
+            ("http://ivan:secret@e.example/p", "http://e.example"),
+            ("HTTPS://Shop.Example:443/x", "https://shop.example"),
+            ("", "<invalid>"),
+            ("not a url", "<invalid>"),
+            ("mailto:ivan@e.example", "<invalid>"),
+            ("https:x", "<invalid>"),
+            ("https:/secret/x", "<invalid>"),
+            ("https:///secret/x", "<invalid>"),
+            ("https:\\\\secret\\x", "<invalid>"),
+            ("https://\\secret/x", "<invalid>"),
+            ("blob:https://h/x", "<invalid>"),
+            ("file:///etc/passwd", "<invalid>"),
+            ("myapp://shop/x", "myapp://***"),
+            ("myapp:done", "<invalid>"),
+            ("ivan:secret@host.example", "<invalid>"),
+        ] {
+            assert_eq!(url_origin(url), shown, "{url}");
+        }
+    }
     use crate::IdempotencyKey;
 
     /// 2026-01-01T00:00:00Z.
