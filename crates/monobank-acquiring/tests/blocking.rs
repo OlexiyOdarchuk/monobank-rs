@@ -15,7 +15,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use monobank_acquiring::invoice::{
     CancelRequest, CardData, CardNumberType, DirectPaymentRequest, FinalizeRequest, InvoiceRequest,
-    SyncCardData, SyncPaymentRequest, SyncPaymentSource,
+    InvoiceStatus, SyncCardData, SyncPaymentRequest, SyncPaymentSource,
 };
 use monobank_acquiring::merchant::StatementQuery;
 use monobank_acquiring::monopay::{MonopayKeyId, MonopayKeyImport};
@@ -443,10 +443,12 @@ async fn poll_invoice_times_out_with_the_last_state() {
     .await
     .unwrap();
     assert!(
-        matches!(&outcome, PollOutcome::TimedOut(Some(_))),
+        matches!(&outcome, PollOutcome::TimedOut(Some(invoice))
+            if invoice.invoice_id == InvoiceId::new("p2_9ZgpZVsl3")
+                && invoice.status == InvoiceStatus::Processing),
         "{outcome:?}"
     );
-    // Reads at 0, 0.5 and 1 s; the next would start at 1.5 s, past the deadline.
-    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    // Real HTTP reads and scheduling consume part of the polling budget.
+    assert!((1..=3).contains(&server.received_requests().await.unwrap().len()));
     assert!(started.elapsed() < Duration::from_secs(5));
 }

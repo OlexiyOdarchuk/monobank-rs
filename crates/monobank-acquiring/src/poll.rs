@@ -499,6 +499,32 @@ mod tests {
     }
 
     #[test]
+    fn time_spent_reading_counts_toward_the_poll_deadline() {
+        let interval = Duration::from_millis(500);
+        let options = PollOptions::new(Duration::from_millis(1200)).interval(interval);
+        // Instant replies allow starts at 0, 500, 1000 ms. Two 100 ms reads
+        // put the third start exactly at the deadline, so only two fit.
+        for (latency, expected_starts) in [(0, &[0, 500, 1000][..]), (100, &[0, 600][..])] {
+            let mut poll = InvoicePoll::new(options);
+            let mut elapsed = Duration::ZERO;
+            for (index, start) in expected_starts.iter().enumerate() {
+                assert_eq!(elapsed, Duration::from_millis(*start));
+                elapsed += Duration::from_millis(latency);
+                let step = poll.take(Ok(invoice("processing")), elapsed).unwrap();
+                if index + 1 == expected_starts.len() {
+                    assert_eq!(
+                        step,
+                        PollStep::Done(PollOutcome::TimedOut(Some(invoice("processing"))))
+                    );
+                } else {
+                    assert_eq!(step, PollStep::Wait(interval));
+                    elapsed += interval;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_time_left_is_the_rest_of_the_timeout() {
         let poll = InvoicePoll::new(ten_seconds());
         assert_eq!(poll.time_left(Duration::ZERO), Some(secs(10)));
