@@ -1,6 +1,8 @@
 //! Account information against a mock server. The answers are built from the examples
 //! of the spec (`specs/openbanking.json`, `2026.11.10`).
 
+// The clients here have no certificate, which takes `configure_reqwest_0_13` (see support).
+#![cfg(feature = "reqwest-0_13")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
