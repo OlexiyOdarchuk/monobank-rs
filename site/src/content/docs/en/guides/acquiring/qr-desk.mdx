@@ -52,27 +52,11 @@ amount:
 
 ### If the answer was lost
 
-`create_invoice` is sent once, and here a lost answer is not harmless: the amount may
-already be on a printed code that anyone can scan. After an error that leaves the outcome
-open (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with
-408, 429 or a 5xx status), look for your reference before you reset the desk or charge
-again:
-
-1. Read the desk first (`qr_details` and its invoice), then the statement. The other way
-   round, you miss a buyer who pays between the two reads.
-2. A row with your reference that is `success`, `hold` or `processing` is your invoice
-   (the last two are not final yet). A `failure` row does not count: it is an earlier
-   attempt with the same reference.
-3. Without such a row, your invoice is the one on the desk, if it has your reference.
-4. In neither: look again a little later before charging anew. The bank does not document
-   how soon a payment appears in the statement.
-5. If a read failed and the other one did not find it, you do not know: do not charge
-   again.
-
-The docs leave the value of `reference` to the merchant, so a new one for every attempt,
-stored before sending, tells the attempts apart. Keep the link from an order to all its
-attempts, and check every earlier one before a new attempt: otherwise two payments for one
-order go unnoticed.
+The amount may already be on a printed code that anyone can scan, so do not reset the desk
+or charge again: follow [the rules for a new attempt](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt), with one more read. Read the
+desk first (`qr_details` and its invoice), then the statement; the other way round, you
+miss a buyer who pays between the two. If either read fails, the result is unknown, unless
+the statement shows a row that is paid or on its way.
 
 <Example example="monobank/acquiring_qr#lost" />
 

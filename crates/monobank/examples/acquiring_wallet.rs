@@ -75,7 +75,8 @@ enum Found {
     Held,
     /// Still in progress, or a status this SDK does not know: look again later.
     Wait,
-    /// Every attempt listed failed: none of them took money.
+    /// Every attempt listed failed. If this `reference` was sent more than once, one of
+    /// them may still be missing: look again later.
     Failed,
     /// No row, which proves nothing: one may still come. Look again later.
     NotListed,
@@ -257,12 +258,8 @@ async fn charge(
     // webhook still says how the payment ended.
     .webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
     println!("charging order {reference}");
-    // Sent once, never repeated by the program: a repeat could charge twice. After an
-    // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
-    // `Error::ResponseTooLarge`, a 5xx `Error::Api`), wait for the webhook and look for
-    // `reference` in the statement (`find_order`): only a `success` row proves that
-    // the money was taken (its `cancel_list`, whether it went back), and a missing row
-    // proves nothing.
+    // Sent once: a repeat could charge twice. After a lost answer (no answer, 408, 429 or
+    // 5xx) wait for the webhook and look for `reference` in the statement (`find_order`).
     let result = client.wallet_payment(&request).await?;
     match charge_result(&result) {
         Charge::Confirm(url) => {

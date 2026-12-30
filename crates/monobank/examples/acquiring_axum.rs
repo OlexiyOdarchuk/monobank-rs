@@ -34,7 +34,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use monobank::acquiring::invoice::{Invoice, InvoiceRequest};
+use monobank::acquiring::invoice::{Invoice, InvoiceRequest, InvoiceStatus};
 use monobank::acquiring::order::MerchantPaymInfo;
 use monobank::acquiring::webhook::Receiver;
 use monobank::acquiring::{Client, InvoiceId, Mode};
@@ -157,6 +157,27 @@ fn router(
 }
 // endregion
 
+// region: again
+/// An earlier attempt to have an order paid, by its invoice.
+struct Earlier {
+    /// Read just now with `invoice_status`.
+    status: InvoiceStatus,
+    /// `remove_invoice` was called before that read.
+    invalidated: bool,
+}
+
+/// Whether an order may get a new invoice: every earlier one can no longer be paid. One in
+/// `created` still can.
+fn may_charge_again(earlier: &[Earlier]) -> bool {
+    earlier.iter().all(|attempt| match attempt.status {
+        // `reversed`: paid, and all of it went back.
+        InvoiceStatus::Failure | InvoiceStatus::Expired | InvoiceStatus::Reversed => true,
+        InvoiceStatus::Processing | InvoiceStatus::Hold | InvoiceStatus::Success => false,
+        _ => attempt.invalidated,
+    })
+}
+// endregion
+
 #[tokio::main]
 async fn main() -> ExitCode {
     match run().await {
@@ -236,11 +257,21 @@ async fn run() -> Result<(), Box<dyn Error>> {
     // region: status
     // The webhook is what to act on, and asking is the check. An invoice like this one (no
     // hold, no `saveCardData`) gets no `expired` webhook: only asking shows it.
-    let invoice = client.invoice_status(&created.invoice_id).await?;
-    println!("the bank says: {}", invoice.status);
-    if !invoice.status.is_terminal() {
+    let mut status = client.invoice_status(&created.invoice_id).await?.status;
+    println!("the bank says: {status}");
+    let invalidated = status == InvoiceStatus::Created;
+    if invalidated {
         client.remove_invoice(&created.invoice_id).await?;
-        println!("invoice removed");
+        // Read again: the buyer may have paid just before.
+        status = client.invoice_status(&created.invoice_id).await?.status;
+        println!("invoice removed; the bank says: {status}");
+    }
+    let earlier = [Earlier {
+        status,
+        invalidated,
+    }];
+    if may_charge_again(&earlier) {
+        println!("the order may get a new invoice");
     }
     // endregion
     server.abort();
@@ -290,6 +321,35 @@ mod tests {
         assert!(path("short").is_none());
         assert!(path(&format!("{SECRET}/x")).is_none());
         assert!(path(&format!("{SECRET}?x")).is_none());
+    }
+
+    #[test]
+    fn an_order_gets_a_new_invoice_only_when_every_earlier_one_is_closed() {
+        let may = |earlier: &[(&str, bool)]| {
+            let earlier: Vec<Earlier> = earlier
+                .iter()
+                .map(|(status, invalidated)| Earlier {
+                    status: serde_json::from_value(serde_json::json!(status)).unwrap(),
+                    invalidated: *invalidated,
+                })
+                .collect();
+            may_charge_again(&earlier)
+        };
+        assert!(may(&[]));
+        for closed in ["failure", "expired", "reversed"] {
+            assert!(may(&[(closed, false)]), "{closed}");
+        }
+        // Not paid yet is not closed: the buyer still can pay it.
+        assert!(!may(&[("created", false)]));
+        assert!(may(&[("created", true)]));
+        // Paid or on its way, even if it was invalidated before the read.
+        for open in ["processing", "hold", "success"] {
+            assert!(!may(&[(open, false)]), "{open}");
+            assert!(!may(&[(open, true)]), "{open}");
+        }
+        // Every one of them, not only the last.
+        assert!(!may(&[("created", false), ("failure", false)]));
+        assert!(!may(&[("failure", false), ("success", false)]));
     }
 
     #[test]

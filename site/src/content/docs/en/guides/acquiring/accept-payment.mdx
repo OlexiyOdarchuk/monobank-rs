@@ -36,17 +36,8 @@ guide shows [how to run it](/rust/en/guides/acquiring/testing/#test-token).
 - A basket (`MerchantPaymInfo::basket_item`) is required with a connected cash
   register. `destination` and `comment` take at most 280 characters, `metadata` at most 10
   entries; the SDK checks this before sending.
-- `create_invoice` is sent once. After an error that leaves the outcome open
-  (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with a
-  5xx status) the invoice may exist. An unpaid one is harmless, as nobody got its page
-  address: create a new invoice for the order, and the lost one stays unpaid until it
-  expires. The exception is an invoice for a [QR desk](/rust/en/guides/acquiring/qr-desk/):
-  its amount is on a printed code, so look at the desk and in the statement first.
-
-  The docs leave the value of `reference` to the merchant, so a new one for every attempt,
-  stored before sending, tells the attempts apart. Keep the link from an order to all its
-  attempts, and check every earlier one before a new attempt: otherwise two payments for one
-  order go unnoticed.
+- `create_invoice` is sent once. If its answer was lost, or the buyer wants to pay again,
+  see [A new attempt](#5-a-new-attempt).
 
 ## 2. Send the buyer to the page
 
@@ -84,6 +75,36 @@ which does the asking for you.
 
 An unpaid invoice you no longer want is closed with `remove_invoice`: its page stops
 working. A paid one is refunded instead (see [Refunds](/rust/en/guides/acquiring/refunds/)).
+
+## 5. A new attempt
+
+Give every attempt to pay an order a new `reference` (the docs leave its value to the
+merchant), store it before sending, and keep all the attempts with the order.
+
+**Close the earlier attempts first.** An invoice is closed when `invoice_status` says
+`failure`, `expired` or `reversed` (refunded in full). One in `created` can still be paid:
+call `remove_invoice`, read it again, and go on only if it is not `processing`, `hold` or
+`success`. The bank does not document whether a `failure` invoice can still be paid on its
+page.
+
+<Example example="monobank/acquiring_axum#again" />
+
+**A lost answer means unknown, not failed.** The answer is lost after `Error::Transport`,
+`Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with 408, 429 or 5xx. Look for
+the attempt's `reference` in the statement, from before the first attempt until now (a
+row's date is the time of the payment), with the same submerchant `code` if you sent one:
+
+| Row with the `reference` | What it means |
+|---|---|
+| `success` | Paid |
+| `hold`, `processing` | Not final: follow the invoice by its id |
+| `failure` | Closed, if this `reference` was sent exactly once; otherwise keep looking |
+| none, or the statement could not be read | Still unknown: look again later |
+
+**If it stays unknown**, a person checks the web cabinet or asks the bank's support before
+anything is sent again. The one exception is an ordinary invoice, not for a
+[QR desk](/rust/en/guides/acquiring/qr-desk/): the buyer never got its page address, so
+just create a new one.
 
 ## What can go wrong
 

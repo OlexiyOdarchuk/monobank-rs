@@ -91,8 +91,7 @@ currency per row: read the subscription for it.
 
 - `cancel_subscription(id, None)` stops the charges. `Some(amount)` also refunds that
   many kopiykas; 0 or less is refused, not taken for "no refund". It is sent once.
-  After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
-  `Error::ResponseTooLarge`, or `Error::Api` with a 5xx status), read
+  After [a lost answer](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt), read
   `subscription_status` first: it says whether the subscription is cancelled. No field
   says whether the refund was made, so never send the amount again blindly.
 - `remove_subscription(id)` deletes a subscription that has no charges yet (its first

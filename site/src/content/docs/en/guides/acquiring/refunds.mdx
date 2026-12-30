@@ -50,25 +50,20 @@ before sending. `ext_ref` is your own id of the refund, which comes back in the 
 
 <Example example="monobank/acquiring_refund#refund" />
 
-`cancel_invoice` is sent once: a repeat could refund twice. So each refund carries your
-own id (`ext_ref`, such as `order-7-refund-1`), kept with the order and printed before
-sending. After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
-`Error::ResponseTooLarge`, or `Error::Api` with a 5xx status) the refund may have been
-made. Send a new refund, with a new id, only when that attempt surely failed:
+`cancel_invoice` is sent once: whatever the `RetryPolicy`, the SDK never repeats a refund
+that may have reached the bank. Give each refund your own `ext_ref`, and record every
+attempt, not only the `ext_ref`: before sending, and its answer after. Then:
 
-- the invoice's `cancel_list` (from `invoice_status`) lists it as `failure`; or
-- the bank answered that very attempt with a 4xx other than 408 and 429. It may never be
-  listed then. A refusal of a repeat proves nothing about an earlier attempt whose answer
-  was lost.
+- A `success` entry with this `ext_ref` in the invoice's `cancel_list` means that this
+  refund is done: never send it again. Another partial refund has its own `ext_ref`.
+- Send nothing while the outcome of any recorded attempt is unknown or `processing`. An
+  attempt failed if its own answer was a 4xx other than 408 and 429, or if `cancel_list`
+  has a `failure` entry for it. One entry stands for one attempt.
+- If an attempt stays unknown (after a 500, for example), a person checks the web cabinet
+  or asks the bank's support before anything is sent again.
 
-In any other case wait for the webhook or read the invoice again later: a partial refund
-could be paid twice. Mark the id as sent in your records before sending. Do not call
-`plan` again if it is marked as sent, is not in `cancel_list`, and that attempt got no
-definite 4xx answer (408 and 429 do not count as one). An attempt that is never
-listed (after a 500 `CANCEL_NOT_AVAILABLE`, for example) stays unknown: a person checks the web cabinet or
-asks the bank's support before a new one is sent. The bank does not document whether it recognises a repeated
-`ext_ref`. The statement's `cancel_list` does not help: it has neither your id nor a
-status. An answer without an error says only that the refund was accepted.
+An answer without an error says only that the refund was accepted. The statement's
+`cancel_list` does not help: it has neither your id nor a status.
 
 <Example example="monobank/acquiring_refund#resend" />
 

@@ -42,41 +42,27 @@ Amounts are `Money` in minor units (kopiykas). A `debit` or `hold` invoice of 0 
 refused before sending: the bank refuses such amounts. `create_invoice`,
 `finalize_invoice`, `cancel_invoice`, `wallet_payment` and the other calls that move money
 are sent once, never retried. `Error::Transport`, `Error::Decode`,
-`Error::ResponseTooLarge` and an `Error::Api` with 408, 429 or 5xx all leave the outcome open: the money may
-have moved. Then:
+`Error::ResponseTooLarge` and an `Error::Api` with 408, 429 or 5xx leave the outcome
+unknown, not failed. Rules in full:
+<https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt>
+(payments) and <https://monobank.ishawyha.dev/rust/en/guides/acquiring/refunds/> (refunds).
 
-- `finalize_invoice`, `cancel_invoice`: read the invoice before trying again. Give each
-  refund your own `ext_ref` and refuse one already in `cancel_list`. Send a new
-  refund only when the invoice's `cancel_list` lists that attempt as failed, or the bank
-  answered that very attempt with a 4xx other than 408 and 429 (a refusal of a repeat says
-  nothing about an earlier lost one). Mark the id as sent in the shop's records before
-  sending. Do not send again if it is marked as sent, is not in `cancel_list`, and that
-  attempt got no definite 4xx answer (408 and 429 do not count as one). One that is
-  never listed stays unknown: a person checks the web cabinet or asks the bank's support before a new
-  one is sent. The statement's `cancel_list` has no id and no
-  status.
+- New payment for an order: only when every earlier invoice is `failure`, `expired`,
+  `reversed`, or was removed and then read as not `processing`, `hold` or `success`;
+  `created` can still be paid. Use a new `reference` per attempt, stored before sending.
+- Lost answer to a payment: look for its `reference` in the statement; `success` is paid, a
+  `failure` row counts only if that `reference` was sent once, no row proves nothing. For a
+  QR desk read `qr_details` and its invoice before the statement.
+- Refund: record every attempt and its answer. A `success` entry with that `ext_ref` in the
+  invoice's `cancel_list` means done, never send it again; send nothing while any attempt
+  has neither its own 4xx (not 408 or 429) nor its own finished entry.
+- Still unknown: a person checks the web cabinet or asks the bank's support before anything
+  is sent again. Only a lost ordinary `create_invoice` (no `qr_id`) may simply be made anew.
+- `finalize_invoice`: read the invoice before trying again.
 - `cancel_subscription` with a refund: read `subscription_status`; no field shows the
   refund, so never resend the amount blindly.
-- `create_invoice`: a lost unpaid invoice is harmless (nobody got its page URL); create a
-  new one. An unpaid invoice is not documented to appear in the statement. Exception:
-  with `qr_id` the amount may be payable on a printed code, so look for your reference
-  before resetting the desk or charging again. Read the desk first (`qr_details` and its
-  invoice), then the statement, or a payment between the reads is missed. A `success`,
-  `hold` or `processing` row with your reference is your invoice; a `failure` row does not
-  count; without a row it is the one on the desk, if it has your reference. In neither:
-  look again a little later before charging anew (the bank documents no delay). If a read
-  failed and the other did not find it, do not charge again.
-- `reference`: the docs leave its value to the merchant, so a new one for every attempt,
-  stored before sending, tells the attempts apart. Keep the link from an order to all its
-  attempts and check every earlier one before a new attempt, otherwise two payments for one
-  order go unnoticed.
-- `wallet_payment`, `payment_direct`, `sync_payment`: there is no invoice id. Give the
-  request your own reference (`MerchantPaymInfo::reference`, or
-  `SyncPaymentRequest::reference`). In the statement only a row with it whose status is
-  `success` proves the payment (read its `cancel_list` for refunds before shipping):
-  `hold` means blocked money, `processing` wait, `failure` that attempt failed, and a
-  missing row proves nothing (no documented delay; 3-D Secure may be pending). Set `webhook_url` on the first two and wait for the webhook;
-  `sync_payment` takes none. Look again, never repeat automatically.
+- `wallet_payment`, `payment_direct`, `sync_payment` give no invoice id when the answer is
+  lost: set `reference`, and `webhook_url` on the first two.
 - `pos_cancel`: no call finds a POS refund by RRN; wait for the bank's POS refund webhook.
 
 <!-- example: monobank/acquiring_axum#invoice -->
@@ -222,14 +208,13 @@ match settle(invoice.amount, &ORDER, &missing)? {
 <!-- example: monobank/acquiring_refund#refund -->
 ```rust
 let invoice = client.invoice_status(&id).await?;
-// `ext_ref` is your id of this refund, from your records (such as `order-7-refund-1`):
-// once the invoice lists it, a rerun with the same id stops here.
-let request = plan(&invoice, asked, ext_ref)?;
+// `ext_ref` is your id of this refund (such as `order-7-refund-1`). Your shop reads
+// `sent`, every attempt for this invoice, from its records. This program keeps none, so
+// do not rerun it after a lost answer.
+let sent: &[Sent<'_>] = &[];
+let request = plan(&invoice, asked, ext_ref, sent)?;
+// Your shop records the attempt here, before sending, and its answer after.
 println!("asking for refund {ext_ref}");
-// Sent once. After an error that leaves the outcome open (`Error::Transport`,
-// `Error::Decode`, `Error::ResponseTooLarge` or a 5xx `Error::Api`), the refund may
-// have been made and not be listed yet, so do not rerun at once: a partial refund
-// could be paid twice. Wait for the webhook, or read the invoice again later.
 let accepted = match client.cancel_invoice(&request).await {
     Ok(accepted) => accepted,
     Err(error) => {
@@ -239,9 +224,10 @@ let accepted = match client.cancel_invoice(&request).await {
         };
         println!(
             "refund {ext_ref}: {}",
-            match attempt(None, answer) {
-                Attempt::NotMade => "refused; if it was sent only this once, it was not made",
-                _ => "not known if it was made: do not send it again, read the invoice later",
+            if refused(answer) {
+                "this attempt was refused"
+            } else {
+                "not known if it was made: send nothing, read the invoice later"
             }
         );
         return Err(error.into());
@@ -273,12 +259,8 @@ let request = WalletPaymentRequest::new(
 // webhook still says how the payment ended.
 .webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
 println!("charging order {reference}");
-// Sent once, never repeated by the program: a repeat could charge twice. After an
-// error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
-// `Error::ResponseTooLarge`, a 5xx `Error::Api`), wait for the webhook and look for
-// `reference` in the statement (`find_order`): only a `success` row proves that
-// the money was taken (its `cancel_list`, whether it went back), and a missing row
-// proves nothing.
+// Sent once: a repeat could charge twice. After a lost answer (no answer, 408, 429 or
+// 5xx) wait for the webhook and look for `reference` in the statement (`find_order`).
 let result = client.wallet_payment(&request).await?;
 match charge_result(&result) {
     Charge::Confirm(url) => {
