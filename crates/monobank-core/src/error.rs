@@ -537,6 +537,9 @@ struct ApiErrorInner {
     trace_id: Option<String>,
     retry_after: Option<Duration>,
     body: String,
+    /// The whole body, when `body` is only its start and it was short of
+    /// [`MAX_ERROR_READ`].
+    long_body: Option<String>,
     html: bool,
     edge_block: bool,
 }
@@ -576,6 +579,8 @@ impl ApiError {
             trace_id,
             retry_after: retry_after(headers, now),
             body: truncated_text(body),
+            long_body: (body.len() > MAX_ERROR_BODY && body.len() < MAX_ERROR_READ)
+                .then(|| String::from_utf8_lossy(body).into_owned()),
             html,
             edge_block,
         }))
@@ -673,6 +678,15 @@ impl ApiError {
     #[must_use]
     pub fn body(&self) -> &str {
         &self.0.body
+    }
+
+    /// All of the body the client read, for the API crates that parse more of it than
+    /// [`body`](Self::body) keeps. A body of 64 KiB or more may have been cut and is
+    /// given as [`body`](Self::body). May hold personal data, as that does.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __whole_body(&self) -> &str {
+        self.0.long_body.as_deref().unwrap_or(&self.0.body)
     }
 
     /// 401: the token (or signature) is missing, wrong or revoked. Retrying does not

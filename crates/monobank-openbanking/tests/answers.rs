@@ -17,7 +17,7 @@ use monobank_openbanking::payment::{
 };
 use monobank_openbanking::{
     AccountId, CertificateRequest, ConsentId, Csr, Currency, Error, Iban, Money, PaymentId, Psu,
-    calls,
+    calls, client_messages,
 };
 
 const IBAN: &str = "UA973220010000026204373247216";
@@ -287,4 +287,47 @@ fn a_blank_status_of_a_certificate_application_is_none() {
         let status = created(calls::request_certificate(&request), body).unwrap();
         assert_eq!(status, None, "{body}");
     }
+}
+
+// `client_messages` reads the whole error body the client keeps, 64 KiB (#448, item 3).
+
+/// An error body of `count` messages.
+fn messages(count: usize) -> String {
+    let list: Vec<String> = (0..count)
+        .map(|i| {
+            format!(
+                r#"{{"category":"ERROR","code":"C{i}","text":"{}"}}"#,
+                format!("{}-text-{i}", "x".repeat(150))
+            )
+        })
+        .collect();
+    format!(r#"{{"apiClientMessages":[{}]}}"#, list.join(","))
+}
+
+#[test]
+fn every_message_of_an_error_body_over_4_kib_is_read() {
+    let body = messages(40);
+    assert!(body.len() > 4 * 1024 && body.len() < 64 * 1024);
+    let Err(Error::Api(error)) = finish(calls::consent_status(&consent()), 400, &body) else {
+        panic!("an API error");
+    };
+    let read = client_messages(&error);
+    assert_eq!(read.len(), 40);
+    assert_eq!(read[39].code, "C39");
+    assert_eq!(error.code(), Some("C0"));
+    // `body` stays the first 4 KiB; `Debug` shows the first message only.
+    assert_eq!(error.body().len(), 4 * 1024);
+    assert!(!format!("{error:?}").contains("-text-1"));
+}
+
+/// An answer of 64 KiB or more may have been cut, so no message is read from it.
+#[test]
+fn no_message_is_read_from_an_error_body_of_64_kib() {
+    let body = messages(400);
+    assert!(body.len() >= 64 * 1024);
+    let Err(Error::Api(error)) = finish(calls::consent_status(&consent()), 400, &body) else {
+        panic!("an API error");
+    };
+    assert_eq!(client_messages(&error), []);
+    assert_eq!(error.code(), None);
 }

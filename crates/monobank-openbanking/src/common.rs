@@ -581,7 +581,9 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 /// [`ClientMessage`]). [`ApiError::code`] and [`ApiError::description`] hold the code
 /// and text of the first message of this list, each cut to 512 characters: a longer text
 /// ends with `…` there and is whole here. Empty if the body is not such an answer (an HTML
-/// page of a proxy, say), or was longer than the 4 KiB an [`ApiError`] keeps.
+/// page of a proxy, say), or was 64 KiB or longer, which is more than the client reads
+/// whole. [`ApiError::body`] shows only the first 4 KiB; the messages are read from all
+/// that was read.
 ///
 #[cfg_attr(feature = "tokio", doc = "```no_run")]
 #[cfg_attr(not(feature = "tokio"), doc = "```ignore")]
@@ -599,7 +601,7 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 /// ```
 #[must_use]
 pub fn client_messages(error: &ApiError) -> Vec<ClientMessage> {
-    let Ok(serde_json::Value::Object(body)) = serde_json::from_str(error.body()) else {
+    let Ok(serde_json::Value::Object(body)) = serde_json::from_str(error.__whole_body()) else {
         return Vec::new();
     };
     // Each entry is read on its own: one that is not an object carries no message and

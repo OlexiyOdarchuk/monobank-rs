@@ -480,7 +480,9 @@ pub enum Error {
 path (filled in, no query; only through `path()`, as ids can identify a person), `description`
 (`errorDescription` / `errText` / `message`), `code` (`errorCode` / `errCode`),
 `trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, and the raw body
-truncated to 4 KiB. `Display` shows `description` and `code` with control characters,
+truncated to 4 KiB (the error also keeps a longer body short of 64 KiB whole, behind a
+hidden accessor, for Open Banking's `client_messages`). `Display` shows `description` and `code`
+with control characters,
 line and paragraph separators, every Unicode `Default_Ignorable_Code_Point`
 (bidirectional and zero-width marks, the soft hyphen, variation selectors, tag
 characters...), the interlinear annotation characters (U+FFF9 to U+FFFB) and the backslash
