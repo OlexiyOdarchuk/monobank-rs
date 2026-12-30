@@ -57,6 +57,13 @@ pub fn ensure_url_as_written(url: &str, what: &str) -> Result<()> {
     if authority.is_some_and(|authority| authority.contains('@')) {
         return refuse("a user name or password");
     }
+    // A `%` that starts no escape is left to whoever reads the URL next to guess.
+    let escapes_end_well = url.split('%').skip(1).all(|after| {
+        matches!(after.as_bytes(), [a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
+    });
+    if !escapes_end_well {
+        return refuse("a `%` without two hex digits after it");
+    }
     Ok(())
 }
 
@@ -152,6 +159,14 @@ mod tests {
             "\u{1}https://h.example/s3cret",
             "https://h.example/s3cret\u{a0}",
             "https://h.example/s3\u{2028}cret",
+            "https://h.example/s3cret%zz",
+            "https://h.example/s3cret%2",
+            "https://h.example/s3cret%",
+            "https://h.example/s3cret%g0",
+            "https://h.example/s3cret%0g",
+            "https://h.example/s3cret%%41",
+            "https://h.example/s3cret?a=%&b=1",
+            "https://h.example/%é0s3cret",
         ] {
             let error = ensure_url_as_written(bad, "the webhook URL").unwrap_err();
             assert!(matches!(error, Error::InvalidRequest(_)), "{bad:?}");
@@ -166,6 +181,7 @@ mod tests {
             "https://[2001:db8::1]/t",
             "https://h.example/a@b?mail=c@d",
             "https://h.example/%5C",
+            "https://h.example/%20%aF%Fa?x=%00",
             "https://приклад.укр/вебхук",
             "http://127.0.0.1:8080/x",
         ] {
