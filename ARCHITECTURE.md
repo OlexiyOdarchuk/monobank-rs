@@ -49,9 +49,9 @@ Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
 `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
 a public layer of calls that build requests and parse answers without I/O. Built so far:
 the calls layer (#162), core's blocking transport (#163), and the calls, blocking
-clients and `no_std` builds of personal (#164), acquiring (#165), installment (#166) and
-business (#168). The other API crates follow one by one ("Per-API notes" says what each
-has); the device front-end is not built yet. Design: `plans/embedded-and-blocking.md`.
+clients and `no_std` builds of personal (#164), acquiring (#165), installment (#166),
+corporate (#167) and business (#168). The other API crates follow one by one ("Per-API
+notes" says what each has); the device front-end is not built yet. Design: `plans/embedded-and-blocking.md`.
 
 ### Out of scope (each has an issue for votes and pull requests)
 
@@ -104,7 +104,7 @@ Rules:
   single-core or critical-section mode (esp-hal turns one on). An API crate has
   the same `std`/`tokio`/`blocking` features, passed on to core (`monobank-personal`,
   #164; `monobank-acquiring`, #165; `monobank-installment`, #166; `monobank-business`,
-  #168), or turns on core's `tokio` until it gets them (#167, #174).
+  #168; `monobank-corporate`, #167), or turns on core's `tokio` until it gets them (#174).
   A third feature, `blocking` (off by default, implies `std`; #163), is the blocking
   front-end on ureq 3: `blocking::Transport`, the `BlockingRateLimiter` trait. It pulls
   no tokio and no reqwest: `cargo tree -p monobank-core --no-default-features
@@ -153,7 +153,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. The installment signature (with `alloc` only in the `no_std` build). Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
-| `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; business and installment: with `std`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; business, corporate and installment: with `std`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
@@ -1537,6 +1537,30 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   2026-12-14 that it carries no `X-Key-Id`/`X-Sign`, as now reflected in the spec,
   so it is unauthenticated and the docs say to confirm with
   `GET /personal/signature/status`. Five new endpoints of `v261113`.
+  Calls layer (#167): every endpoint is written once in `endpoints!`, giving
+  `calls::x`, `Client::x` and `blocking::Client::x`. The three registration calls and
+  `statement` are written by hand, since their pure forms take the key
+  (`calls::register(&registration, &key)`) or the clock (`now`). Signing is pure:
+  `calls::signature_headers(key, request, time)` gives `X-Key-Id`, `X-Time` and
+  `X-Sign` for a front-end of its own, and both clients' authorizer calls the same
+  function with the system clock. Whether `X-Key-Id` goes out is read from the path
+  (the three registration paths), so one authorizer serves every call. Signatures
+  through `calls` equal the old ones byte for byte at the same time and key
+  (`tests/calls.rs`). `access_status` expects 200 and 401, and its parse step
+  (`Call::new_at`) tells the documented pending 401 from the others, which stay
+  errors; the call names its model for the 200 (`Call::with_model_on`), so the async
+  client still reports what the grant does not read. The statement walk is personal's machine (`__private::StatementWalk`)
+  inside `calls::StatementPager`, with `X-Request-Id` on every call. The clients run
+  personal's loops around it: `statement_stream` through `__private::statement_rows`,
+  the blocking `statement_iter` through `__private::statement_rows_blocking`, both
+  paced by `statement_pacing`. Features: `std` and `tokio` (default), `blocking`.
+  Without `std`, URLs are checked on the text
+  (`check::url_text`). It is stricter than the parser: spaces are refused, `//` is
+  required, the host is plain ASCII labels, a dotted-decimal IPv4 or an IPv6 literal
+  (punycode is refused, as it cannot be verified here), and a test over about 2,800
+  URLs shows it accepts nothing the parser refuses. Without `std`,
+  `Debug` hides a whole URL, and `url` is optional because it does not build for
+  riscv32imc. The `no_std` build uses personal’s models and statement walk with `alloc`.
 - **business**: all 27 calls of spec `1.0.2`. The async and blocking clients
   offer `execute_with_metadata` for callers that need `X-Rate-Limit-Remaining`.
   `calls::with_metadata` pairs the parsed value with the successful attempt's
