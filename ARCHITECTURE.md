@@ -1049,6 +1049,9 @@ a known error format) and `new-field` (a key the model does not have).
   and `https:\x` are `InvalidRequest`, unquoted. The parser would read `x` as the host,
   so the token would go there and errors would name it. Base and proxy URLs, webhook and
   callback URLs, relay targets and Laravel's `monobank:webhook` all go through it.
+- A webhook URL of corp-api is sent to the bank as written, so it must also have nothing
+  the parser would correct or drop (`ensure_url_as_written`): no user name or password,
+  fragment, backslash, space, line break or other control character.
 - The SDK's own HTTP client does not follow redirects: a redirect would carry `X-Token`
   and signatures to wherever it points. A 3xx comes back as `ApiError`.
 - Signature checks are mandatory in receivers; HMAC compared in constant time; ECDSA

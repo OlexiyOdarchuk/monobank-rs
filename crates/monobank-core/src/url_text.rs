@@ -26,6 +26,40 @@ pub fn ensure_explicit_host(url: &str, what: &str) -> Result<()> {
     }
 }
 
+/// The check of a URL the SDK sends on as written, such as a webhook address:
+/// [`ensure_explicit_host`], and nothing that the parser would correct or drop, since the
+/// bank gets the text and not what was parsed from it.
+///
+/// # Errors
+///
+/// [`Error::InvalidRequest`], which never quotes the URL.
+#[doc(hidden)]
+pub fn ensure_url_as_written(url: &str, what: &str) -> Result<()> {
+    ensure_explicit_host(url, what)?;
+    let refuse = |rule: &str| Err(Error::invalid(format!("{what} must not have {rule}")));
+    // The parser trims these at the ends, drops tabs and line breaks, and encodes a space.
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return refuse("spaces, line breaks or other control characters");
+    }
+    // Read as `/` by the parser.
+    if url.contains('\\') {
+        return refuse("backslashes");
+    }
+    // Never sent in a request.
+    if url.contains('#') {
+        return refuse("a fragment (`#`)");
+    }
+    // The authority ends at the first `/` or `?` after `//`. The text is looked at, not the
+    // parsed URL: the parser drops an empty user name (`https://@host`).
+    let authority = url
+        .split_once("//")
+        .map(|(_, rest)| rest.split(['/', '?']).next().unwrap_or(rest));
+    if authority.is_some_and(|authority| authority.contains('@')) {
+        return refuse("a user name or password");
+    }
+    Ok(())
+}
+
 /// The scheme ends at the first `:`, as the parser reads it. The parser takes `\` for
 /// `/` and drops tabs and line breaks, so none of them may stand where the host starts.
 pub(crate) fn has_explicit_host(url: &str) -> bool {
@@ -88,6 +122,54 @@ mod tests {
             "https://h.example\\x",
         ] {
             assert!(ensure_explicit_host(ok, "u").is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_url_sent_as_written_has_nothing_the_parser_would_change() {
+        for bad in [
+            "https://ivan@h.example/s3cret",
+            "https://ivan:pw@h.example/s3cret",
+            "https://@h.example/s3cret",
+            "https://ivan@h.example?s3cret",
+            "https://h.example/s3cret#part",
+            "https://h.example/s3cret#",
+            "https://h.example#s3cret",
+            "https:h.example/s3cret",
+            "https:\\\\h.example\\s3cret",
+            "https://h.example\\s3cret",
+            "https://h.example/a\\s3cret",
+            "https://h.example/s3cret?a=\\",
+            " https://h.example/s3cret",
+            "https://h.example/s3cret ",
+            "https://h.example/s3 cret",
+            "https://h.exa mple/s3cret",
+            "https://h.example/s3cret\n",
+            "https://h.example/s3\rcret",
+            "https://h.example/s3\tcret",
+            "https://h.exa\nmple/s3cret",
+            "https://h.example/s3cret\0",
+            "\u{1}https://h.example/s3cret",
+            "https://h.example/s3cret\u{a0}",
+            "https://h.example/s3\u{2028}cret",
+        ] {
+            let error = ensure_url_as_written(bad, "the webhook URL").unwrap_err();
+            assert!(matches!(error, Error::InvalidRequest(_)), "{bad:?}");
+            for text in [format!("{error}"), format!("{error:?}")] {
+                assert!(text.contains("the webhook URL"), "{text}");
+                assert!(!text.contains("s3"), "{bad:?}: {text}");
+            }
+        }
+        for ok in [
+            "https://h.example",
+            "HTTPS://Api.h.example:8443/a//b?x=1&y=%20%23",
+            "https://[2001:db8::1]/t",
+            "https://h.example/a@b?mail=c@d",
+            "https://h.example/%5C",
+            "https://приклад.укр/вебхук",
+            "http://127.0.0.1:8080/x",
+        ] {
+            assert!(ensure_url_as_written(ok, "u").is_ok(), "{ok}");
         }
     }
 }
