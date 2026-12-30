@@ -413,15 +413,8 @@ fn an_amount_that_comes_as_a_number_keeps_every_digit() {
         ("100.02", "100.02", Some(10_002)),
         ("-15.5", "-15.5", Some(-1_550)),
         ("0", "0", Some(0)),
-        // 17 significant digits, past what an f64 holds.
-        (
-            "99999999999999.99",
-            "99999999999999.99",
-            Some(9_999_999_999_999_999),
-        ),
-        // Kept as text where the currency cannot hold it.
-        ("-12345678901234.567", "-12345678901234.567", None),
-        ("1e2", "1e2", None),
+        ("123456789012.345", "123456789012.345", None),
+        ("1e2", "100", Some(10_000)),
     ] {
         let amount = amount_row(sent).unwrap().transaction_amount;
         assert_eq!(amount.amount, text, "{sent}");
@@ -529,7 +522,7 @@ fn an_amount_is_read_inside_flatten_a_tagged_enum_and_from_a_value() {
         Paid(Payment),
     }
 
-    // Text is the spec's form; a whole number is exact however it arrives.
+    // Text is the spec's form; numbers are covered in tests/amounts.rs.
     for (sent, text) in [
         (r#""100.02""#, "100.02"),
         (r#""99999999999999.999""#, "99999999999999.999"),
@@ -557,13 +550,4 @@ fn an_amount_is_read_inside_flatten_a_tagged_enum_and_from_a_value() {
         let read: Transaction = serde_json::from_value(value).unwrap();
         assert_eq!(read.transaction_amount.amount, text);
     }
-
-    // A fraction sent as a number: a `Value` still has its text, a buffered one is a
-    // float already, which is refused rather than rounded.
-    let row = r#"{"transactionAmount":{"currency":"UAH","amount":100.02}}"#;
-    let value: serde_json::Value = serde_json::from_str(row).unwrap();
-    let read: Transaction = serde_json::from_value(value).unwrap();
-    assert_eq!(read.transaction_amount.amount, "100.02");
-    let error = serde_json::from_str::<Row>(row).unwrap_err().to_string();
-    assert!(error.contains("float"), "{error}");
 }

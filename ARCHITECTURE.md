@@ -2041,6 +2041,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   outcome is unknown and a general retry of transport failures must not send it again
   (core's `TransportError` has no status, so this covers an error status too). Account calls give the
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
+  An amount is a string in the spec; a JSON number is read by a plain visitor, without
+  `serde_json`'s private raw value: a whole one exactly, another only below 10^12 and with
+  at most 15 significant digits, else a decode error, never rounded.
   Statement pages follow `_links.next` by its `pageId`, each page with its own
   `X-Request-ID`; a cursor seen before (the starting one included), or a `next` link
   without a `pageId`, ends the stream, after that page's rows, with `Error::Decode`

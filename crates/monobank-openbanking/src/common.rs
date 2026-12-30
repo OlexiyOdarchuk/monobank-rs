@@ -6,7 +6,7 @@ use core::net::IpAddr;
 
 use monobank_core::{ApiError, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
-use serde::de::{Error as _, MapAccess, Visitor};
+use serde::de::Visitor;
 use serde::{Deserialize, Deserializer, Serialize};
 #[cfg(feature = "std")]
 use url::Url;
@@ -207,12 +207,17 @@ impl TryFrom<Currency> for CurrencyCode {
 /// An amount as the API writes it (`amount`): a decimal string with a dot and an
 /// alpha-3 currency, `{"currency": "UAH", "amount": "100.02"}`.
 ///
-/// The text is kept as received (an amount sent as a JSON number, which the spec does
-/// not allow, keeps its every digit), so an amount this SDK cannot turn into [`Money`]
+/// The text is kept as received, so an amount this SDK cannot turn into [`Money`]
 /// (more decimals than the currency has: the spec allows three, UAH has two; an
 /// unknown currency) does not fail a whole answer. [`money`](Self::money) gives the
 /// exact [`Money`] when it can; requests are made from [`Money`] with
 /// [`Amount::from_money`], so they are always exact.
+///
+/// The spec's amount is a string. A JSON number is read too: a whole one of up to 64
+/// bits exactly; another only below 10^12 and with at most 15 significant digits, and
+/// without trailing zeros (`100.50` reads as `"100.5"`). Any other number is a decode
+/// error rather than a rounded amount. (A number with more digits than the spec's
+/// pattern allows can still round to a shorter one before the SDK sees it.)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "amount")]
@@ -254,53 +259,28 @@ impl Amount {
     }
 }
 
-/// A string, or a number as its own text, so that no digit goes through a float.
-///
-/// The text of a number is there only when `serde_json` reads the input or a `Value`:
-/// asked for a `RawValue`, it hands it over. A value serde has buffered first
-/// (`flatten`, a tagged enum) is a string, an integer or already a float, and a float
-/// is refused.
+/// A string as written, or a number, which the spec does not allow, as the decimal it
+/// stands for: refused rather than rounded.
 fn decimal_text<'de, D>(deserializer: D) -> core::result::Result<String, D::Error>
 where
     D: Deserializer<'de>,
 {
-    deserializer.deserialize_newtype_struct(RAW_VALUE, DecimalText)
+    deserializer.deserialize_any(DecimalText)
 }
-
-/// The name under which `serde_json` recognises a request for a `RawValue`. Private to
-/// it: were it renamed, a number sent as a fraction would be refused, which the tests
-/// of amounts sent as numbers catch.
-const RAW_VALUE: &str = "$serde_json::private::RawValue";
 
 struct DecimalText;
 
-impl<'de> Visitor<'de> for DecimalText {
+/// Up to this many digits before the dot (below 10^12), every number of the spec's
+/// pattern with more than 15 significant digits reads as an `f64` whose shortest form
+/// has more than 15 too: neighbouring `f64` are closer than 0.001 there. Above,
+/// `99999999999999.999` would read as `1e14`.
+const WHOLE_DIGITS: usize = 12;
+
+impl Visitor<'_> for DecimalText {
     type Value = String;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("an amount as text or a number")
-    }
-
-    /// `serde_json`'s raw text, as a map of one entry.
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> core::result::Result<String, A::Error> {
-        match map.next_key::<String>()? {
-            Some(key) if key == RAW_VALUE => {}
-            _ => return Err(A::Error::custom("expected an amount as text or a number")),
-        }
-        let text: String = map.next_value()?;
-        match text.bytes().next() {
-            Some(b'"') => serde_json::from_str(&text).map_err(A::Error::custom),
-            Some(b'-' | b'0'..=b'9') => Ok(text),
-            _ => Err(A::Error::custom("expected an amount as text or a number")),
-        }
-    }
-
-    /// A buffered value, or a format without raw text.
-    fn visit_newtype_struct<D: Deserializer<'de>>(
-        self,
-        deserializer: D,
-    ) -> core::result::Result<String, D::Error> {
-        deserializer.deserialize_any(self)
     }
 
     fn visit_str<E: serde::de::Error>(self, text: &str) -> core::result::Result<String, E> {
@@ -319,10 +299,28 @@ impl<'de> Visitor<'de> for DecimalText {
         Ok(number.to_string())
     }
 
-    fn visit_f64<E: serde::de::Error>(self, _: f64) -> core::result::Result<String, E> {
-        Err(E::custom(
-            "an amount that is already a float may have lost digits",
-        ))
+    fn visit_i128<E: serde::de::Error>(self, number: i128) -> core::result::Result<String, E> {
+        Ok(number.to_string())
+    }
+
+    fn visit_u128<E: serde::de::Error>(self, number: u128) -> core::result::Result<String, E> {
+        Ok(number.to_string())
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, number: f64) -> core::result::Result<String, E> {
+        // `Display` writes the shortest decimal that reads back, never an exponent.
+        let text = number.to_string();
+        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+        let significant = digits.trim_matches('0').len();
+        let unsigned = text.strip_prefix('-').unwrap_or(&text);
+        let whole = unsigned.find('.').unwrap_or(unsigned.len());
+        if number.is_finite() && whole <= WHOLE_DIGITS && significant <= 15 {
+            Ok(text)
+        } else {
+            Err(E::custom(
+                "an amount sent as a number has too many digits to be read exactly",
+            ))
+        }
     }
 }
 
@@ -890,6 +888,20 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `serde_json` never hands over, another deserializer can.
+    #[test]
+    fn an_amount_from_a_128_bit_integer_or_no_number_at_all() {
+        use serde::de::value::{Error, F64Deserializer, I128Deserializer, U128Deserializer};
+
+        let read = decimal_text(I128Deserializer::<Error>::new(i128::MIN));
+        assert_eq!(read.ok(), Some(i128::MIN.to_string()));
+        let read = decimal_text(U128Deserializer::<Error>::new(u128::MAX));
+        assert_eq!(read.ok(), Some(u128::MAX.to_string()));
+        for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(decimal_text(F64Deserializer::<Error>::new(number)).is_err());
+        }
+    }
 
     #[test]
     fn initials_hide_single_characters() {

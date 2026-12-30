@@ -42,8 +42,7 @@ reqwest-0_13 = ["tokio", "monobank-core/reqwest-0_13"]
 monobank-core = { workspace = true }
 monobank-types = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["alloc"] }
-# `raw_value`: an amount sent as a number is read from its text, never via f64.
-serde_json = { workspace = true, features = ["alloc", "raw_value"] }
+serde_json = { workspace = true, features = ["alloc"] }
 jiff = { workspace = true, features = ["alloc", "serde"] }
 # The redirect URI check and `Debug` of URLs (their origin). Not without `std`: it does
 # not build for riscv32imc; there the redirect URI is checked on its text.
@@ -60,6 +59,8 @@ monobank-core = { workspace = true, features = ["__report-names"] }
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util"] }
 wiremock = { workspace = true }
+# Amounts sent as numbers against their text (tests/amounts.rs).
+proptest = { workspace = true }
 # A test CA, server and client certificates made in the test, and a local TLS server
 # that requires a client certificate (tests/identity.rs).
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

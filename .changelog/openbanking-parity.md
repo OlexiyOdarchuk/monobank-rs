@@ -10,7 +10,8 @@
 - Open Banking: a non-empty `_links.next` without a `pageId` now ends `transactions_stream` and
   `TransactionsPager` with `Error::Decode`, not as if the statement were complete.
 - Open Banking: an amount or merchant code sent as a number, or a payment purpose that is
-  not a list, no longer fails the answer. An amount keeps every digit.
+  not a list, no longer fails the answer. A number is read
+  as the amount written, or refused, never rounded.
 - Open Banking: `Debug` of `TransactionsQuery` and `TransactionsPager` hides the page
   cursor.
 - Open Banking: **breaking:** `Csr::from_pem` and `Csr::from_base64` return `Result`;
@@ -24,7 +25,7 @@
   `trust_only_root_certificate`, and the given roots replace the system's in the async client
   too, as they did in the blocking one. In `monobank-laravel`, the certificate of
   `MONOBANK_OPENBANKING_ROOT_CERT_FILE` now replaces the system's roots.
-- With `rustls`, the blocking clients' `build` refuses a root that is no certificate, as
+- All crates: with `rustls`, the blocking clients' `build` refuses a root that is no certificate, as
   the async ones do.
 - Open Banking: revoking a consent and cancelling a payment are repeated after a lost
   connection, 429 and 5xx; a 404 on a repeat is success, a 404 at once stays an error.
