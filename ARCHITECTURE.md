@@ -1033,8 +1033,10 @@ a known error format) and `new-field` (a key the model does not have).
   documents for another call, `MissingData`). A call may name top-level keys its
   endpoint documents and its model does not read, which are then not new: the other
   answer of `GET /personal/client-info`, what the jar page sends besides `JarPage`.
-  An access end that is not a time (`AccessEnd::Unknown`) is reported as `unknown-value`
-  without the value. So are unknown values of `gender` and `documentType`, without its
+  An access end that is not a time (`AccessEnd::Unknown`) and an unreadable
+  `GrantInfo::granted_at` are reported as `unknown-value` without the value; `got.type` is
+  the JSON type it came as (`integer` for a number), with the class and length of its
+  JSON text. So are unknown values of `gender` and `documentType`, without its
   class and length too: these fields describe a person, so nothing about their value is
   sent, and their `got` is `{"type":"string"}` in the payload, the log line, the issue
   link and the signature. The list is `HIDDEN_VALUE_FIELDS` in the crate and
@@ -1042,8 +1044,10 @@ a known error format) and `new-field` (a key the model does not have).
   last name of the path; the Worker refuses a class or a length for them.
   `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,
   empty and non-JSON bodies, and endpoints with no statuses in the vocabulary (jars:
-  `POST /api/handler`; `GET /bank/jar/{longJarId}` is not listed yet, so its reports are
-  only warned about).
+  `POST /api/handler`, `GET /bank/jar/{longJarId}`). It also leaves out a 400 with a known
+  error format on a route whose list has no 4xx at all (the same rule in Go, #457): the
+  spec says nothing there about mistakes in a request, and that is the ordinary answer
+  to one.
   Webhook receivers (statement, acquiring, installment, business) report a signed body
   they cannot read; the statement receiver also an event of an unknown type.
 - The report holds names and JSON types only: where (an endpoint template from the spec,

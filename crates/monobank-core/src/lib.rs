@@ -273,6 +273,16 @@ pub mod __private {
         let _ = value;
     }
 
+    /// For a value a lenient decoder could not read, such as a time: reported without
+    /// it, with its JSON type.
+    #[inline]
+    pub fn note_unreadable(value: &serde_json::Value) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_unreadable(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
+
     /// As [`note_unknown`], for an enum whose values a report leaves out.
     #[inline]
     pub fn note_unknown_unshown(value: &str) {

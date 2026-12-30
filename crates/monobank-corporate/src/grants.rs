@@ -3,7 +3,7 @@ use core::fmt;
 
 use serde::{Deserialize, Deserializer};
 
-use crate::access::lenient_time;
+use crate::access::grant_time;
 use crate::prelude::*;
 use crate::{AccessEnd, Permissions, SendId, Timestamp};
 
@@ -57,7 +57,7 @@ pub struct GrantInfo {
     pub expires_at: AccessEnd,
     /// When the client granted access (`grantedAt`, RFC 3339); `None` if the bank did
     /// not send it or the SDK could not read it.
-    #[serde(default, deserialize_with = "lenient_time")]
+    #[serde(default, deserialize_with = "grant_time")]
     pub granted_at: Option<Timestamp>,
     /// Full or abbreviated name, possibly empty.
     pub name: Option<String>,

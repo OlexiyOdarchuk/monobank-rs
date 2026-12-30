@@ -38,6 +38,8 @@ is sent. The golden is `unknown-value-hidden.json`, written here for Go to copy.
 Not reported as `unexpected-status`: 401, 403, 404 on a path with an id, 429, every 5xx,
 a non-JSON error body. A route with no documented statuses (jars, routes not in a spec)
 has no `unexpected-status`.
+Nor a 400 with a known error format on a route whose list has no 4xx at all (2026-12-30,
+#457, the same in Go).
 
 ## SDK side (`monobank_core::report`)
 

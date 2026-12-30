@@ -45,12 +45,10 @@ for f in (root/"crates").glob("monobank-*/src/**/*.rs"):
     src=f.read_text().split("#[cfg(test)]\nmod tests")[0]
     fields.update(re.findall(r'serde\(rename = "([A-Za-z0-9_]+)"',src))
     for path in re.findall(r'doc\(alias = "(/[^"]+)"',src):
-        for method in re.findall(r'(GET|POST|PUT|PATCH|DELETE) '+re.escape(path)+r'(?=[\s`?])',src):
+        # As `GET /path`, or with the host, `GET https://host/path`.
+        for method in re.findall(r'(GET|POST|PUT|PATCH|DELETE) (?:https://[A-Za-z0-9.-]+)?'+re.escape(path)+r'(?=[\s`?])',src):
             client=f.relative_to(root).parts[1].removeprefix('monobank-')
             routes.setdefault(method+" "+path,{"client":client,"statuses":[]})
-# No spec covers the jars, and this route's docs name it with its host, which the scan
-# above does not read.
-routes.setdefault("POST /api/handler", {"client":"personal","statuses":[]})
 # Names a Rust model reads from its field's own name (no rename), which the scan above
 # does not see; each crate's `report_names_tests` lists any new one. `tppMessages` is
 # read by a function-local struct (openbanking's `client_messages`) the tests cannot name.

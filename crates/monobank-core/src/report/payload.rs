@@ -317,6 +317,12 @@ impl Behaviour {
 
     /// The same report with the unknown value left out of the link and the warn too
     /// (the payload never has it).
+    pub(crate) fn came_as(mut self, got: JsonType) -> Self {
+        self.got = got;
+        self.fit();
+        self
+    }
+
     pub(crate) fn without_value(mut self) -> Self {
         if !self.value.is_empty() {
             "?".clone_into(&mut self.value);

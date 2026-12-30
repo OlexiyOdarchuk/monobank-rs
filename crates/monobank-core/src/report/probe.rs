@@ -77,6 +77,9 @@ pub(crate) struct Findings {
     pub(crate) unknown: Vec<(String, String)>,
     /// The paths in `unknown` whose value a report leaves out.
     pub(crate) unshown: HashSet<String>,
+    /// The JSON types of the entries of `unknown` that did not come as a string, by
+    /// path and value.
+    pub(crate) unknown_types: HashMap<(String, String), JsonType>,
     /// Paths (ending in `?`) and value types of the keys the model did not read, each
     /// once.
     pub(crate) new_fields: Vec<(String, JsonType)>,
@@ -118,6 +121,11 @@ pub(crate) fn note_enum() {
 /// Called by `string_enum!` when it made `Unknown(value)`; `shown` is false for an enum
 /// whose values a report leaves out.
 pub(crate) fn note_unknown(value: &str, shown: bool) {
+    note_unknown_as(value, shown, JsonType::STRING);
+}
+
+/// [`note_unknown`] for a value that came as `got`, with its JSON text for `value`.
+pub(crate) fn note_unknown_as(value: &str, shown: bool, got: JsonType) {
     let probed = with(|state| {
         if state.synthetic > 0 || std::mem::take(&mut state.made_up) {
             return;
@@ -127,6 +135,12 @@ pub(crate) fn note_unknown(value: &str, shown: bool) {
             state.found.unshown.insert(path.clone());
         }
         if state.seen_unknown.insert((path.clone(), value.to_owned())) {
+            if got != JsonType::STRING {
+                state
+                    .found
+                    .unknown_types
+                    .insert((path.clone(), value.to_owned()), got);
+            }
             state.found.unknown.push((path, value.to_owned()));
         }
     });

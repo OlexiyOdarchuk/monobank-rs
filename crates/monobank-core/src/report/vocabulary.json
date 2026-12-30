@@ -722,6 +722,10 @@
         429
       ]
     },
+    "GET /bank/jar/{longJarId}": {
+      "client": "personal",
+      "statuses": []
+    },
     "GET /bank/sync": {
       "client": "personal",
       "statuses": [

@@ -362,6 +362,68 @@ async fn a_listed_status_in_an_unknown_format_is_reported() {
     );
 }
 
+/// A route whose spec names no 4xx at all answers a mistake in the request with a 400
+/// (#457): only that status in a known error format is expected there.
+#[tokio::test]
+async fn a_400_in_a_known_format_is_expected_where_no_4xx_is_listed() {
+    let known = r#"{"errCode":4149}"#;
+    let get = async |route: &'static str, filled: &str, status, body: &str| {
+        let server = server(filled, status, body, "application/json").await;
+        let request = match route.contains('{') {
+            true => ApiRequest::get(route).param("accountId", "x"),
+            false => ApiRequest::get(route),
+        };
+        let error = transport(&server).execute::<Value>(request, &NoAuth).await;
+        assert!(matches!(error, Err(Error::Api(_))), "{error:?}");
+        noticed(&format!("GET {route}"), "unexpected-status")
+    };
+    // `GET /bank/sync` documents 200 alone.
+    assert!(get("/bank/sync", "/bank/sync", 400, known).await.is_empty());
+    let another = get("/bank/sync", "/bank/sync", 409, known).await;
+    assert_eq!(another.len(), 1, "{another:?}");
+    assert_eq!(payload(&another[0])["response"]["status"], 409);
+    // In no known format, a 400 is reported as before.
+    let route = "/v2/accounts/{accountId}/transactions";
+    let filled = "/v2/accounts/x/transactions";
+    let unknown = get(route, filled, 400, r#"{"other":["x"]}"#).await;
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    assert_eq!(payload(&unknown[0])["response"]["status"], 400);
+    // `GET /bank/currency` documents a 4xx (429), but not 400: nothing changes there.
+    let listed = get("/bank/currency", "/bank/currency", 400, known).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+/// A time the decoder could not read and that came as a number: the report says so
+/// (#457), with the class and length of its digits and never the digits.
+#[tokio::test]
+async fn an_unreadable_value_is_reported_with_the_type_it_came_as() {
+    /// Stands for a time field of an API crate's lenient decoder.
+    fn lenient<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        crate::__private::note_unreadable(&value);
+        Ok(())
+    }
+    #[derive(serde::Deserialize)]
+    struct Model {
+        #[serde(rename = "date", deserialize_with = "lenient")]
+        _date: (),
+    }
+
+    let route = "/api/merchant/pubkey";
+    let server = server(route, 200, r#"{"date":1801389600}"#, "application/json").await;
+    transport(&server)
+        .execute::<Model>(ApiRequest::get(route), &NoAuth)
+        .await
+        .unwrap();
+    let reports = noticed("GET /api/merchant/pubkey", "unknown-value");
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(
+        payload(&reports[0])["got"],
+        serde_json::json!({"class":"digits","length":10,"type":"integer"})
+    );
+    assert!(!reports[0].payload().contains("1801389600"));
+}
+
 #[tokio::test]
 async fn a_404_on_a_path_with_an_id_is_not_reported() {
     let route = "/personal/statement/{account}/{from}/{to}";

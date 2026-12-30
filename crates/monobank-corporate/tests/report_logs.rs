@@ -159,3 +159,53 @@ async fn an_unreadable_access_end_leaves_the_next_field_as_it_is() {
     assert!(seen[0].contains("grants[].name"), "{seen:?}");
     assert!(!seen[0].contains("enum"), "{seen:?}");
 }
+
+/// The warns of reading one page of grants, or the status of one access.
+async fn warns_of(path: &str, body: &str) -> Vec<String> {
+    let reports = Reports::default();
+    let _guard = tracing::subscriber::set_default(reports.clone());
+    let (server, client) = setup().await;
+    mount(&server, "GET", path, 200, body).await;
+    if path == "/personal/corp/grants" {
+        client.grants(None, None).await.unwrap();
+    } else {
+        client
+            .access_status(&RequestId::new("request"))
+            .await
+            .unwrap();
+    }
+    reports.0.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn an_unreadable_grant_date_is_reported_without_its_text() {
+    let seen = warns_of(
+        "/personal/corp/grants",
+        r#"{"grants":[{"grantedAt":"yesterday"},{"grantedAt":null},{}]}"#,
+    )
+    .await;
+
+    assert_eq!(seen.len(), 1, "{seen:#?}");
+    assert!(seen[0].contains("grants[].grantedAt"), "{seen:?}");
+    assert!(!seen[0].contains("yesterday"), "{seen:?}");
+}
+
+/// The start of the link's `got` for a number: `"got": {"type":"integer"`.
+const NUMBER: &str = "%22got%22%3A%20%7B%22type%22%3A%22integer%22";
+
+#[tokio::test]
+async fn a_number_for_a_time_is_reported_as_a_number() {
+    for (path, body) in [
+        ("/personal/auth/request", r#"{"validUntil":1801389600}"#),
+        (
+            "/personal/corp/grants",
+            r#"{"grants":[{"grantedAt":1801389601}]}"#,
+        ),
+    ] {
+        let seen = warns_of(path, body).await;
+
+        assert_eq!(seen.len(), 1, "{seen:#?}");
+        assert!(seen[0].contains(NUMBER), "{seen:?}");
+        assert!(!seen[0].contains("18013896"), "{seen:?}");
+    }
+}

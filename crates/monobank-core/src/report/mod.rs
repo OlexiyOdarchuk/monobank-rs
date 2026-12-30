@@ -314,6 +314,27 @@ pub fn __note_unknown_unshown(value: &str) {
     probe::note_unknown(value, false);
 }
 
+/// A value the model reads more loosely than its type (a time) and could not read: an
+/// unknown value without its text, with the JSON type it came as. Not part of the API.
+#[doc(hidden)]
+pub fn __note_unreadable(value: &serde_json::Value) {
+    use serde_json::Value;
+
+    let got = match value {
+        Value::Null => vocab::JsonType::NULL,
+        Value::Bool(_) => vocab::JsonType::BOOLEAN,
+        Value::Number(n) if n.is_f64() => vocab::JsonType::NUMBER,
+        Value::Number(_) => vocab::JsonType::INTEGER,
+        Value::String(_) => vocab::JsonType::STRING,
+        Value::Array(_) => vocab::JsonType::ARRAY,
+        Value::Object(_) => vocab::JsonType::OBJECT,
+    };
+    match value {
+        Value::String(text) => probe::note_unknown_as(text, false, got),
+        other => probe::note_unknown_as(&other.to_string(), false, got),
+    }
+}
+
 /// The shape of a request body the SDK sends: struct field names and JSON types only.
 pub(crate) fn shape_of<T: serde::Serialize + ?Sized>(value: &T) -> Option<BodyShape> {
     shape::of_value(value)
@@ -424,7 +445,14 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         }
         for (path, value) in found.unknown {
             let shown = !found.unshown.contains(&path);
-            let noticed = behaviour(What::UnknownValue { path, value }, unknown_action);
+            let got = found
+                .unknown_types
+                .get(&(path.clone(), value.clone()))
+                .copied();
+            let mut noticed = behaviour(What::UnknownValue { path, value }, unknown_action);
+            if let Some(got) = got {
+                noticed = noticed.came_as(got);
+            }
             notice(if shown {
                 noticed
             } else {
@@ -487,8 +515,8 @@ impl ModelCheck {
 
 /// Reports an error answer whose status the spec does not list for the route, or whose
 /// body is in no format the SDK knows (`known_format` false). Not reported: 401, 403,
-/// 404 on a path with an id, 429, every 5xx, a body that is not JSON, and routes the
-/// spec does not cover.
+/// 404 on a path with an id, 429, every 5xx, a body that is not JSON, routes the spec
+/// does not cover, and a 400 in a known format on a route whose spec lists no 4xx.
 pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
     state::guard(|| {
         let Place::Request { route, .. } = seen.place else {
@@ -504,7 +532,10 @@ pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
         if listed.statuses.is_empty() || excluded || body.trim_ascii().is_empty() {
             return;
         }
-        if listed.statuses.contains(&status) && known_format {
+        // A spec that names no 4xx at all says nothing about mistakes in a request: a
+        // 400 is the ordinary answer to one.
+        let ordinary = status == 400 && !listed.statuses.iter().any(|s| (400..500).contains(s));
+        if known_format && (ordinary || listed.statuses.contains(&status)) {
             return;
         }
         let Some(tree) = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten() else {

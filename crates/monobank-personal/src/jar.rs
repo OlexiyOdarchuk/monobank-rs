@@ -365,6 +365,10 @@ impl From<JarPageWire> for JarPage {
     }
 }
 
+/// What `GET /bank/jar/{longJarId}` answers and [`Jar`] does not read, so a report does
+/// not call it new.
+const UNREAD_JAR_FIELDS: [&str; 1] = ["blago"];
+
 /// What `send.monobank.ua` answers and [`JarPage`] does not read (go-monobank-sdk,
 /// the fields of 2026-12-17), so a report does not call them new; `errCode` and
 /// `errText` are the refusal's, which a success may carry empty.
@@ -439,10 +443,11 @@ monobank_core::endpoints! {
     #[doc(alias = "/bank/jar/{longJarId}")]
     #[doc(alias = "/bank/jar")]
     pub fn by_long_id(&self, id: &LongJarId) -> Jar {
-        ApiRequest::get(LONG_ID_ROUTE)
+        let request = ApiRequest::get(LONG_ID_ROUTE)
             .param("longJarId", id.as_str())
             // `IntervalLimiter::per_key` then paces each jar on its own.
-            .limiter_key(id.as_str())
+            .limiter_key(id.as_str());
+        Call::<Jar>::json(request).with_known_fields(&UNREAD_JAR_FIELDS)
     }
 
     /// What the share-link page of a jar shows, by the short id of the link; its

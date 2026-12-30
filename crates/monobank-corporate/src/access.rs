@@ -332,18 +332,35 @@ impl<'de> Deserialize<'de> for AccessEnd {
 
         let end = match Option::<Value>::deserialize(deserializer)? {
             None | Some(Value::Null) => Self::Never,
-            Some(Value::String(text)) => match text.parse() {
-                Ok(time) => Self::At(time),
-                Err(_) => Self::Unknown(text),
+            Some(value) => match value.as_str().and_then(|text| text.parse().ok()) {
+                Some(time) => Self::At(time),
+                None => {
+                    // For the report of undocumented behaviour.
+                    monobank_core::__private::note_unreadable(&value);
+                    Self::Unknown(match value {
+                        Value::String(text) => text,
+                        other => other.to_string(),
+                    })
+                }
             },
-            Some(other) => Self::Unknown(other.to_string()),
         };
-        if let Self::Unknown(text) = &end {
-            // For the report of undocumented behaviour, without the value.
-            monobank_core::__private::note_unknown_unshown(text);
-        }
         Ok(end)
     }
+}
+
+/// The time of a grant: as [`lenient_time`], and a value that is there but unreadable
+/// is reported, as an access end is.
+pub(crate) fn grant_time<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> core::result::Result<Option<Timestamp>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.filter(|value| !value.is_null()).and_then(|value| {
+        let time = value.as_str().and_then(|text| text.parse().ok());
+        if time.is_none() {
+            monobank_core::__private::note_unreadable(&value);
+        }
+        time
+    }))
 }
 
 /// An RFC 3339 time, or `None` for a missing, empty or unreadable one, or a value that
