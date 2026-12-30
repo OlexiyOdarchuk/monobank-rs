@@ -220,32 +220,113 @@ impl Site {
     }
 }
 
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    let site = Site::from_env(&|name| std::env::var(name))?;
-    let receiver = site.receiver.clone();
-    let app = site.router();
+// region: serve
+/// How long the stop may take. Give the app longer than both together before the system
+/// kills it: 45 s for these.
+#[derive(Clone, Copy)]
+struct StopLimits {
+    /// For the deliveries already queued for the relay's targets.
+    relay: Duration,
+    /// For the requests in flight, after that.
+    server: Duration,
+}
 
-    // region: serve
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+const STOP_LIMITS: StopLimits = StopLimits {
+    relay: Duration::from_secs(10),
+    server: Duration::from_secs(30),
+};
+
+/// Serves until `stop` ends, then stops within the limits, or at once when `stop_now`
+/// ends too.
+async fn serve(
+    listener: tokio::net::TcpListener,
+    site: Site,
+    stop: impl Future<Output = ()>,
+    stop_now: impl Future<Output = ()>,
+    limits: StopLimits,
+) -> std::io::Result<()> {
+    let receiver = site.receiver.clone();
+    let (close, closed) = tokio::sync::oneshot::channel::<()>();
     // The client address, for the relay's limit of refused credentials. axum::serve has
     // no timeouts of its own: a pull of the relay's API may wait its 25 s, and the
     // time a request's body may take has to be limited in the proxy in front.
-    axum::serve(
+    let server = axum::serve(
         listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
+        site.router()
+            .into_make_service_with_connect_info::<SocketAddr>(),
     )
-    // On Ctrl+C: first the relay, so a waiting pull is answered 503 at once, the bank's
-    // POSTs get 503 (it delivers again later) and deliveries already queued for the
-    // targets get 10 s; then the server lets requests in flight finish.
     .with_graceful_shutdown(async move {
-        let _ = tokio::signal::ctrl_c().await;
-        receiver.relay().shutdown(Duration::from_secs(10)).await;
+        let _ = closed.await;
     })
-    .await?;
-    // endregion
-    Ok(())
+    .into_future();
+    tokio::pin!(server);
+
+    tokio::select! {
+        result = &mut server => return result,
+        () = stop => {}
+    }
+    let time_is_up = async {
+        // First the relay: a waiting pull and the bank's POSTs to the personal webhook are
+        // answered 503 at once (the bank delivers again later). The business webhook works
+        // as usual until the next step.
+        receiver.relay().shutdown(limits.relay).await;
+        // Then the server: it takes no new connections, and requests in flight finish.
+        // axum waits for them without a limit, so the limit is here.
+        let _ = close.send(());
+        tokio::time::sleep(limits.server).await;
+    };
+    tokio::select! {
+        result = &mut server => result,
+        () = time_is_up => Ok(()),
+        () = stop_now => Ok(()),
+    }
 }
+
+/// Ends at Ctrl+C or, on Unix, at SIGTERM. A signal the app cannot listen for is
+/// reported and never ends it.
+async fn shutdown_signal() {
+    let interrupt = async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            eprintln!("cannot listen for Ctrl+C: {error}");
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                terminate.recv().await;
+            }
+            Err(error) => {
+                eprintln!("cannot listen for SIGTERM: {error}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = interrupt => {}
+        () = terminate => {}
+    }
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let site = Site::from_env(&|name| std::env::var(name))?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+    // The second signal is listened for only once the first one has come.
+    serve(
+        listener,
+        site,
+        shutdown_signal(),
+        shutdown_signal(),
+        STOP_LIMITS,
+    )
+    .await
+}
+// endregion
 
 #[cfg(test)]
 mod tests {
@@ -256,6 +337,10 @@ mod tests {
     use axum::http::Request;
     use monobank_testkit::InstallmentSigner;
     use tower::ServiceExt as _;
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpStream;
+    use tokio::sync::oneshot;
 
     use super::*;
 
@@ -501,5 +586,95 @@ mod tests {
         assert!(text.contains(TOKEN_SECRET), "{text}");
         assert!(text.contains(SIGNING_SECRET), "{text}");
         assert!(!text.contains(SECRET), "{text}");
+    }
+
+    /// Fails the test instead of hanging it.
+    async fn soon<T>(future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(20), future)
+            .await
+            .expect("took too long")
+    }
+
+    /// Sends a token request up to the middle of its body, once the app reads the body, and
+    /// returns the rest of it.
+    async fn half_a_request(address: SocketAddr) -> (TcpStream, String) {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let mut body = token_request(SECRET);
+        let rest = body.split_off(10);
+        let head = format!(
+            "POST {TOKEN_PATH} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Expect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+            body.len() + rest.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut go_on = [0; 25];
+        soon(stream.read_exact(&mut go_on)).await.unwrap();
+        assert_eq!(&go_on, b"HTTP/1.1 100 Continue\r\n\r\n");
+        stream.write_all(body.as_bytes()).await.unwrap();
+        (stream, rest)
+    }
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    /// Serves with these limits for the relay and the server: the address, the senders of the
+    /// first and the second signal, and the running server.
+    async fn running(
+        relay: Duration,
+        server: Duration,
+    ) -> (
+        SocketAddr,
+        oneshot::Sender<()>,
+        oneshot::Sender<()>,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+    ) {
+        let site = site(&all()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = oneshot::channel();
+        let (stop_now, stopped_now) = oneshot::channel();
+        let server = tokio::spawn(serve(
+            listener,
+            site,
+            async { stopped.await.unwrap() },
+            async { stopped_now.await.unwrap() },
+            StopLimits { relay, server },
+        ));
+        (address, stop, stop_now, server)
+    }
+
+    #[tokio::test]
+    async fn a_request_in_flight_finishes_after_the_signal() {
+        let (address, stop, _stop_now, server) = running(LONG, LONG).await;
+        let (mut stream, rest) = half_a_request(address).await;
+        stop.send(()).unwrap();
+        // The stop has begun once the app takes no new connections.
+        soon(async {
+            while TcpStream::connect(address).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        stream.write_all(rest.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        soon(stream.read_to_string(&mut answer)).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        soon(server).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_hanging_request_does_not_block_the_exit() {
+        let (address, stop, _stop_now, server) = running(LONG, Duration::from_secs(1)).await;
+        let (_stream, _rest) = half_a_request(address).await;
+        stop.send(()).unwrap();
+        soon(server).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_second_signal_ends_the_stop_at_once() {
+        let (address, stop, stop_now, server) = running(LONG, LONG).await;
+        let (_stream, _rest) = half_a_request(address).await;
+        stop.send(()).unwrap();
+        stop_now.send(()).unwrap();
+        soon(server).await.unwrap().unwrap();
     }
 }
