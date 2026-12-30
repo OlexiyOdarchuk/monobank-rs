@@ -76,6 +76,34 @@ async fn by_long_id_sends_get_and_decodes_the_answer() {
     assert!(debug.contains("5BZHrPrJwr"), "{debug}");
 }
 
+/// `build` makes a transport for each host: both must name the application.
+#[tokio::test]
+async fn the_application_name_goes_to_both_hosts() {
+    let (api, send, _) = setup().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(JAR))
+        .mount(&api)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(PAGE))
+        .mount(&send)
+        .await;
+    let client = JarClient::builder()
+        .base_url(api.uri())
+        .send_base_url(send.uri())
+        .user_agent("myshop/2.1")
+        .build()
+        .unwrap();
+    client.by_long_id(&LongJarId::new("long")).await.unwrap();
+    client.by_short_id(&ShortJarId::new("short")).await.unwrap();
+
+    let expected = format!("myshop/2.1 {}", monobank_core::USER_AGENT);
+    for server in [&api, &send] {
+        let request = only_request(server).await;
+        assert_eq!(request.headers["user-agent"], expected.as_str());
+    }
+}
+
 #[tokio::test]
 async fn by_long_id_encodes_the_id_as_one_segment() {
     let (api, _send, client) = setup().await;

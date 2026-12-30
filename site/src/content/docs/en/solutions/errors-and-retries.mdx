@@ -73,6 +73,13 @@ environment's `HTTPS_PROXY` and friends are used) and `root_certificate(pem)` fo
 CA. A proxy that decrypts TLS sees your token and every request: trust its CA only if it
 is yours.
 
+`user_agent("myshop/2.1")` puts your application's name before the SDK's in the
+`User-Agent` (`myshop/2.1 monobank-rs/<version>`), so the bank's support can tell your
+calls apart. It goes to the bank with every request: no secrets or personal data in it.
+Spaces and tabs around it are dropped. `build()` refuses an empty value or one with
+anything but visible ASCII characters and spaces: a tab inside, a line break or other
+control character, or a non-ASCII letter.
+
 ## What the SDK retries
 
 If the connection fails before the SDK sends the request (DNS failure, connection
