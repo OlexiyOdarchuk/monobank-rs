@@ -168,7 +168,14 @@ within 5 seconds. The URL must be `https` on port 443 or above 1024, and the hos
 have only public addresses; the relay checks them again on every connection.
 `allow_private_targets` lets the account and the admin register private addresses. A
 target that keeps failing for a day (`failure_ttl`) is removed. With `state_file`, the
-targets are kept across restarts.
+targets are kept across restarts. While a key's revocation or a target's removal is
+being written to that file, the events that come for its targets are queued but not sent:
+if the write fails, the change is undone and they are delivered, so a failed write loses
+nothing; once it succeeds, they are dropped with the target. When a target's URL is
+replaced, the old URL gets events until the new one is written. Pulls are affected only by
+a revocation: a new pull with the key is refused with `403` at once, and one already
+waiting gets no event during the write. It ends with `403` once the write succeeds, goes
+on as before if it fails, and ends with the usual `204` if its `wait` runs out first.
 
 When, after a restart, the options no longer allow a stored target, it stays in the file
 but is paused: listed with `paused: true` and logged once with its `id` and owner (never
