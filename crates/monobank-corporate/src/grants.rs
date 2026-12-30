@@ -231,7 +231,7 @@ impl GrantsPager {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] for a limit outside 1..=100.
+    /// [`Error::InvalidRequest`](monobank_core::Error::InvalidRequest) for a limit outside 1..=100.
     pub fn new(limit: Option<u8>) -> Result<Self> {
         drop(calls::grants(limit, None)?);
         Ok(Self {
@@ -250,7 +250,7 @@ impl GrantsPager {
     ///
     /// # Errors
     ///
-    /// Once, then `None`: [`Error::Decode`] if the last page's `nextCursor` was given
+    /// Once, then `None`: [`Error::Decode`](monobank_core::Error::Decode) if the last page's `nextCursor` was given
     /// before (the bank going round), or if the walk has read 100 000 pages.
     pub fn next_call(&mut self) -> Option<Result<Call<GrantsAnswer>>> {
         if let Some(why) = self.failure.take() {
@@ -266,7 +266,7 @@ impl GrantsPager {
     }
 
     /// The grants of `page`, the answer to the last call, row by row: an `Err`
-    /// ([`Error::Decode`], naming the row's number) stands for a row that cannot be
+    /// ([`Error::Decode`](monobank_core::Error::Decode), naming the row's number) stands for a row that cannot be
     /// read. Its `nextCursor` is the next call's. Nothing when no call is waiting for
     /// its answer.
     pub fn take(&mut self, page: GrantsAnswer) -> Vec<Result<GrantInfo>> {
