@@ -61,7 +61,10 @@ from a file, one payslip line per line of the file:
 
 The SDK does not repeat the call itself: there is no idempotency key here. A repeat of
 the same upload updates the same employees with the same data, so after
-`Error::Transport` or a 5xx you may send it again, or check the status first.
+`Error::Transport` or a 5xx you may send it again, or check the status first. When the
+answer to an upload or a send breaks off or cannot be read, the error's text says the
+action may have been done. The `period` of these answers is `None` if the bank wrote no
+readable month.
 
 ## 2. Check the status
 
