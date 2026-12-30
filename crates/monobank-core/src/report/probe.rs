@@ -85,6 +85,8 @@ pub(crate) struct Findings {
 #[derive(Default)]
 struct State {
     path: Vec<Seg>,
+    /// Keys of the body itself that are no new fields.
+    known: &'static [&'static str],
     /// Above zero while a made-up value is fed to the model: what it does then is not
     /// the body's.
     synthetic: u32,
@@ -159,11 +161,16 @@ impl Drop for Watch {
 }
 
 /// Probes `T` against `root`. The decoded value is dropped: only the findings matter.
-pub(crate) fn probe<T: DeserializeOwned>(root: &Node) -> Findings {
+/// A key of the body itself that is in `known` is not a new field, though `T` does not
+/// read it.
+pub(crate) fn probe<T: DeserializeOwned>(root: &Node, known: &'static [&'static str]) -> Findings {
     // A probe inside a probe (a model whose `Deserialize` makes a report) is not run.
     let started = PROBE.with(|probe| match probe.try_borrow_mut() {
         Ok(mut slot) if slot.is_none() => {
-            *slot = Some(State::default());
+            *slot = Some(State {
+                known,
+                ..State::default()
+            });
             true
         }
         _ => false,
@@ -329,9 +336,9 @@ fn learn(schema: Schema) {
     });
 }
 
-fn new_field(got: JsonType) {
+fn new_field(key: &str, got: JsonType) {
     let _ = with(|state| {
-        if state.synthetic > 0 {
+        if state.synthetic > 0 || (state.path.is_empty() && state.known.contains(&key)) {
             return;
         }
         let mut path = state.path.clone();
@@ -637,7 +644,7 @@ impl<'de> MapAccess<'de> for Map<'_> {
             Some(Some(fields)) => match fields.iter().find(|name| **name == key) {
                 Some(name) => Seg::Name(name),
                 None => {
-                    new_field(node.json_type());
+                    new_field(key, node.json_type());
                     Seg::Unknown
                 }
             },
@@ -764,7 +771,7 @@ mod tests {
     }
 
     fn findings(body: &str) -> Findings {
-        probe::<ClientInfo>(&Node::read(body.as_bytes()).unwrap())
+        probe::<ClientInfo>(&Node::read(body.as_bytes()).unwrap(), &[])
     }
 
     #[test]
