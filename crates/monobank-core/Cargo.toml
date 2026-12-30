@@ -39,6 +39,9 @@ autoreport = ["tokio", "tokio/rt"]
 # the explorer that checks their models' field names against the report vocabulary.
 # Not public API.
 __report-names = ["tokio"]
+# Internal, for the SDK's API crates that send a URL on as written (webhook addresses):
+# `ensure_url_as_written`, which needs Unicode's categories. Not public API.
+__url-check = ["std", "dep:idna", "dep:icu_normalizer", "dep:icu_properties"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
 # Without it no reqwest type is public; a later reqwest gets a feature of its own.
 reqwest-0_13 = ["tokio"]
@@ -69,13 +72,17 @@ h2 = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 # Wipes the SDK's own copy of a client certificate's key (tls.rs, rustls).
 zeroize = { workspace = true, optional = true }
+# The check of a URL sent as written (`__url-check`). Already in the tree through `url`.
+idna = { workspace = true, features = ["std", "compiled_data"], optional = true }
+icu_normalizer = { workspace = true, features = ["compiled_data"], optional = true }
+icu_properties = { workspace = true, features = ["compiled_data"], optional = true }
 axum = { workspace = true, optional = true }
 actix-web = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests pass their own reqwest client and adjust the SDK's (tests/transport.rs), and
 # run the blocking front-end next to the async one (tests/blocking.rs).
-monobank-core = { path = ".", default-features = false, features = ["reqwest-0_13", "blocking"] }
+monobank-core = { path = ".", default-features = false, features = ["reqwest-0_13", "blocking", "__url-check"] }
 http = { workspace = true }
 url = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }

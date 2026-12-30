@@ -168,6 +168,8 @@ impl ClientBuilder {
     ///
     /// # Errors
     ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the store id is
+    ///   blank or has characters not allowed in an HTTP header.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the base URL is not
     ///   an absolute `http` or `https` URL, or has a user name, password, query or
     ///   fragment; or if a root certificate or the proxy URL does not parse.
@@ -176,10 +178,12 @@ impl ClientBuilder {
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url): the body and its
     ///   signature together are a valid request, so they travel only encrypted.
     pub fn build(self) -> Result<Client> {
+        let auth = StoreAuth::new(self.store_id, self.secret);
+        auth.store_id_header()?;
         Ok(Client {
             inner: Arc::new(Inner {
                 transport: self.transport.build()?,
-                auth: StoreAuth::new(self.store_id, self.secret),
+                auth,
             }),
         })
     }

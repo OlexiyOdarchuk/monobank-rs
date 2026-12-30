@@ -859,7 +859,11 @@ impl ContactWalk {
         Ok(answer
             .contacts
             .into_iter()
-            .filter(|contact| self.given.insert(contact.id.clone()))
+            // A row without an id cannot be told apart from another: all are given.
+            .filter(|contact| {
+                monobank_core::is_blank(contact.id.as_str())
+                    || self.given.insert(contact.id.clone())
+            })
             .collect())
     }
 
@@ -1342,6 +1346,18 @@ mod tests {
                 let error = take_pages(&[SAME, SAME, third]).unwrap_err();
                 assert!(matches!(error, Error::Decode(_)), "{error:?}");
             }
+        }
+
+        #[test]
+        fn rows_without_an_id_are_all_given() {
+            let mut walk = ContactWalk::new(5, CONTACTS_ROUTE);
+            let rows = walk
+                .take(contact_page(
+                    r#"{"hasMore":false,"contacts":[{"id":""},{"id":""},{"id":" "},
+                        {"id":"a"},{"id":"a"}]}"#,
+                ))
+                .unwrap();
+            assert_eq!(contact_ids(&rows), ["", "", " ", "a"]);
         }
 
         #[test]

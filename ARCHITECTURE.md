@@ -154,6 +154,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in the facade, the router of the `web_axum` example; in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. The installment signature (with `alloc` only in the `no_std` build). Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
+| `idna`, `icu_normalizer`, `icu_properties` | (core, internal `__url-check`, on with business `std`) The check of a webhook URL sent as written: which characters of an international host name are letters, digits or marks, and whether the URL parser would read the name as written. All three are in the tree through `url`, whose parser is what the check must agree with. Not public. |
 | `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; business, corporate, installment and Open Banking: with `std`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
@@ -556,7 +557,20 @@ size, and the limit also counts what a user's HTTP client decompresses.
   the bank applied a DELETE and a proxy answered 502, the retry gets 404 ("already
   cancelled") and the caller sees an error for something that worked (go-monobank-sdk
   repeats every DELETE and shows it). An endpoint that answers success for an object
-  already gone may opt in.
+  already gone may opt in, and so may one whose crate says what a repeated 404 means
+  (`gone_if_repeated`, one object; `unknown_if_repeated`, a list).
+- What a repeat of such a DELETE is told. An earlier attempt counts if it may have reached
+  the bank: a lost or broken answer, a timeout after sending, 408 or 5xx; a refused
+  connection and a 429 do not (the SDK does not repeat a 408 itself). After one:
+  a 404 with an empty or JSON body is success for one object and stays an error with the
+  crate's note for a list; a 404 with any other body (a gateway's page, one that breaks
+  off) is `Error::Api` 404 saying the outcome is unknown; another 4xx keeps its status and
+  says the earlier attempt may have been carried out. A first answer is never changed.
+- An outcome left unknown is said in the error's text: for a request whose class is not
+  `Safe`, or marked with `ApiRequest::changes_state`, when the answer breaks off, times
+  out, is past the size limit or cannot be read, and on 408, 429, 5xx or a success the
+  request does not expect. With an idempotency key it says to repeat with the same key.
+  A connection lost before any answer says nothing yet (#453).
 - Backoff: exponential with full jitter (base 500 ms), honours `Retry-After` and
   corp-api's `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default
   3 attempts. If the bank asks for a longer wait than the cap, the SDK does not wait a
@@ -1701,7 +1715,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   webhook settings). The deletes are the exception (maintainer, 2026-12-30): contacts, imports
   and payslips are repeated after a lost connection, 429 and a temporary 5xx. Where the path
   names one object (`/salary-contacts/{id}`, a month's `/payslip-imports`), a 404 on an attempt
-  after one that may have reached the bank is success (`ApiRequest::gone_if_repeated`). For a
+  after one that may have reached the bank is success (`ApiRequest::gone_if_repeated`; see
+  "Retries and rate limits" for what counts and which 404). For a
   list (`/salary-contacts/batch`, `/payslips/batch`) it stays an error, since it may mean that
   nothing was deleted, and its text says the outcome is unknown
   (`ApiRequest::unknown_if_repeated`). A 404 on the first attempt is always an error; the
@@ -1917,7 +1932,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (`handle` does not run its handler for it); one without `modifiedDate` is let
   through as new; both are logged as `warn`, age only (maintainer, 2026-12-17). The
   `axum` feature adds
-  `into_router(handler)`: GET 200, POST `handle` in `tokio::spawn`, with the handler
+  `into_router(handler)`: POST only (other methods, GET and HEAD too, 405 with
+  `Allow: POST`, as the docs name no other; #446), `handle` in `tokio::spawn`, with the handler
   in a task of its own, as personal: a panicking handler answers 500 and its claim is
   released by token; body limit on the router. Every failure of `handle`, `receive`
   and the router (the router's own 413 and 408 included) is a `tracing` event with the variant
@@ -2027,10 +2043,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `receive_callback` over core's `WebhookError`; `OrderStateInfo` is a `DedupKey`
   (`order_id|state|sub_state`). Guarantee-letter signed string per the docs; checking
   the bank's ДСТУ 4145 signature itself is out of scope. The PDF is `Bytes`, up to
-  50 MiB, with `Accept: application/pdf, application/json`. Timestamps without an
-  offset (`2024-01-16T16:49:51`) are `Option<jiff::civil::DateTime>` (Kyiv time, not
-  converted), read leniently: an empty, `Z`/offset or unreadable value is `None`, so one
-  odd row does not fail a report; dates likewise. Money stays strict. A callback is a
+  50 MiB, with `Accept: application/pdf, application/json`. An answer is a letter if
+  its body begins with `%PDF` or is CMS `SignedData` (`Content-Type` decides nothing);
+  `guarantee::extract_pdf` takes the PDF out without verifying anything (#446). Its BER
+  reader is the crate's own, for untrusted bytes: lengths checked, no recursion, chunks
+  nested at most 16 deep; fuzzed (`installment_letter`). Timestamps without an
+  offset (`2024-01-16T16:49:51`) are `Option<BankTime<jiff::civil::DateTime>>` (Kyiv
+  time, not converted), read leniently: a `Z`/offset or unreadable value is
+  `BankTime::Unread` with its text, so one odd row does not fail a report and nothing is
+  lost; an empty one is `None`; dates likewise. Money stays strict. A callback is a
   hint (its signature covers only the body, so it can be replayed): the crate docs tell
   stores to confirm with the bank before handing over goods. `webhook::Receiver` (see
   "Webhooks") is `receive_callback` plus a `Deduper`: size 413, `signature` 401, empty
@@ -2038,13 +2059,20 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   handler 500 (claim released, so the redelivery runs again). `monobank_installment::webhook`
   is the crate's own module, with the core items a receiver's user needs re-exported
   (as acquiring's); the rest of core's webhook module stays at `monobank::webhook`. The
-  `axum` feature adds `into_router(handler)`: GET 200 (the docs describe no such
-  request; it is for checking the URL), POST `handle` in `tokio::spawn`, the body limit
+  `axum` feature adds `into_router(handler)`: POST only (other methods, GET and HEAD
+  too, 405 with `Allow: POST`, as the docs name no other; #446), `handle` in
+  `tokio::spawn`, the body limit
   set on the router (a body that breaks off 408), a handler panic answered 500 with the
   claim released, every failure
   logged by variant and status only (`debug` for 401, 413 and in progress, `warn` for the
   rest) and passed once to `on_rejected` (a panic in the hook is caught). `create_order` takes 201
-  or 200 (a repeat of a `store_order_id`); the PDF answer must be a PDF.
+  or 200 (a repeat of a `store_order_id`). What an answer must have, or it is a decode
+  error (#446): order ids, states and a return's status, not blank (also in a callback:
+  400); `orders` in the daily report (up to 32 MiB) and an id in each row; at least one
+  field of an order in `data` and `info`. A decode error of create, QR cart, confirm,
+  reject and return says the action may have been done, and so does their `ApiError` for
+  408, 429, a 5xx or an unexpected 2xx (not for any other 4xx, a refusal). A blank or invalid store id is
+  refused by `build()`; an empty `result_callback`, store name or IBAN is not sent.
   Requests are checked before sending (phone `+` and 1 to 15 digits, positive UAH
   amounts, 3 to 25 parts, field lengths of the spec).
   The 16 calls are written once in `endpoints!` lists (#166): `calls::x` is pure and

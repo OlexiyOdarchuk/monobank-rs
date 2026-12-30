@@ -111,7 +111,8 @@ reaches errors or logs.
 
 Both are repeated after a lost connection, 429 and a temporary 5xx. For the import, a 404 on
 a repeat is success. For the list of payslips a 404 stays an error, and after an earlier
-attempt its text says the outcome is unknown: check the status.
+attempt its text says the outcome is unknown: check the status. A 429 does not count as an
+attempt.
 
 ## Errors
 

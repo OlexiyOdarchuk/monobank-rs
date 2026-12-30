@@ -16,10 +16,16 @@ use monobank_business::payments::{PaymentReceiver, PaymentRequest};
 use monobank_business::payslips::{
     Identification, PayslipAttribute, PayslipBatch, PayslipEmployee, Period,
 };
+use monobank_business::salary::{
+    NewSalaryContact, RecipientSearch, RegistryReference, SalaryContactId,
+};
+use monobank_business::webhooks::WebhookSettings;
 use monobank_business::{
-    Client, Currency, Error, Iban, IdempotencyKey, Money, RetryPolicy, blocking,
+    Client, Currency, Error, Iban, IdempotencyKey, Inn, Money, RetryPolicy, Secret, blocking,
 };
 use support::{TOKEN, mount, setup};
+use wiremock::matchers::any;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Spaces and Cyrillic, which the spec of `payment/prepare` allows in a key.
 const KEY: &str = "замовлення 42 / №7";
@@ -80,6 +86,12 @@ const TOO_LARGE: &str = "Content-Length: 100000000\r\nConnection: close\r\n\r\n"
 /// A server that answers every request with a 200 that goes on as `rest` says, and
 /// closes the connection.
 fn breaking_server(rest: &'static str) -> String {
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
+    answering_server(format!("{head}{rest}"))
+}
+
+/// A server that answers every request with `answer` and closes the connection.
+fn answering_server(answer: String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -104,10 +116,7 @@ fn breaking_server(rest: &'static str) -> String {
                     break;
                 }
             }
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
-            stream
-                .write_all(format!("{head}{rest}").as_bytes())
-                .unwrap();
+            stream.write_all(answer.as_bytes()).unwrap();
         }
     });
     url
@@ -147,12 +156,156 @@ async fn changes_and_reads(url: String) {
     outcome_unknown(client.upload_payslips(&batch()).await, true);
     outcome_unknown(client.send_payslips(january).await, true);
     outcome_unknown(client.accounts().await, false);
+
+    // The calls whose answer has no body to read (`empty()`).
+    let id = || SalaryContactId::new("123e4567-e89b-12d3-a456-426614174000");
+    let contact = || NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into());
+    let reference = || RegistryReference::new("salary-2026-09-acme-001");
+    let webhook = || {
+        WebhookSettings::new(
+            "monobusiness-client-id",
+            Secret::new("monobusiness-client-secret"),
+            Secret::new("signing-secret"),
+            "https://api.company.example/webhooks/token",
+            "https://api.company.example/webhooks/payments",
+        )
+    };
+    let person = || [Identification::new("3262002039")];
+    outcome_unknown(client.create_salary_contact(&contact()).await, true);
+    outcome_unknown(client.finalize_salary_registry(&reference()).await, true);
+    outcome_unknown(client.save_webhook(&webhook()).await, true);
+    outcome_unknown(client.delete_salary_contact(&id()).await, true);
+    outcome_unknown(client.delete_salary_contacts(&[id()]).await, true);
+    outcome_unknown(client.delete_payslips(january, &person()).await, true);
+    outcome_unknown(client.delete_payslip_import(january).await, true);
     tokio::task::spawn_blocking(move || {
         let client = blocking_on(url);
         outcome_unknown(client.upload_payslips(&batch()), true);
         outcome_unknown(client.send_payslips(january), true);
         outcome_unknown(client.accounts(), false);
+        outcome_unknown(client.create_salary_contact(&contact()), true);
+        outcome_unknown(client.finalize_salary_registry(&reference()), true);
+        outcome_unknown(client.save_webhook(&webhook()), true);
+        outcome_unknown(client.delete_salary_contact(&id()), true);
+        outcome_unknown(client.delete_salary_contacts(&[id()]), true);
+        outcome_unknown(client.delete_payslips(january, &person()), true);
+        outcome_unknown(client.delete_payslip_import(january), true);
     })
     .await
     .unwrap();
+}
+
+/// A write whose answer has no model: a body that was announced and never came is not a
+/// success, a body that really is empty is one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_announced_body_that_never_comes_is_not_an_empty_one() {
+    const LOST: [&str; 2] = [
+        "200 OK\r\nContent-Length: 500\r\n\r\n",
+        "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+    ];
+    const EMPTY: [&str; 4] = [
+        "200 OK\r\nContent-Length: 0\r\n\r\n",
+        "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "204 No Content\r\n\r\n",
+        "204 No Content\r\nContent-Length: 0\r\n\r\n",
+    ];
+    for (answers, fails) in [(&LOST[..], true), (&EMPTY[..], false)] {
+        for answer in answers {
+            let url = answering_server(format!("HTTP/1.1 {answer}"));
+            let id = || SalaryContactId::new("123e4567-e89b-12d3-a456-426614174000");
+            let client = Client::builder(TOKEN)
+                .base_url(url.clone())
+                .retry(RetryPolicy::none())
+                .build()
+                .unwrap();
+            let reference = || RegistryReference::new("salary-2026-09-acme-001");
+            let check = |result: Result<(), Error>| {
+                if fails {
+                    outcome_unknown(result, true);
+                } else {
+                    result.unwrap_or_else(|e| panic!("{answer:?}: {e:?}"));
+                }
+            };
+            check(client.finalize_salary_registry(&reference()).await);
+            check(client.delete_salary_contact(&id()).await);
+            check(
+                client
+                    .delete_payslip_import(Period::new(2026, 1).unwrap())
+                    .await,
+            );
+            tokio::task::spawn_blocking(move || {
+                let client = blocking_on(url);
+                let check = |result: Result<(), Error>| {
+                    if fails {
+                        outcome_unknown(result, true);
+                    } else {
+                        result.unwrap_or_else(|e| panic!("{answer:?}: {e:?}"));
+                    }
+                };
+                check(client.finalize_salary_registry(&reference()));
+                check(client.delete_salary_contact(&id()));
+                check(client.delete_payslip_import(Period::new(2026, 1).unwrap()));
+            })
+            .await
+            .unwrap();
+        }
+    }
+}
+
+/// Every change of corp-api answered with a status that leaves the outcome unknown says
+/// so, marked or not. A `POST` that only reads does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_leaves_a_change_unknown_says_so() {
+    for (status, unknown) in [
+        (408, true),
+        (429, true),
+        (500, true),
+        (202, true),
+        (400, false),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        let client = Client::builder(TOKEN)
+            .base_url(server.uri())
+            .retry(RetryPolicy::none())
+            .build()
+            .unwrap();
+        let says = |text: String| {
+            assert_eq!(
+                text.contains("may have been done"),
+                unknown,
+                "{status}: {text}"
+            );
+            assert!(!text.contains("same idempotency key"), "{text}");
+        };
+        let january = Period::new(2026, 1).unwrap();
+        says(client.send_payslips(january).await.unwrap_err().to_string());
+        let id = SalaryContactId::new("123e4567-e89b-12d3-a456-426614174000");
+        says(
+            client
+                .delete_salary_contact(&id)
+                .await
+                .unwrap_err()
+                .to_string(),
+        );
+        let reference = RegistryReference::new("salary-2026-09-acme-001");
+        let finalized = client.finalize_salary_registry(&reference).await;
+        says(finalized.unwrap_err().to_string());
+
+        let search = RecipientSearch::new(reference.into(), Inn::new("3096889974").into());
+        let reads = [
+            client.accounts().await.unwrap_err().to_string(),
+            client
+                .search_salary_registry_recipients(&search)
+                .await
+                .unwrap_err()
+                .to_string(),
+        ];
+        for text in reads {
+            assert!(!text.contains("may have been done"), "{status}: {text}");
+        }
+    }
 }

@@ -57,6 +57,8 @@ fn card_numbers_are_hidden_entirely() {
         &[CARD, BIN, "1111", NAME, INN, IBAN],
         &["CardNumber(***)", "UA***6001"],
     );
+    // No name of a private type.
+    assert!(!format!("{contact:?}").contains("Identity"), "{contact:?}");
 }
 
 #[test]

@@ -220,51 +220,146 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// A bank time without an offset (`2024-01-16T16:49:51`, Kyiv time), read leniently:
-/// one odd value must not fail a whole answer (a report of hundreds of rows).
+/// A date or a time of an answer: read, or the text the bank sent when this SDK cannot
+/// read it (another form, an offset or `Z` on a time), so that one odd value neither
+/// fails a whole answer (a report of hundreds of rows) nor is lost. A missing value,
+/// `null` and a blank string are no value at all.
 ///
-/// The text is kept as written (no time zone is applied). A value with an offset or
-/// `Z` (`...Z`, `...+02:00`) becomes `None` rather than being read as Kyiv time with
-/// the offset dropped, and so do an empty string, a non-string and any text that is
-/// not a date and time. Offsets are never interpreted.
-pub(crate) fn lenient_civil_time<'de, D>(
-    deserializer: D,
-) -> core::result::Result<Option<jiff::civil::DateTime>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let Some(serde_json::Value::String(text)) =
-        Option::<serde_json::Value>::deserialize(deserializer)?
-    else {
-        return Ok(None);
-    };
-    // jiff ignores a numeric offset when it parses a civil time; refuse it here.
-    let has_offset = text
-        .split_once(['T', 't', ' '])
-        .is_some_and(|(_, time)| time.contains(['Z', 'z', '+', '-', '[']));
-    if has_offset {
-        return Ok(None);
-    }
-    Ok(text.parse().ok())
+/// Written back (`Serialize`) as the text that was not read, or in the bank's form.
+///
+/// ```
+/// use monobank_installment::{BankTime, Date};
+///
+/// fn day(value: &BankTime<Date>) -> String {
+///     match value {
+///         BankTime::Read(date) => date.to_string(),
+///         BankTime::Unread(text) => format!("as sent: {text}"),
+///     }
+/// }
+/// ```
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum BankTime<T> {
+    /// The value, as the bank wrote it: no time zone is applied.
+    Read(T),
+    /// The text of a value that could not be read (of a number or an object, its JSON).
+    Unread(String),
 }
 
-/// A bank date (`2024-01-15`), read leniently as [`lenient_civil_time`]: anything
-/// that is not a plain date becomes `None`.
-pub(crate) fn lenient_date<'de, D>(
+impl<T: fmt::Debug> fmt::Debug for BankTime<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(value) => f.debug_tuple("Read").field(value).finish(),
+            Self::Unread(text) => {
+                // The JSON of an object, a list or a number may hold anything.
+                let not_a_string = serde_json::from_str::<serde_json::Value>(text)
+                    .is_ok_and(|value| !value.is_string());
+                let mut tuple = f.debug_tuple("Unread");
+                if not_a_string {
+                    tuple.field(&Redacted)
+                } else {
+                    tuple.field(text)
+                }
+                .finish()
+            }
+        }
+    }
+}
+
+impl<T: Copy> BankTime<T> {
+    /// The value, if it was read.
+    #[must_use]
+    pub fn get(&self) -> Option<T> {
+        match self {
+            Self::Read(value) => Some(*value),
+            Self::Unread(_) => None,
+        }
+    }
+
+    /// The text of a value that could not be read.
+    #[must_use]
+    pub fn unread(&self) -> Option<&str> {
+        match self {
+            Self::Read(_) => None,
+            Self::Unread(text) => Some(text),
+        }
+    }
+}
+
+impl<T: fmt::Display> serde::Serialize for BankTime<T> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> core::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Read(value) => serializer.collect_str(value),
+            Self::Unread(text) => serializer.serialize_str(text),
+        }
+    }
+}
+
+/// Reads a [`BankTime`] with `parse`.
+fn lenient<'de, D, T>(
     deserializer: D,
-) -> core::result::Result<Option<jiff::civil::Date>, D::Error>
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> core::result::Result<Option<BankTime<T>>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let Some(serde_json::Value::String(text)) =
-        Option::<serde_json::Value>::deserialize(deserializer)?
-    else {
-        return Ok(None);
+    let text = match Option::<serde_json::Value>::deserialize(deserializer)? {
+        None => return Ok(None),
+        Some(serde_json::Value::String(text)) if text.trim().is_empty() => return Ok(None),
+        Some(serde_json::Value::String(text)) => text,
+        Some(other) => return Ok(Some(BankTime::Unread(other.to_string()))),
     };
-    if text.len() != 10 {
-        return Ok(None);
+    Ok(Some(match parse(&text) {
+        Some(value) => BankTime::Read(value),
+        None => BankTime::Unread(text),
+    }))
+}
+
+/// A bank time without an offset (`2024-01-16T16:49:51`, Kyiv time). A value with an
+/// offset or `Z` (`...Z`, `...+02:00`) is kept as text rather than being read as Kyiv
+/// time with the offset dropped: offsets are never interpreted.
+pub(crate) fn lenient_civil_time<'de, D>(
+    deserializer: D,
+) -> core::result::Result<Option<BankTime<jiff::civil::DateTime>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    lenient(deserializer, |text| {
+        // jiff ignores a numeric offset when it parses a civil time; refuse it here.
+        let has_offset = text
+            .split_once(['T', 't', ' '])
+            .is_some_and(|(_, time)| time.contains(['Z', 'z', '+', '-', '[']));
+        (!has_offset).then(|| text.parse().ok()).flatten()
+    })
+}
+
+/// A bank date (`2024-01-15`), as [`lenient_civil_time`]: anything that is not a plain
+/// date is kept as text.
+pub(crate) fn lenient_date<'de, D>(
+    deserializer: D,
+) -> core::result::Result<Option<BankTime<jiff::civil::Date>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    lenient(deserializer, |text| {
+        (text.len() == 10).then(|| text.parse().ok()).flatten()
+    })
+}
+
+/// An id or a state of an answer, which is no use empty or blank: a decode error then,
+/// as for a missing one.
+pub(crate) fn not_blank<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    let text = String::deserialize(deserializer)?;
+    if text.trim().is_empty() {
+        return Err(serde::de::Error::custom("an empty or blank value"));
     }
-    Ok(text.parse().ok())
+    Ok(T::from(text))
 }
 
 #[cfg(test)]
@@ -274,60 +369,78 @@ mod tests {
     #[derive(Deserialize)]
     struct Times {
         #[serde(default, deserialize_with = "lenient_civil_time")]
-        at: Option<jiff::civil::DateTime>,
+        at: Option<BankTime<jiff::civil::DateTime>>,
         #[serde(default, deserialize_with = "lenient_date")]
-        on: Option<jiff::civil::Date>,
+        on: Option<BankTime<jiff::civil::Date>>,
     }
 
-    fn at(json: &str) -> Option<jiff::civil::DateTime> {
+    fn at(json: &str) -> Option<BankTime<jiff::civil::DateTime>> {
         serde_json::from_str::<Times>(&format!(r#"{{"at":{json}}}"#))
             .unwrap()
             .at
     }
 
-    fn on(json: &str) -> Option<jiff::civil::Date> {
+    fn on(json: &str) -> Option<BankTime<jiff::civil::Date>> {
         serde_json::from_str::<Times>(&format!(r#"{{"on":{json}}}"#))
             .unwrap()
             .on
     }
 
+    /// What `json` (a string, or any other value) is kept as when it cannot be read.
+    fn kept<T>(json: &str) -> Option<BankTime<T>> {
+        Some(BankTime::Unread(json.trim_matches('"').to_owned()))
+    }
+
     #[test]
     fn civil_times_are_read_leniently() {
         let expected = jiff::civil::date(2024, 1, 16).at(16, 49, 51, 0);
-        assert_eq!(at(r#""2024-01-16T16:49:51""#), Some(expected));
+        assert_eq!(
+            at(r#""2024-01-16T16:49:51""#),
+            Some(BankTime::Read(expected))
+        );
         assert_eq!(
             at(r#""2024-01-16T16:49:51.25""#),
-            Some(jiff::civil::date(2024, 1, 16).at(16, 49, 51, 250_000_000))
+            Some(BankTime::Read(jiff::civil::date(2024, 1, 16).at(
+                16,
+                49,
+                51,
+                250_000_000
+            )))
         );
         for odd in [
             r#""2024-01-16T16:49:51Z""#,
             r#""2024-01-16T16:49:51+02:00""#,
             r#""2024-01-16T16:49:51-05:00""#,
             r#""2024-01-16T16:49:51[Europe/Kyiv]""#,
-            r#""""#,
             r#""garbage""#,
             r#""2024-13-45T99:00:00""#,
             "1705416591",
-            "null",
             "{}",
         ] {
-            assert_eq!(at(odd), None, "{odd}");
+            assert_eq!(at(odd), kept(odd), "{odd}");
+        }
+        for none in [r#""""#, r#""  ""#, "null"] {
+            assert_eq!(at(none), None, "{none}");
         }
         assert!(serde_json::from_str::<Times>("{}").unwrap().at.is_none());
     }
 
     #[test]
     fn dates_are_read_leniently() {
-        assert_eq!(on(r#""2024-01-15""#), Some(jiff::civil::date(2024, 1, 15)));
+        assert_eq!(
+            on(r#""2024-01-15""#),
+            Some(BankTime::Read(jiff::civil::date(2024, 1, 15)))
+        );
         for odd in [
             r#""2024-01-15T00:00:00""#,
             r#""2024-01-15Z""#,
-            r#""""#,
             r#""15.01.2024""#,
             "20240115",
-            "null",
         ] {
-            assert_eq!(on(odd), None, "{odd}");
+            assert_eq!(on(odd), kept(odd), "{odd}");
+        }
+        for none in [r#""""#, "null"] {
+            assert_eq!(on(none), None, "{none}");
         }
     }
 

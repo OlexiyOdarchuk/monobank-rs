@@ -33,8 +33,10 @@ pub enum RetryClass {
     /// `GET` and `HEAD` get it by default; `DELETE` does not. If a 502 comes after the
     /// bank deleted the object, the retry answers 404 ("already cancelled") and the call
     /// fails although it worked. A crate opts a `DELETE` in per endpoint with
-    /// `.retry(RetryClass::Safe)`, where a repeat is harmless (the bank answers success
-    /// for an object that is already gone), with a comment saying why and a test. A
+    /// `.retry(RetryClass::Safe)`, where a repeat is harmless, with a comment saying why
+    /// and a test: either the bank answers success for an object that is already gone,
+    /// or the crate says what a repeated 404 means (`gone_if_repeated` for one object,
+    /// `unknown_if_repeated` for a list) and marks the change (`changes_state`). A
     /// `GET` that does something besides reading (say, sends a receipt by e-mail) opts
     /// out the other way, with [`Never`](Self::Never).
     Safe,
@@ -110,9 +112,10 @@ pub struct ApiRequest {
     pub(crate) expect: Cow<'static, [StatusCode]>,
     pub(crate) limiter_key: Option<String>,
     pub(crate) max_body: Option<usize>,
-    /// The call changes something: an answer that breaks off leaves the outcome
-    /// unknown ([`Call::may_have_applied`](crate::Call::may_have_applied)).
-    pub(crate) changes: bool,
+    /// Marked with [`changes_state`](Self::changes_state).
+    changes: bool,
+    /// The call's own words for an outcome left unknown.
+    change_note: Option<&'static str>,
     pub(crate) repeat_404: Option<Repeat404>,
 }
 
@@ -160,6 +163,7 @@ impl ApiRequest {
             limiter_key: None,
             max_body: None,
             changes: false,
+            change_note: None,
             repeat_404: None,
         }
     }
@@ -182,7 +186,8 @@ impl ApiRequest {
     /// A `DELETE` request, sent at most once ([`RetryClass::Never`]): a repeat after a 502
     /// that came when the bank had already deleted the object would answer 404 and turn
     /// a success into an error. Where a repeat is harmless, opt in per endpoint with
-    /// `.retry(RetryClass::Safe)`, and say why in a comment next to it (see
+    /// `.retry(RetryClass::Safe)`, say why in a comment next to it, and tell what a
+    /// repeated 404 means with `gone_if_repeated` or `unknown_if_repeated` (see
     /// [`RetryClass::Safe`]).
     pub fn delete(route: &'static str) -> Self {
         Self::new(Method::DELETE, route)
@@ -284,18 +289,28 @@ impl ApiRequest {
         self.retry(RetryClass::Idempotent(key))
     }
 
-    /// For a `DELETE` of the one object the path names, opted into repeats: a 404 on an
-    /// attempt after one that went out means it is gone, so the call succeeds. A 404 on
-    /// the first attempt stays an error.
+    /// For a `DELETE` of the one object the path names, opted into repeats. "Repeated"
+    /// below means after an attempt that may have reached the bank: a lost or broken
+    /// answer, a timeout after sending, 408 or 5xx. A refused connection and a 429 are
+    /// not such attempts.
+    ///
+    /// - A repeated 404 with an empty or JSON body means the object is gone: success.
+    /// - A repeated 404 with anything else (a gateway's page, a body that breaks off) is
+    ///   the 404 error, saying the outcome is unknown.
+    /// - Another 4xx on a repeat keeps its status and says the earlier attempt may have
+    ///   been carried out.
+    ///
+    /// The first answer is never changed.
     #[doc(hidden)]
     pub fn gone_if_repeated(mut self) -> Self {
         self.repeat_404 = Some(Repeat404::Gone);
         self
     }
 
-    /// For a `DELETE` of a list, opted into repeats: a 404 on an attempt after one that
-    /// went out stays an error, since it may mean that nothing was deleted, and its text
-    /// ends with `note`, which says what to check.
+    /// For a `DELETE` of a list, opted into repeats: a repeated 404 stays an error,
+    /// since it may mean that nothing was deleted, and its text ends with `note`, which
+    /// says what to check. Another 4xx on a repeat says the earlier attempt may have
+    /// been carried out. "Repeated" is as for [`gone_if_repeated`](Self::gone_if_repeated).
     #[doc(hidden)]
     pub fn unknown_if_repeated(mut self, note: &'static str) -> Self {
         self.repeat_404 = Some(Repeat404::Unknown(note));
@@ -320,6 +335,60 @@ impl ApiRequest {
     pub fn max_body(mut self, bytes: usize) -> Self {
         self.max_body = Some(bytes);
         self
+    }
+
+    /// Marks a call that changes something, and gives it its own words for an outcome
+    /// left unknown (`note`; `None` keeps the general sentence). The error's text then
+    /// ends with them when the answer breaks off, times out, is past the size limit or
+    /// cannot be read, and on 408, 429, 5xx or a success the request does not expect.
+    ///
+    /// A request whose class is not [`RetryClass::Safe`] counts as such a call without
+    /// this. Mark a change whose class is `Safe` (a repeated `DELETE`), and one with
+    /// words of its own.
+    #[doc(hidden)]
+    pub fn changes_state(mut self, note: impl Into<Option<&'static str>>) -> Self {
+        self.changes = true;
+        self.change_note = note.into();
+        self
+    }
+
+    /// The words of the call for an outcome left unknown: `None` for a read.
+    pub(crate) fn unknown_note(&self) -> Option<&'static str> {
+        if !self.changes && self.retry == RetryClass::Safe {
+            return None;
+        }
+        Some(self.change_note.unwrap_or(match self.retry {
+            RetryClass::Idempotent(_) => {
+                "the action may have been done: repeat it only with the same idempotency key"
+            }
+            _ => "the action may have been done: check before you repeat it",
+        }))
+    }
+
+    /// `read`, the result of the call's parse step, with what to say about the outcome
+    /// added to a decode error of a change: the call's own words, or the general
+    /// sentence if the error has none yet.
+    pub(crate) fn noted<T>(&self, read: Result<T>) -> Result<T> {
+        let Some(note) = self.unknown_note() else {
+            return read;
+        };
+        read.map_err(|error| match error {
+            Error::Decode(e) if self.change_note.is_some() || !e.has_note() => {
+                Error::Decode(e.with_note(note))
+            }
+            other => other,
+        })
+    }
+
+    /// [`unknown_note`](Self::unknown_note), if an answer with `status` leaves open
+    /// whether a change was made: a success whose body is not read or not expected, 408,
+    /// 429 or 5xx. Every other status is a refusal.
+    pub(crate) fn note_for(&self, status: StatusCode) -> Option<&'static str> {
+        let open = status.is_success()
+            || status.is_server_error()
+            || status == StatusCode::REQUEST_TIMEOUT
+            || status == StatusCode::TOO_MANY_REQUESTS;
+        open.then(|| self.unknown_note()).flatten()
     }
 
     /// What the client's rate limiter counts this request under.
@@ -429,12 +498,6 @@ impl ApiRequest {
         self.expect.contains(&status)
     }
 
-    /// Whether an answer with `status` that could not be read leaves a change that may
-    /// have been made.
-    pub(crate) fn may_have_changed(&self, status: StatusCode) -> bool {
-        self.changes && self.expects(status)
-    }
-
     /// The statuses that mean success.
     #[must_use]
     pub fn expected_statuses(&self) -> &[StatusCode] {
@@ -459,8 +522,8 @@ impl ApiRequest {
     pub fn too_large(&self, status: StatusCode) -> Error {
         let mut error =
             ResponseTooLarge::new(self.method, self.route, status, self.read_limit(status));
-        if self.may_have_changed(status) {
-            error = error.after_write();
+        if let Some(note) = self.note_for(status) {
+            error = error.with_note(note);
         }
         Error::ResponseTooLarge(error)
     }
@@ -477,7 +540,12 @@ impl ApiRequest {
         now: Option<jiff::Timestamp>,
     ) -> ApiError {
         let path = self.path().unwrap_or_else(|_| String::from(self.route));
-        ApiError::from_answer(self.method, self.route, &path, answer, now)
+        let error = ApiError::from_answer(self.method, self.route, &path, answer, now);
+        let status = answer.status();
+        match self.note_for(status) {
+            Some(note) => error.with_note(note),
+            None => error,
+        }
     }
 
     /// Whether a front-end repeats the request after `error`: it may be repeated

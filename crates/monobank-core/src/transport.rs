@@ -16,8 +16,8 @@ use crate::call::{Answer, Call, decode_json};
 use crate::error::{Error, Result};
 use crate::front::{
     CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat, announced_too_large,
-    check_proxy_url, checked_base_url, judge, request_headers, request_span, request_url,
-    transport_failure, url_origin, user_agent_value,
+    check_proxy_url, checked_base_url, judge, may_have_arrived, repeat_says, request_headers,
+    request_span, request_url, transport_failure, url_origin, user_agent_value,
 };
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
@@ -225,7 +225,7 @@ impl Transport {
         let headers = Headers::from(&response.headers);
         let answer = Answer::new(StatusCode::from(response.status), &headers, &response.body);
         let watch = report::DecodeWatch::start();
-        let decoded = parse(&answer, Some(jiff::Timestamp::now()));
+        let decoded = request.noted(parse(&answer, Some(jiff::Timestamp::now())));
         let unknown = watch.saw_unknown();
         drop(watch);
         // A step that returns another error than `Decode` made something else of the body
@@ -386,11 +386,18 @@ impl Transport {
             // fill memory before the status is looked at.
             let read = match read_capped(response, request.read_limit(status)).await {
                 Ok(read) => read,
+                // A 404 to a repeated delete says all there is to say without its body.
+                Err(_) if went_out.load(Ordering::Relaxed) && repeat_says(request, status) => {
+                    CappedBody {
+                        body: Bytes::new(),
+                        exceeded: true,
+                    }
+                }
                 // The answer began: the host has the request, so it is not repeated.
                 Err(e) => {
                     let mut error = TransportError::from_reqwest_body(e);
-                    if request.may_have_changed(status) {
-                        error = error.after_write();
+                    if let Some(note) = request.note_for(status) {
+                        error = error.with_note(note);
                     }
                     return Attempt::Done(Err(Error::Transport(error)));
                 }
@@ -405,8 +412,8 @@ impl Transport {
                 read.exceeded,
                 Some(jiff::Timestamp::now()),
             );
-            if went_out.swap(true, Ordering::Relaxed) {
-                verdict = after_repeat(request, status, verdict);
+            if went_out.fetch_or(may_have_arrived(status), Ordering::Relaxed) {
+                verdict = after_repeat(request, status, &read.body, !read.exceeded, verdict);
             }
             match verdict {
                 Verdict::Expected => Attempt::Done(Ok((

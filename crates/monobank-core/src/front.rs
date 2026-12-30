@@ -165,20 +165,66 @@ pub(crate) enum Verdict {
     },
 }
 
+/// Whether an answer with `status` leaves open that the attempt reached the bank and was
+/// carried out: 408 or 5xx. A 429 or any other 4xx is a refusal.
+pub(crate) fn may_have_arrived(status: StatusCode) -> bool {
+    status == StatusCode::REQUEST_TIMEOUT || status.is_server_error()
+}
+
+/// Whether a `status` on a repeated attempt has a meaning of its own for `request`
+/// ([`after_repeat`]), even when its body is lost.
+pub(crate) fn repeat_says(request: &ApiRequest, status: StatusCode) -> bool {
+    status.is_client_error() && request.repeat_404.is_some()
+}
+
 /// The verdict on an answer with `status` to an attempt of `request`, given that an
-/// earlier attempt went out: a 404 then means what the request's crate said it means
-/// ([`ApiRequest::gone_if_repeated`], [`ApiRequest::unknown_if_repeated`]).
-pub(crate) fn after_repeat(request: &ApiRequest, status: StatusCode, verdict: Verdict) -> Verdict {
-    if status != StatusCode::NOT_FOUND {
+/// earlier one may have reached the bank. For a request whose crate said what that means
+/// ([`ApiRequest::gone_if_repeated`], [`ApiRequest::unknown_if_repeated`]): a 404 with an
+/// empty or JSON body says the object of a single delete is gone; any other 404 may come
+/// from a gateway, and any other 4xx may only mean that the earlier attempt worked, so
+/// the error says so. `whole` is `false` for a body cut or lost.
+pub(crate) fn after_repeat(
+    request: &ApiRequest,
+    status: StatusCode,
+    body: &[u8],
+    whole: bool,
+    verdict: Verdict,
+) -> Verdict {
+    let Some(meaning) = request.repeat_404 else {
         return verdict;
-    }
-    match (request.repeat_404, verdict) {
-        (Some(Repeat404::Gone), _) => Verdict::Expected,
-        (Some(Repeat404::Unknown(note)), Verdict::Failed { error, whole }) => Verdict::Failed {
+    };
+    let note = if status == StatusCode::NOT_FOUND {
+        let banks = whole
+            && (body.trim_ascii().is_empty()
+                || serde_json::from_slice::<serde::de::IgnoredAny>(body).is_ok());
+        match meaning {
+            Repeat404::Gone if banks => return Verdict::Expected,
+            Repeat404::Gone => {
+                "an earlier attempt may have been carried out, so the outcome is unknown: \
+                 read the state before you try again"
+            }
+            Repeat404::Unknown(note) => note,
+        }
+    } else if status.is_client_error() {
+        "an earlier attempt may have been carried out: read the state before you try again"
+    } else {
+        return verdict;
+    };
+    match verdict {
+        Verdict::Failed { error, whole } => Verdict::Failed {
             error: error.with_note(note),
             whole,
         },
-        (_, verdict) => verdict,
+        Verdict::Retry {
+            error: Error::Api(error),
+            status,
+            hint,
+        } => Verdict::Retry {
+            error: Error::Api(error.with_note(note)),
+            status,
+            hint,
+        },
+        verdict => verdict,
     }
 }
 
