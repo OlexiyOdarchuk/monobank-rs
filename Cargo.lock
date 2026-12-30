@@ -3097,7 +3097,6 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
- "http 1.6.0",
  "jiff",
  "k256",
  "monobank-core",
@@ -3108,6 +3107,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "sha2",
  "thiserror",
  "tokio",
  "url",
@@ -3198,6 +3198,7 @@ dependencies = [
  "jiff",
  "k256",
  "monobank-core",
+ "monobank-personal",
  "monobank-types",
  "proptest",
  "reqwest",

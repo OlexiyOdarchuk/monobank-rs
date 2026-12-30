@@ -1,0 +1,1 @@
+- Corporate statement limits now apply separately to each access and account. Custom limiters receive an opaque key instead of the account id.

@@ -48,11 +48,10 @@ Spec drift found on 2026-12-16 against the Go SDK's last check (2026-11-16):
 Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
 `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
 a public layer of calls that build requests and parse answers without I/O. Built so far:
-the calls layer (#162), core's blocking transport (#163), the calls, `no_std` build and
-blocking client of `monobank-business` (#168), of `monobank-acquiring` (#165) and of
-`monobank-installment` (#166), and personal's calls (part of #164). The other API crates
-follow one by one ("Per-API notes" says what each has); the device front-end is not built
-yet. Design: `plans/embedded-and-blocking.md`.
+the calls layer (#162), core's blocking transport (#163), and the calls, blocking
+clients and `no_std` builds of personal (#164), acquiring (#165), installment (#166),
+corporate (#167) and business (#168). The other API crates follow one by one ("Per-API
+notes" says what each has); the device front-end is not built yet. Design: `plans/embedded-and-blocking.md`.
 
 ### Out of scope (each has an issue for votes and pull requests)
 
@@ -103,9 +102,9 @@ Rules:
   `RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core"`: `jiff` needs
   `portable-atomic`'s CAS on a chip without atomics, and only the firmware can choose
   single-core or critical-section mode (esp-hal turns one on). An API crate has
-  the same `std`/`tokio`/`blocking` features, passed on to core (`monobank-acquiring`,
-  #165; `monobank-installment`, #166; `monobank-business`, #168), or turns on core's
-  `tokio` until it gets them (#164, #167, #174).
+  the same `std`/`tokio`/`blocking` features, passed on to core (`monobank-personal`,
+  #164; `monobank-acquiring`, #165; `monobank-installment`, #166; `monobank-business`,
+  #168; `monobank-corporate`, #167), or turns on core's `tokio` until it gets them (#174).
   A third feature, `blocking` (off by default, implies `std`; #163), is the blocking
   front-end on ureq 3: `blocking::Transport`, the `BlockingRateLimiter` trait. It pulls
   no tokio and no reqwest: `cargo tree -p monobank-core --no-default-features
@@ -149,12 +148,12 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification, and signing the orders of the monopay button (`MonopaySigningKey`; no p256 type is public). |
-| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate, and the digests the personal relay keeps of its keys, its admin secret and the account tokens it checked; in monobank-core, the signature of a report of undocumented behaviour), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. In `monobank-laravel`, SHA-256 names the cache entries of `CacheDeduper`, so ids in a webhook's key do not reach the cache or its logs. |
+| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the opaque corporate statement limiter key, the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate, and the digests the personal relay keeps of its keys, its admin secret and the account tokens it checked; in monobank-core, the signature of a report of undocumented behaviour), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. In `monobank-laravel`, SHA-256 names the cache entries of `CacheDeduper`, so ids in a webhook's key do not reach the cache or its logs. |
 | `subtle`, `uuid` | Constant-time comparison of Bearer token bytes, and parsing the signed UUID headers on business webhooks. `subtle` also compares the personal relay's key and admin-secret digests and the account's `clientId`: a hand-written loop can be turned back into an early exit by the optimizer. |
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. The installment signature (with `alloc` only in the `no_std` build). Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
-| `url` | (core: with `tokio` or `blocking`; acquiring, business and installment: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build of acquiring shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; business, corporate and installment: with `std`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
@@ -473,6 +472,7 @@ pub enum Error {
     RateLimiter(Box<dyn std::error::Error + Send + Sync>), // own limiter failed; nothing sent
     Deduper(Box<dyn std::error::Error + Send + Sync>),     // own webhook deduper failed
     PageOverflow(PageOverflow),  // a page's worth of rows in one second: some may be missing
+    MissingData(&'static str),   // readable answer without the data the call is for
 }
 ```
 
@@ -980,6 +980,9 @@ a known error format) and `new-field` (a key the model does not have).
   driven over it by a probe deserializer, which records the field names the model asks
   for, the first mismatch (path of names, expected and found JSON type), unknown enum
   values and keys the model lacks. So the models need no list or derive of their own.
+  An answer that ends as `MissingData` is not checked: the bank documents it, for another
+  call. Unknown values of monoID's `gender` and `documentType` are reported without
+  the value.
   `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,
   empty and non-JSON bodies, and endpoints with no statuses in the vocabulary (jars).
   Webhook receivers (statement, acquiring, installment, business) report a signed body
@@ -1154,9 +1157,30 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `row` and `end_answer` for one row at a time, so a device never holds an answer);
   `statement_stream` and corporate's are a small async loop around it that paces and
   fetches, and the property test checks that the machine, fed either way, gives the
-  stream's rows and calls. Its seen ids are a `BTreeSet`. Not done yet (later pull
-  requests of #164): the `std`/`tokio`/`blocking` features and the `no_std` build, and
-  the blocking forms after #163.
+  stream's rows and calls. Its seen ids are a `BTreeSet`. Features (#164): `std`
+  (default), `tokio` (default: the async clients, `statement_stream`, the webhook
+  receiver and the relay), `blocking` (`blocking::{Client, PublicClient, JarClient}` on
+  core's ureq transport, each endpoint's blocking form written by `endpoints!`, and
+  `statement`/`statement_iter` by hand). Without `std` the crate builds `no_std` +
+  `alloc` (checked on `riscv32imc-unknown-none-elf`, Rust 1.89): the models, the calls
+  with `StatementPager`, `webhook::verify`, `webhook::parse` and `UnparsedEvent` (its
+  `reason`; `report()` and the "seen" flag need the receiver, so `tokio`). The async
+  stream and the blocking `statement_iter` share one step machine around the walk
+  (`RowLoop` in `pages.rs`: "give this row", "send this call", "stop"), so they differ
+  only in how they wait and fetch; the property test runs both and compares rows and
+  calls. Without `std` three things change. `set_webhook` and a payment's
+  `callbackUrl` are checked as text, not by the `url` crate, which needs atomic
+  read-modify-write that riscv32imc lacks: the text check accepts only what the parsed
+  check accepts (a property test against the parser) and refuses more (an upper-case or
+  non-ASCII host, `http://127.1`, a backslash); with `std` the check is the parser's, as
+  before. `Debug` of a webhook URL is `***` instead of its origin. The field names
+  `UnparsedEvent::reason` keeps are probed again for each key instead of once
+  (`OnceLock` needs `std`). `f64::round` (rates) is written out for `core`, tested
+  against `f64::round` on every float. `monobank_personal::__private` keeps
+  `check_window` and, with `tokio`, `statement_rows` for corporate; with `blocking` it
+  adds `statement_rows_blocking` for corporate's blocking client. `tests/blocking.rs`
+  runs every method through both kinds of client against one mock and compares the
+  requests and the results.
   Personal API (`Client`, X-Token): every statement call has one limiter key,
   its route without parameters (`/personal/statement`), whatever the account. The
   spec allows one statement call per 60 s; monobank's support said on 2026-12-23 that
@@ -1469,7 +1493,16 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   the request, and waits on the mailbox's `Notify` until its deadline. Lock order:
   the key map before the mailboxes (a pull reads the key's scope before it locks its
   mailbox).
-- **corporate**: key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
+- **corporate**: statement limiter keys group all windows by access and account.
+  Different accesses can share a client even when using account `"0"`. The key
+  hashes the length-prefixed access id and the account id with SHA-256.
+  When an access ends (`Grant::valid_until`, `GrantInfo::expires_at`) is an `AccessEnd`:
+  `Never` only for a missing or null field, and `Unknown(String)` for an end that is not
+  RFC 3339, so it cannot look like a permanent access (go-monobank-sdk returns an error
+  there). `mono_id` on an answer with no identity field (an access without permission
+  `d`) is `Error::MissingData`, as go-monobank-sdk's `ErrNoMonoIDData`. `grants` has a
+  documented limit of 10 requests a minute per key; the SDK does not pace it.
+  Corporate key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
   secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its
   `Debug` shows only the key id. Key files, here and for the monopay key (#298): a
   PKCS#8 of version 1 (v2) without the outer public key loads, as Python `ecdsa`
@@ -1500,13 +1533,13 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   including `Key is not active: agreement is not signed`, which monobank staff
   described in the API developer chat (December 2026): since 2026-12-05 a key of a
   provider who has not signed the new agreement is refused although its application
-  shows `Approved`, and signing it revives the key. Reads (settings, access status,
+  shows `Approved`, and signing it revives the key. Reads (grants, settings, access status,
   client info, statements, registration status, signature status) are `Safe`;
   everything that changes something is `Never`. The statement stream is personal's,
   with no pacing by default (no documented limit). The company webhook is personal's
   receiver re-exported (same body and signature; the bank's test when it is set is a
   POST without a body, which the receiver answers 200, see "Webhooks"). The company's
-  own calls (`settings`, `set_webhook`, `delete_webhook`) send no `X-Request-Id`: the
+  own calls (`grants`, `settings`, `set_webhook`, `delete_webhook`) send no `X-Request-Id`: the
   spec lists only `X-Key-Id`, `X-Time` and `X-Sign` for them, and `X-Sign` covers
   `X-Time` and the path (its error examples still name `X-Request-Id` among the
   missing headers, copied from the client calls; the tests assert the header is
@@ -1517,6 +1550,30 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   2026-12-14 that it carries no `X-Key-Id`/`X-Sign`, as now reflected in the spec,
   so it is unauthenticated and the docs say to confirm with
   `GET /personal/signature/status`. Five new endpoints of `v261113`.
+  Calls layer (#167): every endpoint is written once in `endpoints!`, giving
+  `calls::x`, `Client::x` and `blocking::Client::x`. The three registration calls and
+  `statement` are written by hand, since their pure forms take the key
+  (`calls::register(&registration, &key)`) or the clock (`now`). Signing is pure:
+  `calls::signature_headers(key, request, time)` gives `X-Key-Id`, `X-Time` and
+  `X-Sign` for a front-end of its own, and both clients' authorizer calls the same
+  function with the system clock. Whether `X-Key-Id` goes out is read from the path
+  (the three registration paths), so one authorizer serves every call. Signatures
+  through `calls` equal the old ones byte for byte at the same time and key
+  (`tests/calls.rs`). `access_status` expects 200 and 401, and its parse step
+  (`Call::new_at`) tells the documented pending 401 from the others, which stay
+  errors; the call names its model for the 200 (`Call::with_model_on`), so the async
+  client still reports what the grant does not read. The statement walk is personal's machine (`__private::StatementWalk`)
+  inside `calls::StatementPager`, with `X-Request-Id` on every call. The clients run
+  personal's loops around it: `statement_stream` through `__private::statement_rows`,
+  the blocking `statement_iter` through `__private::statement_rows_blocking`, both
+  paced by `statement_pacing`. Features: `std` and `tokio` (default), `blocking`.
+  Without `std`, URLs are checked on the text
+  (`check::url_text`). It is stricter than the parser: spaces are refused, `//` is
+  required, the host is plain ASCII labels, a dotted-decimal IPv4 or an IPv6 literal
+  (punycode is refused, as it cannot be verified here), and a test over about 2,800
+  URLs shows it accepts nothing the parser refuses. Without `std`,
+  `Debug` hides a whole URL, and `url` is optional because it does not build for
+  riscv32imc. The `no_std` build uses personal’s models and statement walk with `alloc`.
 - **business**: all 27 calls of spec `1.0.2`. The async and blocking clients
   offer `execute_with_metadata` for callers that need `X-Rate-Limit-Remaining`.
   `calls::with_metadata` pairs the parsed value with the successful attempt's
@@ -1927,6 +1984,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | An old signed event replayed to a relaying receiver | Older than `max_event_age` (24 h): 200, not processed, not relayed. |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |
 | 500 or more rows in one second | `Error::PageOverflow` ends the stream (some rows of that second may be missing); no endless loop. |
+| A readable answer without the data the call is for (`mono_id` on an access without permission `d`) | `Error::MissingData`, not retried and not reported as undocumented behaviour. |
 | Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's (in `monobank-laravel`, `CacheDeduper` on a shared cache store), and its unfinished claims run out with their leases. |
 
 ## Tests

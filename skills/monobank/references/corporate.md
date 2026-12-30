@@ -19,8 +19,10 @@ application. There is no test environment. To read only your own accounts, use a
 | Ask a client for access | `Client::request_access` with `AccessRequest` (permissions, `callback`) |
 | Has the client agreed | `Client::access_status` (`AuthStatus::Pending`, `Granted`) |
 | The client's accounts | `Client::client_info(&request_id)` |
+| The client's identity data (monoID, permission `d`) | `Client::mono_id(&request_id)` |
 | One period of at most 31 days and 1 hour | `Client::statement(&request_id, &account, from, to)` |
 | Any period | `Client::statement_stream` |
+| The accesses in force | `Client::grants(limit, cursor)`, until `next_cursor` is `None` |
 | End an access | `Client::revoke_grant(&request_id)` |
 | Ask a client to sign documents | `Client::create_signature` with `signature::SignatureRequest` of `signature::Document` |
 | Follow or cancel a signing request | `Client::signature_status`, `Client::cancel_signature` |
@@ -35,6 +37,16 @@ Rules that are easy to get wrong:
 - `KeyRefused::of(&error)` reads the bank's 403. Since 2026-12-05 an approved key gets
   `AgreementNotSigned` or `UnknownKey` until the company signs the bank's new agreement in the
   cabinet (monobank staff in the developer chat; not in the official docs).
+- `Grant::valid_until` and `GrantInfo::expires_at` are an `AccessEnd`: `Never`, `At(time)`, or
+  `Unknown(text)` for an end the SDK cannot read. Never treat `Unknown` as a permanent access;
+  `timestamp()` is `None` for both.
+- `grants` allows 10 requests a minute per key, and retries count. It gives only a mask of each
+  request id: revoke with the stored `RequestId`.
+- `mono_id` on an access without permission `d` returns `Error::MissingData`. A client without a
+  registered address gets HTTP 500, which the default policy retries. Never log its data; `Debug`
+  hides it, JSON does not.
+- A per-key statement limiter groups calls by access and account. Different accesses
+  can share a client even for default account `"0"`. Treat the limiter key as opaque.
 - A statement row's `amount` is in the account's currency and its `currency_code` is the
   operation's: use `row.amount_in(account.currency_code)` or `row.operation_amount()`, never
   `amount` with `currency_code`.
