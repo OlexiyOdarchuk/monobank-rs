@@ -87,6 +87,7 @@ impl Deliveries {
 
     /// A delivery handled in a task apart from its request. The request keeps the
     /// sender: dropping it says the request is over.
+    #[cfg(any(feature = "axum", feature = "actix-web"))]
     pub(super) fn detached(&self) -> (oneshot::Sender<Infallible>, Origin) {
         let (request, gone) = oneshot::channel();
         let origin = Origin {
