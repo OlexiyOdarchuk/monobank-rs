@@ -96,6 +96,8 @@ fn settle(held: i64, order: &[Line], missing: &[&str]) -> Result<Settle, String>
 async fn main() -> Result<(), Box<dyn Error>> {
     let missing: Vec<String> = std::env::args().skip(1).collect();
     let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
+    // A typo in a line code stops the program before the buyer pays, not after.
+    settle(ORDER.iter().map(|line| line.total).sum(), &ORDER, &missing)?;
     let token = std::env::var(TOKEN_VAR)
         .map_err(|_| format!("set {TOKEN_VAR} to a test token from api.monobank.ua"))?;
     let client = Client::builder(token).mode(Mode::Test).build()?;

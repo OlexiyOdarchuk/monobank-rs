@@ -10,7 +10,8 @@
 //!
 //! Without an argument it makes an invoice of 1 UAH that can be paid for 3 minutes,
 //! prints its payment page and waits for it: pay it with a test card (the testing guide)
-//! or let it expire. With an invoice id it waits for that invoice. The client is built
+//! or let it expire, and it removes an unpaid one at the end. With an invoice id it waits
+//! for that invoice and changes nothing. The client is built
 //! with `Mode::Test` and the program reads no other token, so it takes no money.
 
 use std::error::Error;
@@ -71,8 +72,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .map_err(|_| format!("set {TOKEN_VAR} to a test token from api.monobank.ua"))?;
     let client = Client::builder(token).mode(Mode::Test).build()?;
 
-    let invoice = match std::env::args().nth(1) {
-        Some(id) => InvoiceId::new(id),
+    // Only an invoice this run made is removed: one given by id may be somebody's order.
+    let (invoice, made_here) = match std::env::args().nth(1) {
+        Some(id) => (InvoiceId::new(id), false),
         None => {
             let created = client
                 .create_invoice(
@@ -80,7 +82,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 )
                 .await?;
             println!("pay at {} or let it expire", created.page_url);
-            created.invoice_id
+            (created.invoice_id, true)
         }
     };
 
@@ -94,10 +96,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // region: act
     match next_step(&outcome) {
-        Next::Remove => {
+        Next::Remove if made_here => {
             client.remove_invoice(&invoice).await?;
             println!("{invoice}: not paid in time, removed");
         }
+        Next::Remove => println!("{invoice}: not paid in time; not made here, so left as it is"),
         next => println!("{invoice}: {next:?}"),
     }
     // endregion

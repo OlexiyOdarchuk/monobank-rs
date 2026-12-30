@@ -6,14 +6,15 @@
 //! export MONO_ACQUIRING_TEST_TOKEN=...   # a test token from https://api.monobank.ua/
 //! cargo run -p monobank --features acquiring --example acquiring_wallet -- save buyer-1042
 //! cargo run -p monobank --features acquiring --example acquiring_wallet -- list buyer-1042
-//! cargo run -p monobank --features acquiring --example acquiring_wallet -- charge buyer-1042 4200
+//! cargo run -p monobank --features acquiring --example acquiring_wallet -- charge buyer-1042 order-1043 4200
 //! cargo run -p monobank --features acquiring --example acquiring_wallet -- delete buyer-1042
 //! ```
 //!
 //! `save` makes a card verification invoice (amount 0) that saves the card into the
 //! wallet you name, prints its page and waits until the buyer has entered the card;
 //! then it prints the wallet id to keep, which the bank may change. The other commands
-//! take that wallet id. Saving cards is off until monobank's support turns it on for a
+//! take that wallet id; `charge` also takes your order number, one per order, which
+//! goes to the bank as the payment's `reference`. Saving cards is off until monobank's support turns it on for a
 //! merchant. The client is built with `Mode::Test` and the program reads no other
 //! token, so `charge` takes no money.
 
@@ -88,6 +89,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let token = std::env::var(TOKEN_VAR)
         .map_err(|_| format!("set {TOKEN_VAR} to a test token from api.monobank.ua"))?;
     let client = Client::builder(token).mode(Mode::Test).build()?;
+    if args.iter().any(|arg| arg.trim().is_empty()) {
+        return Err("a blank wallet id or order number".into());
+    }
     match args.as_slice() {
         [command, wallet] if command == "save" => {
             save(&client, WalletId::new(wallet.as_str())).await
@@ -95,15 +99,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         [command, wallet] if command == "list" => {
             list(&client, &WalletId::new(wallet.as_str())).await
         }
-        [command, wallet, amount] if command == "charge" => {
-            charge(&client, &WalletId::new(wallet.as_str()), amount.parse()?).await
+        [command, wallet, order, amount] if command == "charge" => {
+            charge(&client, &WalletId::new(wallet.as_str()), order, amount.parse()?).await
         }
         [command, wallet] if command == "delete" => {
             delete(&client, &WalletId::new(wallet.as_str())).await
         }
-        _ => Err(
-            "usage: acquiring_wallet save|list|delete <wallet> | charge <wallet> <kopiykas>".into(),
-        ),
+        _ => Err("usage: acquiring_wallet save|list|delete <wallet> \
+                  | charge <wallet> <order number> <kopiykas>"
+            .into()),
     }
 }
 
@@ -133,10 +137,10 @@ async fn save(client: &Client, wallet: WalletId) -> Result<(), Box<dyn Error>> {
     };
     match invoice.wallet_data.as_ref().map(saving) {
         Some(Saving::Keep(wallet)) => println!("card saved; keep the wallet id {wallet}"),
-        Some(Saving::NotYet) => {
-            println!("saving is not done yet: wait for the webhook or read the invoice again");
+        Some(Saving::NotYet) | None => {
+            println!("whether the card is saved is not known yet: wait for the webhook");
         }
-        Some(Saving::Failed) | None => {
+        Some(Saving::Failed) => {
             println!("the card was not saved (invoice {})", invoice.status);
         }
     }
@@ -157,24 +161,35 @@ async fn list(client: &Client, wallet: &WalletId) -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
-async fn charge(client: &Client, wallet: &WalletId, amount: i64) -> Result<(), Box<dyn Error>> {
+async fn charge(
+    client: &Client,
+    wallet: &WalletId,
+    reference: &str,
+    amount: i64,
+) -> Result<(), Box<dyn Error>> {
     // region: charge
     let cards = client.wallet(wallet).await?;
     let card = cards.first().ok_or("the wallet has no cards")?;
-    // Your order number: after a lost answer there is no invoice id, only this.
-    let reference = format!("charge-{}", std::process::id());
+    // `reference` is your order number, saved with the order before sending: after a
+    // lost answer there is no invoice id, only this.
     let request = WalletPaymentRequest::new(
         WalletPaymentSource::Card(card.card_token.clone()),
         Money::new(amount, Currency::UAH),
         // The shop charges without the buyer at hand, as for a regular payment.
         InitiationKind::Merchant,
     )
-    .merchant_paym_info(MerchantPaymInfo::new().reference(reference.as_str()));
-    // Sent once: a repeat could charge twice. After `Error::Transport` look the payment
-    // up by `reference` in the statement (`Client::statement`) before trying again.
+    .merchant_paym_info(MerchantPaymInfo::new().reference(reference));
+    println!("charging order {reference}");
+    // Sent once, never repeated by the program: a repeat could charge twice. After an
+    // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
+    // `Error::ResponseTooLarge`, a 5xx `Error::Api`), look for `reference` in the
+    // statement (`Client::statement`): a row is proof of payment, a missing row is not (it
+    // may come later). Wait for the webhook, look again, and decide by hand.
     let result = client.wallet_payment(&request).await?;
     match charge_result(&result) {
-        Charge::Confirm(url) => println!("send the buyer to {url}"),
+        Charge::Confirm(url) => {
+            println!("invoice {}: send the buyer to {url}", result.invoice_id);
+        }
         other => println!("invoice {}: {other:?}", result.invoice_id),
     }
     // endregion

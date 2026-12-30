@@ -19,10 +19,12 @@
 
 use std::error::Error;
 
-use jiff::SignedDuration;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span};
 use monobank::acquiring::subscription::{
     Interval, Subscription, SubscriptionId, SubscriptionListQuery, SubscriptionPayment,
-    SubscriptionPaymentsQuery, SubscriptionRequest, SubscriptionStatus, classify_charge,
+    SubscriptionPaymentStatus, SubscriptionPaymentsQuery, SubscriptionRequest, SubscriptionStatus,
+    classify_charge,
 };
 use monobank::acquiring::{Client, Mode, Timestamp};
 use monobank::{Currency, Money};
@@ -35,29 +37,45 @@ const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
 enum Access {
     /// The latest charge went through.
     Grant,
-    /// The latest charge failed, but the card is still saved: the bank charges again
-    /// at the next interval, so give the buyer time to top up the card.
+    /// The latest charge failed after an earlier one went through, and the card is still
+    /// saved: the bank charges again at the next interval, so give the buyer time to top
+    /// up the card.
     Grace,
-    /// Over: the subscription is cancelled, or its card could not be saved (no call
-    /// binds another card; the buyer needs a new subscription).
+    /// Cancelled, but the last charge paid up to this instant: keep access until then.
+    Ending(Timestamp),
+    /// Over: the subscription is cancelled and its paid interval is past, or its card
+    /// could not be saved (no call binds another card; the buyer needs a new
+    /// subscription).
     Stop,
-    /// The first charge is not paid yet.
-    NotStarted,
+    /// No charge read has gone through: the first is not paid yet, or every one failed.
+    NotPaid,
 }
 
-/// Reads the subscription and its charges; the latest charge by `chargedAt` counts.
-fn access(subscription: &Subscription, payments: &[SubscriptionPayment]) -> Access {
-    // Cancelled means no more charges: whatever the last one was, nothing pays for the
-    // next period.
-    if subscription.status == SubscriptionStatus::Cancelled {
-        return Access::Stop;
-    }
+/// Reads the subscription and its charges at `now`; the latest charge by `chargedAt`
+/// counts, and access needs at least one charge that went through.
+fn access(subscription: &Subscription, payments: &[SubscriptionPayment], now: Timestamp) -> Access {
+    let paid =
+        |payment: &&SubscriptionPayment| payment.status == SubscriptionPaymentStatus::Success;
     // A time that cannot be read sorts first (`None`), so it never counts as the latest.
-    let Some(latest) = payments
+    let latest = payments
         .iter()
-        .max_by_key(|payment| payment.charged_at_timestamp())
-    else {
-        return Access::NotStarted;
+        .max_by_key(|payment| payment.charged_at_timestamp());
+    if subscription.status == SubscriptionStatus::Cancelled {
+        // No more charges: the last one, if it went through, pays to the end of its
+        // interval. The answer's `nextChargeDate` is not documented after a cancel, so
+        // the end is counted from the charge.
+        return latest
+            .filter(paid)
+            .and_then(SubscriptionPayment::charged_at_timestamp)
+            .and_then(|at| paid_until(at, &subscription.interval))
+            .filter(|until| *until > now)
+            .map_or(Access::Stop, Access::Ending);
+    }
+    if !payments.iter().any(|payment| paid(&payment)) {
+        return Access::NotPaid;
+    }
+    let Some(latest) = latest else {
+        return Access::NotPaid;
     };
     let card = subscription
         .wallet_data
@@ -70,6 +88,46 @@ fn access(subscription: &Subscription, payments: &[SubscriptionPayment]) -> Acce
         Access::Grace
     } else {
         Access::Grant
+    }
+}
+
+/// One `interval` (`{count}{unit}`: `d`, `w`, `m` or `y`, such as `1m`) after `from`, on
+/// the UTC calendar; `None` for an interval it cannot read.
+fn paid_until(from: Timestamp, interval: &str) -> Option<Timestamp> {
+    let span = interval_span(interval)?;
+    from.to_zoned_datetime(TimeZone::UTC)
+        .checked_add(span)
+        .ok()
+        .map(|zoned| zoned.timestamp())
+}
+
+/// Where to start reading charges: two intervals back, so the latest charge and the one
+/// before it are in the list; 400 days, past any yearly charge, if the interval cannot
+/// be read.
+fn window_start(now: Timestamp, interval: &str) -> Timestamp {
+    let zoned = now.to_zoned_datetime(TimeZone::UTC);
+    interval_span(interval)
+        .and_then(|span| span.checked_mul(-2).ok())
+        .and_then(|back| zoned.checked_add(back).ok())
+        .map_or_else(
+            || now - SignedDuration::from_hours(400 * 24),
+            |start| start.timestamp(),
+        )
+}
+
+fn interval_span(interval: &str) -> Option<Span> {
+    let unit = interval.chars().last()?;
+    let digits = interval.strip_suffix(unit)?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let count: i64 = digits.parse().ok().filter(|count| *count > 0)?;
+    match unit {
+        'd' => Span::new().try_days(count).ok(),
+        'w' => Span::new().try_weeks(count).ok(),
+        'm' => Span::new().try_months(count).ok(),
+        'y' => Span::new().try_years(count).ok(),
+        _ => None,
     }
 }
 // endregion
@@ -120,8 +178,7 @@ async fn status(client: &Client, id: &str) -> Result<(), Box<dyn Error>> {
     // region: status
     let id = SubscriptionId::new(id);
     let subscription = client.subscription_status(&id).await?;
-    // The charges of the last 90 days: enough to find the latest of a monthly one.
-    let since = Timestamp::now() - SignedDuration::from_hours(90 * 24);
+    let since = window_start(Timestamp::now(), &subscription.interval);
     let page = client
         .subscription_payments(&SubscriptionPaymentsQuery::new(id, since).limit(100))
         .await?;
@@ -135,7 +192,10 @@ async fn status(client: &Client, id: &str) -> Result<(), Box<dyn Error>> {
             .as_deref()
             .unwrap_or("not given")
     );
-    println!("access: {:?}", access(&subscription, &page.payments));
+    println!(
+        "access: {:?}",
+        access(&subscription, &page.payments, Timestamp::now())
+    );
     // endregion
     Ok(())
 }
@@ -186,6 +246,15 @@ mod tests {
         .unwrap()
     }
 
+    /// The time every test reads as now.
+    fn now() -> Timestamp {
+        "2026-12-10T12:00:00Z".parse().unwrap()
+    }
+
+    fn at(text: &str) -> Timestamp {
+        text.parse().unwrap()
+    }
+
     fn charge(status: &str, at: &str) -> SubscriptionPayment {
         serde_json::from_value(serde_json::json!({
             "amount": 9900, "ccy": 980, "status": status, "chargedAt": at,
@@ -200,24 +269,36 @@ mod tests {
             charge("failed", "2026-12-01T10:00:00Z"),
             charge("success", "2026-11-01T10:00:00Z"),
         ];
-        assert_eq!(access(&active, &paid_then_failed), Access::Grace);
+        assert_eq!(access(&active, &paid_then_failed, now()), Access::Grace);
         let failed_then_paid = [
             charge("failed", "2026-11-01T10:00:00Z"),
             charge("success", "2026-12-01T10:00:00Z"),
         ];
-        assert_eq!(access(&active, &failed_then_paid), Access::Grant);
+        assert_eq!(access(&active, &failed_then_paid, now()), Access::Grant);
     }
 
     #[test]
     fn a_card_that_could_not_be_saved_or_a_cancelled_subscription_stops_access() {
         let lost_card = subscription("active", Some("failed"));
         assert_eq!(
-            access(&lost_card, &[charge("failed", "2026-12-01T10:00:00Z")]),
+            access(
+                &lost_card,
+                &[
+                    charge("success", "2026-11-01T10:00:00Z"),
+                    charge("failed", "2026-12-01T10:00:00Z"),
+                ],
+                now()
+            ),
             Access::Stop
         );
         let cancelled = subscription("cancelled", Some("created"));
+        // Paid on 2026-10-01 for a month: that month is over on `now()`.
         assert_eq!(
-            access(&cancelled, &[charge("success", "2026-12-01T10:00:00Z")]),
+            access(
+                &cancelled,
+                &[charge("success", "2026-10-01T10:00:00Z")],
+                now()
+            ),
             Access::Stop
         );
     }
@@ -225,19 +306,138 @@ mod tests {
     #[test]
     fn no_charge_yet_is_not_started_and_unknown_values_keep_access() {
         let active = subscription("active", None);
-        assert_eq!(access(&active, &[]), Access::NotStarted);
-        // A value the bank may add later does not cut off a paying buyer.
+        assert_eq!(access(&active, &[], now()), Access::NotPaid);
+        // A value the bank may add later does not cut off a buyer who has paid.
         assert_eq!(
-            access(&active, &[charge("on-hold", "2026-12-01T10:00:00Z")]),
+            access(
+                &active,
+                &[
+                    charge("success", "2026-11-01T10:00:00Z"),
+                    charge("on-hold", "2026-12-01T10:00:00Z"),
+                ],
+                now()
+            ),
             Access::Grant
         );
         assert_eq!(
             access(
                 &subscription("paused", None),
-                &[charge("success", "2026-12-01T10:00:00Z")]
+                &[charge("success", "2026-12-01T10:00:00Z")],
+                now()
             ),
             Access::Grant
         );
+    }
+
+    #[test]
+    fn nobody_gets_access_before_one_charge_has_gone_through() {
+        let active = subscription("active", Some("created"));
+        // The first charge is still `new`: nothing is paid.
+        assert_eq!(
+            access(&active, &[charge("new", "2026-12-01T10:00:00Z")], now()),
+            Access::NotPaid
+        );
+        // The first charge failed with the card saved: no grace for what was never paid.
+        assert_eq!(
+            access(&active, &[charge("failed", "2026-12-01T10:00:00Z")], now()),
+            Access::NotPaid
+        );
+        assert_eq!(
+            access(
+                &active,
+                &[
+                    charge("failed", "2026-11-01T10:00:00Z"),
+                    charge("failed", "2026-12-01T10:00:00Z"),
+                ],
+                now()
+            ),
+            Access::NotPaid
+        );
+    }
+
+    #[test]
+    fn a_cancelled_subscription_keeps_access_to_the_end_of_the_paid_interval() {
+        let cancelled = subscription("cancelled", Some("created"));
+        // Paid on 2026-12-01 for a month (`1m`): paid up to 2027-01-01, 10:00 UTC.
+        assert_eq!(
+            access(
+                &cancelled,
+                &[charge("success", "2026-12-01T10:00:00Z")],
+                now()
+            ),
+            Access::Ending(at("2027-01-01T10:00:00Z"))
+        );
+        // The latest charge failed: nothing pays for the current interval.
+        let paid_then_failed = [
+            charge("success", "2026-11-01T10:00:00Z"),
+            charge("failed", "2026-12-01T10:00:00Z"),
+        ];
+        assert_eq!(access(&cancelled, &paid_then_failed, now()), Access::Stop);
+        // Never paid: nothing to keep.
+        assert_eq!(access(&cancelled, &[], now()), Access::Stop);
+    }
+
+    #[test]
+    fn an_interval_it_cannot_read_ends_a_cancelled_subscription_at_once() {
+        let mut cancelled = subscription("cancelled", Some("created"));
+        cancelled.interval = "monthly".to_owned();
+        assert_eq!(
+            access(
+                &cancelled,
+                &[charge("success", "2026-12-01T10:00:00Z")],
+                now()
+            ),
+            Access::Stop
+        );
+    }
+
+    #[test]
+    fn paid_until_adds_one_interval_on_the_utc_calendar() {
+        let from = at("2026-11-01T10:00:00Z");
+        assert_eq!(paid_until(from, "1m"), Some(at("2026-12-01T10:00:00Z")));
+        assert_eq!(paid_until(from, "7d"), Some(at("2026-11-08T10:00:00Z")));
+        assert_eq!(paid_until(from, "2w"), Some(at("2026-11-15T10:00:00Z")));
+        assert_eq!(paid_until(from, "1y"), Some(at("2027-11-01T10:00:00Z")));
+        assert_eq!(paid_until(from, "3m"), Some(at("2027-02-01T10:00:00Z")));
+        // A month from the 31st ends on the last day of a shorter month.
+        assert_eq!(
+            paid_until(at("2027-01-31T10:00:00Z"), "1m"),
+            Some(at("2027-02-28T10:00:00Z"))
+        );
+        // A year from 29 February ends on 28 February.
+        assert_eq!(
+            paid_until(at("2028-02-29T10:00:00Z"), "1y"),
+            Some(at("2029-02-28T10:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn paid_until_refuses_what_is_not_a_count_and_a_unit() {
+        let from = at("2026-11-01T10:00:00Z");
+        for interval in [
+            "",
+            "m",
+            "1",
+            "0m",
+            "-1m",
+            "+1m",
+            "1.5m",
+            "1M",
+            "1x",
+            "m1",
+            "99999999999999999999d",
+        ] {
+            assert_eq!(paid_until(from, interval), None, "{interval:?}");
+        }
+    }
+
+    #[test]
+    fn the_window_reaches_two_intervals_back() {
+        assert_eq!(window_start(now(), "1m"), at("2026-10-10T12:00:00Z"));
+        // A yearly subscriber's latest charge may be eleven months old.
+        assert_eq!(window_start(now(), "1y"), at("2024-12-10T12:00:00Z"));
+        // An interval it cannot read: 400 days, past any yearly charge.
+        assert_eq!(window_start(now(), "?"), at("2025-11-05T12:00:00Z"));
     }
 
     #[test]
@@ -247,7 +447,7 @@ mod tests {
             charge("failed", "not a time"),
             charge("success", "2026-12-01T10:00:00Z"),
         ];
-        assert_eq!(access(&active, &charges), Access::Grant);
+        assert_eq!(access(&active, &charges, now()), Access::Grant);
     }
 
     #[test]

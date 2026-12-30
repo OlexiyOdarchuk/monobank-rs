@@ -35,8 +35,9 @@ guide shows [how to run it](/rust/en/guides/acquiring/testing/#test-token).
 - A basket (`MerchantPaymInfo::basket_item`) is required with a connected cash
   register. `destination` and `comment` take at most 280 characters, `metadata` at most 10
   entries; the SDK checks this before sending.
-- `create_invoice` is sent once. After `Error::Transport` the invoice may exist: do not
-  create another one blindly. The statement shows it later by your `reference`.
+- `create_invoice` is sent once. After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with a 5xx status)
+  the invoice may exist. An unpaid one is harmless, as nobody got its page address:
+  create a new invoice for the order, and the lost one stays unpaid until it expires.
 
 ## 2. Send the buyer to the page
 

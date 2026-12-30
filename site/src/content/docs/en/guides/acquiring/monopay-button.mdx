@@ -40,7 +40,7 @@ make the same calls with a client of its token.
 
 ```sh
 export MONO_ACQUIRING_TEST_TOKEN=...
-cargo run -p monobank --features acquiring --example acquiring_monopay -- import "$(base64 -w0 monopay-public.pem)" shop-2027
+cargo run -p monobank --features acquiring --example acquiring_monopay -- import "$(base64 < monopay-public.pem | tr -d '\n')" shop-2027
 ```
 
 <Example example="monobank/acquiring_monopay#import" />
@@ -78,7 +78,9 @@ cargo run -p monobank --features acquiring --example acquiring_monopay -- sign m
   compact as `JSON.stringify` writes it. Take the amount and the items from your own
   data, never from the browser, and put nothing in it the buyer should not see:
   `payloadBase64` is an encoding, not encryption.
-- The request id lives 10 minutes (the docs): make a new one for every order.
+- The request id lives 10 minutes (the docs): make a new one for every order, keep it
+  with the order, and reuse it while it lives when the page shows the same order again,
+  so that one order does not become two payment requests.
 
 <Example example="monobank/acquiring_monopay#order" />
 
