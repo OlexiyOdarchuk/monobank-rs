@@ -27,7 +27,7 @@ MONO_BUSINESS_TOKEN=... MONO_ALLOW_PAYSLIPS=yes-change-real-payslips \
     cargo run -p monobank --example business_payslips --features business -- send 2026-01
 ```
 
-A month is a `Period`: `"2026-01".parse()`, `Period::new(2026, 1)`, or `Period::from(date)`
+A month is a `Period`: `"2026-01".parse()`, `Period::new(2026, 1)`, or `Period::try_from(date)`
 from a `jiff` date. On the wire it is `YYYY-MM`.
 
 ## 1. Upload

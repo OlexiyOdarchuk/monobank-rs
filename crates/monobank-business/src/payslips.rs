@@ -42,7 +42,7 @@ const MAX_IDENTIFICATION_CHARS: usize = 50;
 /// let january: Period = "2026-01".parse()?;
 /// assert_eq!(january, Period::new(2026, 1)?);
 /// assert_eq!(january.to_string(), "2026-01");
-/// assert_eq!(Period::from(jiff::civil::date(2026, 1, 31)), january);
+/// assert_eq!(Period::try_from(jiff::civil::date(2026, 1, 31))?, january);
 /// # Ok::<(), monobank_business::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -81,13 +81,17 @@ impl Period {
     }
 }
 
-impl From<Date> for Period {
+impl TryFrom<Date> for Period {
+    type Error = Error;
+
     /// The month of `date`.
-    fn from(date: Date) -> Self {
-        Self {
-            year: date.year(),
-            month: date.month(),
-        }
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] for a date before year 1, which [`Period::new`] refuses
+    /// too.
+    fn try_from(date: Date) -> Result<Self> {
+        Self::new(date.year(), date.month())
     }
 }
 

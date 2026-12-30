@@ -28,7 +28,7 @@ MONO_BUSINESS_TOKEN=... MONO_ALLOW_PAYSLIPS=yes-change-real-payslips \
 ```
 
 Місяць задає `Period`: `"2026-01".parse()`, `Period::new(2026, 1)` або
-`Period::from(date)` з дати `jiff`. На дроті він має вигляд `YYYY-MM`.
+`Period::try_from(date)` з дати `jiff`. На дроті він має вигляд `YYYY-MM`.
 
 ## 1. Завантажити
 
