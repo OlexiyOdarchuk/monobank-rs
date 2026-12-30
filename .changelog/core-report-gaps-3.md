@@ -9,3 +9,6 @@
 - Reports of undocumented behaviour: an empty enum value is no longer reported, one
   answer or delivery reports at most 4 unknown values not reported before, and the
   warning with `autoreport` says the report may be sent, within its limits.
+- Reports of undocumented behaviour say nothing about the value of a `gender` or
+  `documentType` inside a map either: these fields describe a person, so nothing about
+  their value is reported.

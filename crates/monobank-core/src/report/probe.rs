@@ -136,7 +136,7 @@ pub(crate) fn note_unknown_as(value: &str, shown: bool, got: JsonType) {
         if state.synthetic > 0 || std::mem::take(&mut state.made_up) {
             return;
         }
-        let (path, _) = render(&state.path);
+        let path = value_path(&state.path);
         if !shown {
             state.found.unshown.insert(path.clone());
         }
@@ -240,6 +240,27 @@ pub(crate) fn render(path: &[Seg]) -> (String, bool) {
         }
     }
     (out, false)
+}
+
+/// The path of an unknown value: as [`render`] writes it, but a field that describes a
+/// person keeps its name inside a map too (`metadata.gender`), so that the report knows
+/// to say nothing about its value.
+fn value_path(path: &[Seg]) -> String {
+    let (cut, _) = render(path);
+    let map = path.iter().position(|seg| *seg == Seg::MapValue);
+    let field = path.iter().rposition(|seg| matches!(seg, Seg::Name(_)));
+    let own = match (map, field) {
+        (Some(map), Some(field)) if map < field => render(path.get(field..).unwrap_or_default()).0,
+        _ => return cut,
+    };
+    if !super::vocab::describes_a_person(&own) {
+        return cut;
+    }
+    if cut.is_empty() {
+        own
+    } else {
+        format!("{cut}.{own}")
+    }
 }
 
 /// The key under which the schema of a place is kept: the path with a map's value as
@@ -871,6 +892,39 @@ mod tests {
             ("metadata", true)
         );
         assert_eq!(mismatch.got, JsonType::NUMBER);
+    }
+
+    /// A report's path stops at a map; a field that describes a person keeps its name, or
+    /// the report would tell its value's class and length under the map's name.
+    #[test]
+    fn a_field_that_describes_a_person_is_named_inside_a_map() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Person {
+            gender: AccountType,
+            document_type: Vec<AccountType>,
+            #[serde(rename = "type")]
+            kind: AccountType,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct People {
+            metadata: HashMap<String, Vec<Person>>,
+        }
+        let body = r#"{"metadata":{"PRIVATE":[{"gender":"a","documentType":["b"],"type":"c"}]}}"#;
+        let found = probe::<People>(&Node::read(body.as_bytes()).unwrap(), &[]);
+        let paths: Vec<&str> = found
+            .unknown
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            ["metadata.gender", "metadata.documentType[]", "metadata"]
+        );
+        assert!(crate::report::vocab::describes_a_person(paths[0]));
+        assert!(crate::report::vocab::describes_a_person(paths[1]));
     }
 
     #[test]
