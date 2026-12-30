@@ -223,8 +223,9 @@ impl Client {
     ///
     /// Each page is one call, made when the iterator needs it; dropping it stops. An
     /// error ends it after the rows before it. A page whose next cursor was already
-    /// read (the bank looping) ends it, after that page's rows, with
-    /// [`Error::Decode`](crate::Error::Decode). Each page gets its own `X-Request-ID`.
+    /// read (the bank looping), or whose next link has no `pageId`, ends it, after
+    /// that page's rows, with [`Error::Decode`](crate::Error::Decode). Each page gets
+    /// its own `X-Request-ID`.
     ///
     /// # Errors
     ///

@@ -429,9 +429,9 @@ impl Client {
     ///
     /// Each page is one [`transactions`](Self::transactions) call, made when the
     /// stream needs it; dropping the stream stops. An error ends the stream after the
-    /// rows before it. A page whose next cursor was already read (the bank looping)
-    /// ends it, after that page's rows, with [`Error::Decode`](crate::Error::Decode)
-    /// instead of looping. Each page gets its own `X-Request-ID`: one pinned with
+    /// rows before it. A page whose next cursor was already read (the bank looping),
+    /// or whose next link has no `pageId`, ends it, after that page's rows, with
+    /// [`Error::Decode`](crate::Error::Decode). Each page gets its own `X-Request-ID`: one pinned with
     /// [`with_request_id`](Self::with_request_id) is not used here, as it would name
     /// several requests.
     ///
@@ -440,7 +440,7 @@ impl Client {
     /// An error is the stream's last item; the rows before it are correct.
     ///
     /// - [`Error::Decode`](crate::Error::Decode): the bank gave a next-page cursor that
-    ///   was already followed.
+    ///   was already followed, or a next link without a `pageId`.
     /// - The errors of [`transactions`](Self::transactions), from any of its calls.
     ///
     /// # Examples

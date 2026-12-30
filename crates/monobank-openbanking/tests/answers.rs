@@ -9,6 +9,7 @@
 use jiff::civil::date;
 use monobank_core::{Answer, Call, Headers, StatusCode};
 use monobank_openbanking::account::{BookingStatus, TransactionsQuery};
+use monobank_openbanking::calls::TransactionsPager;
 use monobank_openbanking::consent::{
     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest, Recurrence,
 };
@@ -330,4 +331,60 @@ fn no_message_is_read_from_an_error_body_of_64_kib() {
     };
     assert_eq!(client_messages(&error), []);
     assert_eq!(error.code(), None);
+}
+
+// A next link that cannot be followed is not the last page (#448, item 5).
+
+/// Walks a statement whose first page is `page`: the rows' count and what came after.
+fn walk(page: &str) -> (usize, Option<monobank_openbanking::Result<()>>) {
+    let mut pager = TransactionsPager::new(
+        consent(),
+        account(),
+        TransactionsQuery::new(BookingStatus::Booked),
+        None,
+    );
+    let call = pager.next_call().unwrap().unwrap();
+    let rows = pager.take(ok(Ok(call), page).unwrap()).len();
+    let next = pager.next_call().map(|call| call.map(drop));
+    assert!(pager.next_call().is_none() || matches!(next, Some(Ok(()))));
+    (rows, next)
+}
+
+fn page_with(links: &str) -> String {
+    format!(
+        r#"{{"account":{{}},"transactions":{{"booked":[{{"transactionAmount":{{"currency":"UAH","amount":"1.00"}}}}],"_links":{links}}}}}"#
+    )
+}
+
+#[test]
+fn a_next_link_without_a_page_id_is_an_error_after_the_rows() {
+    for next in [
+        r#"{"href":"/ext/v2/accounts/acc-1/transactions?bookingStatus=booked&secret=S-9"}"#,
+        r#"{"href":"/x?pageId="}"#,
+        r#"{"href":""}"#,
+        r#"{"href":null}"#,
+        "{}",
+    ] {
+        let (rows, after) = walk(&page_with(&format!(r#"{{"next":{next}}}"#)));
+        assert_eq!(rows, 1, "{next}");
+        let Some(Err(Error::Decode(error))) = after else {
+            panic!("{next}: {after:?}");
+        };
+        let told = error.serde_error().to_string();
+        assert!(told.contains("pageId"), "{told}");
+        assert!(!told.contains("S-9") && !told.contains("/x"), "{told}");
+    }
+}
+
+#[test]
+fn a_page_without_a_next_link_is_the_last() {
+    for links in [
+        "{}",
+        r#"{"next":null}"#,
+        "null",
+        r#"{"first":{"href":"/x"}}"#,
+    ] {
+        let (rows, after) = walk(&page_with(links));
+        assert_eq!((rows, after.is_none()), (1, true), "{links}");
+    }
 }

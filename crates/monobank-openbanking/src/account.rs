@@ -412,11 +412,22 @@ impl TransactionsPage {
     /// The cursor of the next page: the `pageId` of `_links.next`, or `None` on the
     /// last page. The link may be absolute or relative to the API's host; only its
     /// query is read, as a form (`+` is a space, `%XX` a byte).
+    ///
+    /// `None` also for a `next` link without a `pageId`, where the statement is not
+    /// complete: [`TransactionsPager`] and `transactions_stream` end with an error
+    /// there. A loop of your own can tell by
+    /// [`ReportLinks::next`], which is set then.
     #[must_use]
     pub fn next_page(&self) -> Option<PageId> {
         let next = self.transactions.as_ref()?.links.next.as_ref()?;
         let page = query_value(&next.href, "pageId")?;
         (!page.is_empty()).then(|| PageId::new(page))
+    }
+
+    fn has_next_link(&self) -> bool {
+        self.transactions
+            .as_ref()
+            .is_some_and(|report| report.links.next.is_some())
     }
 
     /// The rows of the page, booked then pending.
@@ -637,9 +648,9 @@ pub(crate) mod account_calls {
 /// Ask [`next_call`](Self::next_call) for the next page's call, run it, and hand its
 /// answer to [`take`](Self::take), which gives the page's rows, booked then pending,
 /// and remembers the next cursor. The walk ends when `next_call` gives `None`. A next
-/// cursor that was already followed (the bank looping) ends it with one
-/// [`Error::Decode`] from `next_call`, after that page's rows. If a call fails, stop:
-/// the pager has nothing to repeat.
+/// cursor that was already followed (the bank looping), or a next link without a
+/// `pageId`, ends it with one [`Error::Decode`] from `next_call`, after that page's
+/// rows. If a call fails, stop: the pager has nothing to repeat.
 ///
 /// ```
 /// use monobank_openbanking::account::{BookingStatus, TransactionsQuery};
@@ -674,8 +685,8 @@ pub struct TransactionsPager {
     pending: Option<TransactionsQuery>,
     /// The cursors already followed (the starting one too).
     seen: BTreeSet<PageId>,
-    /// The last page's next cursor was already followed.
-    looped: bool,
+    /// Why the last page's next link cannot be followed, until `next_call` says so.
+    stuck: Option<&'static str>,
 }
 
 impl fmt::Debug for TransactionsPager {
@@ -688,7 +699,7 @@ impl fmt::Debug for TransactionsPager {
             .field("query", &self.query)
             .field("pending", &self.pending)
             .field("seen", &self.seen)
-            .field("looped", &self.looped)
+            .field("stuck", &self.stuck)
             .finish()
     }
 }
@@ -711,7 +722,7 @@ impl TransactionsPager {
             query: Some(query),
             pending: None,
             seen,
-            looped: false,
+            stuck: None,
         }
     }
 
@@ -721,12 +732,11 @@ impl TransactionsPager {
     ///
     /// Once, then `None`: [`Error::InvalidRequest`] if the call cannot be made (a blank
     /// consent id, an IPv6 address); [`Error::Decode`] if the last page's next cursor
-    /// was already followed. A blank account id is refused later, when the path of the
+    /// was already followed, or it had a next link without a `pageId`. A blank account id is refused later, when the path of the
     /// call's request is built ([`ApiRequest::path`](monobank_core::ApiRequest::path)).
     pub fn next_call(&mut self) -> Option<Result<Call<TransactionsPage>>> {
-        if self.looped {
-            self.looped = false;
-            return Some(Err(looped()));
+        if let Some(why) = self.stuck.take() {
+            return Some(Err(unfollowable(why)));
         }
         let query = self.query.take()?;
         let call =
@@ -740,30 +750,33 @@ impl TransactionsPager {
     /// The rows of `page`, the answer to the last call, booked then pending; its next
     /// cursor is the next call's.
     pub fn take(&mut self, page: TransactionsPage) -> Vec<Transaction> {
-        if let Some(query) = self.pending.take()
-            && let Some(next) = page.next_page()
-        {
-            if self.seen.insert(next.clone()) {
-                self.query = Some(query.page(next));
-            } else {
-                self.looped = true;
+        if let Some(query) = self.pending.take() {
+            match page.next_page() {
+                Some(next) if self.seen.insert(next.clone()) => {
+                    self.query = Some(query.page(next));
+                }
+                Some(_) => self.stuck = Some(LOOPED),
+                None if page.has_next_link() => self.stuck = Some(NO_PAGE_ID),
+                None => {}
             }
         }
         page.into_rows().collect()
     }
 }
 
-/// The bank sent a next-page cursor that was already followed: an answer the walk
-/// cannot use, so a decode error (no body is kept: it holds personal data).
-fn looped() -> Error {
+const LOOPED: &str = "the bank's next statement page was already read; stopping instead of looping";
+const NO_PAGE_ID: &str = "the bank's next statement page link has no pageId; \
+     stopping, as the statement is not complete";
+
+/// The bank sent a next-page link the walk cannot follow, so a decode error (no body
+/// is kept: it holds personal data).
+fn unfollowable(why: &'static str) -> Error {
     use serde::de::Error as _;
     Error::Decode(DecodeError::new(
         Method::GET,
         TRANSACTIONS,
         StatusCode::OK,
-        serde_json::Error::custom(
-            "the bank's next statement page was already read; stopping instead of looping",
-        ),
+        serde_json::Error::custom(why),
         b"",
     ))
 }
