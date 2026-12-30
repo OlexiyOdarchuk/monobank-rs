@@ -41,7 +41,7 @@ pub fn __misread_by<T: DeserializeOwned>(body: &[u8]) -> Vec<String> {
     let Some(tree) = super::tree::Node::read(body) else {
         return vec!["not JSON".to_owned()];
     };
-    let found = super::probe::probe::<T>(&tree);
+    let found = super::probe::probe::<T>(&tree, &[]);
     let fits = found.mismatch.map(|m| format!("does not fit: {}", m.path));
     let unknown = found.unknown.into_iter().map(|(path, _)| {
         let note = if found.unshown.contains(&path) {
