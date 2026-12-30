@@ -384,6 +384,17 @@ impl Mailboxes {
         })
     }
 
+    /// Wakes the pull of `key`, if one waits, so that it looks at the key again.
+    pub(crate) fn wake(&self, key: &KeyId) {
+        let notify = lock(&self.state)
+            .boxes
+            .get(key)
+            .map(|mailbox| Arc::clone(&mailbox.notify));
+        if let Some(notify) = notify {
+            notify.notify_one();
+        }
+    }
+
     /// Removes the mailbox of a key revoked or expired, waking its pull.
     pub(crate) fn forget(&self, key: &KeyId) {
         let gone = lock(&self.state).remove_box(key);
@@ -395,6 +406,11 @@ impl Mailboxes {
             );
             mailbox.notify.notify_one();
         }
+    }
+
+    /// Whether [`stop`](Self::stop) was called.
+    pub(crate) fn is_stopped(&self) -> bool {
+        lock(&self.state).stopped
     }
 
     /// Stops every mailbox for good, waking their pulls. Returns how many events they
@@ -421,6 +437,12 @@ impl Mailboxes {
     #[cfg(test)]
     fn total(&self) -> usize {
         lock(&self.state).total
+    }
+
+    /// Whether a pull of `key` is in progress.
+    #[cfg(test)]
+    pub(crate) fn is_pulling(&self, key: &KeyId) -> bool {
+        lock(&self.state).boxes.get(key).is_some_and(|m| m.busy)
     }
 
     #[cfg(test)]

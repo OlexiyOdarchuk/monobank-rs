@@ -151,5 +151,37 @@ class Changelog(unittest.TestCase):
             combine("# Log\n", "1.0.0", ["one"], date(2026, 1, 5))
 
 
+
+class ReleaseTags(unittest.TestCase):
+    def args(self, tag, packages=""):
+        from release import publish_args
+        return publish_args(tag, packages, "1.2.3", "0.7.1")
+
+    def test_laravel_only(self):
+        for packages in ("", "monobank-laravel"):
+            self.assertEqual(self.args("monobank-laravel-v0.7.1", packages),
+                             ["--package", "monobank-laravel"])
+
+    def test_sdk_excludes_laravel_even_on_resume(self):
+        self.assertEqual(self.args("v1.2.3"), ["--workspace", "--exclude", "monobank-laravel"])
+        self.assertEqual(self.args("v1.2.3", "monobank-core monobank"),
+                         ["--package", "monobank-core", "--package", "monobank"])
+
+    def test_wrong_version_scope_or_unsafe_package(self):
+        for tag, packages in [
+            ("v0.7.1", ""), ("monobank-laravel-v1.2.3", ""), ("v1.2.3-extra", ""),
+            ("monobank-laravel-v0.7.1", "monobank-laravel monobank"),
+            ("v1.2.3", "monobank-laravel"), ("v1.2.3", "monobank\n--allow-dirty"),
+        ]:
+            with self.subTest(tag=tag, packages=packages), self.assertRaises(ValueError):
+                self.args(tag, packages)
+
+    def test_placeholder_version_is_never_released(self):
+        from release import publish_args
+        for tag in ("v0.0.0", "monobank-laravel-v0.0.0"):
+            with self.assertRaises(ValueError):
+                publish_args(tag, "", "0.0.0", "0.0.0")
+
+
 if __name__ == "__main__":
     unittest.main()

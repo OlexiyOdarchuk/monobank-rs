@@ -175,6 +175,9 @@ impl ClientBuilder {
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
+    ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
+    ///   ASCII and spaces.
     pub fn build(self) -> Result<Client> {
         let settings = Settings::new(self.cms, self.mode, self.split_on_test_token)?;
         Ok(Client {

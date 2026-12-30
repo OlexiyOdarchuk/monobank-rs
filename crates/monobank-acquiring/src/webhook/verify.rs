@@ -32,9 +32,9 @@ use super::key::WebhookKey;
 /// ```
 /// use monobank_acquiring::webhook::{WebhookKey, verify};
 ///
-/// # fn run(key: &WebhookKey, headers: &monobank_acquiring::webhook::HeaderMap, body: &[u8])
+/// # fn run(key: &WebhookKey, x_sign: &str, body: &[u8])
 /// #     -> Result<(), Box<dyn core::error::Error>> {
-/// let x_sign = headers.get("x-sign").and_then(|v| v.to_str().ok()).unwrap_or("");
+/// // `x_sign` is the `X-Sign` header, `""` if there is none; `body` is the bytes as they came.
 /// verify(key, body, x_sign)?; // answer 401 if it fails
 /// let invoice = monobank_acquiring::webhook::parse(body)?;
 /// # let _ = invoice;

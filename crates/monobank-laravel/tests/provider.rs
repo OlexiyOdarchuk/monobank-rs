@@ -13,7 +13,6 @@ mod support;
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use monobank_laravel::MonobankConfig;
-#[cfg(any(feature = "acquiring", feature = "installment"))]
 use support::boot_error;
 use support::configure;
 
@@ -32,6 +31,14 @@ async fn nothing_set_boots_with_no_clients(app: Application) {
             .await
             .is_err()
     );
+}
+
+/// Whatever APIs are on, and with no client asked for at the start.
+#[laravel::test]
+async fn a_wrong_user_agent_stops_the_start() {
+    let error = boot_error(configure().with_env("MONOBANK_USER_AGENT", "магазин private")).await;
+    assert!(error.contains("MONOBANK_USER_AGENT"), "{error}");
+    assert!(!error.contains("private"), "{error}");
 }
 
 #[cfg(feature = "personal")]

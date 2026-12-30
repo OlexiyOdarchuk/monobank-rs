@@ -29,12 +29,6 @@ MONO_INSTALLMENT_STORE_ID=... MONO_INSTALLMENT_SECRET=... MONO_INSTALLMENT_ORDER
   cargo run -p monobank --example installment_order --features installment
 ```
 
-:::caution[The sandbox refuses creation now]
-On 2026-12-24 the sandbox answered `create_order` with a 400 saying that a required parameter
-`type` is missing, so the program stops when it creates the order:
-[issue #341](https://github.com/OlexiyOdarchuk/monobank-rs/issues/341).
-:::
-
 ## Three environments
 
 | `Environment` | What it is for |
@@ -55,7 +49,9 @@ does it.
 - Amounts are `Money` in hryvnias. The SDK writes exactly two decimals and reads answers
   from the number's digits, never through a float. Amounts must be positive and in UAH, and
   the order's total at least 1 UAH; anything else is refused before sending.
-- `[3, 6, 10]` are the numbers of parts the buyer may choose from.
+- `[3, 6, 10]` are the numbers of parts the buyer may choose from. Next to them the SDK sends
+  `"type":"payment_installments"`: the spec calls this field deprecated and not used, but on
+  2026-12-24 the sandbox refused an order without it. The stage and production were not checked.
 - The phone ends in `4`, so the sandbox waits for the store's confirmation.
 
 ## Confirm, then hand over the goods

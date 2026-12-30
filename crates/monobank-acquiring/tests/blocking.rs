@@ -1,8 +1,10 @@
 //! The blocking client against the same mock server as the async one: for every
 //! endpoint, the same request (method, path, query, the headers the SDK sets, body) and
 //! the same result. The answers are the examples the async tests decode.
+//!
+//! What needs no async client to compare with is in `blocking_alone.rs`.
 
-#![cfg(feature = "blocking")]
+#![cfg(all(feature = "tokio", feature = "blocking"))]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -10,17 +12,14 @@
 
 mod support;
 
-use std::time::Duration;
-
 use jiff::Timestamp;
 use monobank_acquiring::invoice::{
     CancelRequest, CardData, CardNumberType, DirectPaymentRequest, FinalizeRequest, InvoiceRequest,
-    InvoiceStatus, SyncCardData, SyncPaymentRequest, SyncPaymentSource,
+    SyncCardData, SyncPaymentRequest, SyncPaymentSource,
 };
 use monobank_acquiring::merchant::StatementQuery;
 use monobank_acquiring::monopay::{MonopayKeyId, MonopayKeyImport};
 use monobank_acquiring::order::{BasketItem, MerchantPaymInfo};
-use monobank_acquiring::poll::{PollOptions, PollOutcome};
 use monobank_acquiring::pos::{CancelRef, PosCancelRequest, Rrn};
 use monobank_acquiring::qr::QrId;
 use monobank_acquiring::subscription::{
@@ -299,17 +298,6 @@ async fn an_error_status_is_the_same_api_error_on_both() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bad_argument_is_refused_before_anything_is_sent() {
-    let (server, _) = setup().await;
-    let client = blocking_on(&server);
-    let err = off_runtime(move || client.invoice_status(&InvoiceId::new(" ")))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::InvalidRequest(_)), "{err}");
-    assert!(server.received_requests().await.unwrap().is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_test_mode_client_refuses_what_the_async_one_refuses() {
     let (server, async_client) = setup_with(|builder| builder.mode(Mode::Test)).await;
     let client = blocking_with(&server, |builder| builder.mode(Mode::Test));
@@ -405,50 +393,4 @@ async fn the_cms_headers_go_with_the_same_calls() {
     }
     assert_eq!(requests[2].headers.get("x-cms").unwrap(), "shop-cms");
     assert!(requests[3].headers.get("x-cms").is_none());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn poll_invoice_reads_until_the_invoice_settles() {
-    let (server, _) = setup().await;
-    mount(&server, "GET", "/api/merchant/invoice/status", 200, STATUS).await;
-    let client = blocking_on(&server);
-    let outcome = off_runtime(move || {
-        client.poll_invoice(
-            &InvoiceId::new("p2_9ZgpZVsl3"),
-            PollOptions::new(Duration::from_secs(10)),
-        )
-    })
-    .await
-    .unwrap();
-    assert!(
-        matches!(&outcome, PollOutcome::Done(invoice) if invoice.invoice_id == InvoiceId::new("p2_9ZgpZVsl3")),
-        "{outcome:?}"
-    );
-    assert_eq!(server.received_requests().await.unwrap().len(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn poll_invoice_times_out_with_the_last_state() {
-    let (server, _) = setup().await;
-    let open = STATUS.replace(r#""status":"success""#, r#""status":"processing""#);
-    mount(&server, "GET", "/api/merchant/invoice/status", 200, &open).await;
-    let client = blocking_on(&server);
-    let started = std::time::Instant::now();
-    let outcome = off_runtime(move || {
-        client.poll_invoice(
-            &InvoiceId::new("p2_9ZgpZVsl3"),
-            PollOptions::new(Duration::from_millis(1200)).interval(Duration::from_millis(500)),
-        )
-    })
-    .await
-    .unwrap();
-    assert!(
-        matches!(&outcome, PollOutcome::TimedOut(Some(invoice))
-            if invoice.invoice_id == InvoiceId::new("p2_9ZgpZVsl3")
-                && invoice.status == InvoiceStatus::Processing),
-        "{outcome:?}"
-    );
-    // Real HTTP reads and scheduling consume part of the polling budget.
-    assert!((1..=3).contains(&server.received_requests().await.unwrap().len()));
-    assert!(started.elapsed() < Duration::from_secs(5));
 }

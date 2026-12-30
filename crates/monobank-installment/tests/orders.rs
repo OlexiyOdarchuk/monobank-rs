@@ -81,14 +81,15 @@ async fn create_order_sends_the_bytes_and_signature_of_go_monobank_sdk() {
 
     let sent = only_request(&server).await;
     assert_call(&sent, "/api/order/create");
-    // json.Marshal of the same request in go-monobank-sdk, and its `Client.Sign`.
+    // json.Marshal of the same request in go-monobank-sdk (with `Program.Type` set, which
+    // is optional there), and its `Client.Sign`.
     assert_eq!(
         std::str::from_utf8(&sent.body).unwrap(),
-        r#"{"store_order_id":"ORD-2024-001234","client_phone":"+380501234567","total_sum":2499.99,"invoice":{"number":"INV-2024-001234","date":"2024-01-15","source":"INTERNET","point_id":"STORE-001"},"available_programs":[{"available_parts_count":[3,6,10]}],"products":[{"name":"Телевізор Samsung 55\"","count":2,"sum":9999.99}],"result_callback":"https://shop.example.com/api/order/callback","additional_params":{"seller_phone":"+380501234568","nds":416.67}}"#
+        r#"{"store_order_id":"ORD-2024-001234","client_phone":"+380501234567","total_sum":2499.99,"invoice":{"number":"INV-2024-001234","date":"2024-01-15","source":"INTERNET","point_id":"STORE-001"},"available_programs":[{"type":"payment_installments","available_parts_count":[3,6,10]}],"products":[{"name":"Телевізор Samsung 55\"","count":2,"sum":9999.99}],"result_callback":"https://shop.example.com/api/order/callback","additional_params":{"seller_phone":"+380501234568","nds":416.67}}"#
     );
     assert_eq!(
         sent.headers.get("signature").unwrap(),
-        "+iDMwE9xQfoEUwBYx3DyEE8zdsnTisYGCmJfEDXz6jU="
+        "gU22MrXAmhMUWEh3hyZCCyz4h9fzxliaMkhZxJdunEA="
     );
 }
 
@@ -134,12 +135,54 @@ async fn create_order_refuses_bad_input_and_an_empty_answer() {
     ));
     assert!(nothing_sent(&server).await);
 
+    // The spec takes only `INTERNET` and `STORE` as `source`, and `count` is int32.
+    let order = |source, count| {
+        CreateOrderRequest::new(
+            StoreOrderId::new("o"),
+            Phone::new("+380501234567"),
+            uah(100),
+            OrderInvoice::new("INV", date(2024, 1, 1), source),
+            [3],
+            [Product::new("a", count, uah(100))],
+        )
+    };
+    let source = "the order source must be INTERNET or STORE";
+    let count = "a product count must be at most 2147483647";
+    for (request, reason) in [
+        (order(SalesChannel::Checkout, 1), source),
+        (order(SalesChannel::Marketplace, 1), source),
+        (order(SalesChannel::Unknown("KIOSK".into()), 1), source),
+        (order(SalesChannel::Store, 2_147_483_648), count),
+    ] {
+        let error = client.create_order(&request).await.unwrap_err();
+        assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(nothing_sent(&server).await, "{reason}");
+    }
+
     // go-monobank-sdk took an empty 201 for an order with an empty id.
     mount(&server, "/api/order/create", 201, "").await;
     assert!(matches!(
         client.create_order(&create_request()).await,
         Err(Error::Decode(_))
     ));
+}
+
+#[tokio::test]
+async fn create_order_sends_the_largest_int32_count() {
+    let (server, client) = setup().await;
+    mount(&server, "/api/order/create", 201, r#"{"order_id":"o1"}"#).await;
+    let request = CreateOrderRequest::new(
+        StoreOrderId::new("o"),
+        Phone::new("+380501234567"),
+        uah(100),
+        OrderInvoice::new("INV", date(2024, 1, 1), SalesChannel::Store),
+        [3],
+        [Product::new("a", 2_147_483_647, uah(100))],
+    );
+    client.create_order(&request).await.unwrap();
+    let body = assert_call(&only_request(&server).await, "/api/order/create");
+    assert_eq!(body["products"][0]["count"], json!(2_147_483_647_u32));
 }
 
 #[tokio::test]
@@ -269,6 +312,16 @@ async fn return_order_sends_the_sum_as_hryvnias() {
         body,
         json!({"order_id": ORDER, "sum": 1.10, "store_return_id": "RET-2", "return_money_to_card": false})
     );
+}
+
+/// Refused in a new order, but the bank's answers have it.
+#[tokio::test]
+async fn an_answer_with_a_checkout_source_decodes() {
+    let (server, client) = setup().await;
+    let details = DETAILS.replace("\"INTERNET\"", "\"CHECKOUT\"");
+    mount(&server, "/api/order/data", 200, &details).await;
+    let details = client.order_data(&order_id()).await.unwrap();
+    assert_eq!(details.source, Some(SalesChannel::Checkout));
 }
 
 #[tokio::test]
@@ -405,6 +458,41 @@ async fn the_banks_message_and_trace_id_are_kept() {
     assert_eq!(api.trace_id(), Some("abc-123"));
     // The order id is in the body, never in what an error prints.
     assert!(!err.to_string().contains(ORDER), "{err}");
+}
+
+#[tokio::test]
+async fn a_qr_cart_nobody_scanned_can_be_a_400_with_the_banks_message() {
+    // The stage's answer on 2026-12-24, where the docs say 404.
+    let (server, client) = setup().await;
+    let message = format!("Order [{ORDER}] not found");
+    let body = json!({ "message": message }).to_string();
+    mount(&server, "/api/order/state", 400, &body).await;
+    let err = client.order_state(&order_id()).await.unwrap_err();
+    let api = err.api_error().unwrap();
+    assert_eq!(api.status().as_u16(), 400);
+    assert!(!api.is_not_found());
+    assert_eq!(api.description(), Some(message.as_str()));
+}
+
+#[tokio::test]
+async fn a_400_with_an_empty_body_is_an_api_error() {
+    // The sandbox's answer for a confirmed test order on 2026-12-24.
+    let (server, client) = setup().await;
+    for route in ["/api/order/check/paid", "/api/order/data"] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+    }
+    for err in [
+        client.check_paid(&order_id()).await.unwrap_err(),
+        client.order_data(&order_id()).await.unwrap_err(),
+    ] {
+        let api = err.api_error().unwrap();
+        assert_eq!(api.status().as_u16(), 400);
+        assert_eq!(api.description(), None);
+    }
 }
 
 #[tokio::test]
