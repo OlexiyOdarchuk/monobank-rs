@@ -26,7 +26,7 @@ The program is
 ```sh
 export MONO_ACQUIRING_TEST_TOKEN=...
 cargo run -p monobank --features acquiring --example acquiring_qr -- list
-cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE sale-7 4200
+cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE sale-7-1 4200
 ```
 
 ## 1. Find the desk
@@ -62,12 +62,17 @@ again:
    round, you miss a buyer who pays between the two reads.
 2. A row with your reference that is `success`, `hold` or `processing` is your invoice
    (the last two are not final yet). A `failure` row does not count: it is an earlier
-   attempt.
+   attempt with the same reference.
 3. Without such a row, your invoice is the one on the desk, if it has your reference.
 4. In neither: look again a little later before charging anew. The bank does not document
    how soon a payment appears in the statement.
 5. If a read failed and the other one did not find it, you do not know: do not charge
    again.
+
+The docs leave the value of `reference` to the merchant, so a new one for every attempt,
+stored before sending, tells the attempts apart. Keep the link from an order to all its
+attempts, and check every earlier one before a new attempt: otherwise two payments for one
+order go unnoticed.
 
 <Example example="monobank/acquiring_qr#lost" />
 

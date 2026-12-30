@@ -50,8 +50,9 @@ have moved. Then:
   refund only when the invoice's `cancel_list` lists that attempt as failed, or the bank
   answered that very attempt with a 4xx other than 408 and 429 (a refusal of a repeat says
   nothing about an earlier lost one). Mark the id as sent in the shop's records before
-  sending; if it is marked and not listed, do not send again. One that is never listed
-  stays unknown: a person checks the web cabinet or asks the bank's support before a new
+  sending. Do not send again if it is marked as sent, is not in `cancel_list`, and that
+  attempt got no definite 4xx answer (408 and 429 do not count as one). One that is
+  never listed stays unknown: a person checks the web cabinet or asks the bank's support before a new
   one is sent. The statement's `cancel_list` has no id and no
   status.
 - `cancel_subscription` with a refund: read `subscription_status`; no field shows the
@@ -65,8 +66,12 @@ have moved. Then:
   count; without a row it is the one on the desk, if it has your reference. In neither:
   look again a little later before charging anew (the bank documents no delay). If a read
   failed and the other did not find it, do not charge again.
+- `reference`: the docs leave its value to the merchant, so a new one for every attempt,
+  stored before sending, tells the attempts apart. Keep the link from an order to all its
+  attempts and check every earlier one before a new attempt, otherwise two payments for one
+  order go unnoticed.
 - `wallet_payment`, `payment_direct`, `sync_payment`: there is no invoice id. Give the
-  request your order number as its reference (`MerchantPaymInfo::reference`, or
+  request your own reference (`MerchantPaymInfo::reference`, or
   `SyncPaymentRequest::reference`). In the statement only a row with it whose status is
   `success` proves the payment (read its `cancel_list` for refunds before shipping):
   `hold` means blocked money, `processing` wait, `failure` that attempt failed, and a
@@ -77,7 +82,7 @@ have moved. Then:
 <!-- example: monobank/acquiring_axum#invoice -->
 ```rust
 let amount = Money::new(100, Currency::UAH);
-// For the demo only: a process id repeats. In a shop this is your order number.
+// For the demo only: a process id repeats. In a shop this is new for every attempt.
 let reference = format!("acquiring-axum-{}", std::process::id());
 let created = client
     .create_invoice(

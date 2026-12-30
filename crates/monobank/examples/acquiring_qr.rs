@@ -5,15 +5,15 @@
 //! ```sh
 //! export MONO_ACQUIRING_TEST_TOKEN=...   # a test token from https://api.monobank.ua/
 //! cargo run -p monobank --features acquiring --example acquiring_qr -- list
-//! cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE sale-7 4200
+//! cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE sale-7-1 4200
 //! cargo run -p monobank --features acquiring --example acquiring_qr -- reset OBJE
 //! ```
 //!
 //! `list` prints the desks of the merchant (they are registered in the web cabinet).
 //! `charge` takes a desk by its short id (`shortQrId`, printed on the stand) or its
-//! `qrId` and your number of the sale, puts the amount in kopiykas on it, waits up to 3
-//! minutes for the payment and takes the amount off if nobody paid. `reset` takes the
-//! amount off by hand. The client is built with `Mode::Test` and the program reads no
+//! `qrId` and your reference (sale 7, attempt 1), puts the amount in kopiykas on it,
+//! waits up to 3 minutes for the payment and takes the amount off if nobody paid. `reset`
+//! takes the amount off by hand. The client is built with `Mode::Test` and the program reads no
 //! other token, so it takes no money.
 
 use std::error::Error;
@@ -75,7 +75,8 @@ enum Desk<'a> {
 }
 
 /// `reference` is the one you gave your invoice; `statement` is `None` if it could not be
-/// read. A failed attempt (`failure`) with your reference is not the lost invoice.
+/// read. A failed attempt (`failure`) with your reference is not the lost invoice: a shop
+/// may use one reference for every attempt.
 fn find_lost(reference: &str, desk: Desk<'_>, statement: Option<&[StatementItem]>) -> Lost {
     let ours = |status: fn(&InvoiceStatus) -> bool| {
         statement
@@ -208,22 +209,20 @@ async fn charge(
     let desks = client.qr_list().await?;
     let desk = pick_desk(&desks, wanted)?;
     // An invoice with `qrId` puts its amount on the desk; the buyer scans the code.
-    // `reference` is your number of this sale, by which a lost invoice is known.
+    // `reference` is new for every attempt (`sale-7-1`, then `sale-7-2`) and stored with
+    // the sale before sending: a lost invoice is known by it. Check the sale's earlier
+    // attempts before a new one.
     let request = InvoiceRequest::new(Money::new(amount, Currency::UAH))
         .qr_id(desk.qr_id.clone())
         .merchant_paym_info(MerchantPaymInfo::new().reference(reference));
     let invoice_id = match client.create_invoice(&request).await {
         Ok(created) => created.invoice_id,
         Err(error) if outcome_open(&error) => {
-            println!("sale {reference}: no readable answer ({error}); looking at the desk");
+            println!("{reference}: no readable answer ({error}); looking at the desk");
             match look_for_lost(client, desk, reference).await {
                 Lost::Ours(id) => id,
                 Lost::Other => {
-                    return Err(
-                        "the desk holds another invoice: leave it alone, and do not \
-                                charge again before you know how yours ended"
-                            .into(),
-                    );
+                    return Err("the desk holds another invoice: do not charge again yet".into());
                 }
                 Lost::NotSeen => {
                     return Err(

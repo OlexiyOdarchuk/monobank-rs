@@ -27,7 +27,8 @@ guide shows [how to run it](/rust/en/guides/acquiring/testing/#test-token).
 
 - The amount is a `Money`: minor units (kopiykas) with their currency. A debit or hold
   invoice of 0 or less is refused before anything is sent: the bank refuses such amounts.
-- `reference` is your order number. It comes back in the webhook and in the statement.
+- `reference` is your number of this payment attempt. It comes back in the webhook
+  and in the statement.
 - `webhook_url` is the full address, secret segment included. `validity` is how long
   the page can be paid: 24 hours by default, at most 30 days.
 - `redirect_url` is where the browser goes after paying. The return proves nothing:
@@ -40,7 +41,12 @@ guide shows [how to run it](/rust/en/guides/acquiring/testing/#test-token).
   5xx status) the invoice may exist. An unpaid one is harmless, as nobody got its page
   address: create a new invoice for the order, and the lost one stays unpaid until it
   expires. The exception is an invoice for a [QR desk](/rust/en/guides/acquiring/qr-desk/):
-  its amount is on a printed code, so look in the statement and at the desk first.
+  its amount is on a printed code, so look at the desk and in the statement first.
+
+  The docs leave the value of `reference` to the merchant, so a new one for every attempt,
+  stored before sending, tells the attempts apart. Keep the link from an order to all its
+  attempts, and check every earlier one before a new attempt: otherwise two payments for one
+  order go unnoticed.
 
 ## 2. Send the buyer to the page
 
