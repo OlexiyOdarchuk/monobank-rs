@@ -1698,7 +1698,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first
   letter), card numbers, salary amounts, payment purposes and codes, statement receipt
   ids, registry names, decline reasons and the webhook URLs' paths and secrets.
-  `RecipientSearch` hides the registry id and `RegistryRecipient` shows only status
+  `RecipientSearch` is `***` and `RegistryRecipient` shows only status
   and the number of errors. Payslip calls send
   `X-Token` though the spec lists none for them. Webhook URLs must be `https` (the
   bank calls them; no loopback exception). The separate `webhook::Receiver` checks the Bearer token against

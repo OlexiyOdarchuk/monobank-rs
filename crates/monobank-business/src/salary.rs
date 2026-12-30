@@ -766,6 +766,8 @@ impl From<RegistryReference> for RegistryLookup {
 /// );
 /// # let _ = search;
 /// ```
+///
+/// `Debug` prints `***`.
 #[derive(Clone, PartialEq, Eq)]
 #[must_use]
 #[doc(alias = "SearchSalaryRegistryRecipientRequest")]
@@ -776,10 +778,8 @@ pub struct RecipientSearch {
 
 impl fmt::Debug for RecipientSearch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RecipientSearch")
-            .field("registry", &Redacted)
-            .field("person", &self.person)
-            .finish()
+        // Not even how the person is identified: the whole request is about one person.
+        fmt::Debug::fmt(&Redacted, f)
     }
 }
 
