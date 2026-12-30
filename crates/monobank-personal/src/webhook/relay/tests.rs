@@ -1721,22 +1721,69 @@ proptest! {
     }
 }
 
+/// The quoted name escapes the set of the bank-error text (#368), in JSON's `\uXXXX`
+/// form with lowercase hex, a surrogate pair beyond the BMP; visible text stays as is.
+#[test]
+fn an_unknown_field_name_escapes_invisible_characters() {
+    let cases = [
+        ("a\u{200b}b", r#"unknown field "a\u200bb""#),
+        ("a\u{202e}b", r#"unknown field "a\u202eb""#),
+        ("\u{feff}a", r#"unknown field "\ufeffa""#),
+        ("a\u{7f}\u{85}b", r#"unknown field "a\u007f\u0085b""#),
+        (
+            "a\u{fff9}\u{fffa}\u{fffb}b",
+            r#"unknown field "a\ufff9\ufffa\ufffbb""#,
+        ),
+        ("a\u{e0001}b", r#"unknown field "a\udb40\udc01b""#),
+        ("a\u{2028}b\u{2029}", r#"unknown field "a\u2028b\u2029""#),
+        // What serde_json already escaped keeps its form.
+        ("a\n\u{1f}\"\\", r#"unknown field "a\n\u001f\"\\""#),
+        // Visible text, Ukrainian and emoji included, and U+FFFC are left alone.
+        (
+            "сума_amount🐞\u{fffc}",
+            "unknown field \"сума_amount🐞\u{fffc}\"",
+        ),
+    ];
+    for (name, text) in cases {
+        assert_eq!(filter::unknown_field_text(name), text, "{name:?}");
+    }
+}
+
+/// go-monobank-sdk #500: over every Unicode scalar value, a character is escaped in a
+/// quoted name exactly when the bank-error text escapes it (`"` and `\` are JSON's own),
+/// and the name reads back as sent.
+#[test]
+fn an_unknown_field_name_escapes_the_set_of_the_bank_error_text() {
+    for c in (0..=0x10_ffff_u32).filter_map(char::from_u32) {
+        let name = c.to_string();
+        let text = filter::unknown_field_text(&name);
+        let quoted = text.strip_prefix("unknown field ").unwrap();
+        let escaped = quoted != format!("\"{c}\"");
+        let expected = monobank_core::is_hidden_char(c) || matches!(c, '"' | '\\');
+        assert_eq!(escaped, expected, "U+{:04X}", u32::from(c));
+        let back: String = serde_json::from_str(quoted).unwrap();
+        assert_eq!(back, name, "U+{:04X}", u32::from(c));
+    }
+}
+
 proptest! {
     /// go-monobank-sdk's `FuzzQuoteName`: the quoted name reads back through a JSON
-    /// parser as its first 64 characters, and no control character (C0, DEL, C1), line
-    /// separator or paragraph separator is left raw in the text.
+    /// parser as its first 64 characters, and no character of the bank-error text's
+    /// hidden set is left raw in the text.
     #[test]
     fn an_unknown_field_name_reads_back_as_json(
         name in prop_oneof![
             any::<String>(),
-            "[\\x00-\\x1f\u{7f}-\u{9f}\u{2028}\u{2029}\"\\\\<>&`a-zж🐞]{0,80}",
+            "[\\x00-\\x1f\u{7f}-\u{9f}\u{2028}\u{2029}\u{200b}\u{202e}\u{feff}\u{fff9}-\u{fffb}\u{e0001}\"\\\\<>&`a-zж🐞]{0,80}",
         ],
     ) {
         let text = filter::unknown_field_text(&name);
         let quoted = text.strip_prefix("unknown field ").unwrap();
         let back: String = serde_json::from_str(quoted).unwrap();
         prop_assert_eq!(back, name.chars().take(64).collect::<String>());
-        let raw = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-        prop_assert!(!quoted.contains(raw), "a raw control character or separator");
+        prop_assert!(
+            !quoted.contains(monobank_core::is_hidden_char),
+            "a raw character of the hidden set"
+        );
     }
 }

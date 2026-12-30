@@ -611,3 +611,14 @@ async fn reads_of_a_payment_are_repeated() {
     assert_eq!(status, TransactionStatus::Rejected);
     assert_eq!(requests(&server).await.len(), 2);
 }
+
+#[tokio::test]
+async fn a_blank_payment_id_is_refused_before_sending() {
+    let (server, client) = setup().await;
+    let error = client
+        .payment_status(PaymentProduct::CreditTransfers, &PaymentId::new(" \t"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+    nothing_sent(&server).await;
+}

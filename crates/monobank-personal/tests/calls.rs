@@ -71,7 +71,7 @@ fn client_info_is_a_get_without_a_body_or_a_key() {
 }
 
 #[test]
-fn statement_with_to_sends_the_window_keyed_by_account() {
+fn statement_with_to_sends_the_window_keyed_by_the_route() {
     let account = AccountId::new("kKGVoZuHWzqVoZuH");
     let now = at(1_554_500_000);
     let call = calls::statement(&account, at(1_554_000_000), Some(at(1_554_466_347)), now).unwrap();
@@ -82,7 +82,7 @@ fn statement_with_to_sends_the_window_keyed_by_account() {
         "/personal/statement/kKGVoZuHWzqVoZuH/1554000000/1554466347"
     );
     assert_eq!(request.route(), "/personal/statement/{account}/{from}/{to}");
-    assert_eq!(request.limiter_key_str(), Some("kKGVoZuHWzqVoZuH"));
+    assert_eq!(request.limiter_key_str(), Some("/personal/statement"));
     assert!(request.body_bytes().is_none());
     assert!(request.headers().is_empty());
     let rows = finish(call, STATEMENT_EXAMPLE).unwrap();
@@ -97,6 +97,10 @@ fn statement_without_to_leaves_the_segment_out() {
     assert_eq!(
         call.request().path_and_query().unwrap(),
         "/personal/statement/0/1554000000"
+    );
+    assert_eq!(
+        call.request().limiter_key_str(),
+        Some("/personal/statement")
     );
     assert_eq!(
         call.request().route(),

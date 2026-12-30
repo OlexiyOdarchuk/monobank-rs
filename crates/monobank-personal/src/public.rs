@@ -63,6 +63,8 @@ impl PublicClient {
     ///
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = PublicClient::builder()
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
     ///     .build()?;
     /// # let _ = client;
@@ -198,6 +200,9 @@ impl PublicClientBuilder {
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
+    ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
+    ///   ASCII and spaces.
     pub fn build(self) -> Result<PublicClient> {
         Ok(PublicClient {
             transport: self.transport.build()?,
