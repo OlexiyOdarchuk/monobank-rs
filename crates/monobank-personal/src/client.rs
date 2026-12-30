@@ -705,7 +705,9 @@ mod with_tokio {
         /// - Between its own calls it waits the client's
         ///   [`statement_pacing`](ClientBuilder::statement_pacing) (60 s by default), so a
         ///   year takes 12 calls or more and at least 11 minutes of waiting between them.
-        ///   The calls also go through the client's rate limiter.
+        ///   The calls also go through the client's rate limiter, and so do their repeats;
+        ///   an [`IntervalLimiter`](crate::IntervalLimiter) of the same interval adds
+        ///   nothing to this wait.
         ///
         /// `from` and `to` are included, in whole seconds. `to = None` means the moment the
         /// stream is first polled. A `to` more than an hour after that moment is cut to

@@ -1,10 +1,10 @@
 //! The service provider.
 
+use laravel::config::app::Environment;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
-use crate::config::MonobankConfig;
 #[cfg(any(
     feature = "personal",
     feature = "acquiring",
@@ -14,6 +14,7 @@ use crate::config::MonobankConfig;
     feature = "openbanking"
 ))]
 use crate::config::usable;
+use crate::config::{MonobankConfig, Unreadable, check_unreadable, unreadable_variables};
 #[cfg(any(
     feature = "personal",
     feature = "acquiring",
@@ -59,7 +60,7 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// | `acquiring` | `monobank::acquiring::Client` built with `Mode::Test` | `MONOBANK_ACQUIRING_TEST_TOKEN` is set |
 /// | `business` | `monobank::business::Client` | `MONOBANK_BUSINESS_TOKEN` is set |
 /// | `business` | `monobank::business::webhook::TokenEndpoint` | `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` are set (the `..._PREVIOUS_...` pair is optional) |
-/// | `business` | `monobank::business::webhook::Receiver` | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` is set, and the tokens come from that `TokenEndpoint` or from the app's `BusinessWebhookTokens` |
+/// | `business` | `monobank::business::webhook::Receiver` | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` is set (the `..._PREVIOUS_SIGNING_SECRET` is optional), and the tokens come from that `TokenEndpoint` or from the app's `BusinessWebhookTokens` |
 /// | `installment` | `monobank::installment::Client` (production) | `MONOBANK_INSTALLMENT_STORE_ID` and `MONOBANK_INSTALLMENT_SECRET` are set |
 /// | `corporate` | `monobank::corporate::Client` | `MONOBANK_CORPORATE_KEY_FILE` is set |
 /// | `openbanking` | `monobank::openbanking::Client` | `MONOBANK_OPENBANKING_CERT_FILE` and `MONOBANK_OPENBANKING_KEY_FILE` are set (`MONOBANK_OPENBANKING_ENVIRONMENT`, `production` or `stage`, and `MONOBANK_OPENBANKING_ROOT_CERT_FILE` are optional) |
@@ -80,8 +81,8 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// which the provider does not register. An app that registers its own `PublicClient` in
 /// `with_services` (or in a provider added after this one) changes both: the key that
 /// checks the events then comes through that client, so point it only at the bank or a
-/// proxy you trust. A rate limiter on this client also delays the webhook key: give rates
-/// their own client if you limit them.
+/// proxy you trust. A rate limiter on this client paces the rates only: the receiver
+/// fetches the key past it.
 ///
 /// A handler takes a client as `Inject<monobank::personal::Client>`. A client that is
 /// not registered fails the request that injects it with Laravel's 500, not the app's
@@ -98,18 +99,23 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// included. It goes to the bank, so no secrets or personal data. A client the app
 /// registers itself is not changed: give it its own `user_agent`.
 ///
-/// The app does not start (its `boot` fails, with no call to the bank) when
+/// The app does not start (its `boot` fails, with no call to the bank) when a `MONOBANK_*`
+/// variable of the process is not valid UTF-8 (not looked at under `APP_ENV=testing`; only
+/// a warning when the app's `Env` does not look like the process's, as with `replace_env`
+/// or a process variable overridden with no value), when
 /// `MONOBANK_USER_AGENT` holds anything but printable ASCII and spaces or only spaces, a
 /// variable of a compiled-in API is set but blank, only one of the installment pair is set,
 /// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, both
 /// `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, the Open Banking
 /// certificate or its key is set without the other, `MONOBANK_OPENBANKING_ENVIRONMENT` is
 /// neither `production` nor `stage`, a pair of the business token endpoint's credentials
-/// is half set (or the previous pair is set without the current one), a token secret is
-/// shorter than 32 bytes, or a webhook path secret is set but not at least 32
+/// is half set (or the previous pair is set without the current one), the previous signing
+/// secret of the business webhook is set without the current one or equals it, a token
+/// secret is shorter than 32 bytes, or a webhook path secret is set but not at least 32
 /// characters of `A-Z a-z 0-9 - _` (or is missing while its route is mounted; see
 /// [`webhook`](crate::webhook#the-path-secret)). The message names the variable and never
-/// its value. A variable set while its API's feature is off is not an error: the boot logs
+/// its value. A variable set while its API's feature is off is not an error (unless it is
+/// not valid UTF-8): the boot logs
 /// a warning that names the variable and the feature. So does
 /// `MONOBANK_ACQUIRING_TEST_TOKEN` set while `APP_ENV` is `production` (the default): the
 /// app starts, because the variable may be there on purpose (a staging copy that kept the
@@ -120,6 +126,9 @@ pub struct MonobankServiceProvider;
 impl ServiceProvider for MonobankServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
+        // Looked at here, the only place that has the `Env`; refused in `boot`.
+        let process: Vec<_> = std::env::vars_os().collect();
+        config.set(unreadable_variables(env, &process));
     }
 
     fn register(&self, app: &mut Registrar) {
@@ -151,6 +160,24 @@ impl ServiceProvider for MonobankServiceProvider {
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        // First: such a variable would otherwise be reported as unset. Not under test
+        // (`for_testing` reads the process too), where the machine's variables must not
+        // fail the app.
+        if app.config().app.env != Environment::Testing
+            && let Some(found) = app.config().get::<Unreadable>()
+        {
+            if found.reads_process {
+                check_unreadable(&found.names).map_err(laravel::Error::msg)?;
+            } else if !found.names.is_empty() {
+                let variables = found.names.join(", ");
+                tracing::warn!(
+                    variables,
+                    "not valid UTF-8, so not read: {variables}. The start goes on because \
+                     the app's environment does not look like the process's (`replace_env`, \
+                     or a process variable overridden with no value)"
+                );
+            }
+        }
         if let Some(config) = app.config().get::<MonobankConfig>() {
             // Not an error: one `.env` may serve builds with different features.
             for (variable, feature) in config.unused() {
@@ -435,10 +462,11 @@ fn register_business_token_endpoint(app: &mut Registrar) {
 fn register_business_receiver(app: &mut Registrar) {
     use monobank::business::webhook::TokenEndpoint;
 
-    let secret = app
-        .config()
-        .get::<MonobankConfig>()
-        .and_then(|config| usable_secret(config.business_webhook_signing_secret.as_ref()));
+    let config = app.config().get::<MonobankConfig>();
+    let secret =
+        config.and_then(|config| usable_secret(config.business_webhook_signing_secret.as_ref()));
+    let previous = config
+        .and_then(|config| usable_secret(config.business_webhook_previous_signing_secret.as_ref()));
     // The tokens of the package's token endpoint, or a placeholder when it has no
     // credentials. The app's own `BusinessWebhookTokens` replaces either.
     app.singleton(|app: Container| async move {
@@ -463,6 +491,7 @@ fn register_business_receiver(app: &mut Registrar) {
     app.instance(crate::business::BusinessRouteOff::default());
     app.singleton(move |app: Container| {
         let secret = secret.clone();
+        let previous = previous.clone();
         async move {
             let tokens = app.resolve::<crate::BusinessWebhookTokens>().await;
             let Some(secret) = secret else {
@@ -493,6 +522,9 @@ fn register_business_receiver(app: &mut Registrar) {
             }
             let mut receiver =
                 monobank::business::webhook::Receiver::builder(secret, move || tokens.active());
+            if let Some(previous) = previous {
+                receiver = receiver.add_signing_secret(previous);
+            }
             if let Some(deduper) = shared_deduper(&app).await? {
                 receiver = receiver.deduper(deduper);
             }

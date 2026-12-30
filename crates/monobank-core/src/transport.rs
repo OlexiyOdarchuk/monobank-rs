@@ -110,7 +110,7 @@ impl Transport {
     /// The same transport (base URL, HTTP client and its pool, retries) without the rate
     /// limiter: for a call the SDK limits on its own and that must not spend the
     /// user's budget or wait in the user's queue (the personal relay's check of an
-    /// account token).
+    /// account token, the webhook receivers' fetch of the bank's key).
     #[doc(hidden)]
     #[must_use]
     pub fn without_rate_limiter(&self) -> Self {
@@ -268,8 +268,8 @@ impl Transport {
 
     /// Sends `request` and returns the body as is (PDF documents).
     ///
-    /// Waits for the rate limiter once, then makes up to the retry policy's attempts
-    /// if the request may be repeated, calling `auth` before each one.
+    /// Makes up to the retry policy's attempts if the request may be repeated, else one.
+    /// Before each it waits for the rate limiter and then calls `auth`.
     ///
     /// The body is read in pieces and only up to a limit: 8 MiB for an expected
     /// status unless the request sets [`max_body`](ApiRequest::max_body), 64 KiB for
@@ -280,7 +280,9 @@ impl Transport {
     ///
     /// - [`Error::InvalidRequest`] if the route or a header is invalid, or `auth`
     ///   refuses; nothing is sent.
-    /// - [`Error::RateLimiter`] if the rate limiter fails; nothing is sent.
+    /// - [`Error::RateLimiter`] if the rate limiter fails before the first attempt;
+    ///   nothing is sent. If it fails before a repeat, the error is that of the attempt
+    ///   before.
     /// - [`Error::Transport`] if the last attempt got no answer.
     /// - [`Error::Api`] if the last answer had a status `request` does not expect. A
     ///   body past 64 KiB is cut there; the status still classifies it.
@@ -316,22 +318,21 @@ impl Transport {
         let (query, body_shape, options) = (&query, &request.body_shape, &inner.options);
         let headers = request_headers(request, &inner.user_agent)?;
         let replay_safe = request.is_replay_safe();
-        if let Some(limiter) = &inner.limiter {
-            limiter
-                .acquire(RateLimitContext::new(
-                    &method,
-                    route,
-                    request.limiter_key_str(),
-                ))
-                .await?;
-        }
+        let limiter = inner.limiter.as_deref();
+        let slot = RateLimitContext::new(&method, route, request.limiter_key_str());
+        let admit = || async move {
+            match limiter {
+                Some(limiter) => limiter.acquire(slot).await,
+                None => Ok(()),
+            }
+        };
 
         let body = request.body_bytes().map(Bytes::copy_from_slice);
         let http_method = http::Method::from(method);
         // Shared references only: each attempt's future copies them.
         let (url, path, query_string, headers, body, http_method) =
             (&url, &path, &query_string, &headers, &body, &http_method);
-        run_with_retries(&inner.retry, |attempt| async move {
+        run_with_retries(&inner.retry, admit, |attempt| async move {
             span.record("attempt", attempt);
             let mut attempt_headers = headers.clone();
             if let Err(e) = auth.authorize(&mut SignableRequest::new(
