@@ -194,7 +194,7 @@ pub struct ClientInfo {
     pub web_hook_url: Option<String>,
     /// What the token may do (`permissions`), one letter per permission, such as
     /// `"psfj"`. The spec does not list the letters.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
     pub permissions: String,
     /// Whether the client is 18 or older (`isAdult`). Absent without grant `A`, which
     /// does not mean the client is a minor. `false` means under 18 or a date of birth
@@ -202,14 +202,18 @@ pub struct ClientInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_adult: Option<bool>,
     /// The client's accounts (`accounts`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
     pub accounts: Vec<Account>,
     /// The client's jars (`jars`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
     pub jars: Vec<Jar>,
     /// Clients who gave this one, as their accountant, access to their sole
     /// proprietor accounts (`managedClients`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub managed_clients: Vec<ManagedClient>,
 }
 
@@ -290,7 +294,11 @@ pub struct Account {
     pub cashback_type: Option<CashbackType>,
     /// The masked numbers of the account's cards (`maskedPan`); premium accounts can
     /// have more than one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub masked_pan: Vec<MaskedPan>,
     /// The account's IBAN (`iban`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -347,10 +355,10 @@ pub struct Jar {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_id: Option<SendId>,
     /// The name of the jar (`title`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
     pub title: String,
     /// The owner's text (`description`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
     pub description: String,
     /// The currency of the jar (`currencyCode`).
     pub currency_code: Currency,
@@ -412,11 +420,11 @@ pub struct ManagedClient {
     )]
     pub tin: Option<Tin>,
     /// The client's name (`name`): personal data.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
     pub name: String,
     /// The accounts this client opened to the accountant (`accounts`), with no
     /// `sendId`, `cashbackType` or `maskedPan`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
     pub accounts: Vec<Account>,
 }
 

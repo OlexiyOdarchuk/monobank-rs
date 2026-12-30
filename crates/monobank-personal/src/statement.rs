@@ -49,7 +49,7 @@ pub struct StatementItem {
     pub time: Timestamp,
     /// What the bank's app shows as its title (`description`): for transfers, often a
     /// person's name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
     pub description: String,
     /// The merchant category (`mcc`).
     pub mcc: Mcc,
@@ -87,8 +87,13 @@ pub struct StatementItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoice_id: Option<String>,
     /// The counterparty's EDRPOU code (`counterEdrpou`). May be absent; usually
-    /// present for sole proprietor (ФОП) accounts (corporate spec v261113).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// present for sole proprietor (ФОП) accounts (corporate spec v261113). A number is
+    /// read as text.
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::text_or_number",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub counter_edrpou: Option<String>,
     /// The counterparty's IBAN (`counterIban`). May be absent; usually present for
     /// sole proprietor (ФОП) accounts (corporate spec v261113).
