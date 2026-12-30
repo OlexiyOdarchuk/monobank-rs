@@ -98,9 +98,12 @@
 //! and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, the new one into the two
 //! variables above, in every instance. When to call `save_webhook`, when to remove the old
 //! pair and what to check then: "Replacing the secret" of
-//! `monobank::business::webhook::TokenEndpoint`. The variables hold one signing secret, so
-//! pass the same one to `save_webhook`; to replace it too, register your own `Receiver`
-//! with both (`ReceiverBuilder::add_signing_secret`) in `with_services`.
+//! `monobank::business::webhook::TokenEndpoint`.
+//!
+//! `save_webhook` replaces the signing secret together with the token pair. If it changes,
+//! put the old one into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` and the new
+//! one into `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` in the same rollout: the receiver
+//! accepts a delivery signed with either. Remove the old one with the old pair.
 //!
 //! An app's own `TokenEndpoint` in `with_services` (an `on_rejected` hook, more pairs)
 //! replaces the provider's for the route and for the receiver's tokens. An app's own
@@ -136,6 +139,10 @@
 //! That address is the app's to choose, and no path secret is checked there; give it a
 //! random last segment too, as the routes above have. The startup checks below cover
 //! such a path as well.
+//!
+//! Laravel reads the body with the server's `body_timeout` (`SERVER_BODY_TIMEOUT`,
+//! 60 seconds per 16 KB on average by default). The receiver builder's 10-second
+//! limit applies only to the SDK's ready axum and actix-web routes.
 //!
 //! The routes limit the body to 1 MiB ([`body_limit`]), so Laravel stops reading it
 //! there, before the signature is checked, whatever the app's global limit. Each handler
@@ -777,8 +784,8 @@ pub(crate) async fn business_if_configured(
 /// `monobank::business::webhook::Receiver` singleton and dispatches
 /// [`BusinessWebhook`](crate::BusinessWebhook).
 ///
-/// The bank retries only a 408, a 429, a 5xx or no answer: an event answered 400, 401 or
-/// 413 never comes again. So the token endpoint's tokens have to be known here. No token,
+/// The bank retries only a 3xx, a 408, a 429, a 5xx or no answer: an event answered 400,
+/// 401 or 413 never comes again. So the token endpoint's tokens have to be known here. No token,
 /// a failing token lookup, a clock more than 300 s off and an unknown signature version
 /// are answered 503, which the bank retries. A body that does not arrive whole is 408, as
 /// through `Receiver::into_router`, reported through the receiver's

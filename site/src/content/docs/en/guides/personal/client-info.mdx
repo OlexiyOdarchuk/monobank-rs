@@ -148,7 +148,7 @@ For another framework or API, `monobank::webhook` has the pieces a receiver is b
 `handle_with` and `WebhookError`, which knows the status to answer with. If your server
 reads the body for `Receiver::handle` itself, report a body it refused while reading
 to the receiver: `refuse_too_large()` (413) or `refuse_incomplete_body()` (408, the
-body broke off). The refusal then reaches the log and `on_rejected`; the acquiring,
+body broke off or timed out). The refusal then reaches the log and `on_rejected`; the acquiring,
 Покупка частинами and corp-api receivers do the same.
 
 ### A receiver on actix-web

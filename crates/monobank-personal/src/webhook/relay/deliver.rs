@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::address::forbidden_socket;
 use super::api::{Gets, Registry};
-use super::notice::Notice;
+use super::notice::{Notice, RefusedBy};
 use super::{
     DELIVERY_TIMEOUT, Forward, HOPS_HEADER, Job, MAX_IN_FLIGHT, RELAY_USER_AGENT, RETRY_DELAYS,
     Stop, Target, TargetUrl,
@@ -302,7 +302,7 @@ pub(super) enum Attempted {
     /// The target was removed or paused: dropped.
     Gone,
     /// The target's filter, or its key's scope, no longer lets the event through: dropped.
-    Skipped,
+    Skipped(RefusedBy),
     /// The target's key has expired: queued again, not sent. [`run`] has the target
     /// removed, unless a new expiry is on its way.
     Expired,
@@ -326,7 +326,7 @@ pub(super) async fn attempt(
         match registry.still_gets(&target, &job.forward.body) {
             Gets::Yes => {}
             Gets::Gone => return (job, Attempted::Gone),
-            Gets::No => return (job, Attempted::Skipped),
+            Gets::No(by) => return (job, Attempted::Skipped(by)),
             Gets::KeyExpired => return (job, Attempted::Expired),
         }
     }
@@ -400,7 +400,8 @@ pub(crate) async fn run(
 /// [`finish`]es the attempts that have ended: `first`, and those `more` gives. All of
 /// them, so that the jobs taken together after the key expired are back in the queue
 /// before it is dropped, and counted with it. One warning says how many were lost because
-/// the target was removed or paused. Returns whether the key has expired.
+/// the target was removed or paused; what a changed filter dropped is gathered until
+/// [`report_now`]. Returns whether the key has expired.
 pub(super) fn settle(
     target: &Arc<Target>,
     registry: Option<&Registry>,
@@ -418,7 +419,29 @@ pub(super) fn settle(
         let id = target.id().clone();
         Notice::TargetGone { id, removed, lost }.write();
     }
+    let refused = {
+        let mut state = target.lock();
+        let idle = state.waiting.is_empty() && state.in_flight == 0;
+        report_now(state.refused.since, idle, Instant::now())
+            .then(|| state.refused.take(target.id()))
+    };
+    refused.into_iter().flatten().for_each(Notice::write);
     expired
+}
+
+/// How long what a changed filter dropped may go unlogged: the longest pause before a retry
+/// and one attempt. By then what was queued when the first was dropped has normally been
+/// tried.
+fn report_after() -> std::time::Duration {
+    let pause = RETRY_DELAYS.into_iter().max().unwrap_or_default();
+    pause.saturating_add(DELIVERY_TIMEOUT)
+}
+
+/// Whether what a changed filter or key scope dropped is logged now: `since` the first of
+/// it was dropped (`None`: there is nothing), with `idle` for a target that has nothing
+/// waiting or being sent.
+fn report_now(since: Option<Instant>, idle: bool, now: Instant) -> bool {
+    since.is_some_and(|since| idle || now.saturating_duration_since(since) >= report_after())
 }
 
 /// Records what came of an attempt: done, queued again for later, or dropped. For a
@@ -433,15 +456,11 @@ fn finish(
 ) -> bool {
     let outcome = match attempted {
         Attempted::Made(outcome) => outcome,
-        Attempted::Skipped => {
+        Attempted::Skipped(by) => {
             let mut state = target.lock();
             state.in_flight = state.in_flight.saturating_sub(1);
             state.dropped += 1;
-            drop(state);
-            tracing::debug!(
-                target_id = target.id().as_str(),
-                "monobank relay: a delivery was dropped: its target no longer gets the event"
-            );
+            state.refused.add(by, Instant::now());
             return false;
         }
         Attempted::Gone => {
@@ -555,6 +574,7 @@ pub(super) mod tests {
     use http::HeaderValue;
     use tokio::time::Instant;
 
+    use super::super::notice::Notice;
     use super::super::{Filter, Forward, Job, MAX_QUEUED, Rule, Stop, Target, TargetUrl};
     use super::{
         Attempted, CheckingResolver, ForbiddenAddress, GetFailure, Lookup, Outcome, Sender,
@@ -600,7 +620,9 @@ pub(super) mod tests {
     async fn a_get_to_a_name_with_a_private_address_is_refused_before_it_connects() {
         let (lookup, calls) = stub(vec![vec!["10.0.0.1:0", "93.184.215.14:0"]]);
         let sender = Sender::checked_with(false, lookup).unwrap();
-        let url = TargetUrl::parse("https://rebind.example:8443/hook", false).unwrap();
+        // The address rule does not depend on the scheme, and `http` needs no TLS, so
+        // every build states it.
+        let url = TargetUrl::parse("http://rebind.example:8443/hook", true).unwrap();
         for _ in 0..2 {
             assert!(matches!(
                 sender.validate(&url).await,
@@ -612,6 +634,45 @@ pub(super) mod tests {
             2,
             "resolved again for each connection"
         );
+
+        // An HTTP client without TLS refuses `https` before it resolves the name, so
+        // only a build with TLS can say why. Another crate in the same build may turn
+        // TLS on, so without these features only the refusal is certain.
+        let url = TargetUrl::parse("https://rebind.example:8443/hook", false).unwrap();
+        let refused = sender.validate(&url).await;
+        if cfg!(any(feature = "rustls", feature = "native-tls")) {
+            assert!(matches!(refused, Err(GetFailure::Forbidden)), "{refused:?}");
+        } else {
+            assert!(refused.is_err());
+        }
+    }
+
+    #[test]
+    fn what_a_filter_dropped_is_logged_when_idle_or_after_a_pause_and_an_attempt() {
+        use std::time::Duration;
+        // The last retry comes 600 s after the second attempt; an attempt takes 5 s.
+        assert_eq!(super::report_after(), Duration::from_secs(600 + 5));
+        let since = Instant::now();
+        let after = |millis| since + Duration::from_millis(millis);
+        for (lost, idle, now, want) in [
+            (false, true, after(10_000_000), false),
+            (false, false, after(10_000_000), false),
+            (true, true, since, true),
+            (true, true, after(1), true),
+            (true, false, since, false),
+            (true, false, after(604_999), false),
+            (true, false, after(605_000), true),
+            (true, false, after(10_000_000), true),
+        ] {
+            let lost = lost.then_some(since);
+            assert_eq!(
+                super::report_now(lost, idle, now),
+                want,
+                "{lost:?} {idle} {now:?}"
+            );
+        }
+        // A clock that went back is not an elapsed pause.
+        assert!(!super::report_now(Some(after(1000)), false, since));
     }
 
     fn job(body: &[u8]) -> Job {
@@ -728,7 +789,7 @@ pub(super) mod tests {
             assert_eq!(target.counters(), (1, 4, 0, 0));
             let lines = Lines::default();
             let _guard = tracing::subscriber::set_default(lines.clone());
-            target.close(true).expect("one waits").write();
+            target.close(true).into_iter().for_each(Notice::write);
             gate.add_permits(3);
             rest().await;
             assert!(!task.is_finished(), "one is in flight");
@@ -835,9 +896,9 @@ pub(super) mod tests {
             let target = target_with((0..3).map(|n| format!("PRIVATE-{n}")));
             let lines = Lines::default();
             tracing::subscriber::with_default(lines.clone(), || {
-                target.close(removed).expect("a warning").write();
+                target.close(removed).into_iter().for_each(Notice::write);
                 // Nothing is left to drop, and nothing to say.
-                assert!(target.close(removed).is_none());
+                assert!(target.close(removed).is_empty());
             });
             let lines = lines.0.lock().unwrap().clone();
             assert_eq!(lines.len(), 1, "{lines:?}");

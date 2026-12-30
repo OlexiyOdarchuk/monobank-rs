@@ -34,16 +34,22 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Decides when a request may go out.
 ///
-/// A client calls [`acquire`](Self::acquire) once per call (not per retry) and sends
-/// the request when the future completes with `Ok`. The [`RateLimitContext`] says what
-/// the call is: its method, its path template and, when the API crate knows one, the
-/// key it is limited by (for example the jar id for a jar request). Calls without
-/// a key share one limit.
+/// A client calls [`acquire`](Self::acquire) before every request it sends, so also
+/// before each repeat of a failed one, once its retry pause is over
+/// ([`RetryPolicy`](crate::RetryPolicy)): the bank counts them all. It sends the request
+/// when the future completes with `Ok`. The [`RateLimitContext`] says what the call is:
+/// its method, its path template and, when the API crate knows one, the key it is limited
+/// by (for example the jar id for a jar request). It is the same for every attempt of a
+/// call. Calls without a key share one limit.
 ///
 /// The SDK has [`IntervalLimiter`]; implement this trait for anything else: a token
 /// bucket, or a limit shared between processes through Redis. Dropping the future must
 /// cancel the wait. If the limiter cannot decide (its store is down), return
-/// [`Error::RateLimiter`](crate::Error::RateLimiter): the call fails with it and nothing is sent.
+/// [`Error::RateLimiter`](crate::Error::RateLimiter): the request is not sent. Before the
+/// first attempt the call fails with that error. Before a repeat the call returns the
+/// failure that caused the repeat, so `Error::RateLimiter` always means that nothing was
+/// sent; the SDK logs a `warn` without the error you put inside (it may name a key or
+/// your store's address), so log that one in the limiter if you need it.
 ///
 /// ```
 /// use std::time::Duration;
@@ -76,11 +82,12 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// ```
 #[cfg(feature = "tokio")]
 pub trait RateLimiter: Send + Sync {
-    /// Waits until the call described by `call` may be sent.
+    /// Waits until one request of the call described by `call` may be sent.
     ///
     /// # Errors
     ///
-    /// [`Error::RateLimiter`](crate::Error::RateLimiter) if the limiter cannot decide; the call is then not sent.
+    /// [`Error::RateLimiter`](crate::Error::RateLimiter) if the limiter cannot decide; the
+    /// request is then not sent.
     fn acquire<'a>(&'a self, call: RateLimitContext<'a>) -> BoxFuture<'a, Result<()>>;
 }
 
@@ -94,12 +101,14 @@ impl<T: RateLimiter + ?Sized> RateLimiter for Arc<T> {
 /// Decides when a request of a blocking client may go out: the blocking twin of
 /// [`RateLimiter`][rate-limiter] (`blocking` feature).
 ///
-/// A blocking client calls [`acquire_blocking`](Self::acquire_blocking) once per call
-/// (not per retry), on the calling thread, and sends the request when it returns `Ok`.
+/// A blocking client calls [`acquire_blocking`](Self::acquire_blocking) before every
+/// request it sends, repeats included (after their retry pause), on the calling thread,
+/// and sends the request when it returns `Ok`.
 /// [`IntervalLimiter`] implements both traits, so one limiter (in an `Arc`) can pace an
 /// async and a blocking client together. If the limiter cannot decide, return
-/// [`Error::RateLimiter`](crate::Error::RateLimiter): the call fails with it and
-/// nothing is sent.
+/// [`Error::RateLimiter`](crate::Error::RateLimiter): the request is not sent. Before the
+/// first attempt the call fails with that error; before a repeat it returns the failure
+/// that caused the repeat, and the SDK logs a `warn` without the error you put inside.
 ///
 /// `acquire_blocking` may sleep the calling thread. A blocking client is not for async
 /// tasks, where that would hold up the executor's thread: there, use the async client,
@@ -125,12 +134,12 @@ impl<T: RateLimiter + ?Sized> RateLimiter for Arc<T> {
 #[cfg_attr(not(feature = "tokio"), doc = docs_rs_link!("rate-limiter", "trait.RateLimiter.html"))]
 #[cfg(feature = "blocking")]
 pub trait BlockingRateLimiter: Send + Sync {
-    /// Blocks until the call described by `call` may be sent.
+    /// Blocks until one request of the call described by `call` may be sent.
     ///
     /// # Errors
     ///
     /// [`Error::RateLimiter`](crate::Error::RateLimiter) if the limiter cannot decide;
-    /// the call is then not sent.
+    /// the request is then not sent.
     fn acquire_blocking(&self, call: RateLimitContext<'_>) -> Result<()>;
 }
 
@@ -198,14 +207,19 @@ impl fmt::Debug for RateLimitContext<'_> {
 ///
 /// Most monobank limits are "one call per N seconds" per token: the personal API
 /// allows `/personal/client-info` and a statement request once each per 60 seconds. An
-/// `IntervalLimiter` makes the client wait instead of getting HTTP 429.
+/// `IntervalLimiter` makes the client wait instead of getting HTTP 429. The SDK's own
+/// repeats of a failed request wait for the interval too, so a call that is repeated
+/// takes longer, up to (attempts − 1) × interval: with 60 s and the default three
+/// attempts, two minutes. With an interval of hours that is hours:
+/// [`RetryPolicy::none`](crate::RetryPolicy::none) turns the repeats off.
 ///
 /// - [`new`](Self::new): one interval for every request of the client.
 /// - [`per_key`](Self::per_key): a separate interval for each key the API crate passes
 ///   (see its docs for what it uses as the key); requests without a key share one more.
 ///   A key may not name the token, so give clients with different tokens a limiter each.
 ///
-/// Waiting requests go out in the order they asked. Keys that have been quiet for a
+/// Waiting requests go out in the order they asked; a repeat asks again, so it goes after
+/// the requests already waiting. Keys that have been quiet for a
 /// whole interval are forgotten when the limiter is next used, so the memory stays
 /// bounded without a background task. Cheap to share: clone a client, or wrap the
 /// limiter in an [`Arc`](std::sync::Arc) and give it to several clients so they share the limit.

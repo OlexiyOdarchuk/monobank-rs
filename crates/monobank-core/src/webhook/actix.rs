@@ -6,6 +6,7 @@ use actix_web::http::header::CONTENT_LENGTH;
 use actix_web::web::{Bytes, Payload};
 use actix_web::{HttpRequest, HttpResponse, ResponseError};
 
+use super::__body::{BodyError, within_timeout};
 use super::WebhookError;
 
 impl ResponseError for WebhookError {
@@ -76,27 +77,18 @@ pub fn response(answer: http::Response<Bytes>) -> HttpResponse {
     response.map_into_boxed_body()
 }
 
-/// Why [`read_body`] has no body.
-#[doc(hidden)]
-#[derive(Debug)]
-pub enum BodyError {
-    /// Longer than the limit, by its `Content-Length` or by what came.
-    TooLarge,
-    /// The body did not arrive whole: the connection broke off, or the stream failed.
-    Broken(actix_web::Error),
-}
-
 /// Reads the body up to `limit` bytes. A `Content-Length` over the limit is refused
 /// before any of the body is read.
 ///
 /// # Errors
-/// [`BodyError::TooLarge`] over the limit, [`BodyError::Broken`] for a body that did
+/// [`BodyError::TooLarge`] over the limit, [`BodyError::Incomplete`] for a body that did
 /// not arrive whole.
 #[doc(hidden)]
 pub async fn read_body(
     request: &HttpRequest,
     payload: Payload,
     limit: usize,
+    timeout: std::time::Duration,
 ) -> Result<Bytes, BodyError> {
     let declared = request
         .headers()
@@ -106,9 +98,9 @@ pub async fn read_body(
     if declared.is_some_and(|length| length > u64::try_from(limit).unwrap_or(u64::MAX)) {
         return Err(BodyError::TooLarge);
     }
-    match payload.to_bytes_limited(limit).await {
+    match within_timeout(timeout, payload.to_bytes_limited(limit)).await? {
         Ok(Ok(body)) => Ok(body),
-        Ok(Err(error)) => Err(BodyError::Broken(error)),
+        Ok(Err(_)) => Err(BodyError::Incomplete),
         Err(_) => Err(BodyError::TooLarge),
     }
 }

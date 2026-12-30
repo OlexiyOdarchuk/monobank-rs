@@ -105,7 +105,8 @@
 //! not say how the bank enforces it, and the account calls give the consent id to the
 //! client's rate limiter as its key, so
 //! `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` paces each consent of 4
-//! calls a day.
+//! calls a day. Use [`RetryPolicy::none`] beside it: the client's repeats wait for the
+//! limiter too, so with retries one failed read could hold the call for 12 hours.
 //!
 //! # Errors
 //!

@@ -588,3 +588,57 @@ async fn the_application_name_goes_out_from_both_clients() {
         assert_eq!(request.headers["user-agent"], expected.as_str());
     }
 }
+
+/// A signing request id that is empty, spaces or a no-break space is refused by both
+/// clients with nothing sent; one with spaces inside is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blank_signing_request_id_is_refused_before_sending() {
+    fn refused<T: std::fmt::Debug>(result: monobank_corporate::Result<T>) {
+        match result {
+            Err(Error::InvalidRequest(refused)) => {
+                let text = refused.to_string();
+                assert!(text.contains("signing request id"), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let (server, client) = setup().await;
+    let blocking_client = blocking_on(&server);
+    for blank in ["", "   ", "\u{a0}"] {
+        let id = SignatureRequestId::new(blank);
+        refused(client.signature_status(&id).await);
+        refused(client.cancel_signature(&id).await);
+        let blocking_client = blocking_client.clone();
+        tokio::task::spawn_blocking(move || {
+            refused(blocking_client.signature_status(&id));
+            refused(blocking_client.cancel_signature(&id));
+        })
+        .await
+        .unwrap();
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    // Nothing is mounted, so the mock server answers 404: the request reached it.
+    let id = SignatureRequestId::new(" a b ");
+    assert!(matches!(
+        client.signature_status(&id).await,
+        Err(Error::Api(_))
+    ));
+    assert!(matches!(
+        client.cancel_signature(&id).await,
+        Err(Error::Api(_))
+    ));
+    tokio::task::spawn_blocking(move || {
+        assert!(matches!(
+            blocking_client.signature_status(&id),
+            Err(Error::Api(_))
+        ));
+        assert!(matches!(
+            blocking_client.cancel_signature(&id),
+            Err(Error::Api(_))
+        ));
+    })
+    .await
+    .unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
