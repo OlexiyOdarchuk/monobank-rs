@@ -41,7 +41,7 @@ use crate::access::lenient_time;
 use crate::check::{self, invalid};
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, UrlOrigin, redact_opt};
-use crate::wire::{null_as_default, tin};
+use crate::wire::{not_blank, null_as_default, tin};
 
 monobank_core::id_type! {
     #[no_debug]
@@ -276,8 +276,10 @@ impl SignatureRequest {
 #[doc(alias = "KepSignResponse")]
 pub struct SignatureCreated {
     /// The request's id (`requestId`), for its status and cancellation.
+    #[serde(deserialize_with = "not_blank")]
     pub request_id: SignatureRequestId,
     /// The link the client opens in the monobank app to sign (`deeplink`).
+    #[serde(deserialize_with = "not_blank")]
     pub deeplink: String,
 }
 

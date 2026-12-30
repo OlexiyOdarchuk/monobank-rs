@@ -4,9 +4,10 @@
 
 mod support;
 
-use monobank_corporate::signature::SignatureStatus;
+use monobank_corporate::signature::{Document, DocumentType, SignatureRequest, SignatureStatus};
 use monobank_corporate::{
-    AccessDenied, AuthStatus, ClientInfo, Error, GrantsPage, RequestId, Settings,
+    AccessDenied, AccessRequest, AuthStatus, ClientInfo, Error, GrantsPage, Permission,
+    Registration, RequestId, SendId, Settings,
 };
 use serde_json::{Value, json};
 use support::{mount, mount_error, setup};
@@ -208,4 +209,99 @@ async fn an_access_status_that_is_not_an_object_is_a_decode_error() {
     mount(&server, "GET", "/personal/auth/request", 200, " {} ").await;
     let result = client.access_status(&RequestId::new("request")).await;
     assert!(matches!(result, Ok(AuthStatus::Granted(_))), "{result:?}");
+}
+
+/// Blank ids and links in the answers to creates are a decode error, as missing ones
+/// are.
+#[tokio::test]
+async fn a_blank_id_or_link_of_a_create_is_a_decode_error() {
+    for (field, blank) in [
+        ("tokenRequestId", ""),
+        ("tokenRequestId", " "),
+        ("acceptUrl", ""),
+        ("acceptUrl", " \n"),
+    ] {
+        let mut body = json!({"tokenRequestId": "t", "acceptUrl": "https://mbnk.app/a"});
+        body[field] = json!(blank);
+        let (server, client) = setup().await;
+        mount(&server, "POST", "/personal/auth/request", 200, &body.to_string()).await;
+        let result = client.request_access(&AccessRequest::new()).await;
+        assert!(matches!(result, Err(Error::Decode(_))), "{body}: {result:?}");
+    }
+    let document = Document::new("n", "a".repeat(64), DocumentType::Pdf);
+    for (field, blank) in [("requestId", ""), ("requestId", " "), ("deeplink", "")] {
+        let mut body = json!({"requestId": "r", "deeplink": "https://mbnk.app/s"});
+        body[field] = json!(blank);
+        let (server, client) = setup().await;
+        mount(&server, "POST", "/personal/signature/create", 200, &body.to_string()).await;
+        let request = SignatureRequest::new([document.clone()]);
+        let result = client.create_signature(&request).await;
+        assert!(matches!(result, Err(Error::Decode(_))), "{body}: {result:?}");
+    }
+    let registration = Registration::new(
+        "name",
+        "description",
+        "person",
+        "380671234567",
+        "a@example.com",
+        support::PNG,
+    );
+    for blank in ["", " "] {
+        let (server, client) = setup().await;
+        let body = json!({"status": blank}).to_string();
+        mount(&server, "POST", "/personal/auth/registration", 200, &body).await;
+        let result = client.register(&registration).await;
+        assert!(matches!(result, Err(Error::Decode(_))), "{body}: {result:?}");
+    }
+}
+
+async fn client_info_of(body: &Value) -> Result<ClientInfo, Error> {
+    let (server, client) = setup().await;
+    mount(&server, "GET", "/personal/client-info", 200, &body.to_string()).await;
+    client.client_info(&RequestId::new("request")).await
+}
+
+/// The spec: with permission `d` only the monoID fields come (and `clientId`), and no
+/// `name`, `permissions`, `webHookUrl`, accounts or jars.
+#[tokio::test]
+async fn client_info_of_a_mono_id_access_says_so() {
+    for body in [
+        json!({"fName": "Іван", "lName": "Мазепа", "inn": "1234567890"}),
+        json!({"clientId": "c", "birthDay": "31.12.1990"}),
+        // Sent, but with nothing on file.
+        json!({"addressOfBirth": "", "documentType": "", "email": ""}),
+    ] {
+        let result = client_info_of(&body).await;
+        assert!(matches!(result, Err(Error::MissingData(_))), "{body}: {result:?}");
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("mono_id"), "{message}");
+        assert!(!message.contains("Мазепа"), "{message}");
+    }
+    for body in [
+        // An ordinary access always has `permissions`, however little it shows.
+        json!({"permissions": "p", "webHookUrl": ""}),
+        json!({"permissions": "", "webHookUrl": "", "name": "n"}),
+        json!({"permissions": "p", "webHookUrl": "", "fName": "n"}),
+        // Without a monoID field nothing tells what kind of answer it is.
+        json!({}),
+        json!({"clientId": "c"}),
+        // Data to give out.
+        json!({"name": "n", "fName": "n"}),
+    ] {
+        let result = client_info_of(&body).await;
+        assert!(result.is_ok(), "{body}: {result:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_send_id_of_only_spaces_is_refused() {
+    let (server, client) = setup().await;
+    for bad in ["jar/ ", "jar/   ", "jar/\t"] {
+        let access = AccessRequest::new()
+            .permissions([Permission::Jars])
+            .send_ids([SendId::new(bad)]);
+        let result = client.request_access(&access).await;
+        assert!(matches!(result, Err(Error::InvalidRequest(_))), "{bad:?}: {result:?}");
+    }
+    assert_eq!(support::request_count(&server).await, 0);
 }

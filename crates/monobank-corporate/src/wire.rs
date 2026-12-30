@@ -47,3 +47,16 @@ pub(crate) fn tin_from_string_or_number<'de, D: Deserializer<'de>>(
 pub(crate) fn tin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Tin, D::Error> {
     tin_from_string_or_number(deserializer)?.ok_or_else(|| de::Error::custom("tin is null"))
 }
+
+/// An id, a link or a status that must say something: blank is as wrong as missing.
+pub(crate) fn not_blank<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    let text = String::deserialize(deserializer)?;
+    if text.trim().is_empty() {
+        return Err(de::Error::custom("a blank id, link or status"));
+    }
+    Ok(T::from(text))
+}

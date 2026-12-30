@@ -7,3 +7,8 @@
   repeated spaces (`access_status`, `AccessDenied::of`).
 - monobank-corporate: an access status that is not an object (such as `[]`) is a decode
   error; it was read as an access without an end.
+- monobank-corporate: a blank `tokenRequestId`, `acceptUrl`, `requestId`, `deeplink` or
+  registration `status` in the answer to a create is a decode error, as a missing one is.
+- monobank-corporate: `client_info` on a monoID-only access is `Error::MissingData`
+  instead of an empty client.
+- monobank-corporate: a sendId of `jar/` and only spaces is refused before sending.

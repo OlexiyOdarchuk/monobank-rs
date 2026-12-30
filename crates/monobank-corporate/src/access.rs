@@ -11,6 +11,7 @@ use crate::check::{self, invalid};
 use crate::permission::{Permission, Permissions};
 use crate::prelude::*;
 use crate::redact::UrlOrigin;
+use crate::wire::not_blank;
 
 monobank_core::id_type! {
     #[no_debug]
@@ -164,7 +165,7 @@ impl AccessRequest {
         }
         for (i, id) in self.send_ids.iter().enumerate() {
             let rest = id.as_str().strip_prefix("jar/").unwrap_or_default();
-            if rest.is_empty() || rest.contains('/') {
+            if rest.trim().is_empty() || rest.contains('/') {
                 return Err(invalid("a sendId must look like jar/XXXXXXXXXX"));
             }
             if self.send_ids.iter().take(i).any(|other| other == id) {
@@ -200,11 +201,12 @@ pub(crate) struct AccessBody<'a> {
 pub struct AccessRequestCreated {
     /// The request's id (`tokenRequestId`): `X-Request-Id` of every call for this
     /// client.
-    #[serde(rename = "tokenRequestId")]
+    #[serde(rename = "tokenRequestId", deserialize_with = "not_blank")]
     pub request_id: RequestId,
     /// The link the client opens on their phone, or scans as a QR code with the
     /// phone's camera (`acceptUrl`); the bank's app asks them to confirm. On iOS a
     /// third-party scanner may open it in the browser instead of the app.
+    #[serde(deserialize_with = "not_blank")]
     pub accept_url: String,
 }
 
@@ -385,7 +387,7 @@ mod tests {
         assert!(!ok(AccessRequest::new()
             .permissions([Permission::Name])
             .send_ids([jar("jar/9FbwRMoYJt")])));
-        for bad in ["9FbwRMoYJt", "jar/", "jar/a/b"] {
+        for bad in ["9FbwRMoYJt", "jar/", "jar/ ", "jar/a/b"] {
             assert!(
                 !ok(AccessRequest::new()
                     .permissions([Permission::Jars])

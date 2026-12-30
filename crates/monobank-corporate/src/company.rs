@@ -13,7 +13,7 @@ use crate::key::KeyId;
 use crate::permission::Permissions;
 use crate::prelude::*;
 use crate::redact::{Initial, Len, Redacted, UrlOrigin, redact_opt};
-use crate::wire::null_as_default;
+use crate::wire::{not_blank, null_as_default};
 
 /// The most a registration logo may have: 200 KB (the spec).
 pub const MAX_REGISTRATION_LOGO_BYTES: usize = 200 * 1024;
@@ -180,6 +180,7 @@ impl RegistrationStatus {
 /// `{"status": ...}` of the registration and its cancellation.
 #[derive(Deserialize)]
 pub(crate) struct StatusOnly {
+    #[serde(deserialize_with = "not_blank")]
     pub(crate) status: RegistrationStatus,
 }
 

@@ -293,7 +293,9 @@ monobank_core::endpoints! {
     ///   people; 403 ([`KeyRefused`](crate::KeyRefused)).
     /// - [`Error::ResponseTooLarge`]: an answer past 64 KiB, a 401 too (it is read as
     ///   an expected status, to tell the pending one from the others).
-    /// - [`Error::Transport`], [`Error::Decode`].
+    /// - [`Error::Transport`], [`Error::Decode`]. A decode error, a blank
+    ///   `tokenRequestId` or `acceptUrl` included, may come after the bank made the
+    ///   request.
     #[doc(alias = "/personal/auth/request")]
     #[doc(alias = "X-Permissions")]
     #[doc(alias = "X-Callback")]
@@ -367,6 +369,9 @@ monobank_core::endpoints! {
     /// - [`Error::Api`]: 401 when the access is not (or no longer) granted
     ///   ([`AccessDenied`](crate::AccessDenied)); 404 `Request not found`; 403
     ///   ([`KeyRefused`](crate::KeyRefused)).
+    /// - [`Error::MissingData`]: the answer is a monoID one (identity fields, and no
+    ///   `permissions`, name, accounts or jars): the access has permission `d` alone.
+    ///   Read it with [`mono_id`](crate::LinkClient::mono_id).
     /// - [`Error::InvalidRequest`]: `request_id` is empty or not a valid header.
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
     ///
@@ -375,7 +380,8 @@ monobank_core::endpoints! {
     #[doc(alias = "/personal/client-info")]
     #[doc(alias = "UserInfo")]
     pub fn client_info(&self, request_id: &RequestId) -> ClientInfo {
-        with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?
+        let request = with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?;
+        Call::new(request, read_client_info).with_model_on::<ClientInfo>(StatusCode::OK)
     }
 
     /// Reads identity data for an access with permission `d` (monoID).
@@ -418,7 +424,9 @@ monobank_core::endpoints! {
     /// - [`Error::Api`]: 400 `invalid hashType`, `invalid document type`; 403
     ///   ([`KeyRefused`](crate::KeyRefused)). The spec names a `signingPermission` field
     ///   only in an example of a 400, without a schema, and the SDK does not send it.
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`]. A decode
+    ///   error, a blank `requestId` or `deeplink` included, may come after the bank made
+    ///   the request.
     #[doc(alias = "/personal/signature/create")]
     #[doc(alias = "KepSignRequest")]
     pub fn create_signature(&self, request: &SignatureRequest) -> SignatureCreated {
@@ -498,6 +506,45 @@ fn read_access_status(answer: &Answer<'_>, now: Option<Timestamp>) -> Result<Aut
     }
 }
 
+/// The answer to `GET /personal/client-info` as a client. With permission `d` alone the
+/// bank sends another format (the spec): only the identity fields and `clientId`, which
+/// [`ClientInfo`] would read as an empty client.
+fn read_client_info(answer: &Answer<'_>) -> Result<ClientInfo> {
+    /// The fields the spec marks "monoID only".
+    const IDENTITY: [&str; 13] = [
+        "addressOfBirth",
+        "addressOfRegistration",
+        "birthDay",
+        "documentType",
+        "email",
+        "fName",
+        "lName",
+        "mName",
+        "gender",
+        "inn",
+        "passportNumber",
+        "passportSeries",
+        "phoneNumber",
+    ];
+    let info: ClientInfo = decode(Method::GET, CLIENT_INFO, answer)?;
+    let empty = info.name.is_empty()
+        && info.accounts.is_empty()
+        && info.jars.is_empty()
+        && info.managed_clients.is_empty();
+    let identity_only = empty
+        && serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(answer.body())
+            .is_ok_and(|fields| {
+                let has = |name| fields.get(name).is_some_and(|value| !value.is_null());
+                !has("permissions") && IDENTITY.into_iter().any(has)
+            });
+    if identity_only {
+        return Err(Error::MissingData(
+            "a monoID answer (permission `d`) has no client data: read it with mono_id",
+        ));
+    }
+    Ok(info)
+}
+
 /// One JSON value of an answer to `method route`; an empty body is `null`, as
 /// [`Call::json`] reads it.
 fn decode<T: serde::de::DeserializeOwned>(
@@ -538,7 +585,8 @@ fn decode<T: serde::de::DeserializeOwned>(
 /// # Errors
 ///
 /// [`Error::InvalidRequest`]: a field breaks the spec's limits (see [`Registration`]);
-/// nothing is sent.
+/// nothing is sent. Reading the answer, a blank `status` is [`Error::Decode`]; the bank
+/// may have saved the application.
 #[doc(alias = "/personal/auth/registration")]
 #[doc(alias = "RegistrationKeyRequest")]
 pub fn register(
