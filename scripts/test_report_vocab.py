@@ -54,5 +54,37 @@ class AcquiringStatuses(unittest.TestCase):
             routes_of({}, None)
 
 
+class GoNames(unittest.TestCase):
+    def names(self, files):
+        with tempfile.TemporaryDirectory() as directory:
+            go = Path(directory)
+            for file, tags in files.items():
+                path = go / file
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("".join(f'X string `json:"{tag}"`\n' for tag in tags))
+            return vocab.go_fields(go)
+
+    def test_the_webhook_relays_own_protocol_is_not_read(self):
+        names = self.names(
+            {
+                "webhook/relay/filter.go": ["direction", "minAmount"],
+                "webhook/parse.go": ["statementItem"],
+                "acquiring/invoice.go": ["invoiceId"],
+                "acquiring/invoice_test.go": ["onlyInATest"],
+            }
+        )
+        self.assertEqual(names, {"statementItem", "invoiceId"})
+
+    def test_a_name_the_bank_never_sends_is_left_out(self):
+        names = self.names(
+            {
+                "personal/client.go": ["webHookUrl", "filter"],
+                "business/webhook_handler.go": ["error"],
+                "acquiring/monopay_sign.go": ["requestId", "payloadBase64"],
+            }
+        )
+        self.assertEqual(names, {"webHookUrl", "requestId"})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,27 @@ SPECS = {
 }
 
 
+# Names go-monobank-sdk tags that the bank never sends, in an answer or in a delivery. A
+# spec that names one as a property still brings it in.
+NOT_THE_BANKS = {
+    "error": "what a merchant's handler may answer to a corp-api webhook",
+    "filter": "the webhook relay's own protocol, sent along with the webhook address",
+    "payloadBase64": "a parameter the merchant makes for the MonoPay widget",
+}
+
+
+def go_fields(go):
+    """The names of go-monobank-sdk's `json` tags that may be the bank's."""
+    fields = set()
+    for folder in ["bank", "personal", "corporate", "business", "acquiring", "installment", "openbanking", "jar", "webhook"]:
+        for f in (go / folder).rglob("*.go"):
+            # The relay is a server of the Go SDK's own: what it reads is not the bank's.
+            if f.name.endswith("_test.go") or f.relative_to(go).parts[:2] == ("webhook", "relay"):
+                continue
+            fields.update(re.findall(r'json:"([A-Za-z0-9_]+)', f.read_text(encoding="utf-8")))
+    return fields - set(NOT_THE_BANKS)
+
+
 def collect(node, fields):
     if isinstance(node, dict):
         fields.update(node.get("properties", {}))
@@ -62,10 +83,7 @@ def main(go):
     root = Path(__file__).resolve().parents[1]
     routes, fields = read_specs(root / "specs")
     fields.update(["data", "type", "statementItem", "metadata", "account"])
-    for folder in ["bank","personal","corporate","business","acquiring","installment","openbanking","jar","webhook"]:
-        for f in (go / folder).rglob("*.go"):
-            if not f.name.endswith("_test.go"):
-                fields.update(re.findall(r'json:"([A-Za-z0-9_]+)',f.read_text()))
+    fields.update(go_fields(go))
     for f in (root/"crates").glob("monobank-*/src/**/*.rs"):
         # The core has no endpoints or answers of the bank: its doc examples name made-up
         # routes, and its own types (the webhook relay's) are not in any report.
