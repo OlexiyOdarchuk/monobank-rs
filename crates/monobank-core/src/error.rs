@@ -672,7 +672,8 @@ impl ApiError {
     }
 
     /// How long the bank asked to wait before the next request, from `Retry-After` or
-    /// corp-api's `X-Rate-Limit-Retry-After-Seconds`.
+    /// corp-api's `X-Rate-Limit-Retry-After-Seconds`. At most 24 hours: a longer wait, and
+    /// a number too big to read, are told as 24 hours.
     #[must_use]
     pub fn retry_after(&self) -> Option<Duration> {
         self.0.retry_after

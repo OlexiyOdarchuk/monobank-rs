@@ -569,7 +569,9 @@ size, and the limit also counts what a user's HTTP client decompresses.
   already gone may opt in.
 - Backoff: exponential with full jitter (base 500 ms), honours `Retry-After` and
   corp-api's `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default
-  3 attempts. If the bank asks for a longer wait than the cap, the SDK does not wait a
+  3 attempts. A wait the bank names is at least 50 ms (`0`, or a date in the past, would
+  spend the attempts at once), and one is read in seconds, with any number of digits, or
+  as a date in any of the three forms of RFC 9110. `retry_after` tells at most 24 hours. If the bank asks for a longer wait than the cap, the SDK does not wait a
   shorter time (it would only get another 429): it returns the `ApiError` with
   `retry_after`. `RetryPolicy::none()` turns retries off.
 - Rate limiter: `trait RateLimiter { fn acquire(&self, call: RateLimitContext<'_>) -> BoxFuture<Result<()>> }`

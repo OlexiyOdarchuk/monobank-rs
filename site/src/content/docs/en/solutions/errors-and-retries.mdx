@@ -50,8 +50,8 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `is_rate_limited()` | HTTP 429, or the code `TMR`. Wait `retry_after()` if the bank said, otherwise the documented interval of the call. |
 | `is_edge_block()` | HTTP 403 with a page instead of an API answer: `Content-Type: text/html`, or a body that is neither empty nor JSON. Repeated requests can extend an IP block that typically lasts about a day. Stop calls from this address. One corp-api developer also reported a 403 HTML page with a missing `User-Agent`. Check that proxies preserve the SDK's `monobank-rs/<version>` header. |
 | `is_vpn_blocked()` | HTTP 400 with `VPN_BLOCKED`. Developers reported this on personal and acquiring calls from hosts the bank treated as proxies or hosting platforms, including Apps Script, Cloudflare Workers and Hetzner. Stop retries and try another network. The SDK never retries either block. |
-| `retry_after()` | How long the bank asked you to wait. |
-| `trace_id()` | Installment sends one; give it to the bank's support. |
+| `retry_after()` | How long the bank asked you to wait, at most 24 hours (a longer wait is shown as 24 hours). |
+| `trace_id()` | Installment sends one; give it to the bank's support. The error's text has it too. |
 
 Which code each API sends, the tables of acquiring's and corp-api's codes, and the
 corporate API's refusals are in [Error codes](/rust/en/solutions/error-codes/).
@@ -104,7 +104,8 @@ the request only when **both** conditions hold.
    other status is an answer, not an accident, and comes back at once.
 
 Between attempts it waits what the bank asked in `Retry-After` (or corp-api's
-`X-Rate-Limit-Retry-After-Seconds`), if that is at most `max_delay` (30 seconds by default).
+`X-Rate-Limit-Retry-After-Seconds`), if that is at most `max_delay` (30 seconds by default), but no
+less than 50 ms.
 If the bank asks for longer, the SDK does not wait a shorter time, which would only get
 another 429: it returns the error with `retry_after()` set. Without a hint it waits a
 random time between zero and `base_delay × 2^(retry − 1)` ("full jitter", so clients that

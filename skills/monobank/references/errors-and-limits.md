@@ -117,9 +117,10 @@ Only a request that cannot do the work twice (`GET`/`HEAD`, a call with an `Idem
 call its crate marks idempotent) and only after a temporary failure (no answer, 429, 500, 502, 503,
 504). A `POST` that creates something is never repeated: a 502 can come after the bank did the work.
 The acquiring crate sends its `POST` calls once, so after `Error::Transport` read the invoice's state
-before trying again. Waits: the bank's `Retry-After` if at most `max_delay`, else exponential backoff
+before trying again. A read whose answer broke off is repeated too, a call that changes something never.
+Waits: the bank's `Retry-After` (at least 50 ms) if at most `max_delay`, else exponential backoff
 with full jitter (base 500 ms, cap 30 s, 3 attempts). A longer wait than the cap is not waited out:
-the error comes back with `retry_after()`. The personal API sends no `Retry-After`, so its 429 is
+the error comes back with `retry_after()` (at most 24 h). The personal API sends no `Retry-After`, so its 429 is
 retried after about 0.5 s and 1 s, which does not outwait its 60 s window: use a limiter, and the
 retries wait for it too.
 
