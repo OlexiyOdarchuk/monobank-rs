@@ -522,9 +522,9 @@ impl core::error::Error for ResponseTooLarge {}
 ///   user (often in Ukrainian). Programs should branch on [`status`](Self::status) and
 ///   [`code`](Self::code), not on the text.
 /// - **Log?** `Display` and `Debug` are safe to log: status, method, the path
-///   template of the call ([`route`](Self::route), no ids), code and description; no
-///   filled path, query string or body. Add [`trace_id`](Self::trace_id) when
-///   you write to the bank's support. [`body`](Self::body) is for debugging: it may
+///   template of the call ([`route`](Self::route), no ids), code, description and
+///   [`trace_id`](Self::trace_id), which the bank's support asks for; no filled path,
+///   query string or body. [`body`](Self::body) is for debugging: it may
 ///   hold personal data.
 #[derive(Clone)]
 pub struct ApiError(Box<ApiErrorInner>);
@@ -665,7 +665,8 @@ impl ApiError {
 
     /// The `Trace-Id` header of the answer (Покупка частинами sends it): give it to the
     /// bank's support to find the request. Only a value of visible ASCII, spaces and tabs
-    /// is kept. Not part of `Display`; `Debug` shows it with a tab escaped, as `\t`.
+    /// is kept. `Display` ends with it (at most 128 characters), as `Debug` with a tab
+    /// escaped, as `\t`.
     #[must_use]
     pub fn trace_id(&self) -> Option<&str> {
         self.0.trace_id.as_deref()
@@ -766,9 +767,20 @@ impl fmt::Display for ApiError {
             (Some(code), None) => write!(f, ": {code}"),
             (None, Some(text)) => write!(f, ": {text}"),
             (None, None) => Ok(()),
+        }?;
+        match self.trace_id().map(str::trim) {
+            // Visible ASCII, spaces and tabs only, so cut anywhere.
+            Some(id) if !id.is_empty() => {
+                let shown = id.get(..MAX_SHOWN_TRACE_ID).unwrap_or(id);
+                write!(f, " (trace id {})", Escaped(shown))
+            }
+            _ => Ok(()),
         }
     }
 }
+
+/// How much of a `Trace-Id` `Display` shows; the bank's have 32 to 36 characters.
+const MAX_SHOWN_TRACE_ID: usize = 128;
 
 /// Text from the network for `Display`: control characters (`\n`, `\r`, escape...),
 /// line and paragraph separators, and every Unicode `Default_Ignorable_Code_Point`
@@ -1286,6 +1298,37 @@ mod tests {
         assert_eq!(e.trace_id(), Some("abc123"));
     }
 
+    // Issue #453: the bank's support asks for it, and a log often keeps only the text.
+    #[test]
+    fn display_shows_the_trace_id() {
+        let shown = |headers: &[(&'static str, &str)], body: &str| {
+            api_error(400, headers, body).to_string()
+        };
+        assert_eq!(
+            shown(&[("trace-id", "abc123")], r#"{"message":"no"}"#),
+            "monobank answered HTTP 400 Bad Request to GET /x: no (trace id abc123)"
+        );
+        assert_eq!(
+            shown(&[("trace-id", "abc123")], ""),
+            "monobank answered HTTP 400 Bad Request to GET /x (trace id abc123)"
+        );
+        // Only the id: no other header, and nothing when there is none.
+        for headers in [
+            &[("x-request-id", "s3cret")][..],
+            &[("trace-id", "")],
+            &[("trace-id", " ")],
+        ] {
+            assert_eq!(
+                shown(headers, ""),
+                "monobank answered HTTP 400 Bad Request to GET /x"
+            );
+        }
+        // Text from the network: escaped and of a bounded length, as the message.
+        assert!(shown(&[("trace-id", "a\tb")], "").ends_with(r"(trace id a\tb)"));
+        let long = "x".repeat(10_000);
+        assert!(shown(&[("trace-id", &long)], "").len() < 700);
+    }
+
     #[test]
     fn installment_text_and_trace_id_are_escaped_where_shown() {
         // A header value can hold no control character but a tab; the body any.
@@ -1297,7 +1340,10 @@ mod tests {
         assert_eq!(e.description(), Some("a\u{1b}b\u{3164}c \"q\""));
         assert_eq!(e.trace_id(), Some("abc\tdef"));
         let shown = e.to_string();
-        assert!(shown.ends_with(r#": a\u{1b}b\u{3164}c "q""#), "{shown}");
+        assert!(
+            shown.ends_with(r#": a\u{1b}b\u{3164}c "q" (trace id abc\tdef)"#),
+            "{shown}"
+        );
         let debug = format!("{e:?}");
         for hidden in ['\u{1b}', '\u{3164}', '\t'] {
             assert!(!debug.contains(hidden), "{hidden:?} in {debug}");

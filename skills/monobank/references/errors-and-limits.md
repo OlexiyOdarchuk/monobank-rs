@@ -64,7 +64,7 @@ such as `REGISTRY_NOT_PROCESSED`, `WEBHOOK_TOKEN_UNREACHABLE`), the first
 named code is `CURRENCY_MISMATCH`). The personal and corporate APIs and installment send
 text only: branch on the status, the helpers above, and for corporate on
 `AccessDenied::of(&error)` (401/404 of client calls) and `KeyRefused::of(&error)` (403).
-Installment's `trace_id()` is for the bank's support. The code lists are open: keep a
+Installment's `trace_id()` is for the bank's support; the error's text has it too. The code lists are open: keep a
 wildcard arm. Branch on status and code in a plain function you can test:
 
 <!-- example: monobank/errors#acquiring_codes -->
