@@ -57,8 +57,8 @@ attempt, not only the `ext_ref`: before sending, and its answer after. Then:
 - A `success` entry with this `ext_ref` in the invoice's `cancel_list` means that this
   refund is done: never send it again. Another partial refund has its own `ext_ref`.
 - Send nothing while the outcome of any recorded attempt is unknown or `processing`. An
-  attempt failed if its own answer was a 4xx other than 408 and 429, or if `cancel_list` has a `failure`
-  entry for it. One entry stands for one attempt.
+  attempt failed if its own answer was a 4xx other than 408 and 429, or if `cancel_list`
+  has a `failure` entry for it. One entry stands for one attempt.
 - If an attempt stays unknown (after a 500, for example), a person checks the web cabinet
   or asks the bank's support before anything is sent again.
 
