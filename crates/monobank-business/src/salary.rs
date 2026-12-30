@@ -16,8 +16,8 @@ use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{
-    CardNumber, DocumentType, Iban, Inn, MaskedPan, Page, PersonId, invalid, invalid_row, is_uuid,
-    lenient_time, not_blank, null_as_default, require_text,
+    CardNumber, Document, DocumentType, Iban, Identity, Inn, MaskedPan, Page, PersonId, invalid,
+    invalid_row, is_uuid, lenient_time, not_blank, null_as_default, require_text,
 };
 use crate::common::{empty, require_uuid_key};
 #[cfg(feature = "tokio")]
@@ -180,7 +180,7 @@ pub struct NewSalaryContact {
     last_name: String,
     first_name: String,
     middle_name: Option<String>,
-    person: PersonId,
+    person: Identity,
     iban: Option<Iban>,
     pan: Option<CardNumber>,
 }
@@ -193,14 +193,35 @@ impl NewSalaryContact {
         first_name: impl Into<String>,
         person: PersonId,
     ) -> Self {
+        let mut contact = Self::without_person(last_name, first_name);
+        contact.person.set(person);
+        contact
+    }
+
+    /// A person by last name and first name only: the spec requires neither a tax number
+    /// nor a document. Add either with [`inn`](Self::inn) or
+    /// [`document`](Self::document), or both.
+    pub fn without_person(last_name: impl Into<String>, first_name: impl Into<String>) -> Self {
         Self {
             last_name: last_name.into(),
             first_name: first_name.into(),
             middle_name: None,
-            person,
+            person: Identity::default(),
             iban: None,
             pan: None,
         }
+    }
+
+    /// The tax number (`inn`).
+    pub fn inn(mut self, inn: Inn) -> Self {
+        self.person.set(inn.into());
+        self
+    }
+
+    /// The document (`documentType`, `documentNumber`, `documentSeries`).
+    pub fn document(mut self, document: Document) -> Self {
+        self.person.set(document.into());
+        self
     }
 
     /// The patronymic (`middleName`).
@@ -245,7 +266,7 @@ impl Serialize for NewSalaryContact {
             #[serde(skip_serializing_if = "Option::is_none")]
             middle_name: Option<&'a str>,
             #[serde(flatten)]
-            person: &'a PersonId,
+            person: &'a Identity,
             #[serde(skip_serializing_if = "Option::is_none")]
             iban: Option<&'a Iban>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -287,7 +308,7 @@ impl Serialize for NewSalaryContact {
 #[doc(alias = "SalaryRecipientModel")]
 #[doc(alias = "SalaryRegistryBatchRecipientModel")]
 pub struct SalaryRecipient {
-    person: PersonId,
+    person: Identity,
     iban: Iban,
     amount: Money,
     full_name: Option<String>,
@@ -301,13 +322,35 @@ impl SalaryRecipient {
     /// says kopiyky) and 1 to 10 000 000 000 kopiyky; the call refuses others before
     /// sending.
     pub fn new(person: PersonId, iban: Iban, amount: Money) -> Self {
+        let mut recipient = Self::without_person(iban, amount);
+        recipient.person.set(person);
+        recipient
+    }
+
+    /// As [`new`](Self::new), with neither a tax number nor a document: the spec requires
+    /// neither in [`Client::create_salary_registry`](crate::LinkClient::create_salary_registry).
+    /// Add either with [`inn`](Self::inn) or [`document`](Self::document), or both. A
+    /// batch takes exactly one of the two.
+    pub fn without_person(iban: Iban, amount: Money) -> Self {
         Self {
-            person,
+            person: Identity::default(),
             iban,
             amount,
             full_name: None,
             additional_purpose: None,
         }
+    }
+
+    /// The tax number (`inn`).
+    pub fn inn(mut self, inn: Inn) -> Self {
+        self.person.set(inn.into());
+        self
+    }
+
+    /// The document (`documentType`, `documentNumber`, `documentSeries`).
+    pub fn document(mut self, document: Document) -> Self {
+        self.person.set(document.into());
+        self
     }
 
     /// The full name (`fullName`): required by
@@ -372,7 +415,7 @@ impl Serialize for SalaryRecipient {
             #[serde(skip_serializing_if = "Option::is_none")]
             full_name: Option<&'a str>,
             #[serde(flatten)]
-            person: &'a PersonId,
+            person: &'a Identity,
             iban: &'a Iban,
             amount: i64,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -1030,8 +1073,8 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the tax number or
-    ///   document number is empty; nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): a given tax number,
+    ///   document number or document kind is blank; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for data the bank refuses; otherwise as
     ///   [`salary_contacts`](crate::LinkClient::salary_contacts).
     /// - [`Error::Transport`](crate::Error::Transport),
@@ -1119,7 +1162,7 @@ endpoints! {
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,
     ///   the sender's IBAN, the registry's name or its type is empty or blank, there
-    ///   are no recipients, a recipient has no full name, an empty tax number or
+    ///   are no recipients, a recipient has no full name, a blank tax number or
     ///   document number, an amount not in hryvnias or not 1 to 10 000 000 000 kopiyky,
     ///   or `to` is before `from`; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a registry the bank refuses, among
@@ -1279,7 +1322,8 @@ endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,
     ///   the batch has no recipients or more than 1000, the reference, the sender's
     ///   IBAN or the registry's type is empty or blank, a
-    ///   recipient has an empty tax number or document number or an amount not in
+    ///   recipient has both a tax number and a document or neither, a blank one, or an
+    ///   amount not in
     ///   hryvnias or not 1 to 10 000 000 000 kopiyky, or `to` is before `from`;
     ///   nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 when the batch's details differ from
@@ -1317,6 +1361,14 @@ endpoints! {
             recipient
                 .check()
                 .map_err(|rule| invalid_row("recipient", index, rule))?;
+            if !recipient.person.is_exactly_one() {
+                return Err(invalid_row(
+                    "recipient",
+                    index,
+                    "a batch's recipient has a tax number or a document, not both and not \
+                     neither",
+                ));
+            }
         }
         let request = ApiRequest::post(BATCH)
             .json(batch)?

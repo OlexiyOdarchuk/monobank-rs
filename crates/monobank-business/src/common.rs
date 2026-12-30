@@ -171,12 +171,16 @@ impl fmt::Debug for Document {
     }
 }
 
-/// How the bank identifies a person: by tax number or by a document, never both.
+/// How the bank identifies a person: by tax number or by a document.
 ///
-/// corp-api takes either `inn` or the document fields; with both, a salary recipient
-/// is stored with an error and never paid (the spec, `SalaryRegistryBatchRecipientModel`),
-/// and the recipient search answers 400 `INCORRECT_RECIPIENT_IDENTIFIERS`. One enum
-/// makes "both" and "neither" impossible to send. `Debug` hides the values.
+/// The recipient search and the batches of a salary registry take exactly one of the
+/// two: with both, a batch's recipient is stored with an error and never paid (the spec,
+/// `SalaryRegistryBatchRecipientModel`), and the search answers 400
+/// `INCORRECT_RECIPIENT_IDENTIFIERS`. The spec has no such rule for a new contact or a
+/// registry made in one call, which may also have both or neither
+/// ([`NewSalaryContact::without_person`](crate::salary::NewSalaryContact::without_person),
+/// [`SalaryRecipient::without_person`](crate::salary::SalaryRecipient::without_person)).
+/// `Debug` hides the values.
 ///
 /// ```
 /// use monobank_business::{Document, DocumentType, Inn, PersonId};
@@ -194,14 +198,19 @@ pub enum PersonId {
 }
 
 impl PersonId {
-    /// Refuses an empty tax number or document number: the bank reads an empty string
-    /// as "not given" and answers with a vague 400.
+    /// Refuses a blank tax number, document number or document kind: the bank reads an
+    /// empty string as "not given" and answers with a vague 400.
     pub(crate) fn check(&self) -> core::result::Result<(), &'static str> {
         let value = match self {
             Self::Inn(inn) => inn.as_str(),
-            Self::Document(document) => &document.number,
+            Self::Document(document) => {
+                if monobank_core::is_blank(document.kind.as_str()) {
+                    return Err("a person's document has no kind");
+                }
+                &document.number
+            }
         };
-        if value.trim().is_empty() {
+        if monobank_core::is_blank(value) {
             return Err("a person's tax number or document number is empty");
         }
         Ok(())
@@ -236,6 +245,45 @@ impl Serialize for PersonId {
             }
         }
         map.end()
+    }
+}
+
+/// The `inn` and the document fields of a request where the spec requires neither and
+/// forbids neither: each may be given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Identity {
+    #[serde(flatten)]
+    inn: Option<PersonId>,
+    #[serde(flatten)]
+    document: Option<PersonId>,
+}
+
+impl Identity {
+    pub(crate) fn set(&mut self, person: PersonId) {
+        match person {
+            PersonId::Inn(_) => self.inn = Some(person),
+            PersonId::Document(_) => self.document = Some(person),
+        }
+    }
+
+    /// Refuses a blank value in what was given.
+    pub(crate) fn check(&self) -> core::result::Result<(), &'static str> {
+        self.inn
+            .iter()
+            .chain(&self.document)
+            .try_for_each(PersonId::check)
+    }
+
+    pub(crate) fn is_exactly_one(&self) -> bool {
+        self.inn.is_some() != self.document.is_some()
+    }
+}
+
+impl From<PersonId> for Identity {
+    fn from(person: PersonId) -> Self {
+        let mut identity = Self::default();
+        identity.set(person);
+        identity
     }
 }
 
