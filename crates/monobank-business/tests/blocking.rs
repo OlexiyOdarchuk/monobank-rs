@@ -374,7 +374,7 @@ async fn an_error_status_is_the_same_error() {
     let blocking = tokio::task::spawn_blocking(move || blocking_client.accounts())
         .await
         .unwrap();
-    let Err(monobank_business::Error::Api(api)) = &asynchronous else {
+    let Err(Error::Api(api)) = &asynchronous else {
         panic!("{asynchronous:?}");
     };
     assert_eq!(api.status(), 403);
