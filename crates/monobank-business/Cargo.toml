@@ -56,7 +56,7 @@ serde_json = { workspace = true, features = ["alloc", "raw_value"] }
 jiff = { workspace = true, features = ["alloc", "serde"] }
 # `WebhookSettings` checks its URLs and shows only their origin in `Debug`. Only with
 # `std`: url does not build for a chip without atomic read-modify-write (riscv32imc).
-url = { workspace = true, optional = true }
+url = { workspace = true, features = ["std"], optional = true }
 http = { workspace = true, optional = true }
 # base64url of the token endpoint's tokens (`webhook::TokenEndpoint`).
 base64 = { workspace = true, optional = true }

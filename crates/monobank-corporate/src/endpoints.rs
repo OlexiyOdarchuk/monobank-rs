@@ -10,7 +10,6 @@ use monobank_personal::__private::{StatementWalk, check_window};
 use monobank_personal::{AccountId, StatementItem};
 use serde::Serialize;
 
-use crate::Timestamp;
 use crate::access::{AccessRequest, AccessRequestCreated, AuthStatus, Grant, RequestId};
 use crate::auth::{X_PERMISSIONS, X_REQUEST_ID};
 #[cfg(feature = "blocking")]
@@ -18,7 +17,7 @@ use crate::blocking;
 use crate::check::{self, invalid};
 #[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::client_info::ClientInfo;
+use crate::client_info::{ClientInfo, MonoIdInfo};
 use crate::company::{
     CompanyInfo, CompanyUpdate, GrantRevoked, PubkeyBody, Registration, RegistrationState,
     RegistrationStatus, Settings, StatusOnly,
@@ -27,6 +26,7 @@ use crate::errors::is_pending;
 use crate::key::CorporateKey;
 use crate::prelude::*;
 use crate::signature::{SignatureCreated, SignatureRequest, SignatureRequestId, SignatureStatus};
+use crate::{GrantCursor, GrantsPage, Timestamp};
 
 pub(crate) const REGISTRATION: &str = "/personal/auth/registration";
 pub(crate) const REGISTRATION_STATUS: &str = "/personal/auth/registration/status";
@@ -35,6 +35,7 @@ const AUTH_REQUEST: &str = "/personal/auth/request";
 const CLIENT_INFO: &str = "/personal/client-info";
 pub(crate) const STATEMENT: &str = "/personal/statement/{account}/{from}/{to}";
 const STATEMENT_TO_NOW: &str = "/personal/statement/{account}/{from}";
+const GRANTS: &str = "/personal/corp/grants";
 const SETTINGS: &str = "/personal/corp/settings";
 const WEBHOOK: &str = "/personal/corp/webhook";
 const GRANTS_REVOKE: &str = "/personal/corp/grants/revoke";
@@ -76,6 +77,35 @@ monobank_core::endpoints! {
     #[doc(alias = "SettingsResponse")]
     pub fn settings(&self) -> Settings {
         ApiRequest::get(SETTINGS)
+    }
+
+    /// Lists the company's active grants, newest first.
+    ///
+    /// `GET /personal/corp/grants`.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1grants/get).
+    /// Omit the cursor on the first call, then pass the previous page's
+    /// `next_cursor` until it is `None`. The default limit is 100.
+    ///
+    /// The bank allows 10 requests a minute per key (`X-Key-Id`) and counts invalid
+    /// ones too. Repeated after a temporary failure; each repeat counts towards the 10.
+    /// The signature covers the time and path without the query.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`] for a limit outside 1..=100 or a blank cursor.
+    /// - [`Error::Api`] for 400, 403, 404 or 429.
+    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    #[doc(alias = "/personal/corp/grants")]
+    pub fn grants(&self, limit: Option<u8>, cursor: Option<&GrantCursor>) -> GrantsPage {
+        if limit.is_some_and(|n| !(1..=100).contains(&n)) {
+            return Err(invalid("grant limit must be between 1 and 100"));
+        }
+        if let Some(value) = cursor {
+            non_empty(value.as_str().trim(), "grant cursor")?;
+        }
+        ApiRequest::get(GRANTS)
+            .query_opt("limit", limit.map(|n| n.to_string()))
+            .query_opt("cursor", cursor.map(GrantCursor::as_str))
     }
 
     /// Sets the company's webhook: where the bank POSTs every new transaction of every
@@ -213,8 +243,9 @@ monobank_core::endpoints! {
     }
 
     /// Revokes a client's access: calls with its request id stop working, and its
-    /// webhook events stop. Only an access in force, given to this company. The list
-    /// of accesses is only in the cabinet.
+    /// webhook events stop. Only an access in force, given to this company.
+    /// [`grants`](crate::LinkClient::grants) lists them, but gives only a mask of each
+    /// request id: revoking needs the id you stored.
     ///
     /// `POST /personal/corp/grants/revoke` with `{"requestId": id}` (new in
     /// `v261113`). [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1grants~1revoke/post).
@@ -260,7 +291,9 @@ monobank_core::endpoints! {
     /// - [`Error::Api`]: 400 for permissions outside the company's, repeated, `i` with
     ///   others, `j` without `sendIds` or the reverse, unknown jars or jars of several
     ///   people; 403 ([`KeyRefused`](crate::KeyRefused)).
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::ResponseTooLarge`]: an answer past 64 KiB, a 401 too (it is read as
+    ///   an expected status, to tell the pending one from the others).
+    /// - [`Error::Transport`], [`Error::Decode`].
     #[doc(alias = "/personal/auth/request")]
     #[doc(alias = "X-Permissions")]
     #[doc(alias = "X-Callback")]
@@ -303,7 +336,9 @@ monobank_core::endpoints! {
     ///   404 `Request not found` (not confirmed within 24 hours, so deleted); 400 when
     ///   the request belongs to another key; 403 ([`KeyRefused`](crate::KeyRefused)).
     /// - [`Error::InvalidRequest`]: `request_id` is empty or not a valid header.
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::ResponseTooLarge`]: an answer past 64 KiB, a 401 too (it is read as
+    ///   an expected status, to tell the pending one from the others).
+    /// - [`Error::Transport`], [`Error::Decode`].
     #[doc(alias = "/personal/auth/request")]
     #[doc(alias = "RequestStatus")]
     pub fn access_status(&self, request_id: &RequestId) -> AuthStatus {
@@ -314,7 +349,9 @@ monobank_core::endpoints! {
         let request = with_request_id(ApiRequest::get(AUTH_REQUEST), request_id)?
             .expect(&[StatusCode::OK, StatusCode::UNAUTHORIZED])
             .max_body(64 * 1024);
-        Call::new_at(request, read_access_status)
+        // The 200 is the grant: name it so the async client reports what the model
+        // does not read, as for every JSON answer (a 401 is not checked against it).
+        Call::new_at(request, read_access_status).with_model_on::<Grant>(StatusCode::OK)
     }
 
     /// The client of an access: name, accounts, jars, as far as the permissions allow.
@@ -331,13 +368,37 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`]: `request_id` is empty or not a valid header.
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
     ///
-    /// For an access with the special permissions `d` (monoID) or `c` (Checkbox) the
-    /// spec says the bank answers in a format it does not describe, so the call may
-    /// fail with [`Error::Decode`].
+    /// For permission `d` use [`mono_id`](crate::LinkClient::mono_id) to read identity data.
+    /// Permission `c` (Checkbox) has an undocumented response format.
     #[doc(alias = "/personal/client-info")]
     #[doc(alias = "UserInfo")]
     pub fn client_info(&self, request_id: &RequestId) -> ClientInfo {
         with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?
+    }
+
+    /// Reads identity data for an access with permission `d` (monoID).
+    ///
+    /// `GET /personal/client-info` with `X-Request-Id`.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1client-info/get).
+    /// The bank omits ordinary account data for this permission.
+    /// Keep the returned identity data out of logs, including serialized JSON.
+    ///
+    /// Repeated after a temporary failure. The bank answers HTTP 500 for a client
+    /// without a registered address, which looks like one: the default
+    /// [`RetryPolicy`](monobank_core::RetryPolicy) repeats it before the error comes.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`] for a missing registered address (500), refused access
+    ///   or key (401 or 403), or an unknown request (404).
+    /// - [`Error::MissingData`] when the answer has no identity field: the grant has no
+    ///   monoID permission. Read it with [`client_info`](crate::LinkClient::client_info).
+    /// - [`Error::InvalidRequest`] for an empty or invalid request ID.
+    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    #[doc(alias = "/personal/client-info")]
+    pub fn mono_id(&self, request_id: &RequestId) -> MonoIdInfo {
+        Call::<MonoIdInfo>::json(with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?)
+            .and_then(MonoIdInfo::with_identity)
     }
 
     /// Asks a client to sign 1 to 10 documents with monoКЕП: returns the deeplink the
@@ -495,7 +556,8 @@ pub fn register(
             .into());
         }
         Ok(status)
-    }))
+    })
+    .with_model_on::<StatusOnly>(StatusCode::OK))
 }
 
 /// The state of the application made with `key`: the pure form of
@@ -545,7 +607,8 @@ pub fn cancel_registration(key: &CorporateKey) -> Result<Call<RegistrationStatus
 /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1statement~1{account}~1{from}~1{to}/get).
 ///
 /// `now` stands for the bank's clock: with `to = None` the bank reads `{to}` as now, so
-/// the period is checked against it. The account is the rate limiter's key.
+/// the period is checked against it. The rate limiter uses one opaque key for all
+/// statement windows of the same access and account.
 ///
 /// # Errors
 ///
@@ -583,7 +646,7 @@ pub fn statement(
         let request = ApiRequest::get(STATEMENT_TO_NOW)
             .param("account", account.as_str())
             .param("from", from.to_string())
-            .limiter_key(account.as_str());
+            .limiter_key(statement_key(request_id, account));
         return Ok(Call::json(with_request_id(request, request_id)?));
     };
     statement_window(request_id, account, from, to.as_second())
@@ -598,17 +661,32 @@ pub(crate) fn statement_window(
     to: i64,
 ) -> Result<Call<Vec<StatementItem>>> {
     Ok(Call::json(with_request_id(
-        window_request(account, from, to),
+        window_request(request_id, account, from, to),
         request_id,
     )?))
 }
 
-fn window_request(account: &AccountId, from: i64, to: i64) -> ApiRequest {
+fn statement_key(request_id: &RequestId, account: &AccountId) -> String {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest as _, Sha256};
+
+    // Keep both ids out of custom limiter logs. A length prefix separates
+    // arbitrary ids even when either contains a slash.
+    let access = request_id.as_str().as_bytes();
+    let digest = Sha256::new()
+        .chain_update((access.len() as u64).to_be_bytes())
+        .chain_update(access)
+        .chain_update(account.as_str().as_bytes())
+        .finalize();
+    URL_SAFE_NO_PAD.encode(digest)
+}
+
+fn window_request(request_id: &RequestId, account: &AccountId, from: i64, to: i64) -> ApiRequest {
     ApiRequest::get(STATEMENT)
         .param("account", account.as_str())
         .param("from", from.to_string())
         .param("to", to.to_string())
-        .limiter_key(account.as_str())
+        .limiter_key(statement_key(request_id, account))
 }
 
 /// A walk over a client's statement without I/O: which call comes next, and which rows
@@ -622,7 +700,7 @@ fn window_request(account: &AccountId, from: i64, to: i64) -> ApiRequest {
 /// 2. Its answer goes to [`take`](Self::take), which returns the new rows, newest first;
 ///    or, to hold one row at a time, each row goes to [`row`](Self::row) and then
 ///    [`end_answer`](Self::end_answer).
-/// 3. Go back to 1. The spec documents no rate limit for this API.
+/// 3. Go back to 1. The spec documents no rate limit for statements.
 ///
 /// When a call fails, send it again (or stop: the rows given out so far are correct):
 /// [`next_call`](Self::next_call) gives the same call until an answer to it is taken.
@@ -688,7 +766,7 @@ impl StatementPager {
     /// an error). The same call until its answer is taken.
     pub fn next_call(&mut self) -> Option<Call<Vec<StatementItem>>> {
         let (from, to) = self.walk.next_call()?;
-        let request = window_request(&self.account, from, to)
+        let request = window_request(&self.request_id, &self.account, from, to)
             .header(X_REQUEST_ID, self.request_id.as_str().to_owned());
         Some(Call::json(request))
     }

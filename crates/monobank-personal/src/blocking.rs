@@ -14,6 +14,11 @@
 //! blocking server checks a delivery with [`webhook::verify`](crate::webhook::verify)
 //! and reads it with [`webhook::parse`](crate::webhook::parse).
 //!
+//! These clients do not report undocumented behaviour of the bank (see
+//! `monobank_core::report`): only the async clients do. An unknown value still decodes as
+//! `Unknown`, and an answer of another shape is still
+//! [`Error::Decode`](crate::Error::Decode).
+//!
 //! ```no_run
 //! use monobank_personal::blocking::{Client, PublicClient};
 //! use monobank_personal::{Currency, Money};
@@ -258,6 +263,9 @@ impl ClientBuilder {
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
+    ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
+    ///   ASCII and spaces.
     pub fn build(self) -> Result<Client> {
         Ok(Client {
             transport: self.transport.build()?,

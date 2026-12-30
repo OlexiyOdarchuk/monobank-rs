@@ -57,11 +57,23 @@ fuzz_target!(|input: Input<'_>| {
     for (name, value) in input.headers.into_iter().take(16) {
         headers.append(name, value);
     }
+    // Give the remaining-count parser a successful body even when the input is not JSON.
+    if let Ok(text) = std::str::from_utf8(input.body) {
+        let mut limits = Headers::new();
+        limits.append("x-rate-limit-remaining", text.to_owned());
+        let call = monobank_business::calls::accounts().unwrap();
+        let result = monobank_business::calls::with_metadata(call)
+            .finish(&Answer::new(StatusCode::OK, &limits, b"[]"), None)
+            .unwrap();
+        if let Some(count) = result.rate_limit_remaining {
+            assert_eq!(text.trim().parse::<u64>(), Ok(count));
+        }
+    }
     let answer = Answer::new(status, &headers, input.body);
     let now = input
         .now
         .and_then(|seconds| jiff::Timestamp::from_second(i64::from(seconds)).ok());
-    match input.model % 6 {
+    match input.model % 8 {
         0 => check::<monobank_personal::ClientInfo>("/personal/client-info", &answer, now),
         1 => check::<Vec<monobank_personal::StatementItem>>(
             "/personal/statement/{account}/{from}/{to}",
@@ -75,6 +87,8 @@ fuzz_target!(|input: Input<'_>| {
             now,
         ),
         4 => check::<monobank_installment::OrderStateInfo>("/api/order/state", &answer, now),
+        6 => check::<monobank_corporate::GrantsPage>("/personal/corp/grants", &answer, now),
+        7 => check::<monobank_corporate::MonoIdInfo>("/personal/client-info", &answer, now),
         _ => check::<Vec<monobank_business::Account>>("/v1/accounts", &answer, now),
     }
 });

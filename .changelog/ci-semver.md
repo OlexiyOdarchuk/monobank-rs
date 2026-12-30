@@ -1,0 +1,1 @@
+- Check the public API of each published crate against its latest stable release in CI.

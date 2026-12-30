@@ -75,6 +75,8 @@ pub(crate) struct Findings {
     pub(crate) mismatch: Option<Mismatch>,
     /// Paths and values of the enum values kept as `Unknown`, each once.
     pub(crate) unknown: Vec<(String, String)>,
+    /// The paths in `unknown` whose value a report leaves out.
+    pub(crate) unshown: HashSet<String>,
     /// Paths (ending in `?`) and value types of the keys the model did not read, each
     /// once.
     pub(crate) new_fields: Vec<(String, JsonType)>,
@@ -111,13 +113,17 @@ pub(crate) fn note_enum() {
     let _ = with(|state| state.next_is_enum = true);
 }
 
-/// Called by `string_enum!` when it made `Unknown(value)`.
-pub(crate) fn note_unknown(value: &str) {
+/// Called by `string_enum!` when it made `Unknown(value)`; `shown` is false for an enum
+/// whose values a report leaves out.
+pub(crate) fn note_unknown(value: &str, shown: bool) {
     let probed = with(|state| {
         if state.synthetic > 0 || std::mem::take(&mut state.made_up) {
             return;
         }
         let (path, _) = render(&state.path);
+        if !shown {
+            state.found.unshown.insert(path.clone());
+        }
         if state.seen_unknown.insert((path.clone(), value.to_owned())) {
             state.found.unknown.push((path, value.to_owned()));
         }

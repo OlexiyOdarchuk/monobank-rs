@@ -139,6 +139,25 @@ impl<T> Call<T> {
         }
     }
 
+    /// Names the model of the answers with `status`, for a call made with
+    /// [`new`](Self::new) or [`new_at`](Self::new_at) that decodes them itself: the
+    /// async client then reports what that model does not read, as it does for
+    /// [`json`](Self::json). Answers with another status are not checked.
+    #[doc(hidden)]
+    pub fn with_model_on<B: DeserializeOwned + 'static>(self, status: StatusCode) -> Self {
+        #[cfg(feature = "tokio")]
+        {
+            let mut call = self;
+            call.model = Some(crate::report::ModelCheck::on::<B>(status.as_u16()));
+            call
+        }
+        #[cfg(not(feature = "tokio"))]
+        {
+            let _ = status;
+            self
+        }
+    }
+
     /// The request to send.
     #[must_use]
     pub fn request(&self) -> &ApiRequest {
@@ -167,10 +186,44 @@ impl<T> Call<T> {
     where
         T: 'static,
     {
+        self.map_with_headers(|value, _| f(value))
+    }
+
+    /// The same call, its result passed through `f` with the headers of the same answer.
+    /// `f` runs only when the answer was read: an error passes by it.
+    ///
+    /// ```
+    /// use monobank_core::{Answer, ApiRequest, Call, Headers, StatusCode};
+    ///
+    /// # fn main() -> monobank_core::Result<()> {
+    /// let ids: Call<Vec<u32>> = Call::json(ApiRequest::get("/v1/ids"));
+    /// let call = ids.map_with_headers(|ids, headers| {
+    ///     let trace = headers.get_str("x-trace-id").map(str::to_owned);
+    ///     (ids, trace)
+    /// });
+    ///
+    /// let mut headers = Headers::new();
+    /// headers.insert("x-trace-id", "abc");
+    /// let answer = Answer::new(StatusCode::OK, &headers, b"[1, 2]");
+    /// let (ids, trace) = call.finish(&answer, None)?;
+    /// assert_eq!(ids, [1, 2]);
+    /// assert_eq!(trace.as_deref(), Some("abc"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn map_with_headers<U>(
+        self,
+        f: impl FnOnce(T, &Headers) -> U + Send + Sync + 'static,
+    ) -> Call<U>
+    where
+        T: 'static,
+    {
         let parse = self.parse;
         Call {
             request: self.request,
-            parse: Box::new(move |answer: &Answer<'_>, now| parse(answer, now).map(f)),
+            parse: Box::new(move |answer: &Answer<'_>, now| {
+                parse(answer, now).map(|value| f(value, answer.headers()))
+            }),
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -685,6 +738,42 @@ mod tests {
         assert!(matches!(
             refuse.finish(&answer(200, &h, br#"{"name":"C"}"#), None),
             Err(Error::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn map_with_headers_gets_the_headers_of_a_read_answer_only() {
+        let mut h = Headers::new();
+        h.append("x-left", "1");
+        h.append("x-left", "2");
+        let call = || {
+            Call::<Info>::json(ApiRequest::get("/x")).map_with_headers(|info, headers| {
+                let left: Vec<String> = headers
+                    .get_all("X-Left")
+                    .map(|value| value.to_str().unwrap().into())
+                    .collect();
+                (info.name, left)
+            })
+        };
+        #[cfg(feature = "tokio")]
+        assert!(call().model.is_some(), "the report check is kept");
+        let body = br#"{"name":"D"}"#;
+        assert_eq!(
+            call().finish(&answer(200, &h, body), None).unwrap(),
+            ("D".into(), vec!["1".into(), "2".into()])
+        );
+        // The step is not reached: an unexpected status, a body of another shape.
+        let reached = || {
+            Call::<Info>::json(ApiRequest::get("/x"))
+                .map_with_headers(|_, _| -> u8 { panic!("the step ran on a failed answer") })
+        };
+        assert!(matches!(
+            reached().finish(&answer(429, &h, body), None),
+            Err(Error::Api(_))
+        ));
+        assert!(matches!(
+            reached().finish(&answer(200, &h, b"[]"), None),
+            Err(Error::Decode(_))
         ));
     }
 

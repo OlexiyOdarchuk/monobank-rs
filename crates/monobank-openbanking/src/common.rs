@@ -498,8 +498,9 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 /// Each message is read on its own: an entry that is not an object is skipped, and a
 /// field of an unexpected type is left empty while the rest of its message stays (see
 /// [`ClientMessage`]). [`ApiError::code`] and [`ApiError::description`] hold the code
-/// and text of the first message of this list. Empty if the body is not such an answer (an HTML page of a proxy,
-/// say), or was longer than the 4 KiB an [`ApiError`] keeps.
+/// and text of the first message of this list, each cut to 512 characters: a longer text
+/// ends with `…` there and is whole here. Empty if the body is not such an answer (an HTML
+/// page of a proxy, say), or was longer than the 4 KiB an [`ApiError`] keeps.
 ///
 /// ```no_run
 /// # async fn run(client: monobank_openbanking::Client, consent: monobank_openbanking::ConsentId) {

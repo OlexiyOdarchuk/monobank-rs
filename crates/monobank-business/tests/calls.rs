@@ -532,3 +532,36 @@ fn the_pager_walks_with_the_statement_call() {
         now
     )));
 }
+
+#[test]
+fn remaining_is_optional_and_belongs_to_the_successful_answer() {
+    for (values, expected) in [
+        (vec!["0"], Some(0)),
+        (vec!["4999"], Some(4999)),
+        (vec![], None),
+        (vec![""], None),
+        (vec!["-1"], None),
+        (vec!["+1"], None),
+        (vec!["1", "2"], None),
+        (vec!["18446744073709551616"], None),
+    ] {
+        let mut headers = Headers::new();
+        for value in values {
+            headers.append("X-Rate-Limit-Remaining", value);
+        }
+        let call = calls::with_metadata(calls::accounts().unwrap());
+        let response = call
+            .finish(&Answer::new(StatusCode::OK, &headers, b"[]"), None)
+            .unwrap();
+        assert!(response.value.is_empty());
+        assert_eq!(response.rate_limit_remaining, expected);
+        assert_eq!(response.clone(), response);
+    }
+    let call = calls::with_metadata(calls::accounts().unwrap());
+    assert!(matches!(
+        finish_with(call, StatusCode::FORBIDDEN, "{}"),
+        Err(Error::Api(_))
+    ));
+    let call = calls::with_metadata(calls::accounts().unwrap());
+    assert!(matches!(finish(call, "{"), Err(Error::Decode(_))));
+}

@@ -38,10 +38,10 @@ cargo test -p monobank --example webhook_dedup
 
 | API | How long the bank waits | When it delivers again |
 |---|---|---|
-| Personal | 5 s | With no reply, after 60 and 600 s. Other statuses are unspecified. After the third failure it turns the webhook off |
+| Personal | 5 s | With no reply, the bank retries after 60 and 600 s, then disables the webhook after the third failure. The spec does not say what follows other statuses. Bank support confirmed on 2026-12-24 that sending stops after these failures, and said on 2026-12-30 that the webhook has to be registered again for later transactions. Once the endpoint is working, call `Client::set_webhook` again. |
 | Corporate (providers) | 5 s | At most 3 tries: at once, after 60 and after 600 s; the webhook stays on |
 | Acquiring | Not documented | Up to 3 attempts in all, until it gets 200 (the spec is not consistent on this); no timing given |
-| corp-api (business) | 15 s, no redirects | After a timeout, a connection error, a 3xx, 408, 429, 5xx; never after another 4xx |
+| corp-api (business) | 15 s, no redirects | After a timeout, a connection error, a 3xx, 408, 429, 5xx; never after another 4xx. Per bank support (2026-12-24): 5 delivery attempts, one every 4 minutes (the spec says about every five minutes, and not to rely on the interval or a fixed number of attempts); `Retry-After` is ignored; `X-Bank-Delivery-Id` is new on every attempt (deduplicate by the dedup key, never by delivery id); changing the receiver's token stops sending; a transfer between two accounts of the same company arrives as two events |
 | Installment | Not documented | The docs do not say |
 
 So answer fast: put the event into a queue or a database and return success, and do the

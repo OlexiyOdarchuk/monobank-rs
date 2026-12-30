@@ -39,7 +39,8 @@
 //!
 //! # First invoice
 //!
-//! ```no_run
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! use monobank_acquiring::invoice::InvoiceRequest;
 //! use monobank_acquiring::order::{BasketItem, MerchantPaymInfo};
 //! use monobank_acquiring::{Client, Currency, Decimal, Money};
@@ -94,7 +95,8 @@
 //!    [`statement`](Client::statement) with your records and finds payments you
 //!    missed, records the bank does not know, and refunds made elsewhere.
 //!
-//! ```no_run
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! use monobank_acquiring::invoice::InvoiceStatus;
 //! use monobank_acquiring::webhook::{HeaderMap, Receiver};
 //! use monobank_acquiring::Client;
@@ -191,10 +193,12 @@
 //!   `poll_invoice` and the webhook `Receiver`.
 //! - `blocking`: the blocking client, `blocking::Client`, on ureq: the same calls, made
 //!   on the calling thread, with the same checks, retries, limits and test-mode
-//!   refusals. No tokio and no reqwest.
+//!   refusals. It adds no tokio and no reqwest of its own, but `tokio` is a default
+//!   feature: to be without them, turn the defaults off. It needs `rustls` or
+//!   `native-tls`; without one every call to the bank fails.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
-//!   drop rustls.
+//!   drop rustls. Alone it brings no client: name `tokio` or `blocking` next to it.
 //! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` as an axum response.
 //! - `actix-web`: `webhook::Receiver::into_actix_resource`, and `WebhookError` as an
 //!   actix-web response.
@@ -203,10 +207,21 @@
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
+//!
+//! With the defaults off, name the client and its TLS (in `Cargo.toml`):
+//!
+//! ```toml
+//! # The async client, TLS through the platform's library:
+//! monobank-acquiring = { version = "1", default-features = false, features = ["tokio", "native-tls"] }
+//! # The blocking client, no tokio:
+//! monobank-acquiring = { version = "1", default-features = false, features = ["blocking", "rustls"] }
+//! ```
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
-#![cfg_attr(not(feature = "std"), no_std)]
+// The unit tests always have the standard library (their harness needs it); what the
+// features gate stays gated in them.
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
 // Without `tokio` there is no async `Client`, and the docs name it (and its methods)
 // some 150 times as the main way in. Those links go nowhere only in such a build; the
 // docs with every feature (docs.rs, CI's doc job with `--all-features`) check them all.

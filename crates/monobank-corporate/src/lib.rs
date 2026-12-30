@@ -17,9 +17,9 @@
 //! | Task | Calls |
 //! |---|---|
 //! | Apply for access to the API | [`register`](LinkClient::register), [`registration_status`](LinkClient::registration_status), [`cancel_registration`](LinkClient::cancel_registration) |
-//! | The company | [`settings`](LinkClient::settings), [`update`](LinkClient::update), [`rename`](LinkClient::rename), [`cancel_rename`](LinkClient::cancel_rename) |
+//! | The company | [`grants`](LinkClient::grants), [`settings`](LinkClient::settings), [`update`](LinkClient::update), [`rename`](LinkClient::rename), [`cancel_rename`](LinkClient::cancel_rename) |
 //! | Ask a client for access | [`request_access`](LinkClient::request_access), [`access_status`](LinkClient::access_status), [`revoke_grant`](LinkClient::revoke_grant) |
-//! | A client's data | [`client_info`](LinkClient::client_info), [`statement`](LinkClient::statement), [`statement_stream`] |
+//! | A client's data | [`client_info`](LinkClient::client_info), [`mono_id`](LinkClient::mono_id), [`statement`](LinkClient::statement), [`statement_stream`] (blocking: `statement_iter`) |
 //! | New transactions of all clients | [`set_webhook`](LinkClient::set_webhook), [`delete_webhook`](LinkClient::delete_webhook), [`webhook::Receiver`] |
 //! | Documents signed with monoКЕП | [`create_signature`](LinkClient::create_signature), [`signature_status`](LinkClient::signature_status), [`cancel_signature`](LinkClient::cancel_signature), [`signature::parse_callback`] (unauthenticated: ask `signature_status`) |
 //! | Exchange rates, the bank's key (no signature) | [`PublicClient`] (`GET /bank/currency`, `GET /bank/sync`) |
@@ -51,7 +51,8 @@
 //!
 //! # Getting access to a client
 //!
-//! ```no_run
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! use monobank_corporate::{
 //!     AccessDenied, AccessRequest, AuthStatus, Client, CorporateKey, Permission,
 //! };
@@ -92,6 +93,51 @@
 //! the next call fails with 401 `X-Request-Id rejected`. [`AccessDenied::of`] reads
 //! these answers.
 //!
+//! [`Grant::valid_until`] says when an access ends. An end the SDK cannot read is
+//! [`AccessEnd::Unknown`], so it does not look like an access without an end.
+//!
+//! # The accesses in force
+//!
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
+//! # async fn run(client: monobank_corporate::Client) -> monobank_corporate::Result<()> {
+//! let mut cursor = None;
+//! loop {
+//!     let page = client.grants(None, cursor.as_ref()).await?;
+//!     for grant in &page.grants {
+//!         println!("{:?}", grant.expires_at);
+//!     }
+//!     // The last page has no cursor; the same one again would never end.
+//!     if page.next_cursor.is_none() || page.next_cursor == cursor {
+//!         break;
+//!     }
+//!     cursor = page.next_cursor;
+//!     // The bank allows 10 requests a minute per key.
+//!     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Identity data (monoID)
+//!
+//! For an access with permission `d`, [`mono_id`](LinkClient::mono_id) reads what
+//! `client_info` does not have. An access without it is [`Error::MissingData`].
+//!
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
+//! # use monobank_corporate::{Client, Error, RequestId};
+//! # async fn run(client: Client, id: RequestId) -> monobank_corporate::Result<()> {
+//! match client.mono_id(&id).await {
+//!     // Personal data: keep it out of logs.
+//!     Ok(identity) => println!("document on file: {}", identity.document_type.is_some()),
+//!     Err(Error::MissingData(why)) => println!("{why}"),
+//!     Err(error) => return Err(error),
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # The company's webhook
 //!
 //! One webhook serves every client who gave access. Serve it first
@@ -99,7 +145,8 @@
 //! it, and the receiver answers that 200 by itself. A new URL replaces the old one.
 //! [`Client::settings`](LinkClient::settings) returns the current URL (`webhook`), the only way to read it.
 //!
-//! ```no_run
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! # async fn run(client: monobank_corporate::Client) -> monobank_corporate::Result<()> {
 //! # let secret = "kV2x9Qm4Tz7Lp0Rs8Wn3Yb6Hc1Jd5Fg-";
 //! let url = format!("https://example.com/webhooks/monobank/corporate/{secret}");
@@ -112,7 +159,7 @@
 //! # }
 //! ```
 //!
-//! `settings` and the webhook calls are the company's own, not a client's: they send no
+//! `grants`, `settings` and the webhook calls are the company's own, not a client's: they send no
 //! `X-Request-Id`, and `X-Sign` covers `X-Time` and the path.
 //!
 //! # When the bank refuses the key
@@ -128,9 +175,14 @@
 //!
 //! # Limits and repeats
 //!
-//! The spec documents no rate limit for this API, only 429 for too many requests from
-//! one IP; give the client a [`RateLimiter`] if you need one. The calls that only read
-//! (settings, access status, client info, statements, registration status, signature
+//! `grants` has a limit of 10 requests a minute per key, invalid requests and repeats
+//! included. For statements and the other calls the spec documents no limit, only 429
+//! for too many requests from one IP. Give the client a [`RateLimiter`] if you need one.
+//! It counts calls, not repeats: with the default [`RetryPolicy`] one `grants` call can
+//! spend 3 of the 10, so leave room or turn retries off.
+//!
+//! The calls that only read
+//! (grants, settings, access status, client info, statements, registration status, signature
 //! status) are repeated after a temporary failure per the client's [`RetryPolicy`];
 //! the others are sent once, because a failure can come after the bank did the work.
 //!
@@ -147,15 +199,20 @@
 //! - `std` (default): the standard library. Without it the crate is `no_std` +
 //!   `alloc`: the models, the key ([`CorporateKey::from_pem`]), request signing at a
 //!   time the caller gives ([`calls::signature_headers`]), the pure calls and the
-//!   statement walk ([`calls::StatementPager`]). Without `std` the URL checks run on
-//!   the text, and `Debug` hides a whole URL rather than show its origin.
+//!   statement walk ([`calls::StatementPager`]). Without `std` the URL checks (of
+//!   the webhook and the callbacks) run on the text, and `Debug` hides a whole URL
+//!   rather than show its origin. The text check is stricter than the URL parser and
+//!   refuses some hosts the bank would take: punycode (a label starting `xn--`), a
+//!   trailing dot, `_` and other symbols, IPv4 numbers in hexadecimal or octal, and a
+//!   last label starting `0x`.
 //! - `tokio` (default): the async [`Client`] on tokio and reqwest, its statement
 //!   stream and [`webhook::Receiver`].
 //! - `blocking`: [`blocking::Client`], the same calls on the calling thread, on ureq.
 //!   With defaults off, the blocking client needs neither tokio nor reqwest.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
-//!   drop rustls.
+//!   drop rustls, and then turn on `tokio` or `blocking` too: without one there is no
+//!   client.
 //! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` implements
 //!   `axum::response::IntoResponse`.
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
@@ -189,11 +246,11 @@
     )
 )]
 #![cfg_attr(
-    any(feature = "tokio", feature = "blocking"),
-    doc = "[`statement_stream`]: crate::LinkClient::statement_stream"
+    feature = "tokio",
+    doc = "[`statement_stream`]: crate::Client::statement_stream"
 )]
 #![cfg_attr(
-    not(any(feature = "tokio", feature = "blocking")),
+    not(feature = "tokio"),
     doc = concat!(
         "[`statement_stream`]: https://docs.rs/monobank-corporate/",
         env!("CARGO_PKG_VERSION"),
@@ -274,6 +331,7 @@ mod client_info;
 mod company;
 mod endpoints;
 mod errors;
+mod grants;
 mod key;
 mod permission;
 mod redact;
@@ -295,17 +353,20 @@ use calls as LinkClient;
 use client::Client as LinkClient;
 
 pub use access::{
-    AccessRequest, AccessRequestCreated, AuthStatus, Grant, ProlongStatus, RequestId,
+    AccessEnd, AccessRequest, AccessRequestCreated, AuthStatus, Grant, ProlongStatus, RequestId,
 };
 #[cfg(feature = "tokio")]
 pub use client::{Client, ClientBuilder};
-pub use client_info::{Account, ClientInfo, ManagedClient};
+pub use client_info::{
+    Account, ClientInfo, Gender, IdentityDocumentType, ManagedClient, MonoIdInfo,
+};
 pub use company::{
     CompanyInfo, CompanyUpdate, GrantRevoked, MAX_REGISTRATION_LOGO_BYTES, MAX_UPDATE_LOGO_BYTES,
     PermissionRequest, PermissionRequestStatus, Registration, RegistrationState,
     RegistrationStatus, RenameRequest, RenameStatus, Settings,
 };
 pub use errors::{AccessDenied, KeyRefused};
+pub use grants::{GrantCursor, GrantInfo, GrantsPage, RequestIdMask};
 pub use key::{CorporateKey, KeyError, KeyId};
 pub use permission::{Permission, Permissions};
 

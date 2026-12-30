@@ -3,7 +3,7 @@
   types of the same names, `RenameRequest` and `PermissionRequest` hide names and the
   operator's comment, and `RecipientSearchResult`, `MerchantDetails`,
   `CertificateStatus` and the installment seller's name show less than before.
-- A URL without `//` after the scheme is refused with `InvalidRequest`: base URLs,
+- A URL without `//` after the scheme is refused with `InvalidRequest`: base and proxy URLs,
   webhook and callback URLs, relay targets and the `monobank:webhook` command.
 - `Debug` of `Transport` shows only the origin of the base URL. `Debug` of two internal
   types prints header names only, and `T2pTerminal`'s hides the terminal's name.

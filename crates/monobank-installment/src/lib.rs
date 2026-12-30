@@ -36,7 +36,9 @@
 //!
 //! # First order
 //!
-//! ```no_run
+// It shows the async client, so it is compiled only with `tokio`.
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! use jiff::civil::date;
 //! use monobank_installment::order::{CreateOrderRequest, OrderInvoice, Product, SalesChannel};
 //! use monobank_installment::{Client, Currency, Environment, Money, Phone, StoreOrderId};
@@ -134,11 +136,15 @@
 //!   keep it out of firmware that others can read.
 //! - `tokio` (default): the async client on tokio and reqwest, the callback checks
 //!   ([`receive_callback`], [`parse_callback`]) and the webhook receiver (`webhook`).
-//! - `blocking`: the blocking client on ureq, `blocking::Client`, with no tokio and no
-//!   reqwest.
+//! - `blocking`: the blocking client on ureq, `blocking::Client`. It needs a TLS feature
+//!   too (`rustls` or `native-tls`), or it cannot reach the bank. The build has no tokio
+//!   and no reqwest only with the default features off: `default-features = false,
+//!   features = ["blocking", "rustls"]`.
 //! - `rustls` (default): TLS through rustls.
-//! - `native-tls`: TLS through the platform's library. Turn off the default features to
-//!   drop rustls.
+//! - `native-tls`: TLS through the platform's library. To drop rustls, turn off the
+//!   default features and name the client you use, since `tokio` goes with them:
+//!   `default-features = false, features = ["tokio", "native-tls"]`, or
+//!   `["blocking", "native-tls"]`. `native-tls` alone gives no client.
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
@@ -267,7 +273,6 @@ pub use monobank_types::{Currency, Money};
 pub use jiff::civil::{Date, DateTime};
 
 #[cfg(test)]
-#[cfg(feature = "std")]
 mod redact_tests;
 #[cfg(test)]
 #[cfg(feature = "tokio")]

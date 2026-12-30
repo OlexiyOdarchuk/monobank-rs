@@ -3011,6 +3011,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -3022,7 +3023,6 @@ dependencies = [
  "base64 0.23.1",
  "http 1.6.0",
  "jiff",
- "monobank-acquiring",
  "monobank-core",
  "monobank-testkit",
  "monobank-types",
@@ -3108,6 +3108,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "sha2",
  "thiserror",
  "tokio",
  "url",

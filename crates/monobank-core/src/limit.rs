@@ -37,7 +37,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// A client calls [`acquire`](Self::acquire) once per call (not per retry) and sends
 /// the request when the future completes with `Ok`. The [`RateLimitContext`] says what
 /// the call is: its method, its path template and, when the API crate knows one, the
-/// key it is limited by (for example the account of a statement request). Calls without
+/// key it is limited by (for example the jar id for a jar request). Calls without
 /// a key share one limit.
 ///
 /// The SDK has [`IntervalLimiter`]; implement this trait for anything else: a token

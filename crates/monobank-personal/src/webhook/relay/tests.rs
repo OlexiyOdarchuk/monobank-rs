@@ -274,11 +274,21 @@ async fn a_full_queue_drops_its_oldest_delivery() {
     // Four go in flight first, then the queue fills up and five more push out the
     // oldest five.
     for _ in 0..4 {
-        relay.enqueue(&relay.statics[0].target, &forward, &runtime);
+        relay.enqueue(
+            &relay.statics[0].target,
+            &forward,
+            &runtime,
+            &mut Notices::default(),
+        );
     }
     settle(Duration::from_secs(1)).await;
     for _ in 0..MAX_QUEUED + 5 {
-        relay.enqueue(&relay.statics[0].target, &forward, &runtime);
+        relay.enqueue(
+            &relay.statics[0].target,
+            &forward,
+            &runtime,
+            &mut Notices::default(),
+        );
     }
     let status = &relay.targets()[0];
     assert_eq!(
@@ -1516,6 +1526,54 @@ async fn a_second_shutdown_waits_for_the_first_and_drops_nothing() {
     assert_eq!(calls.load(Ordering::SeqCst), 8);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_while_the_apps_choice_works_refuses_the_event_and_records_nothing() {
+    let (entered, started) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (entered, wait) = (Mutex::new(entered), Mutex::new(wait));
+    let choice = Rule::Predicate(Arc::new(move |_: &StatementEvent| {
+        entered.lock().unwrap().send(()).unwrap();
+        wait.lock().unwrap().recv().unwrap();
+        true
+    }));
+    let url = TargetUrl::parse("https://code.example/", false).unwrap();
+    let script = Script::new(Outcome::Delivered);
+    let record = Arc::new(MemoryDeduper::new());
+    let relay = Arc::new(Relay::new(
+        vec![Target::new(url, choice)],
+        Some(script.sender()),
+        Arc::<MemoryDeduper>::clone(&record),
+    ));
+    let relaying = tokio::spawn({
+        let relay = Arc::clone(&relay);
+        async move {
+            let (body, event) = (body("tx1"), event("tx1"));
+            let (headers, now) = (signed_headers(), Instant::now());
+            relay
+                .relay(&headers, body.as_bytes(), Some(&event), LEASE, now)
+                .await
+        }
+    });
+    tokio::task::spawn_blocking(move || started.recv().unwrap())
+        .await
+        .unwrap();
+    // The choice holds nothing that shutdown waits for.
+    let shutdown = relay.shutdown(Duration::from_secs(5));
+    tokio::time::timeout(Duration::from_secs(2), shutdown)
+        .await
+        .unwrap();
+    go.send(()).unwrap();
+    let refused = relaying.await.unwrap().unwrap_err();
+    assert!(matches!(refused, WebhookError::ShuttingDown), "{refused:?}");
+    let status = &relay.targets()[0];
+    assert_eq!((status.queued, status.delivered, status.dropped), (0, 0, 0));
+    assert_eq!(script.attempts(), 0);
+    // The record is free: the redelivery is new to the next instance.
+    let key = format!("relay|{}", event("tx1").dedup_key().unwrap());
+    let claim = record.claim(&key, LEASE).await.unwrap();
+    assert!(matches!(claim, monobank_core::webhook::Claim::Claimed(_)));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queues() {
     // The record's claim takes 200 ms; shutdown starts 50 ms in. The event must be
@@ -1784,22 +1842,69 @@ proptest! {
     }
 }
 
+/// The quoted name escapes the set of the bank-error text (#368), in JSON's `\uXXXX`
+/// form with lowercase hex, a surrogate pair beyond the BMP; visible text stays as is.
+#[test]
+fn an_unknown_field_name_escapes_invisible_characters() {
+    let cases = [
+        ("a\u{200b}b", r#"unknown field "a\u200bb""#),
+        ("a\u{202e}b", r#"unknown field "a\u202eb""#),
+        ("\u{feff}a", r#"unknown field "\ufeffa""#),
+        ("a\u{7f}\u{85}b", r#"unknown field "a\u007f\u0085b""#),
+        (
+            "a\u{fff9}\u{fffa}\u{fffb}b",
+            r#"unknown field "a\ufff9\ufffa\ufffbb""#,
+        ),
+        ("a\u{e0001}b", r#"unknown field "a\udb40\udc01b""#),
+        ("a\u{2028}b\u{2029}", r#"unknown field "a\u2028b\u2029""#),
+        // What serde_json already escaped keeps its form.
+        ("a\n\u{1f}\"\\", r#"unknown field "a\n\u001f\"\\""#),
+        // Visible text, Ukrainian and emoji included, and U+FFFC are left alone.
+        (
+            "сума_amount🐞\u{fffc}",
+            "unknown field \"сума_amount🐞\u{fffc}\"",
+        ),
+    ];
+    for (name, text) in cases {
+        assert_eq!(filter::unknown_field_text(name), text, "{name:?}");
+    }
+}
+
+/// go-monobank-sdk #500: over every Unicode scalar value, a character is escaped in a
+/// quoted name exactly when the bank-error text escapes it (`"` and `\` are JSON's own),
+/// and the name reads back as sent.
+#[test]
+fn an_unknown_field_name_escapes_the_set_of_the_bank_error_text() {
+    for c in (0..=0x10_ffff_u32).filter_map(char::from_u32) {
+        let name = c.to_string();
+        let text = filter::unknown_field_text(&name);
+        let quoted = text.strip_prefix("unknown field ").unwrap();
+        let escaped = quoted != format!("\"{c}\"");
+        let expected = monobank_core::is_hidden_char(c) || matches!(c, '"' | '\\');
+        assert_eq!(escaped, expected, "U+{:04X}", u32::from(c));
+        let back: String = serde_json::from_str(quoted).unwrap();
+        assert_eq!(back, name, "U+{:04X}", u32::from(c));
+    }
+}
+
 proptest! {
     /// go-monobank-sdk's `FuzzQuoteName`: the quoted name reads back through a JSON
-    /// parser as its first 64 characters, and no control character (C0, DEL, C1), line
-    /// separator or paragraph separator is left raw in the text.
+    /// parser as its first 64 characters, and no character of the bank-error text's
+    /// hidden set is left raw in the text.
     #[test]
     fn an_unknown_field_name_reads_back_as_json(
         name in prop_oneof![
             any::<String>(),
-            "[\\x00-\\x1f\u{7f}-\u{9f}\u{2028}\u{2029}\"\\\\<>&`a-zж🐞]{0,80}",
+            "[\\x00-\\x1f\u{7f}-\u{9f}\u{2028}\u{2029}\u{200b}\u{202e}\u{feff}\u{fff9}-\u{fffb}\u{e0001}\"\\\\<>&`a-zж🐞]{0,80}",
         ],
     ) {
         let text = filter::unknown_field_text(&name);
         let quoted = text.strip_prefix("unknown field ").unwrap();
         let back: String = serde_json::from_str(quoted).unwrap();
         prop_assert_eq!(back, name.chars().take(64).collect::<String>());
-        let raw = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-        prop_assert!(!quoted.contains(raw), "a raw control character or separator");
+        prop_assert!(
+            !quoted.contains(monobank_core::is_hidden_char),
+            "a raw character of the hidden set"
+        );
     }
 }

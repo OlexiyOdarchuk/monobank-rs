@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc bfdaf032dd88727d4126c3accffbbbdad771f35619b393a1f5f75a70f646c867 # shrinks to name = "\u{7f}"
+cc e23f2f9a749f9e3b08ebb55f8c555111b171a1c0718d8efa40071f96fc830573 # shrinks to name = "\u{85}"

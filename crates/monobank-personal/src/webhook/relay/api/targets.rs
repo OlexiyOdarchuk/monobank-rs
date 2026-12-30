@@ -14,11 +14,12 @@ use tokio::time::Instant;
 use super::super::address::{UrlRefusal, check_target_url, same_url};
 use super::super::deliver::GetFailure;
 use super::super::filter::Filter;
+use super::super::mailbox::Mailboxes;
 use super::super::{Registration, Target, TargetId, TargetOwner, TargetUrl};
 use super::body::{TargetFields, read_target_fields};
 use super::checklimit::CheckTurn;
 use super::credentials::Credential;
-use super::keys::{KeyError, KeyMap, KeyStore};
+use super::keys::{KeyError, KeyId, KeyMap, KeyStore};
 use super::state::StoredTarget;
 use super::{Answer, Api, Refusal};
 
@@ -336,13 +337,28 @@ impl KeyStore {
     where
         F: FnOnce(&Self, &KeyMap, Vec<Registration>) -> Result<(Vec<Registration>, T), TargetError>,
     {
-        let (next, done) = {
+        let (next, done, removed) = {
             let mut map = self.write();
             map.drop_expired(self.now());
             let targets = map.targets.clone();
-            edit(self, &map, targets)?
+            let (next, done) = edit(self, &map, targets)?;
+            // The targets this change removes queue but send nothing until it is saved:
+            // then they are closed, and after a failed save they send what came. One
+            // that another URL replaces is not held: it sends until the commit, or what
+            // comes during a save that succeeds would reach neither URL.
+            let removed: Vec<Arc<Target>> = map
+                .targets
+                .iter()
+                .enumerate()
+                .filter(|(i, before)| !listed(&next, before) && !replaced(&map.targets, &next, *i))
+                .map(|(_, before)| Arc::clone(&before.target))
+                .collect();
+            (next, done, Held::new(removed))
         };
+        // `removed` releases them on every way out but a commit, a panic in the save
+        // included.
         self.save(None, Some(&next), warnings)?;
+        removed.keep();
         Self::publish(&mut self.write(), next);
         Ok(done)
     }
@@ -356,11 +372,19 @@ impl KeyStore {
             _ => true,
         });
         for before in &map.targets {
-            if !next
-                .iter()
-                .any(|kept| Arc::ptr_eq(&kept.target, &before.target))
+            if !listed(&next, before) {
+                map.notices.add(before.target.close(true));
+            }
+        }
+        for registration in &next {
+            // A target its key added while the key's revocation waits to be saved: held
+            // like the key's others, which the revocation held when it began, so it
+            // sends nothing meanwhile and a failed save releases it with them.
+            if !listed(&map.targets, registration)
+                && let TargetOwner::Key(id) = &registration.owner
+                && map.revoked.contains_key(id)
             {
-                before.target.close(true);
+                registration.target.hold();
             }
         }
         for registration in &mut next {
@@ -374,7 +398,9 @@ impl KeyStore {
                 .find(|before| Arc::ptr_eq(&before.target, &registration.target))
                 .map(Registration::off);
             match (registration.off(), was_off) {
-                (true, Some(false) | None) => registration.target.close(false),
+                (true, Some(false) | None) => {
+                    map.notices.add(registration.target.close(false));
+                }
                 (false, Some(true)) => registration.target.reopen(),
                 _ => {}
             }
@@ -401,8 +427,10 @@ impl KeyStore {
         raw: &super::super::RawEvent<'_>,
         now: i64,
     ) -> bool {
+        // `queues`, not `live`: a target whose key's revocation is being saved keeps
+        // queueing (it is held, and sends nothing).
         if registration.off()
-            || !map.live(registration, now)
+            || !map.queues(registration, now)
             || !registration.filter.matches_raw(raw)
         {
             return false;
@@ -410,31 +438,74 @@ impl KeyStore {
         registration
             .owner
             .key()
-            .and_then(|id| map.keys.get(id))
+            .and_then(|id| map.held_or_revoking(id))
             .is_none_or(|key| key.meta.scope.matches_raw(raw))
     }
 
-    /// The targets that get the event `raw` now.
-    pub(crate) fn matching(&self, raw: &super::super::RawEvent<'_>) -> Vec<Arc<Target>> {
+    /// Gives `then` the targets that get the event `raw` now, and the mailboxes with the
+    /// keys whose mailbox wants it. The keys and targets are locked until it returns: a
+    /// change is published before all of it or after.
+    pub(crate) fn with_wanted<T>(
+        &self,
+        raw: &super::super::RawEvent<'_>,
+        then: impl FnOnce(Vec<&Arc<Target>>, &Mailboxes, &[KeyId]) -> T,
+    ) -> T {
         let now = self.now();
         let map = self.read();
-        map.targets
+        let targets = map
+            .targets
             .iter()
             .filter(|registration| Self::passes(&map, registration, raw, now))
-            .map(|registration| Arc::clone(&registration.target))
-            .collect()
+            .map(|registration| &registration.target)
+            .collect();
+        then(targets, &map.mailboxes, &Self::pull_keys(&map, raw, now))
     }
 
     /// Whether `target` gets the event in `body` now: asked before each attempt, as a
     /// retry may be due after the key was revoked or the target changed.
-    pub(crate) fn still_gets(&self, target: &Arc<Target>, body: &[u8]) -> bool {
+    pub(crate) fn still_gets(&self, target: &Arc<Target>, body: &[u8]) -> Gets {
         let raw = super::super::RawEvent::from_body(body);
         let now = self.now();
         let map = self.read();
-        map.targets
+        let Some(registration) = map
+            .targets
             .iter()
             .find(|registration| Arc::ptr_eq(&registration.target, target))
-            .is_some_and(|registration| Self::passes(&map, registration, &raw, now))
+        else {
+            return Gets::Gone;
+        };
+        let key = registration.owner.key();
+        if key
+            .and_then(|id| map.held_or_revoking(id))
+            .is_some_and(|key| key.expired(now))
+        {
+            Gets::KeyExpired
+        } else if registration.off() {
+            Gets::Gone
+        } else if Self::passes(&map, registration, &raw, now) {
+            Gets::Yes
+        } else {
+            Gets::No
+        }
+    }
+
+    /// Forgets the expired keys and drops the queues of their targets, `target` among
+    /// them, as the next change would: nothing runs at the moment a key expires, so the
+    /// first delivery due after it asks for this. `target` is held from the call on.
+    ///
+    /// It waits for the change being saved, so a new expiry on its way to the file wins:
+    /// `target` is then released and sends what it queued. Nothing is saved: the file
+    /// drops an expired key when it is loaded, or with the next change.
+    pub(crate) fn remove_expired(
+        self: Arc<Self>,
+        target: &Arc<Target>,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let held = Held::new(vec![Arc::clone(target)]);
+        async move {
+            // Released last, also when this task is dropped while it waits.
+            let _held = held;
+            self.drop_expired_now().await;
+        }
     }
 
     pub(crate) fn failure_ttl(&self) -> Duration {
@@ -563,6 +634,65 @@ impl KeyStore {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether a target gets an event now: [`KeyStore::still_gets`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gets {
+    Yes,
+    /// Its filter or its key's scope does not let the event through.
+    No,
+    /// It was removed or paused.
+    Gone,
+    /// Its key has expired. The target is there until the next change, or
+    /// [`KeyStore::remove_expired`].
+    KeyExpired,
+}
+
+/// Whether `list` has the target of `registration`.
+fn listed(list: &[Registration], registration: &Registration) -> bool {
+    list.iter()
+        .any(|other| Arc::ptr_eq(&other.target, &registration.target))
+}
+
+/// Whether the change from `targets` to `next` puts a new target in the place of
+/// `targets[i]`: another URL in the same slot of the same owner. A replacement keeps the
+/// place in the list, and a change that removes targets adds none.
+fn replaced(targets: &[Registration], next: &[Registration], i: usize) -> bool {
+    match (targets.get(i), next.get(i)) {
+        (Some(before), Some(after)) => {
+            before.owner == after.owner && before.slot == after.slot && !listed(targets, after)
+        }
+        _ => false,
+    }
+}
+
+/// Targets held while the change that removes them is saved: released when dropped,
+/// unless [`keep`](Self::keep) says the change committed (they are closed then).
+struct Held(Vec<Arc<Target>>);
+
+impl Held {
+    fn new(targets: Vec<Arc<Target>>) -> Self {
+        for target in &targets {
+            target.hold();
+        }
+        Self(targets)
+    }
+
+    /// The change committed: the targets stay held until they are closed.
+    fn keep(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        for target in &self.0 {
+            if let Some(notice) = target.release() {
+                notice.write();
+            }
+        }
     }
 }
 

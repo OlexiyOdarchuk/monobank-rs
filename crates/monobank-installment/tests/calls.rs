@@ -89,7 +89,7 @@ fn create_order() {
     assert_post(
         call.request(),
         "/api/order/create",
-        r#"{"store_order_id":"ORD-2024-001234","client_phone":"+380501234567","total_sum":2499.99,"invoice":{"number":"INV-2024-001234","date":"2024-01-15","source":"INTERNET","point_id":"STORE-001"},"available_programs":[{"available_parts_count":[3,6,10]}],"products":[{"name":"Телевізор Samsung 55\"","count":2,"sum":9999.99}],"result_callback":"https://shop.example.com/api/order/callback","additional_params":{"seller_phone":"+380501234568","nds":416.67}}"#,
+        r#"{"store_order_id":"ORD-2024-001234","client_phone":"+380501234567","total_sum":2499.99,"invoice":{"number":"INV-2024-001234","date":"2024-01-15","source":"INTERNET","point_id":"STORE-001"},"available_programs":[{"type":"payment_installments","available_parts_count":[3,6,10]}],"products":[{"name":"Телевізор Samsung 55\"","count":2,"sum":9999.99}],"result_callback":"https://shop.example.com/api/order/callback","additional_params":{"seller_phone":"+380501234568","nds":416.67}}"#,
     );
     // Sent once; 201 for a new order, 200 for a repeat of the same store order id.
     assert!(!call.request().is_replay_safe());

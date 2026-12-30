@@ -225,6 +225,8 @@ pub use wire::{HeaderName, HeaderValue, Headers, Method, StatusCode};
 #[doc(hidden)]
 pub use auth::{Authorizer, NoAuth, SignableRequest, TokenAuth};
 #[doc(hidden)]
+pub use error::is_hidden_char;
+#[doc(hidden)]
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 pub use front::{USER_AGENT, ensure_secure_url};
 #[doc(hidden)]
@@ -265,6 +267,15 @@ pub mod __private {
     pub fn note_unknown(value: &str) {
         #[cfg(feature = "tokio")]
         crate::report::__note_unknown(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
+
+    /// As [`note_unknown`], for an enum whose values a report leaves out.
+    #[inline]
+    pub fn note_unknown_unshown(value: &str) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_unknown_unshown(value);
         #[cfg(not(feature = "tokio"))]
         let _ = value;
     }

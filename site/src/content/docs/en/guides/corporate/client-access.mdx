@@ -69,7 +69,9 @@ same key work again. This is not in the official docs.
 <Example example="monobank/corporate_access#status" />
 
 `access_status` returns `AuthStatus::Pending` until the client confirms, and
-`AuthStatus::Granted` after. The bank sends no notice when a client declines or revokes the
+`AuthStatus::Granted` after. Its `valid_until` is `AccessEnd::At(time)`, `AccessEnd::Never`
+for an access without an end, or `AccessEnd::Unknown(text)` when the SDK cannot read what
+the bank sent: do not take that for a permanent access. The bank sends no notice when a client declines or revokes the
 access: the next call fails with HTTP 401 (404 for `NotFound`), and
 `AccessDenied::of(&error)` says which case it is:
 
@@ -84,6 +86,16 @@ access: the next call fails with HTTP 401 (404 for `NotFound`), and
 ## Read the data
 
 <Example example="monobank/corporate_access#read" />
+
+With permission `d` (monoID), use `mono_id` instead:
+
+<Example example="monobank/corporate_access#mono_id" />
+
+The bank returns `MonoIdInfo` without accounts. It can include addresses, birth date, full
+name, gender, contact details, tax ID and document details. `Debug` hides these fields. JSON
+serialization preserves them, so keep the JSON out of logs. An access without permission `d`
+gives `Error::MissingData`. The bank answers HTTP 500 for a client without a registered
+address, and the default retry policy repeats that call before you get the error.
 
 `client_info` returns the accounts the client shared (and their name, which a log should
 not hold). `statement_stream` takes any period: it splits it into calls of at most 31 days
@@ -100,6 +112,18 @@ hour, and returns the bank's newest 500 rows of it.
 
 <Example example="monobank/corporate_access#one_call" />
 
+## Active grants
+
+<Example example="monobank/corporate_access#grants" />
+
+`Client::grants` calls `GET /personal/corp/grants` for the company. The bank returns up to
+100 active grants a page, newest first; pass `Some(25)` as the first argument for pages of
+25. `next_cursor` is `None` on the last page. The bank allows 10 requests a minute per key;
+invalid requests and the SDK's repeats count too.
+
+Keep the full `RequestId`. The `request_id_mask` contains only the first and last four
+characters. Multiple records may match, and revocation requires the full ID.
+
 ## End the access
 
 <Example example="monobank/corporate_access#revoke" />
@@ -108,7 +132,8 @@ hour, and returns the bank's newest 500 rows of it.
 the client gave this company: calls with its request id stop working, and its webhook
 events stop. The answer's `expires_at` is as the bank sends it (the spec gives no format).
 Sent once: a repeat after a lost answer gets `grant is not active` if the first one
-worked. The list of a company's accesses is only in the cabinet. The example revokes only
+worked. [`Client::grants`](#active-grants) lists the accesses in force; it gives only a mask
+of each request id, so revoke with the id you stored. The example revokes only
 with `MONO_ALLOW_CORPORATE_REVOKE=yes-revoke-the-access`.
 
 ## Before production
@@ -118,8 +143,10 @@ with `MONO_ALLOW_CORPORATE_REVOKE=yes-revoke-the-access`.
   own calls (application, settings, name, webhook) are on
   [The company](/rust/en/guides/corporate/provider/); signing documents on the
   [monoКЕП page](/rust/en/guides/corporate/signature/).
-- The spec documents no rate limit for this API, only HTTP 429 for too many requests from
-  one IP. Give the client a rate limiter if you call it often.
+- `Client::grants` has a limit of 10 requests a minute per key. For statements the spec
+  documents no limit, only HTTP 429 for too many requests from one IP. Give the client a
+  rate limiter if you call it often. It counts calls, not repeats: with the default retry
+  policy one `grants` call can spend 3 of the 10, so leave room or turn retries off.
 - Reads are repeated after a temporary failure; calls that change something are sent once.
 - Names, IBANs, card numbers and taxpayer numbers are masked in `Debug`, and the key's
   `Debug` shows only its id.

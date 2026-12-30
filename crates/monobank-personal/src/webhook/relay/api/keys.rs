@@ -18,6 +18,7 @@ use tokio::runtime::Handle;
 
 use super::super::filter::{Filter, FilterError};
 use super::super::mailbox::Mailboxes;
+use super::super::notice::Notices;
 use super::super::{Registration, TargetOwner};
 use super::state::{self, StateKey, StoredTarget, WriteError, Writer};
 use super::targets::TargetRules;
@@ -551,6 +552,8 @@ pub(super) struct KeyMap {
     pub(super) targets: Vec<Registration>,
     /// The mailboxes of devices that pull, one per key: removed with their key.
     pub(super) mailboxes: Arc<Mailboxes>,
+    /// Warnings of the change being made, written once the map is unlocked.
+    pub(super) notices: Notices,
 }
 
 impl KeyMap {
@@ -574,14 +577,45 @@ impl KeyMap {
 
     /// Removes the targets of a key that is gone, and drops what they queued.
     pub(super) fn forget_targets(&mut self, id: &KeyId) {
-        self.mailboxes.forget(id);
+        self.notices.add(self.mailboxes.forget(id));
+        let notices = &mut self.notices;
         self.targets.retain(|registration| {
             let of_key = registration.owner.key() == Some(id);
             if of_key {
-                registration.target.close(true);
+                notices.add(registration.target.close(true));
             }
             !of_key
         });
+    }
+
+    /// A key that is held, or whose revocation is being saved.
+    pub(super) fn held_or_revoking(&self, id: &KeyId) -> Option<&StoredKey> {
+        self.keys.get(id).or_else(|| self.revoked.get(id))
+    }
+
+    /// Whether `registration` still queues events: like [`live`](Self::live), and also
+    /// while its key's revocation is being saved, so that a failed save loses nothing
+    /// (the target is held meanwhile, and sends nothing).
+    pub(super) fn queues(&self, registration: &Registration, now: i64) -> bool {
+        match &registration.owner {
+            TargetOwner::Key(id) => self
+                .held_or_revoking(id)
+                .is_some_and(|key| !key.expired(now)),
+            _ => true,
+        }
+    }
+
+    /// Holds or releases the targets of the key `id`.
+    fn hold_targets(&mut self, id: &KeyId, hold: bool) {
+        for registration in &self.targets {
+            if registration.owner.key() == Some(id) {
+                if hold {
+                    registration.target.hold();
+                } else {
+                    self.notices.add(registration.target.release());
+                }
+            }
+        }
     }
 
     /// Whether the owner of `registration` still has access: its key is held and has
@@ -591,6 +625,34 @@ impl KeyMap {
             TargetOwner::Key(id) => self.keys.get(id).is_some_and(|key| !key.expired(now)),
             _ => true,
         }
+    }
+}
+
+/// The keys and targets, locked for a change. The warnings of the change are written once
+/// the lock is free.
+pub(super) struct MapWrite<'a> {
+    map: RwLockWriteGuard<'a, KeyMap>,
+    /// After `map`: fields are dropped in order.
+    notices: Notices,
+}
+
+impl std::ops::Deref for MapWrite<'_> {
+    type Target = KeyMap;
+
+    fn deref(&self) -> &KeyMap {
+        &self.map
+    }
+}
+
+impl std::ops::DerefMut for MapWrite<'_> {
+    fn deref_mut(&mut self) -> &mut KeyMap {
+        &mut self.map
+    }
+}
+
+impl Drop for MapWrite<'_> {
+    fn drop(&mut self) {
+        self.notices.take(&mut self.map.notices);
     }
 }
 
@@ -639,6 +701,7 @@ impl KeyStore {
                 revoked: HashMap::new(),
                 targets: Vec::new(),
                 mailboxes: Arc::new(Mailboxes::new(rules.max_pull_bytes)),
+                notices: Notices::default(),
             }),
             changing: Arc::new(tokio::sync::Mutex::new(())),
             file,
@@ -689,8 +752,11 @@ impl KeyStore {
         self.map.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn write(&self) -> RwLockWriteGuard<'_, KeyMap> {
-        self.map.write().unwrap_or_else(PoisonError::into_inner)
+    pub(super) fn write(&self) -> MapWrite<'_> {
+        MapWrite {
+            map: self.map.write().unwrap_or_else(PoisonError::into_inner),
+            notices: Notices::default(),
+        }
     }
 
     /// The key `value` (in the relay-key form, with this id) when the relay holds it and
@@ -805,8 +871,12 @@ impl KeyStore {
         }
     }
 
-    /// Removes the key at once, then saves the removal; on a failed write the key comes
-    /// back. The save runs to its end even when the caller stops waiting.
+    /// Removes the key at once, then saves the removal; when the save fails (an error or
+    /// a panic) the key comes back. The save runs to its end even when the caller stops
+    /// waiting. Meanwhile its targets and mailbox keep queueing but send nothing, and a
+    /// pull already waiting goes on waiting: once the removal is saved the queues are
+    /// dropped and the pull is refused, and after a failed save all is delivered, so a
+    /// failed revocation loses no event.
     pub(super) async fn revoke(self: &Arc<Self>, id: KeyId) -> Result<(), KeyError> {
         let now = self.now();
         // A block, not `drop`: the guard must be gone before the await for the future
@@ -818,29 +888,24 @@ impl KeyStore {
             // its expiry may be on its way to the file.
             let expired = key.expired(now);
             map.revoked.insert(id.clone(), key);
+            map.hold_targets(&id, true);
             expired
         };
         self.change(move |store, warnings| {
+            // Brings the key back on every way out but a commit.
+            let _revoking = Revoking { store, id: &id };
             let mut map = store.write();
             map.drop_expired(store.now());
             // Otherwise another change's write saved the removal already.
             let unsaved = map.revoked.contains_key(&id);
             drop(map);
-            let saved = if !unsaved {
-                Ok(())
-            } else if store.stopping() {
-                // The state file may be the next process's: the key works again, as the
-                // file still has it.
-                Err(KeyError::ShuttingDown)
-            } else {
-                store.save(None, None, warnings)
-            };
-            if let Err(error) = saved {
-                let mut map = store.write();
-                if let Some(key) = map.revoked.remove(&id) {
-                    map.keys.insert(id, key);
+            if unsaved {
+                if store.stopping() {
+                    // The state file may be the next process's: the key works again, as
+                    // the file still has it.
+                    return Err(KeyError::ShuttingDown);
                 }
-                return Err(error);
+                store.save(None, None, warnings)?;
             }
             if expired {
                 Err(KeyError::NotFound)
@@ -849,6 +914,20 @@ impl KeyStore {
             }
         })
         .await
+    }
+
+    /// [`KeyMap::drop_expired`] once no change is being made. Only memory changes, so it
+    /// needs no thread for blocking work.
+    pub(super) async fn drop_expired_now(&self) {
+        let _changing = self.changing.lock().await;
+        self.write().drop_expired(self.now());
+    }
+
+    /// How many changes hold the change lock or wait for it.
+    #[cfg(test)]
+    pub(super) fn changes(&self) -> usize {
+        // Each owns a clone of the lock beside the store's own.
+        Arc::strong_count(&self.changing) - 1
     }
 
     /// Runs `change` with the change lock held, on the blocking pool when there is a
@@ -962,6 +1041,25 @@ impl KeyStore {
             map.forget_targets(&id);
         }
         Ok(())
+    }
+}
+
+/// A revocation being saved. When dropped it brings the key back, releases its targets
+/// and lets its waiting pull look again, unless a write saved the revocation: that write
+/// took the key out of `revoked`.
+struct Revoking<'a> {
+    store: &'a KeyStore,
+    id: &'a KeyId,
+}
+
+impl Drop for Revoking<'_> {
+    fn drop(&mut self) {
+        let mut map = self.store.write();
+        if let Some(key) = map.revoked.remove(self.id) {
+            map.keys.insert(self.id.clone(), key);
+            map.hold_targets(self.id, false);
+            map.mailboxes.wake(self.id);
+        }
     }
 }
 
