@@ -46,19 +46,27 @@ are sent once, never retried. `Error::Transport`, `Error::Decode`,
 have moved. Then:
 
 - `finalize_invoice`, `cancel_invoice`: read the invoice before trying again. Give each
-  refund your own `ext_ref` and refuse one already in `cancel_list`.
+  refund your own `ext_ref` and refuse one already in `cancel_list`. An id not listed yet
+  proves nothing: wait for the webhook or read again later before resending.
+- `cancel_subscription` with a refund: read `subscription_status`; no field shows the
+  refund, so never resend the amount blindly.
 - `create_invoice`: a lost unpaid invoice is harmless (nobody got its page URL); create a
-  new one. An unpaid invoice is not documented to appear in the statement.
+  new one. An unpaid invoice is not documented to appear in the statement. Exception:
+  with `qr_id` the amount may be payable on a printed code, so read `qr_details` and compare
+  the invoice's reference before resetting the desk or charging again.
 - `wallet_payment`, `payment_direct`, `sync_payment`: there is no invoice id. Give the
   request your order number as its reference (`MerchantPaymInfo::reference`, or
-  `SyncPaymentRequest::reference`). A statement row with it proves the payment; a missing
-  row proves nothing (no documented delay; 3-D Secure may be pending). Wait for the
-  webhook, look again, never repeat automatically.
+  `SyncPaymentRequest::reference`). In the statement only a row with it whose status is
+  `success` proves the payment: `hold` means blocked money, `processing` wait, `failure`
+  that attempt failed, and a missing row proves nothing (no documented delay; 3-D Secure
+  may be pending). Set `webhook_url` on the first two and wait for the webhook;
+  `sync_payment` takes none. Look again, never repeat automatically.
 - `pos_cancel`: no call finds a POS refund by RRN; wait for the bank's POS refund webhook.
 
 <!-- example: monobank/acquiring_axum#invoice -->
 ```rust
 let amount = Money::new(100, Currency::UAH);
+// For the demo only: a process id repeats. In a shop this is your order number.
 let reference = format!("acquiring-axum-{}", std::process::id());
 let created = client
     .create_invoice(
@@ -199,12 +207,13 @@ match settle(invoice.amount, &ORDER, &missing)? {
 ```rust
 let invoice = client.invoice_status(&id).await?;
 // `ext_ref` is your id of this refund, from your records (such as `order-7-refund-1`):
-// a rerun with the same id finds the refund in the invoice and stops.
+// once the invoice lists it, a rerun with the same id stops here.
 let request = plan(&invoice, asked, ext_ref)?;
 println!("asking for refund {ext_ref}");
 // Sent once. After an error that leaves the outcome open (`Error::Transport`,
-// `Error::Decode`, `Error::ResponseTooLarge` or a 5xx `Error::Api`), the refund may have been made:
-// rerun with the same id, which reads the invoice's refunds first.
+// `Error::Decode`, `Error::ResponseTooLarge` or a 5xx `Error::Api`), the refund may
+// have been made and not be listed yet, so do not rerun at once: a partial refund
+// could be paid twice. Wait for the webhook, or read the invoice again later.
 let accepted = client.cancel_invoice(&request).await?;
 println!("refund {ext_ref}: {}", accepted.status);
 ```
@@ -227,13 +236,16 @@ let request = WalletPaymentRequest::new(
     // The shop charges without the buyer at hand, as for a regular payment.
     InitiationKind::Merchant,
 )
-.merchant_paym_info(MerchantPaymInfo::new().reference(reference));
+.merchant_paym_info(MerchantPaymInfo::new().reference(reference))
+// Your webhook receiver (its path has a secret segment): after a lost answer the
+// webhook still says how the payment ended.
+.webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
 println!("charging order {reference}");
 // Sent once, never repeated by the program: a repeat could charge twice. After an
 // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
-// `Error::ResponseTooLarge`, a 5xx `Error::Api`), look for `reference` in the
-// statement (`Client::statement`): a row is proof of payment, a missing row is not (it
-// may come later). Wait for the webhook, look again, and decide by hand.
+// `Error::ResponseTooLarge`, a 5xx `Error::Api`), wait for the webhook and look for
+// `reference` in the statement (`find_order`): only a `success` row proves the
+// payment, and a missing row proves nothing.
 let result = client.wallet_payment(&request).await?;
 match charge_result(&result) {
     Charge::Confirm(url) => {

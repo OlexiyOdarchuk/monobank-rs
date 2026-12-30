@@ -54,9 +54,10 @@ before sending. `ext_ref` is your own id of the refund, which comes back in the 
 own id (`ext_ref`, such as `order-7-refund-1`), kept with the order and printed before
 sending. After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
 `Error::ResponseTooLarge`, or `Error::Api` with a 5xx status) the refund may have been
-made: run again with the same id. The program reads the invoice first, and if
-`cancel_list` has that id it stops instead of refunding again. The answer says only that
-the refund was accepted.
+made. An id listed in `cancel_list` proves the bank took it, and the program then refuses
+to send it again. An id that is not there proves nothing yet: wait for the webhook, or
+read the invoice again later, before you rerun, as a partial refund could otherwise be
+paid twice. The answer says only that the refund was accepted.
 
 ## 3. Follow it
 

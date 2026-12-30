@@ -103,6 +103,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let client = Client::builder(token).mode(Mode::Test).build()?;
 
     // region: create
+    // For the demo only: a process id repeats. In a shop this is your order number.
     let mut order = MerchantPaymInfo::new().reference(format!("hold-{}", std::process::id()));
     for line in &ORDER {
         order = order.basket_item(BasketItem::new(

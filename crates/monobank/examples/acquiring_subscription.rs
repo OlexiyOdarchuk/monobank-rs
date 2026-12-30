@@ -39,7 +39,7 @@ enum Access {
     Grant,
     /// The latest charge failed after an earlier one went through, and the card is still
     /// saved: the bank charges again at the next interval, so give the buyer time to top
-    /// up the card.
+    /// up the card. The bank sets no end to this: how long to wait is your decision.
     Grace,
     /// Cancelled, but the last charge paid up to this instant: keep access until then.
     Ending(Timestamp),
@@ -56,29 +56,30 @@ enum Access {
 fn access(subscription: &Subscription, payments: &[SubscriptionPayment], now: Timestamp) -> Access {
     let paid =
         |payment: &&SubscriptionPayment| payment.status == SubscriptionPaymentStatus::Success;
-    // A time that cannot be read sorts first (`None`), so it never counts as the latest.
-    let latest = payments
-        .iter()
-        .max_by_key(|payment| payment.charged_at_timestamp());
     if subscription.status == SubscriptionStatus::Cancelled {
-        // No more charges: the last one, if it went through, pays to the end of its
-        // interval. The answer's `nextChargeDate` is not documented after a cancel, so
-        // the end is counted from the charge.
-        return latest
+        // No more charges: the last one that went through pays to the end of its
+        // interval, even if an unpaid one came after it. The answer's `nextChargeDate` is
+        // not documented after a cancel, so the end is counted from the charge.
+        return payments
+            .iter()
             .filter(paid)
-            .and_then(SubscriptionPayment::charged_at_timestamp)
+            .filter_map(SubscriptionPayment::charged_at_timestamp)
+            .max()
             .and_then(|at| paid_until(at, &subscription.interval))
             .filter(|until| *until > now)
             .map_or(Access::Stop, Access::Ending);
     }
-    let Some(latest) = latest else {
-        return Access::NotPaid;
-    };
+    // A time that cannot be read sorts first (`None`), so it never counts as the latest.
+    // With no charge listed, the next one is still to come: the same as `new`.
+    let latest = payments
+        .iter()
+        .max_by_key(|payment| payment.charged_at_timestamp())
+        .map_or(&SubscriptionPaymentStatus::New, |payment| &payment.status);
     let card = subscription
         .wallet_data
         .as_ref()
         .map(|wallet| &wallet.status);
-    let health = classify_charge(&latest.status, card);
+    let health = classify_charge(latest, card);
     // `totalPaid` also counts charges older than the ones read here; a paid charge counts
     // even before the summary does.
     let ever_paid = subscription
@@ -226,6 +227,10 @@ async fn list(client: &Client) -> Result<(), Box<dyn Error>> {
 async fn cancel(client: &Client, id: &str, refund: Option<i64>) -> Result<(), Box<dyn Error>> {
     // region: cancel
     // Stops the charges; `Some(kopiykas)` also refunds that much. Sent once.
+    // After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
+    // `Error::ResponseTooLarge`, a 5xx `Error::Api`), read `subscription_status` first:
+    // it says whether the subscription is cancelled, but no field says whether the refund
+    // was made, so never send the amount again blindly.
     client
         .cancel_subscription(&SubscriptionId::new(id), refund)
         .await?;
@@ -372,7 +377,7 @@ mod tests {
             ),
             Access::Ending(at("2027-01-01T10:00:00Z"))
         );
-        // The latest charge failed: nothing pays for the current interval.
+        // Paid on 2026-11-01 for a month, and the next charge failed: that month is over.
         let paid_then_failed = [
             charge("success", "2026-11-01T10:00:00Z"),
             charge("failed", "2026-12-01T10:00:00Z"),
@@ -380,6 +385,37 @@ mod tests {
         assert_eq!(access(&cancelled, &paid_then_failed, now()), Access::Stop);
         // Never paid: nothing to keep.
         assert_eq!(access(&cancelled, &[], now()), Access::Stop);
+    }
+
+    #[test]
+    fn a_later_unpaid_charge_does_not_take_away_the_paid_interval() {
+        let cancelled = subscription("cancelled", Some("created"));
+        // Paid on 2026-12-01 for a month; what came on the 2nd was not paid.
+        for later in ["failed", "new"] {
+            let charges = [
+                charge("success", "2026-12-01T10:00:00Z"),
+                charge(later, "2026-12-02T10:00:00Z"),
+            ];
+            assert_eq!(
+                access(&cancelled, &charges, now()),
+                Access::Ending(at("2027-01-01T10:00:00Z")),
+                "{later}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_no_charge_listed_the_summary_and_the_card_decide() {
+        let paid = |card: &str, total: u64| {
+            let mut subscription = subscription("active", Some(card));
+            subscription.summary =
+                serde_json::from_value(serde_json::json!({ "totalPaid": total })).unwrap();
+            subscription
+        };
+        assert_eq!(access(&paid("created", 3), &[], now()), Access::Grant);
+        assert_eq!(access(&paid("created", 0), &[], now()), Access::NotPaid);
+        assert_eq!(access(&paid("failed", 0), &[], now()), Access::Stop);
+        assert_eq!(access(&paid("failed", 3), &[], now()), Access::Stop);
     }
 
     #[test]

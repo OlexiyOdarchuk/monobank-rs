@@ -26,7 +26,7 @@ monobank.
 ```sh
 export MONO_ACQUIRING_TEST_TOKEN=...
 cargo run -p monobank --features acquiring --example acquiring_qr -- list
-cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE 4200
+cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE sale-7 4200
 ```
 
 ## 1. Знайдіть касу
@@ -48,6 +48,13 @@ cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE
   каже, що QR-каса приймає лише `debit`; SDK лишає це банку.
 - `qr_details` показує суму на касі та її рахунок; працює лише для активованих кас.
 - `with_app_url` для оплат за QR не підтримується (специфікація v2412).
+- `create_invoice` надсилається один раз, і тут загублена відповідь не нешкідлива: сума вже
+  може стояти на надрукованому коді, який відсканує будь-хто. Після помилки, що лишає
+  результат невідомим (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge` або
+  `Error::Api` зі статусом 5xx), прочитайте `qr_details` і порівняйте reference рахунку на
+  касі зі своїм, перш ніж звільняти касу чи ставити суму знову:
+
+<Example example="monobank/acquiring_qr#lost" />
 
 ## 3. Дочекайтеся і звільніть касу
 
