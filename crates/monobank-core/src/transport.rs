@@ -227,10 +227,11 @@ impl Transport {
         let decoded = parse(&answer, Some(jiff::Timestamp::now()));
         let unknown = watch.saw_unknown();
         drop(watch);
-        // `MissingData` is an answer the bank documents, for another call: its fields are
-        // no news to report.
+        // A step that returns another error than `Decode` made something else of the body
+        // (an error the bank sends with a 200, an answer it documents for another call):
+        // the model is not what to compare it with.
         if let Some(model) = model
-            && !matches!(decoded, Err(Error::MissingData(_)))
+            && matches!(decoded, Ok(_) | Err(Error::Decode(_)))
         {
             // What a report of undocumented behaviour may say about the request: names
             // and the body's shape only.

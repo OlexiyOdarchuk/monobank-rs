@@ -6,7 +6,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What kind of undocumented behaviour a report describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,10 +369,40 @@ struct Vocabulary {
     )]
     fields: HashSet<String>,
     routes: HashMap<String, Route>,
-    /// Each listed route's flag for [`first_look`], found by path, then method: so the
-    /// check on every successful call neither allocates nor locks.
+    /// Each listed route's models for [`first_look`], found by path, then method: so
+    /// the check on every successful call neither allocates nor locks.
     #[serde(skip)]
-    looked: HashMap<String, Vec<(String, AtomicBool)>>,
+    looked: HashMap<String, Vec<(String, Looked)>>,
+}
+
+/// The models one place's answers were already looked at with: a slot each, taken on
+/// the first look. More than two is not expected; past four the caller tracks them.
+#[derive(Debug)]
+struct Looked([OnceLock<&'static str>; 4]);
+
+impl Looked {
+    const fn new() -> Self {
+        Self([const { OnceLock::new() }; 4])
+    }
+
+    /// Whether this is the first look with `model`; `None` when the slots are taken by
+    /// other models.
+    fn first(&self, model: &'static str) -> Option<bool> {
+        for slot in &self.0 {
+            let mut taken_now = false;
+            let taken_by = slot.get_or_init(|| {
+                taken_now = true;
+                model
+            });
+            if taken_now {
+                return Some(true);
+            }
+            if *taken_by == model {
+                return Some(false);
+            }
+        }
+        None
+    }
 }
 
 fn vocabulary() -> Option<&'static Vocabulary> {
@@ -389,7 +418,7 @@ fn vocabulary() -> Option<&'static Vocabulary> {
                         .looked
                         .entry(path.to_owned())
                         .or_default()
-                        .push((method.to_owned(), AtomicBool::new(false)));
+                        .push((method.to_owned(), Looked::new()));
                 }
             }
             Some(vocabulary)
@@ -397,14 +426,12 @@ fn vocabulary() -> Option<&'static Vocabulary> {
         .as_ref()
 }
 
-/// Whether a listed route or webhook is looked at for new fields now: `Some(true)` the
-/// first time in the process, `Some(false)` after; `None` for a route the vocabulary
-/// does not list, which the caller tracks itself.
-pub(crate) fn first_look(method: Option<&str>, place: &str) -> Option<bool> {
-    // Each flag stands alone: it publishes nothing else, so Relaxed is enough.
-    static WEBHOOK_LOOKED: [AtomicBool; WEBHOOKS.len()] =
-        [const { AtomicBool::new(false) }; WEBHOOKS.len()];
-    let flag = match method {
+/// Whether a listed route or webhook is looked at now for new fields of `model`:
+/// `Some(true)` the first time in the process, `Some(false)` after; `None` for a route
+/// the vocabulary does not list, which the caller tracks itself.
+pub(crate) fn first_look(method: Option<&str>, place: &str, model: &'static str) -> Option<bool> {
+    static WEBHOOK_LOOKED: [Looked; WEBHOOKS.len()] = [const { Looked::new() }; WEBHOOKS.len()];
+    let looked = match method {
         None => WEBHOOKS
             .iter()
             .position(|w| *w == place)
@@ -414,9 +441,9 @@ pub(crate) fn first_look(method: Option<&str>, place: &str) -> Option<bool> {
             .get(place)?
             .iter()
             .find(|(m, _)| m == method)
-            .map(|(_, flag)| flag),
+            .map(|(_, looked)| looked),
     }?;
-    Some(!flag.swap(true, Ordering::Relaxed))
+    looked.first(model)
 }
 
 /// The route `where` (`GET /personal/client-info`), if the vocabulary has it.
@@ -488,6 +515,15 @@ mod tests {
         assert!(is_where("webhook:statement"));
         assert!(!is_where(UNLISTED));
         assert!(OPTION_NAMES.contains(&"retry"));
+    }
+
+    /// The unofficial endpoint behind `JarClient::by_short_id`: its docs name it with
+    /// its host, which [`every_documented_endpoint_is_listed`] does not read.
+    #[test]
+    fn the_short_jar_id_endpoint_is_listed_without_statuses() {
+        let listed = route("POST /api/handler").unwrap();
+        assert_eq!(listed.client, "personal");
+        assert!(listed.statuses.is_empty());
     }
 
     #[test]
@@ -570,15 +606,20 @@ mod tests {
     #[test]
     fn a_listed_place_is_looked_at_once() {
         // A route and a webhook no other test looks at.
-        assert_eq!(first_look(Some("GET"), "/api/merchant/details"), Some(true));
-        assert_eq!(
-            first_look(Some("GET"), "/api/merchant/details"),
-            Some(false)
-        );
-        assert_eq!(first_look(Some("POST"), "/api/merchant/details"), None);
-        assert_eq!(first_look(Some("GET"), "/personal/PRIVATE"), None);
-        assert_eq!(first_look(None, "webhook:business"), Some(true));
-        assert_eq!(first_look(None, "webhook:business"), Some(false));
-        assert_eq!(first_look(None, "webhook:other"), None);
+        let route = "/api/merchant/details";
+        assert_eq!(first_look(Some("GET"), route, "A"), Some(true));
+        assert_eq!(first_look(Some("GET"), route, "A"), Some(false));
+        // Another model of the same place is looked at once too.
+        assert_eq!(first_look(Some("GET"), route, "B"), Some(true));
+        assert_eq!(first_look(Some("GET"), route, "B"), Some(false));
+        assert_eq!(first_look(Some("GET"), route, "C"), Some(true));
+        assert_eq!(first_look(Some("GET"), route, "D"), Some(true));
+        assert_eq!(first_look(Some("GET"), route, "E"), None);
+        assert_eq!(first_look(Some("GET"), route, "A"), Some(false));
+        assert_eq!(first_look(Some("POST"), route, "A"), None);
+        assert_eq!(first_look(Some("GET"), "/personal/PRIVATE", "A"), None);
+        assert_eq!(first_look(None, "webhook:business", "A"), Some(true));
+        assert_eq!(first_look(None, "webhook:business", "A"), Some(false));
+        assert_eq!(first_look(None, "webhook:other", "A"), None);
     }
 }

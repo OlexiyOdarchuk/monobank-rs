@@ -330,14 +330,20 @@ impl<'de> Deserialize<'de> for AccessEnd {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
         use serde_json::Value;
 
-        Ok(match Option::<Value>::deserialize(deserializer)? {
+        let end = match Option::<Value>::deserialize(deserializer)? {
             None | Some(Value::Null) => Self::Never,
             Some(Value::String(text)) => match text.parse() {
                 Ok(time) => Self::At(time),
                 Err(_) => Self::Unknown(text),
             },
             Some(other) => Self::Unknown(other.to_string()),
-        })
+        };
+        if let Self::Unknown(text) = &end {
+            // For the report of undocumented behaviour, without the value.
+            monobank_core::__private::note_enum();
+            monobank_core::__private::note_unknown_unshown(text);
+        }
+        Ok(end)
     }
 }
 

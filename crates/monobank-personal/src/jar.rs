@@ -55,6 +55,7 @@ use core::fmt;
 use monobank_core::Method;
 use monobank_core::{
     Answer, ApiError, ApiRequest, Call, DecodeError, Error, InvalidRequest, Result, RetryClass,
+    StatusCode,
 };
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
@@ -364,6 +365,22 @@ impl From<JarPageWire> for JarPage {
     }
 }
 
+/// What `send.monobank.ua` answers and [`JarPage`] does not read (go-monobank-sdk,
+/// the fields of 2026-12-17), so a report does not call them new; `errCode` and
+/// `errText` are the refusal's, which a success may carry empty.
+const UNREAD_PAGE_FIELDS: [&str; 10] = [
+    "Ps",
+    "caption",
+    "clientType",
+    "config",
+    "errCode",
+    "errText",
+    "googleApplePay",
+    "isReplenishable",
+    "jarType",
+    "rate",
+];
+
 /// The body `send.monobank.ua` expects; `c` and `Pc` are the values the bank's own page
 /// sends (go-monobank-sdk).
 #[derive(Serialize)]
@@ -476,7 +493,7 @@ fn short_id_call(id: &ShortJarId) -> Result<Call<JarPage>> {
         .limiter_key(id.as_str());
     // `new_at`: the error comes with a 200, so `finish` does not read it, and a
     // `Retry-After` date in it needs the time.
-    Ok(Call::new_at(request, |answer: &Answer<'_>, now| {
+    let call = Call::new_at(request, |answer: &Answer<'_>, now| {
         if ErrorProbe::is_error(answer.body()) {
             return Err(ApiError::from_answer(
                 Method::POST,
@@ -496,7 +513,12 @@ fn short_id_call(id: &ShortJarId) -> Result<Call<JarPage>> {
                 answer.body(),
             ))
         })
-    }))
+    });
+    // The 200 is the page (or an error, which is not compared): the report of
+    // undocumented behaviour names what `JarPage` does not read.
+    Ok(call
+        .with_model_on::<JarPage>(StatusCode::OK)
+        .with_known_fields(&UNREAD_PAGE_FIELDS))
 }
 
 /// The async client (`tokio` feature).
