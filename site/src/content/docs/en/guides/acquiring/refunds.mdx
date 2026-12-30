@@ -54,10 +54,19 @@ before sending. `ext_ref` is your own id of the refund, which comes back in the 
 own id (`ext_ref`, such as `order-7-refund-1`), kept with the order and printed before
 sending. After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
 `Error::ResponseTooLarge`, or `Error::Api` with a 5xx status) the refund may have been
-made. An id listed in `cancel_list` proves the bank took it, and the program then refuses
-to send it again. An id that is not there proves nothing yet: wait for the webhook, or
-read the invoice again later, before you rerun, as a partial refund could otherwise be
-paid twice. The answer says only that the refund was accepted.
+made. Send a new refund, with a new id, only when that attempt surely failed:
+
+- the invoice's `cancel_list` (from `invoice_status`) lists it as `failure`; or
+- the bank answered that very attempt with a 4xx other than 408 and 429. It may never be
+  listed then. A refusal of a repeat proves nothing about an earlier attempt whose answer
+  was lost.
+
+In any other case wait for the webhook or read the invoice again later: a partial refund
+could be paid twice. The bank does not document whether it recognises a repeated
+`ext_ref`. The statement's `cancel_list` does not help: it has neither your id nor a
+status. An answer without an error says only that the refund was accepted.
+
+<Example example="monobank/acquiring_refund#resend" />
 
 ## 3. Follow it
 

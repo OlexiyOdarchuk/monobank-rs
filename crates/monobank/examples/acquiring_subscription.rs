@@ -22,7 +22,7 @@ use std::error::Error;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Span};
 use monobank::acquiring::subscription::{
-    Interval, Subscription, SubscriptionId, SubscriptionListQuery, SubscriptionPayment,
+    Interval, Pagination, Subscription, SubscriptionId, SubscriptionListQuery, SubscriptionPayment,
     SubscriptionPaymentStatus, SubscriptionPaymentsQuery, SubscriptionRequest, SubscriptionStatus,
     classify_charge,
 };
@@ -44,15 +44,16 @@ enum Access {
     /// Cancelled, but the last charge paid up to this instant: keep access until then.
     Ending(Timestamp),
     /// Over: the subscription is cancelled and its paid interval is past, or its card
-    /// could not be saved (no call binds another card; the buyer needs a new
-    /// subscription).
+    /// could not be saved (no call binds another card: cancel this subscription, then
+    /// make a new one).
     Stop,
     /// No charge has gone through yet: the first is not paid, or every one failed.
     NotPaid,
 }
 
-/// Reads the subscription and its charges at `now`; the latest charge by `chargedAt`
-/// counts, and access needs at least one charge that went through.
+/// Reads the subscription and its charges at `now`: its status first, which
+/// `classify_charge` does not see, then the latest charge by `chargedAt`, wherever it is
+/// in the list. Access needs at least one charge that went through.
 fn access(subscription: &Subscription, payments: &[SubscriptionPayment], now: Timestamp) -> Access {
     let paid =
         |payment: &&SubscriptionPayment| payment.status == SubscriptionPaymentStatus::Success;
@@ -80,8 +81,9 @@ fn access(subscription: &Subscription, payments: &[SubscriptionPayment], now: Ti
         .as_ref()
         .map(|wallet| &wallet.status);
     let health = classify_charge(latest, card);
-    // `totalPaid` also counts charges older than the ones read here; a paid charge counts
-    // even before the summary does.
+    // `totalPaid` counts every charge ever paid, also those older than the ones read here:
+    // it does not say that the current interval is paid. A paid charge counts even before
+    // the summary does.
     let ever_paid = subscription
         .summary
         .is_some_and(|summary| summary.total_paid > 0)
@@ -105,6 +107,13 @@ fn paid_until(from: Timestamp, interval: &str) -> Option<Timestamp> {
         .checked_add(span)
         .ok()
         .map(|zoned| zoned.timestamp())
+}
+
+/// Whether another page of charges follows page `page` (from 1), which had `got` charges
+/// of at most `limit`.
+fn more_pages(page: u32, limit: u32, got: usize, pagination: Option<&Pagination>) -> bool {
+    let full = usize::try_from(limit).is_ok_and(|limit| got >= limit);
+    got > 0 && pagination.map_or(full, |pages| u64::from(page) < pages.total_pages)
 }
 
 /// Where to start reading charges: two intervals back, so the latest charge and the one
@@ -185,9 +194,20 @@ async fn status(client: &Client, id: &str) -> Result<(), Box<dyn Error>> {
     let id = SubscriptionId::new(id);
     let subscription = client.subscription_status(&id).await?;
     let since = window_start(Timestamp::now(), &subscription.interval);
-    let page = client
-        .subscription_payments(&SubscriptionPaymentsQuery::new(id, since).limit(100))
-        .await?;
+    // Every page: the bank documents no order, so the latest charge may be on any of them.
+    let (limit, mut page, mut charges) = (100, 1, Vec::new());
+    loop {
+        let query = SubscriptionPaymentsQuery::new(id.clone(), since)
+            .limit(limit)
+            .page(page);
+        let read = client.subscription_payments(&query).await?;
+        let more = more_pages(page, limit, read.payments.len(), read.pagination.as_ref());
+        charges.extend(read.payments);
+        if !more {
+            break;
+        }
+        page += 1;
+    }
     println!(
         "{}: {} every {}, next charge {}",
         subscription.status,
@@ -200,7 +220,7 @@ async fn status(client: &Client, id: &str) -> Result<(), Box<dyn Error>> {
     );
     println!(
         "access: {:?}",
-        access(&subscription, &page.payments, Timestamp::now())
+        access(&subscription, &charges, Timestamp::now())
     );
     // endregion
     Ok(())
@@ -469,6 +489,44 @@ mod tests {
             "99999999999999999999d",
         ] {
             assert_eq!(paid_until(from, interval), None, "{interval:?}");
+        }
+    }
+
+    #[test]
+    fn every_page_is_read() {
+        let of = |total: u64| -> Pagination {
+            serde_json::from_value(serde_json::json!({
+                "totalItems": total * 100, "itemsPerPage": 100, "currentPage": 1,
+                "totalPages": total,
+            }))
+            .unwrap()
+        };
+        assert!(!more_pages(1, 100, 0, Some(&of(0))));
+        assert!(!more_pages(1, 100, 100, Some(&of(1))));
+        assert!(more_pages(1, 100, 100, Some(&of(2))));
+        assert!(!more_pages(2, 100, 100, Some(&of(2))));
+        // An empty page ends the reading, whatever the total says.
+        assert!(!more_pages(2, 100, 0, Some(&of(9))));
+        // No `pagination`: a full page may have more after it.
+        assert!(more_pages(1, 100, 100, None));
+        assert!(!more_pages(1, 100, 99, None));
+    }
+
+    #[test]
+    fn the_latest_paid_charge_is_found_by_date_not_by_place() {
+        // The bank documents no order of the charges.
+        let cancelled = subscription("cancelled", Some("created"));
+        let mut charges = vec![
+            charge("success", "2026-11-01T10:00:00Z"),
+            charge("success", "2026-12-01T10:00:00Z"),
+            charge("success", "2026-10-01T10:00:00Z"),
+        ];
+        for _ in 0..charges.len() {
+            assert_eq!(
+                access(&cancelled, &charges, now()),
+                Access::Ending(at("2027-01-01T10:00:00Z"))
+            );
+            charges.rotate_left(1);
         }
     }
 

@@ -71,6 +71,11 @@ fn plan(invoice: &Invoice, asked: Option<i64>, ext_ref: &str) -> Result<CancelRe
         return Err("give the refund an id of your own".to_owned());
     }
     if let Some(earlier) = find_refund(invoice, ext_ref) {
+        if attempt(Some(&earlier.status), None) == Attempt::NotMade {
+            return Err(format!(
+                "refund {ext_ref} failed: ask for a new one with a new id"
+            ));
+        }
         return Err(format!(
             "refund {ext_ref} is already in the invoice ({}): it is not sent again",
             earlier.status
@@ -103,6 +108,36 @@ fn plan(invoice: &Invoice, asked: Option<i64>, ext_ref: &str) -> Result<CancelRe
         CancelRequest::partial(id, amount)
     };
     Ok(request.ext_ref(ext_ref))
+}
+// endregion
+
+// region: resend
+/// What is known about one refund attempt.
+#[derive(Debug, PartialEq, Eq)]
+enum Attempt {
+    /// It did not happen: a new refund may be sent, with a new id.
+    NotMade,
+    /// The bank has it: done or in progress.
+    Taken,
+    /// Nothing proves either: do not send again.
+    Unknown,
+}
+
+/// `listed` is the attempt's status in the `cancel_list` of `Client::invoice_status` (the
+/// statement's list has neither your id nor a status). `answer` is the HTTP status of the
+/// error answer to that very attempt, if there was one: a refusal of a repeat says nothing
+/// about an earlier attempt whose answer was lost.
+fn attempt(listed: Option<&CancelStatus>, answer: Option<u16>) -> Attempt {
+    match (listed, answer) {
+        (Some(CancelStatus::Failure), _) => Attempt::NotMade,
+        (Some(CancelStatus::Success | CancelStatus::Processing), _) => Attempt::Taken,
+        (Some(_), _) => Attempt::Unknown,
+        // 408 and 429 say nothing about the refund itself.
+        (None, Some(status)) if (400..500).contains(&status) && ![408, 429].contains(&status) => {
+            Attempt::NotMade
+        }
+        (None, _) => Attempt::Unknown,
+    }
 }
 // endregion
 
@@ -157,7 +192,23 @@ async fn refund(
     // `Error::Decode`, `Error::ResponseTooLarge` or a 5xx `Error::Api`), the refund may
     // have been made and not be listed yet, so do not rerun at once: a partial refund
     // could be paid twice. Wait for the webhook, or read the invoice again later.
-    let accepted = client.cancel_invoice(&request).await?;
+    let accepted = match client.cancel_invoice(&request).await {
+        Ok(accepted) => accepted,
+        Err(error) => {
+            let answer = match &error {
+                monobank::Error::Api(api) => Some(api.status().as_u16()),
+                _ => None,
+            };
+            println!(
+                "refund {ext_ref}: {}",
+                match attempt(None, answer) {
+                    Attempt::NotMade => "refused; if it was sent only this once, it was not made",
+                    _ => "not known if it was made: do not send it again, read the invoice later",
+                }
+            );
+            return Err(error.into());
+        }
+    };
     println!("refund {ext_ref}: {}", accepted.status);
     // endregion
 
@@ -334,6 +385,27 @@ mod tests {
         assert!(plan(&refused, Some(2500), "order-7-refund-1").is_err());
         // A new id is a new refund.
         assert!(plan(&refunded, Some(2500), "order-7-refund-2").is_ok());
+    }
+
+    #[test]
+    fn a_refund_is_sent_again_only_when_the_attempt_surely_failed() {
+        use CancelStatus as S;
+        // What the invoice lists wins over what the answer was.
+        for answer in [None, Some(400), Some(500)] {
+            assert_eq!(attempt(Some(&S::Failure), answer), Attempt::NotMade);
+            assert_eq!(attempt(Some(&S::Success), answer), Attempt::Taken);
+            assert_eq!(attempt(Some(&S::Processing), answer), Attempt::Taken);
+            let new = S::Unknown("later".to_owned());
+            assert_eq!(attempt(Some(&new), answer), Attempt::Unknown);
+        }
+        // Not listed: only a definite refusal proves it was not made.
+        for refusal in [400, 401, 403, 404, 422, 499] {
+            assert_eq!(attempt(None, Some(refusal)), Attempt::NotMade, "{refusal}");
+        }
+        for open in [302, 408, 429, 500, 502, 504] {
+            assert_eq!(attempt(None, Some(open)), Attempt::Unknown, "{open}");
+        }
+        assert_eq!(attempt(None, None), Attempt::Unknown);
     }
 
     #[test]

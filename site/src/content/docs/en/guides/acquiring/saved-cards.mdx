@@ -89,7 +89,7 @@ row's status decides, not the row itself:
 
 | Row with your reference | What it means |
 |---|---|
-| `success` | The payment went through |
+| `success` | The money was taken. Read the row's `cancel_list` before you ship: it lists what went back |
 | `hold` | The money is blocked: capture or release it |
 | `processing` | Wait and look again |
 | `failure` | That attempt failed |
@@ -139,7 +139,8 @@ Check what the buyer typed before sending it:
 Both are sent once and never repeated by the program: after an error that leaves the
 outcome open (step 4) the card may have been charged, and there is no invoice id to read.
 So each request carries your order number as its reference, printed before sending: look
-for it in the statement as in step 4, where only a `success` row proves the payment.
+for it in the statement as in step 4, where only a `success` row proves the payment and its
+`cancel_list` says what went back.
 `payment_direct` also takes `webhook_url`, so wait for its webhook; `sync_payment` takes
 no webhook address, so only the statement can tell. `Debug` of both requests masks the
 card data. Keep none of it after the call.
