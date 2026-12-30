@@ -50,21 +50,6 @@ fn pick_desk<'a>(desks: &'a [QrCashDesk], wanted: &str) -> Result<&'a QrCashDesk
 // endregion
 
 // region: lost
-/// What is known about your invoice when its answer was lost.
-#[derive(Debug, PartialEq, Eq)]
-enum Lost {
-    /// Found, in the statement or on the desk: it was made. Go on with this id, and do not
-    /// charge again.
-    Ours(InvoiceId),
-    /// The desk holds somebody else's, or one whose `reference` the bank did not give:
-    /// leave it alone, and do not charge again before you know how yours ended.
-    Other,
-    /// Neither has it. It may still appear: look again a little later before charging anew.
-    NotSeen,
-    /// A read failed and the other one did not find it: do not charge again.
-    Unknown,
-}
-
 /// What the desk showed.
 #[derive(Debug, Clone, Copy)]
 enum Desk<'a> {
@@ -74,50 +59,60 @@ enum Desk<'a> {
     Unread,
 }
 
-/// `reference` is the one you gave your invoice; `statement` is `None` if it could not be
-/// read. A failed attempt (`failure`) with your reference is not the lost invoice: a shop
-/// may use one reference for every attempt.
-fn find_lost(reference: &str, desk: Desk<'_>, statement: Option<&[StatementItem]>) -> Lost {
-    let ours = |status: fn(&InvoiceStatus) -> bool| {
-        statement
-            .unwrap_or_default()
-            .iter()
-            .find(|row| row.reference.as_deref() == Some(reference) && status(&row.status))
+/// The invoice whose answer was lost, by its `reference`: follow it by this id, as its
+/// status says how it ended. `None` is "unknown": do not charge again.
+///
+/// `sent_once` comes from your records: a failed row closes the attempt only if this
+/// `reference` was sent exactly once, as otherwise it may be an earlier attempt's.
+/// `statement` is `None` if it could not be read.
+fn find_lost(
+    reference: &str,
+    sent_once: bool,
+    desk: Desk<'_>,
+    statement: Option<&[StatementItem]>,
+) -> Option<InvoiceId> {
+    let row = |wanted: fn(&InvoiceStatus) -> bool| {
+        let mut rows = statement.unwrap_or_default().iter();
+        rows.find(|row| row.reference.as_deref() == Some(reference) && wanted(&row.status))
+            .map(|row| row.invoice_id.clone())
     };
-    // A paid row first, then one that is not final yet (`hold`, `processing`).
-    let row = ours(|status| *status == InvoiceStatus::Success)
-        .or_else(|| ours(|status| *status != InvoiceStatus::Failure));
-    if let Some(row) = row {
-        return Lost::Ours(row.invoice_id.clone());
+    // Paid, or on its way (`hold`, `processing`): enough even if the desk was not read.
+    if let Some(id) = row(|status| *status == InvoiceStatus::Success)
+        .or_else(|| row(|status| *status != InvoiceStatus::Failure))
+    {
+        return Some(id);
     }
-    let desk = match desk {
-        // The failed attempt, still on the desk.
-        Desk::Holds(old)
-            if old.reference.as_deref() == Some(reference)
-                && old.status == InvoiceStatus::Failure =>
+    // Anything else needs both reads.
+    statement?;
+    match desk {
+        Desk::Unread => return None,
+        Desk::Holds(invoice)
+            if invoice.reference.as_deref() == Some(reference)
+                && (sent_once || invoice.status != InvoiceStatus::Failure) =>
         {
-            Desk::Empty
+            return Some(invoice.invoice_id.clone());
         }
-        desk => desk,
-    };
-    match (desk, statement) {
-        (Desk::Holds(invoice), _) if invoice.reference.as_deref() == Some(reference) => {
-            Lost::Ours(invoice.invoice_id.clone())
-        }
-        // Yours may be paid and off the desk already.
-        (Desk::Unread, _) | (_, None) => Lost::Unknown,
-        (Desk::Holds(_), Some(_)) => Lost::Other,
-        (Desk::Empty, Some(_)) => Lost::NotSeen,
+        Desk::Holds(_) | Desk::Empty => {}
+    }
+    if sent_once {
+        row(|status| *status == InvoiceStatus::Failure)
+    } else {
+        None
     }
 }
 
-/// Looks for the invoice whose answer was lost. An amount on a printed code can be paid by
-/// anyone who scans it, so look before you reset the desk or charge again.
-async fn look_for_lost(client: &Client, desk: &QrCashDesk, reference: &str) -> Lost {
+/// `since` is before the first attempt with this `reference`. If the invoice had a
+/// submerchant's `code`, give it to the query too (`StatementQuery::submerchant`).
+async fn look_for_lost(
+    client: &Client,
+    desk: &QrCashDesk,
+    reference: &str,
+    sent_once: bool,
+    since: Timestamp,
+) -> Option<InvoiceId> {
     // The desk first, then the statement. The other way round, a buyer who pays between the
     // two reads is in neither: no row yet in the statement, and the desk already empty.
     let on_desk = invoice_on(client, desk).await;
-    let since = Timestamp::now() - SignedDuration::from_hours(24);
     let statement = client.statement(&StatementQuery::since(since)).await;
     let on_desk = match &on_desk {
         Ok(Some(invoice)) => Desk::Holds(invoice),
@@ -130,7 +125,7 @@ async fn look_for_lost(client: &Client, desk: &QrCashDesk, reference: &str) -> L
     if let Err(error) = &statement {
         println!("could not read the statement: {error}");
     }
-    find_lost(reference, on_desk, statement.as_deref().ok())
+    find_lost(reference, sent_once, on_desk, statement.as_deref().ok())
 }
 
 async fn invoice_on(client: &Client, desk: &QrCashDesk) -> monobank::Result<Option<Invoice>> {
@@ -210,8 +205,7 @@ async fn charge(
     let desk = pick_desk(&desks, wanted)?;
     // An invoice with `qrId` puts its amount on the desk; the buyer scans the code.
     // `reference` is new for every attempt (`sale-7-1`, then `sale-7-2`) and stored with
-    // the sale before sending: a lost invoice is known by it. Check the sale's earlier
-    // attempts before a new one.
+    // the sale before sending: a lost invoice is known by it.
     let request = InvoiceRequest::new(Money::new(amount, Currency::UAH))
         .qr_id(desk.qr_id.clone())
         .merchant_paym_info(MerchantPaymInfo::new().reference(reference));
@@ -219,20 +213,12 @@ async fn charge(
         Ok(created) => created.invoice_id,
         Err(error) if outcome_open(&error) => {
             println!("{reference}: no readable answer ({error}); looking at the desk");
-            match look_for_lost(client, desk, reference).await {
-                Lost::Ours(id) => id,
-                Lost::Other => {
-                    return Err("the desk holds another invoice: do not charge again yet".into());
-                }
-                Lost::NotSeen => {
-                    return Err(
-                        "not seen yet: look again a little later before charging anew".into(),
-                    );
-                }
-                Lost::Unknown => {
-                    return Err("could not find out: do not charge again, look later".into());
-                }
-            }
+            // This program keeps no records, so it cannot tell that the reference was sent
+            // only once, or when first; your shop can.
+            let since = Timestamp::now() - SignedDuration::from_hours(24);
+            look_for_lost(client, desk, reference, false, since)
+                .await
+                .ok_or("unknown: look again later, and do not charge again")?
         }
         Err(error) => return Err(error.into()),
     };
@@ -314,100 +300,86 @@ mod tests {
         .unwrap()
     }
 
-    fn ours(id: &str) -> Lost {
-        Lost::Ours(InvoiceId::new(id))
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "compared with what `find_lost` gives"
+    )]
+    fn found(id: &str) -> Option<InvoiceId> {
+        Some(InvoiceId::new(id))
     }
 
     #[test]
     fn a_lost_invoice_is_known_on_the_desk_by_its_reference() {
-        let find = |reference| {
+        let find = |reference, statement| {
             let invoice = invoice(reference);
-            find_lost("sale-7", Desk::Holds(&invoice), Some(&[]))
+            find_lost("sale-7", true, Desk::Holds(&invoice), statement)
         };
-        assert_eq!(find(Some("sale-7")), ours("p2_9ZgpZVsl3"));
-        assert_eq!(find(Some("sale-70")), Lost::Other);
-        assert_eq!(find(None), Lost::Other);
-        assert_eq!(find_lost("sale-7", Desk::Empty, Some(&[])), Lost::NotSeen);
+        assert_eq!(find(Some("sale-7"), Some(&[])), found("p2_9ZgpZVsl3"));
+        assert_eq!(find(Some("sale-70"), Some(&[])), None);
+        assert_eq!(find(None, Some(&[])), None);
+        // One read is not enough for an unpaid invoice.
+        assert_eq!(find(Some("sale-7"), None), None);
     }
 
     #[test]
-    fn a_lost_invoice_already_paid_is_found_in_the_statement() {
+    fn a_paid_or_pending_row_is_the_lost_invoice_whatever_the_desk_shows() {
         let next = invoice(Some("sale-8"));
         for status in ["success", "hold", "processing"] {
-            let rows = [row("p2_paid", "sale-7", status)];
-            // The desk is empty, has the next sale, or could not be read.
+            let rows = [
+                row("p2_failed", "sale-7", "failure"),
+                row("p2_paid", "sale-7", status),
+            ];
             for desk in [Desk::Empty, Desk::Holds(&next), Desk::Unread] {
-                assert_eq!(find_lost("sale-7", desk, Some(&rows)), ours("p2_paid"));
+                for sent_once in [true, false] {
+                    let id = find_lost("sale-7", sent_once, desk, Some(&rows));
+                    assert_eq!(id, found("p2_paid"), "{status}");
+                }
             }
         }
-        // Another sale's row says nothing about this one.
-        let other = [row("p2_paid", "sale-6", "success")];
-        assert_eq!(
-            find_lost("sale-7", Desk::Empty, Some(&other)),
-            Lost::NotSeen
-        );
-    }
-
-    #[test]
-    fn a_failed_earlier_attempt_is_not_the_lost_invoice() {
-        // `sale-7` failed, was charged again, and that answer was lost.
-        let failed = row("p2_failed", "sale-7", "failure");
-        let rows = std::slice::from_ref(&failed);
-        let new = invoice(Some("sale-7"));
-        let next = invoice(Some("sale-8"));
-        assert_eq!(
-            find_lost("sale-7", Desk::Holds(&new), Some(rows)),
-            ours("p2_9ZgpZVsl3")
-        );
-        assert_eq!(
-            find_lost("sale-7", Desk::Holds(&next), Some(rows)),
-            Lost::Other
-        );
-        assert_eq!(find_lost("sale-7", Desk::Empty, Some(rows)), Lost::NotSeen);
-        // The failed one may still be on the desk.
-        let mut old = invoice(Some("sale-7"));
-        old.status = InvoiceStatus::Failure;
-        assert_eq!(
-            find_lost("sale-7", Desk::Holds(&old), Some(rows)),
-            Lost::NotSeen
-        );
-        assert_eq!(find_lost("sale-7", Desk::Holds(&old), None), Lost::Unknown);
-        // Every row counts, not only the first; a paid one before one not final yet.
-        for later in ["success", "hold", "processing"] {
-            let both = [failed.clone(), row("p2_new", "sale-7", later)];
-            assert_eq!(
-                find_lost("sale-7", Desk::Empty, Some(&both)),
-                ours("p2_new")
-            );
-        }
+        // A paid row before one still on its way.
         let rows = [
             row("p2_wait", "sale-7", "processing"),
             row("p2_paid", "sale-7", "success"),
         ];
-        assert_eq!(
-            find_lost("sale-7", Desk::Empty, Some(&rows)),
-            ours("p2_paid")
-        );
+        let id = find_lost("sale-7", false, Desk::Empty, Some(&rows));
+        assert_eq!(id, found("p2_paid"));
+        // Another sale's row says nothing about this one.
+        let other = [row("p2_paid", "sale-6", "success")];
+        assert_eq!(find_lost("sale-7", true, Desk::Empty, Some(&other)), None);
     }
 
     #[test]
-    fn a_failed_read_is_not_taken_for_an_absent_invoice() {
-        let mine = invoice(Some("sale-7"));
-        let next = invoice(Some("sale-8"));
+    fn a_failed_row_counts_only_if_the_reference_was_sent_once() {
         let failed = [row("p2_failed", "sale-7", "failure")];
-        assert_eq!(find_lost("sale-7", Desk::Unread, Some(&[])), Lost::Unknown);
-        assert_eq!(
-            find_lost("sale-7", Desk::Unread, Some(&failed)),
-            Lost::Unknown
-        );
-        assert_eq!(find_lost("sale-7", Desk::Unread, None), Lost::Unknown);
-        assert_eq!(find_lost("sale-7", Desk::Empty, None), Lost::Unknown);
-        // The desk has moved on to the next sale: ours may have been paid before it.
-        assert_eq!(find_lost("sale-7", Desk::Holds(&next), None), Lost::Unknown);
-        assert_eq!(
-            find_lost("sale-7", Desk::Holds(&mine), None),
-            ours("p2_9ZgpZVsl3")
-        );
+        let find = |sent_once, desk| find_lost("sale-7", sent_once, desk, Some(&failed));
+        let next = invoice(Some("sale-8"));
+        for desk in [Desk::Empty, Desk::Holds(&next)] {
+            assert_eq!(find(true, desk), found("p2_failed"));
+            // Sent twice: it may be the first attempt's, and the second is still unknown.
+            assert_eq!(find(false, desk), None);
+        }
+        // The second attempt is on the desk.
+        let new = invoice(Some("sale-7"));
+        assert_eq!(find(false, Desk::Holds(&new)), found("p2_9ZgpZVsl3"));
+        // The first one still is.
+        let mut old = invoice(Some("sale-7"));
+        old.status = InvoiceStatus::Failure;
+        assert_eq!(find(false, Desk::Holds(&old)), None);
+        assert_eq!(find(true, Desk::Holds(&old)), found("p2_9ZgpZVsl3"));
+    }
+
+    #[test]
+    fn a_failed_read_leaves_it_unknown() {
+        let failed = [row("p2_failed", "sale-7", "failure")];
+        for sent_once in [true, false] {
+            let find = |desk, statement| find_lost("sale-7", sent_once, desk, statement);
+            assert_eq!(find(Desk::Unread, Some(&[])), None);
+            assert_eq!(find(Desk::Unread, Some(&failed)), None);
+            assert_eq!(find(Desk::Unread, None), None);
+            assert_eq!(find(Desk::Empty, None), None);
+            // Both read, and in neither.
+            assert_eq!(find(Desk::Empty, Some(&[])), None);
+        }
     }
 
     #[test]
@@ -422,7 +394,7 @@ mod tests {
 
     /// A bank where the buyer pays `sale-7` right after the first of the two reads: the
     /// invoice leaves the desk and gets its row. `refused` is a path answered 403.
-    async fn look(refused: &'static str) -> Lost {
+    async fn look(refused: &'static str) -> Option<InvoiceId> {
         use axum::http::{StatusCode, Uri};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -466,22 +438,21 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let client = Client::builder("fake").base_url(url).build().unwrap();
         let desk = desk("OBJE", "XJ_DiM4rTd5V", "merchant");
-        let found = look_for_lost(&client, &desk, "sale-7").await;
+        let since = Timestamp::now() - SignedDuration::from_hours(24);
+        let found = look_for_lost(&client, &desk, "sale-7", true, since).await;
         server.abort();
         found
     }
 
     #[tokio::test]
     async fn a_payment_between_the_two_reads_is_not_missed() {
-        assert_eq!(look("").await, ours("p2_7"));
+        assert_eq!(look("").await, found("p2_7"));
     }
 
     #[tokio::test]
-    async fn one_failed_read_does_not_hide_what_the_other_shows() {
-        // The desk could not be read, but the statement already has the payment.
-        assert_eq!(look("/api/merchant/qr/details").await, ours("p2_7"));
-        // The statement could not be read, but the desk held the invoice.
-        assert_eq!(look("/api/merchant/statement").await, ours("p2_7"));
+    async fn a_paid_row_is_enough_without_the_desk_but_not_the_other_way_round() {
+        assert_eq!(look("/api/merchant/qr/details").await, found("p2_7"));
+        assert_eq!(look("/api/merchant/statement").await, None);
     }
 
     fn desk(short: &str, qr: &str, amount_type: &str) -> QrCashDesk {

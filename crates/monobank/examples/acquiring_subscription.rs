@@ -247,10 +247,9 @@ async fn list(client: &Client) -> Result<(), Box<dyn Error>> {
 async fn cancel(client: &Client, id: &str, refund: Option<i64>) -> Result<(), Box<dyn Error>> {
     // region: cancel
     // Stops the charges; `Some(kopiykas)` also refunds that much. Sent once.
-    // After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
-    // `Error::ResponseTooLarge`, a 5xx `Error::Api`), read `subscription_status` first:
-    // it says whether the subscription is cancelled, but no field says whether the refund
-    // was made, so never send the amount again blindly.
+    // After a lost answer (no answer, 408, 429 or 5xx) read `subscription_status` first: it
+    // says whether the subscription is cancelled, but no field says whether the refund was
+    // made, so never send the amount again blindly.
     client
         .cancel_subscription(&SubscriptionId::new(id), refund)
         .await?;
