@@ -116,14 +116,14 @@ pub(crate) fn release(sdk: &str) -> bool {
         .is_some_and(|version| plain_semver(version) && version != "0.0.0")
 }
 
-/// A release version: three numbers without leading zeros, no pre-release tag and no
-/// build metadata. A build of anything else only warns.
+/// A release version: three numbers of at most 4 digits without leading zeros, no
+/// pre-release tag and no build metadata, as the Worker takes it. A build of anything
+/// else only warns.
 pub(crate) fn plain_semver(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
-    version.len() <= 64
-        && parts.len() == 3
+    parts.len() == 3
         && parts.iter().all(|part| {
-            !part.is_empty()
+            (1..=4).contains(&part.len())
                 && part.bytes().all(|b| b.is_ascii_digit())
                 && (*part == "0" || !part.starts_with('0'))
         })
@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn only_a_plain_release_is_sent() {
-        for version in ["1.0.0", "0.1.0", "10.20.30"] {
+        for version in ["1.0.0", "0.1.0", "10.20.30", "9999.9999.9999"] {
             assert!(plain_semver(version), "{version}");
         }
         for version in [
@@ -194,6 +194,9 @@ mod tests {
             "1.0.0.0",
             "",
             "v1.0.0",
+            "10000.0.0",
+            "1.10000.0",
+            "1.0.10000",
         ] {
             assert!(!plain_semver(version), "{version}");
         }

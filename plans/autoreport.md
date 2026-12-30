@@ -130,35 +130,62 @@ bank's format.
 
 ## Worker side (`edge/`, `POST /report/v1`)
 
+KV has no atomic counter, and many apps report the same change of the bank in the same minute.
+So a request only checks and stores, and the hourly cron is the only place that asks GitHub
+for anything (2026-12-30).
+
 1. Only `POST` with `Content-Type: application/json` and at most 16 KiB (413 beyond,
-   read in a bounded way). A per-IP limit kept in the isolate's memory only (429).
+   read in a bounded way). 30 reports an hour per sender (429), an IPv6 sender being its
+   /64; the count lives in the memory of one running instance, so it holds per instance.
 2. Strict validation, port of Go's `Validate`: every field, type and string from the
-   closed vocabulary (`where.json`, `fields.json`, the fixed lists); both SDK names;
-   both platform sets; the shape markers `...`, `cut to fit the link` and
-   `nested too deep`. Anything else: 400 with a fixed text that never echoes input.
-3. The Worker computes the signature itself. KV key `repo|signature`, value: the issue
-   number, the count, the SDK versions (at most 20), first and last day, the validated
-   payload (names and types only) and the time of the last issue update.
-4. New signature: open the issue in the repo of `sdk`, labels `undocumented behaviour`
-   and `autoreport`, title `Undocumented behaviour: <kind> <where> (<path>)`, body from
-   validated fields only (the form's sections, the counter, the versions, the
-   signature). At most 5 new issues a day over both repos (KV key `day|<UTC day>`);
-   past that the entry waits in KV and an hourly cron trigger opens it on the next UTC day.
-5. Known signature: count it; update the issue body at most once an hour per issue (a
-   count within the hour is written with the next update). Never a comment.
-6. No IP or other identifier is stored; the payload has none. Workers Logs, Logpush and
-   the other observability features stay off (`[observability] enabled = false`):
-   Cloudflare's request logs hold the client's IP.
+   closed vocabulary (`where.json`, `fields.json`, the fixed lists); both SDK names, a
+   version of at most 4 digits a part; both platform sets; the shape markers `...`,
+   `cut to fit the link` and `nested too deep`. Anything else: 400 with a fixed text that
+   never echoes input.
+3. The Worker computes the signature itself. A new `repo|signature` takes one of 100 places
+   of the queue (`pending|NN`; the signature picks 4 it may take): the validated payload
+   (names and types only), the first and last day, the number of days, the SDK versions (at
+   most 20). A fixed set of keys limits the queue without a counter. No free place: 503, and
+   nothing is stored; the SDKs log the status at `debug` and a later process sends again.
+4. A repeat is a write only for the first report of a UTC day and for a new version: in the
+   queue's entry while it waits, under `again|repo|signature` once it has an issue. Reports
+   are therefore counted by days, not one by one.
+5. The cron opens at most 5 new issues a UTC day over both repositories, the oldest first,
+   from the list's metadata; it loads only what may open now. The issue goes to the repo of
+   `sdk`, labels `undocumented behaviour` and `autoreport`, title `Undocumented behaviour:
+   <kind> <where> (<path>)`, body from validated fields only (the form's sections, the days,
+   the versions, the signature). Then it writes what `again|` holds into the bodies. Never a
+   comment.
+6. Each step is written before it is taken, and a missed issue is preferred to a double one:
+   - the run takes its turn: it writes a random name under `turn`, waits 3 minutes (a write
+     is visible everywhere after about one) and goes on only if the name is still its own;
+   - it asks each repository for its description; one that doesn't answer 200 gets nothing;
+   - it takes the day's places (`day|<UTC day>`) for all the issues it is about to open;
+   - for each: writes `asked|repo|signature`, asks GitHub, writes `repo|signature` with the
+     number, deletes `asked|` and `pending|`;
+   - it gives back the places it didn't use.
+   An `asked|` key that stays is never asked again by itself: a person looks
+   (`edge/README.md`, "Look after the reports").
+7. No IP or other identifier is stored or logged by the Worker; the payload has none. Workers
+   Logs, Logpush and the other observability features stay off (`[observability] enabled =
+   false`): Cloudflare's request logs hold the client's IP. Cloudflare's own analytics are
+   outside the Worker's control.
 
 **Failure modes.**
 
 | What fails | What happens |
 |---|---|
 | The Worker is down or slow | The SDK's send times out after 5 s, logs at `debug`; the app is not affected. The warn was already logged. |
-| KV write fails (quota, outage) | 503; nothing half-written matters, because the next report of the signature tries again. The SDK does not retry within the process. |
-| GitHub 5xx, timeout or rate limit | The entry stays in KV as pending (no issue number); the cron trigger tries again each hour. |
-| GitHub 4xx (token revoked) | Same as above; the maintainer sees no new issues and checks the token. |
-| KV is eventually consistent | Two first reports of one signature in different places within a minute can open two issues, and the daily cap can be passed by one or two. Accepted: the maintainer closes the duplicate. |
+| KV write fails (quota, outage) | The request gets 503 and nothing is half-written, because a report is one key. A run of the cron stops; no issue opens without its place of the day and its `asked\|` key written first. The free plan's writes start again at 00:00 UTC, five minutes before the first run of the day. |
+| GitHub is down or refuses the token (401, 403, 404, 429) | The reports wait and take no place of the day; the cron tries again each hour. The maintainer sees no new issues and checks the token. |
+| GitHub fails or doesn't answer while it opens an issue | The issue may exist, so it is not asked for again: the report stays under `asked\|` for a person, and its place of the day is used. The run opens no more. |
+| The cron stops midway | The next run goes on. At most one report, the one being opened, is left under `asked\|`. |
+| Two runs of the cron overlap | One goes on (point 6). It relies on KV showing a write within about 80 seconds; Cloudflare says "60 seconds or more". Slower than that, and two issues could open. |
+| Many apps report one signature at once | They write the same place of the queue; the cron opens one issue. A signature that got two places is opened once and the other place is freed. |
+| Two new signatures write one place of the queue at the same moment | The last write stays; the other report was answered 202 and is lost. An instance remembers what it stored for 10 minutes only, so a later report of that signature brings it back. |
+| A place of the queue is written again while a run waits | The run compares the entry with the key it listed and leaves it; the next run lists it under its own key. A place is read again before it is emptied, as far as KV shows the write. |
+| The queue is full | A new signature gets 503 until the cron frees places, 5 a day. |
+| The queue is full of junk | At most 5 issues a day come of it. The maintainer empties the queue (delete the `pending\|` keys), closes the issues, and if it goes on deletes the secret `GITHUB_TOKEN` or rolls the Worker back: `edge/README.md`, "Look after the reports". |
 | Secrets or KV binding missing | `POST /report/v1` answers 503; the rest of the Worker is unchanged. |
 
 **Deploy.** By hand after review (`edge/README.md` lists the steps: the fine-grained
@@ -173,8 +200,10 @@ namespace, the `autoreport` label in both repositories, the cron trigger).
   (IBAN, names, amounts, comments, in arrays and as map keys) in any payload or link.
 - Without the feature no send code is compiled (`cargo tree -e features`, a build with
   `--no-default-features`).
-- Worker (`edge/test`): free text in any field is refused; one signature makes one
-  issue; repeats update a counter and never comment; the cap holds; no IP is stored.
+- Worker (`edge/test`): free text in any field is refused; repeats update the days and the
+  versions and never comment; no IP is stored. `queue.test.mjs` holds at most 5 new issues a
+  UTC day and one issue per signature for requests at the same time, runs that overlap and a
+  run that stops at any call, on KV and GitHub doubles that are late, limited and failing.
 
 ## Open points for the maintainer
 
