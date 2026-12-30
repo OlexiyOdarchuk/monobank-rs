@@ -64,7 +64,7 @@ What the key is depends on the call, and each call documents it:
 | Accounts, setting the webhook, rates | None: the calls of the same client share one interval |
 | Corporate statement | One opaque key per access and account pair. Even for the default account (`"0"`), different accesses have independent limits in one `Client` |
 | Acquiring: a T2P payment's status | The payment's id, so `IntervalLimiter::per_key(Duration::from_secs(5))` keeps each payment to one call in 5 s |
-| Open Banking account calls | The consent id, so `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` paces each consent of 4 calls a day |
+| Open Banking account calls | The consent id, so `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` paces each consent of 4 calls a day. Use `RetryPolicy::none()` beside it, or a repeat waits 6 hours |
 | Other calls of acquiring, corp-api, installment | None |
 
 How the limiter behaves:
@@ -73,10 +73,14 @@ How the limiter behaves:
   them all. A repeat waits for its pause from the retry policy (or the bank's
   `Retry-After`) and then for the limiter. The interval runs from the attempt before, so
   the longer of the two decides; they do not add up.
-- **A repeated call takes longer.** With an interval of 60 s and the default three
-  attempts, up to two minutes more, and longer if other calls are waiting for the same
-  limiter: a repeat goes after them. If a late answer is of no use, turn the repeats off
-  with `RetryPolicy::none()`.
+- **A repeated call takes longer**, up to (attempts − 1) × interval: with 60 s and the
+  default three attempts, two minutes. It is longer still if other calls are waiting for the same
+  limiter: a repeat goes after them. If the interval is long or a late answer
+  is of no use, turn the repeats off with `RetryPolicy::none()`.
+- **The bank's key for webhooks goes past it.** The personal and acquiring receivers fetch
+  the key with your client but without its limiter: after a failed fetch the repeat would
+  wait out the interval while deliveries get `503`. A receiver fetches the key at most once
+  in 30 seconds by default.
 - **Waiting calls go out in the order they asked.** A dropped call leaves its slot taken,
   so the limit errs on the slow side.
 - **Memory stays bounded.** A key quiet for a whole interval is forgotten when the limiter

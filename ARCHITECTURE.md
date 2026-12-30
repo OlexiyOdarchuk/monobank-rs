@@ -566,8 +566,13 @@ size, and the limit also counts what a user's HTTP client decompresses.
   come after the limiter, so a signature is fresh however long the wait was. If the limiter
   fails before a repeat, the call returns the failure that caused the repeat and logs the
   limiter's error (`warn`, without its source, which is the user's): `Error::RateLimiter`
-  always means that nothing was sent. A repeated call takes up to one interval more per
-  repeat; `RetryPolicy::none()` avoids it.
+  always means that nothing was sent. A repeated call takes up to (attempts - 1) × interval
+  more; `RetryPolicy::none()` avoids it (advised for long intervals, as Open Banking's).
+- The personal and acquiring webhook receivers fetch the bank's key with the user's client
+  but without its limiter (`Transport::without_rate_limiter`; #437, 2026-12-30): after a
+  failed fetch the repeat would wait for a slot an interval away, `KeyCache` gives a fetch up
+  after 60 s, and the next one would wait again, so with an interval of 60 s or more no key
+  might come. `KeyCache` limits these calls itself: one fetch in 30 s.
 - Personal statements: the bank allows one call per 60 s. Range iterators wait between
   their own pages (`statement_pacing`, default 60 s, `Duration::ZERO` turns it off). The
   wait counts from the end of the call before, and a limiter's interval from that call's
@@ -952,8 +957,8 @@ key client, `monobank::personal::PublicClient`, which the provider registers wit
 `Receiver::builder(client).deduper(..)` in `with_services`. An app replaces the
 personal key client with its own `PublicClient` in `with_services` or in a provider added
 after this one (#186; maintainer, 2026-12-24: a container service rather than a provider
-option or a newtype). Handlers can inject it for exchange rates; it shares its rate limiter
-and retries with the key fetch, so rates that need a limiter get a client of their own.
+option or a newtype). Handlers can inject it for exchange rates; the key fetch shares its
+retries, and goes past its rate limiter.
 Each handler gives the raw body to the API's receiver and, for a new
 delivery, dispatches `PersonalWebhook`, `AcquiringWebhook` or `InstallmentCallback`
 inside `laravel::task::spawn`, so a bank that hangs up does not cut the listeners off. A

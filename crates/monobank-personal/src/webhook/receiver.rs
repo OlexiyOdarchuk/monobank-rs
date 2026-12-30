@@ -300,7 +300,13 @@ impl Receiver {
             (relay.has_targets() || source.as_ref().is_some_and(|s| s.to_relay))
                 .then_some(DEFAULT_MAX_EVENT_AGE)
         });
-        let key_client = builder.key_client.unwrap_or_default();
+        // Past the client's rate limiter: a fetch repeated after a failure would wait there
+        // longer than the cache gives a fetch, and no key would come. The cache allows one
+        // fetch per `min_key_refresh_interval`.
+        let key_client = builder
+            .key_client
+            .unwrap_or_default()
+            .without_rate_limiter();
         let fetch_client = key_client.clone();
         let keys = KeyCache::new(move || {
             let client = fetch_client.clone();
@@ -995,14 +1001,18 @@ impl ReceiverBuilder {
     /// The client the bank's key is fetched with (`GET /bank/sync`). Default:
     /// [`PublicClient::new`], which asks `https://api.monobank.ua`.
     ///
-    /// Give one for other HTTP settings (a proxy, timeouts), retries, a rate limiter,
+    /// Give one for other HTTP settings (a proxy, timeouts), retries,
     /// your application's name in the `User-Agent`
     /// ([`user_agent`](crate::PublicClientBuilder::user_agent); the default client sends
     /// the SDK's only), or a test server. It must reach the bank's own `/bank/sync`: the key decides
     /// which events are genuine, so never point it at anything that also forwards or
-    /// receives events. A rate limiter delays the key, after a failed fetch by one more
-    /// interval, and deliveries that need it are answered 503 meanwhile: give a client
-    /// without one unless it is shared with other calls.
+    /// receives events.
+    ///
+    /// The client's rate limiter, if it has one, does not cover this call: after a failed
+    /// fetch the repeat would wait out the limiter's interval while deliveries are
+    /// answered 503. The receiver itself fetches the key at most once per
+    /// [`min_key_refresh_interval`](Self::min_key_refresh_interval) (plus the client's
+    /// repeats of a failed request).
     pub fn key_client(mut self, client: PublicClient) -> Self {
         self.key_client = Some(client);
         self

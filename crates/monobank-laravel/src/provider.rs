@@ -80,8 +80,8 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// which the provider does not register. An app that registers its own `PublicClient` in
 /// `with_services` (or in a provider added after this one) changes both: the key that
 /// checks the events then comes through that client, so point it only at the bank or a
-/// proxy you trust. A rate limiter on this client also delays the webhook key: give rates
-/// their own client if you limit them.
+/// proxy you trust. A rate limiter on this client paces the rates only: the receiver
+/// fetches the key past it.
 ///
 /// A handler takes a client as `Inject<monobank::personal::Client>`. A client that is
 /// not registered fails the request that injects it with Laravel's 500, not the app's

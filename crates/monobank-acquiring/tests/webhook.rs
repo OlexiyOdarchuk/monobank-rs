@@ -15,17 +15,20 @@
 mod support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use monobank_acquiring::invoice::Invoice;
 use monobank_acquiring::webhook::{HeaderMap, Receiver, WebhookError, WebhookKey};
+use monobank_acquiring::{IntervalLimiter, RetryPolicy};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::pkcs8::EncodePublicKey as _;
 use p256::pkcs8::LineEnding;
-use support::{TOKEN, setup};
-use wiremock::MockServer;
+use support::{TOKEN, setup, setup_with};
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn bank_key() -> SigningKey {
     let scalar: Vec<u8> = (1..=32).collect();
@@ -106,6 +109,48 @@ async fn the_key_is_fetched_with_the_merchants_token_once() {
     assert_eq!(requests[0].headers.get("x-token").unwrap(), TOKEN);
     let expected = WebhookKey::from_base64_pem(&key_field(&signer)).unwrap();
     assert_eq!(receiver.cached_key(), Some(expected));
+}
+
+/// The merchant client's limiter paces its other calls only. With it, a fetch repeated
+/// after a failure would wait out the interval, past the time the key cache gives a fetch.
+#[tokio::test]
+async fn the_key_is_fetched_past_the_rate_limiter_of_the_client() {
+    let signer = bank_key();
+    let (server, client) = setup_with(|b| {
+        b.retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))
+            .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
+    })
+    .await;
+    Mock::given(path("/api/merchant/pubkey"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let answer = format!(r#"{{"key":"{}"}}"#, key_field(&signer));
+    support::mount(&server, "GET", "/api/merchant/pubkey", 200, &answer).await;
+    let receiver = Receiver::builder(client.clone()).build().unwrap();
+    // The first attempt gets 503, the repeat gets the key: within the delivery's wait.
+    let body = body("success");
+    receiver
+        .handle(
+            &signed(&signer, &body),
+            body.as_bytes(),
+            |_: Invoice| async { Ok::<_, std::convert::Infallible>(()) },
+        )
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    // The same client otherwise: the merchant's token.
+    for request in &requests {
+        support::assert_call(request, "GET", "/api/merchant/pubkey");
+        assert_eq!(request.headers.get("x-token").unwrap(), TOKEN);
+    }
+    // The client itself keeps its limiter: the first call takes the slot, the next waits.
+    // The mock does not know the call: 404, not repeated.
+    client.merchant_details().await.unwrap_err();
+    let next = tokio::time::timeout(Duration::from_millis(200), client.merchant_details()).await;
+    assert!(next.is_err(), "{next:?}");
 }
 
 #[tokio::test]

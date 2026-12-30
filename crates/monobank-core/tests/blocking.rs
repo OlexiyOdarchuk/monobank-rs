@@ -379,6 +379,58 @@ async fn the_limiter_is_asked_before_every_attempt() {
     }
 }
 
+/// Writes to one log when the limiter is asked and when a request is signed.
+#[derive(Clone, Default)]
+struct OneLog(Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+impl OneLog {
+    fn write(&self, what: &'static str) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(what);
+    }
+}
+
+impl Authorizer for OneLog {
+    fn authorize(&self, _: &mut SignableRequest<'_>) -> Result<()> {
+        self.write("sign");
+        Ok(())
+    }
+}
+
+impl BlockingRateLimiter for OneLog {
+    fn acquire_blocking(&self, _: RateLimitContext<'_>) -> Result<()> {
+        self.write("limit");
+        Ok(())
+    }
+}
+
+/// However long the limiter waits, the signature is made after it: it covers the time.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_attempt_is_signed_after_the_limiter() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let log = OneLog::default();
+    let client = blocking::Transport::builder("https://api.monobank.ua")
+        .base_url(server.uri())
+        .retry(fast_retries().max_attempts(2))
+        .rate_limiter(log.clone())
+        .build()
+        .unwrap();
+    let auth = log.clone();
+    off_runtime(move || {
+        let call = Call::<serde_json::Value>::json(ApiRequest::get("/x"));
+        client.execute_call(call, &auth)
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(*log.0.lock().unwrap(), ["limit", "sign", "limit", "sign"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repeat_keeps_the_interval_of_the_limiter() {
     let server = MockServer::start().await;

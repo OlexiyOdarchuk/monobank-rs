@@ -436,8 +436,9 @@ macro_rules! __transport_builder_methods {
         /// to share it between clients.
         ///
         /// Asked before every attempt, so the client's own repeats keep the limit too, and
-        /// a call that is repeated takes longer: with 60 s and the default three attempts,
-        /// up to two minutes more. `RetryPolicy::none()` turns the repeats off.
+        /// a call that is repeated takes longer, up to (attempts − 1) × interval: with 60 s
+        /// and the default three attempts, two minutes. `RetryPolicy::none()` turns the
+        /// repeats off; do that when the interval is long.
         pub fn rate_limiter(mut self, limiter: impl $limiter + 'static) -> Self {
             self.$field = self.$field.rate_limiter(limiter);
             self

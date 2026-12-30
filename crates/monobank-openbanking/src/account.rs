@@ -4,7 +4,9 @@
 //! [`Valid`](crate::consent::ConsentStatus::Valid) and grant the right the call needs
 //! ([`AccessRight`](crate::consent::AccessRight)). The consent id is also the key the
 //! client's rate limiter counts these calls under, so
-//! `IntervalLimiter::per_key(..)` paces each consent's `frequencyPerDay` on its own.
+//! `IntervalLimiter::per_key(..)` paces each consent's `frequencyPerDay` on its own. Give
+//! such a client `RetryPolicy::none()`: its repeats wait for the limiter's interval too,
+//! which is hours here.
 //!
 //! When the customer is in front of your app, say so with
 //! `Client::with_psu_ip_address`; for a refresh in the background, do not. The pure

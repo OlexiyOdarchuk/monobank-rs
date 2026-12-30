@@ -222,8 +222,13 @@ impl Receiver {
     /// [`MemoryDeduper`] with a 30 s lease, a body limit of 1 MiB, no age limit. Does no I/O: the key is
     /// fetched by the first delivery.
     ///
-    /// The key is fetched through `client`, so its base URL, HTTP client, retries and
-    /// rate limiter apply; it must reach the bank's own `/api/merchant/pubkey`.
+    /// The key is fetched through `client`, so its base URL, HTTP client and retries
+    /// apply; it must reach the bank's own `/api/merchant/pubkey`. Its rate limiter, if it
+    /// has one, does not cover this call: after a failed fetch the repeat would wait out
+    /// the limiter's interval while deliveries are answered 503. The receiver itself
+    /// fetches the key at most once per
+    /// [`min_key_refresh_interval`](ReceiverBuilder::min_key_refresh_interval) (plus the
+    /// client's repeats of a failed request).
     #[must_use]
     pub fn new(client: Client) -> Self {
         Self::from_builder(Self::builder(client))
@@ -263,7 +268,10 @@ impl Receiver {
     }
 
     fn from_builder(builder: ReceiverBuilder) -> Self {
-        let client = builder.client.clone();
+        // Past the client's rate limiter: a fetch repeated after a failure would wait there
+        // longer than the cache gives a fetch, and no key would come. The cache allows one
+        // fetch per `min_key_refresh_interval`.
+        let client = builder.client.without_rate_limiter();
         Self::with_fetch(builder, move || {
             let client = client.clone();
             Box::pin(async move { client.webhook_key().await })

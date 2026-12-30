@@ -58,8 +58,9 @@ use crate::wire::{Headers, StatusCode};
 /// A client's rate limiter, if it has one, is asked before every attempt: a retry waits as
 /// above first and then for the limiter. The two do not add up with an
 /// [`IntervalLimiter`]: its interval runs from the attempt before, so the longer of the
-/// two decides. A call that is repeated takes longer that way: with an interval of 60 s
-/// and three attempts, up to two minutes more, and longer if other calls are waiting for
+/// two decides. A call that is repeated takes longer that way: up to
+/// (attempts − 1) × interval more, which is two minutes with 60 s and three attempts, and
+/// 12 hours with an interval of 6 hours. It is longer still if other calls are waiting for
 /// the same limiter (a retry goes after them). If a late answer is of no use to you, turn
 /// the retries off with [`none`](Self::none).
 ///
@@ -233,15 +234,20 @@ pub(crate) enum Next<T> {
 /// `failed` is the failure that made the call repeat (`None` before the first attempt).
 ///
 /// `Error::RateLimiter` tells the caller that nothing was sent, so before a repeat the
-/// limiter's error is only logged. Its `Display` alone: the source is the user's, and may
-/// name the key or the address of their store.
+/// limiter's error is only logged. Its fixed `Display` alone: the source is the user's, and
+/// may name the key or the address of their store.
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 fn refused(limiter: Error, failed: Option<Error>) -> Error {
     let Some(failed) = failed else {
         return limiter;
     };
+    let error: &dyn core::fmt::Display = match &limiter {
+        Error::RateLimiter(_) => &limiter,
+        // A limiter should not return any other, and it may print what it holds.
+        _ => &"not an Error::RateLimiter",
+    };
     tracing::warn!(
-        error = %limiter,
+        %error,
         "the rate limiter failed before a repeat: the request is not repeated, and the call \
          returns the failure before it"
     );
@@ -273,6 +279,7 @@ impl<'a> Retries<'a> {
         let Some(wait) = self.policy.next_delay(self.number, hint, random) else {
             return Next::Done(Err(error));
         };
+        // The pause alone: the rate limiter's wait after it is not known yet.
         let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
         match status {
             Some(status) => {

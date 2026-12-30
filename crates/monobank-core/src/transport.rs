@@ -106,7 +106,7 @@ impl Transport {
     /// The same transport (base URL, HTTP client and its pool, retries) without the rate
     /// limiter: for a call the SDK limits on its own and that must not spend the
     /// user's budget or wait in the user's queue (the personal relay's check of an
-    /// account token).
+    /// account token, the webhook receivers' fetch of the bank's key).
     #[doc(hidden)]
     #[must_use]
     pub fn without_rate_limiter(&self) -> Self {

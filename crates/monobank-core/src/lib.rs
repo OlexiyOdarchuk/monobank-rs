@@ -43,7 +43,8 @@
 //!
 //! Each call is one `tracing` span, `monobank.request`, with the method, the path
 //! template of the spec (`/personal/statement/{account}/{from}/{to}`: no ids), the
-//! status and the attempt number; retries add a `debug` event. The SDK logs no tokens,
+//! status and the attempt number; retries add a `debug` event with the pause before the
+//! retry (`wait_ms`, without the rate limiter's wait after it). The SDK logs no tokens,
 //! ids, query strings, bodies or personal data, and `Display`/`Debug` of [`Error`] and
 //! [`Secret`] leave them out too. The HTTP libraries have logs of their own: ureq (the
 //! blocking client) logs the request line, with the path and query, and `Location` at

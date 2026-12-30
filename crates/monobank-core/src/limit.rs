@@ -209,7 +209,8 @@ impl fmt::Debug for RateLimitContext<'_> {
 /// allows `/personal/client-info` and a statement request once each per 60 seconds. An
 /// `IntervalLimiter` makes the client wait instead of getting HTTP 429. The SDK's own
 /// repeats of a failed request wait for the interval too, so a call that is repeated
-/// takes longer: with 60 s and the default three attempts, up to two minutes more.
+/// takes longer, up to (attempts − 1) × interval: with 60 s and the default three
+/// attempts, two minutes. With an interval of hours that is hours:
 /// [`RetryPolicy::none`](crate::RetryPolicy::none) turns the repeats off.
 ///
 /// - [`new`](Self::new): one interval for every request of the client.

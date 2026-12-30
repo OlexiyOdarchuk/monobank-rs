@@ -170,7 +170,8 @@ spaces each key separately. Corporate statements use the access and account toge
 share a key across accounts. Jars use the jar id. Calls without
 a key share one interval. It is asked before every attempt, retries included: a retry waits for its
 pause and then for the limiter (the longer one decides, they do not add up). So a retried call takes
-longer, with 60 s and 3 attempts up to two minutes more; `RetryPolicy::none()` turns retries off. If
+longer, up to (attempts - 1) × interval: turn retries off with `RetryPolicy::none()` when the interval is
+long. Webhook receivers fetch the bank's key past the client's limiter. If
 your own limiter fails before the first attempt, the call returns `Error::RateLimiter` and nothing was
 sent; before a retry it returns the failure that caused the retry. Make one client per token and share it:
 clones share the limiter. To share a limit between different clients of one token, wrap the limiter in an `Arc`; never share
@@ -181,7 +182,9 @@ For several processes implement `RateLimiter` over Redis or a database.
 ```rust
 // A safety net on top of the cache: if some loop asks too often, the client waits
 // instead of the bank answering HTTP 429 (and, for a flood, blocking the address).
+// No repeats: they would wait for the limiter too, 5 minutes each.
 let client = PublicClient::builder()
+    .retry(RetryPolicy::none())
     .rate_limiter(IntervalLimiter::new(Duration::from_secs(5 * 60)))
     .build()?;
 ```

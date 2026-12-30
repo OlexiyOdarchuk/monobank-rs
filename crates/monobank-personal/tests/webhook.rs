@@ -23,7 +23,7 @@ use monobank_personal::webhook::{
     Claim, ClaimToken, Deduper, Delivery, MemoryDeduper, Receiver, SignatureError, WebhookError,
     WebhookEvent,
 };
-use monobank_personal::{BoxFuture, Error, PublicClient, RetryPolicy};
+use monobank_personal::{BoxFuture, Error, IntervalLimiter, PublicClient, RetryPolicy};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -639,6 +639,55 @@ async fn a_slow_key_fetch_is_503_and_the_next_delivery_gets_its_result() {
     })
     .await
     .expect("finished in time");
+}
+
+/// The limiter of the key client paces its other calls only. With it, a fetch repeated
+/// after a failure would wait out the interval, past the time the key cache gives a fetch.
+#[tokio::test]
+async fn the_key_is_fetched_past_the_rate_limiter_of_its_client() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bank/currency"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_one(), ID_ONE))
+        .mount(&server)
+        .await;
+    let client = PublicClient::builder()
+        .base_url(server.uri())
+        .retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))
+        .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
+        .build()
+        .unwrap();
+    // The limiter's slot of this minute is taken.
+    client.rates().await.unwrap();
+    let receiver = Receiver::builder()
+        .key_client(client.clone())
+        .build()
+        .unwrap();
+    // The first attempt gets 503, the repeat gets the key: within the delivery's wait.
+    let delivery = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap();
+    assert!(!delivery.is_duplicate());
+    assert_eq!(
+        sync_calls(&server).await,
+        3,
+        "the rates, then two key calls"
+    );
+    // The client itself keeps its limiter.
+    let rates = tokio::time::timeout(Duration::from_millis(200), client.rates()).await;
+    assert!(rates.is_err(), "{rates:?}");
 }
 
 #[tokio::test]

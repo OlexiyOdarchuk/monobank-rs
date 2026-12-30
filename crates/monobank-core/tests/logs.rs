@@ -82,30 +82,41 @@ const SECRETS: [&str; 9] = [
     "WEBHOOK-BODY-SECRET",
 ];
 
-/// Fails before a repeat, with an error that names the key and its store.
-#[derive(Default)]
-struct FailsOnRepeat(AtomicUsize);
+/// Fails before a repeat, with an error that names the key and its store: as
+/// `Error::RateLimiter`, or as an error that prints what it holds.
+struct FailsOnRepeat {
+    asked: AtomicUsize,
+    as_rate_limiter: bool,
+}
 
 impl RateLimiter for FailsOnRepeat {
     fn acquire<'a>(
         &'a self,
         call: RateLimitContext<'a>,
     ) -> BoxFuture<'a, monobank_core::Result<()>> {
-        let first = self.0.fetch_add(1, Ordering::SeqCst) == 0;
+        let as_rate_limiter = self.as_rate_limiter;
+        let first = self.asked.fetch_add(1, Ordering::SeqCst) == 0;
         let key = call.key().unwrap_or_default().to_owned();
         Box::pin(async move {
             if first {
                 return Ok(());
             }
             let error = format!("redis://STORE-SECRET is down, key {key}");
-            Err(Error::RateLimiter(error.into()))
+            Err(if as_rate_limiter {
+                Error::RateLimiter(error.into())
+            } else {
+                Error::InsecureUrl(error)
+            })
         })
     }
 }
 
 /// A limiter that fails before a repeat is only logged: a `warn` without the error it
 /// wraps, which is the user's and may hold the key or the store's address.
-async fn a_limiter_that_fails_on_a_repeat_is_logged_without_its_source() {
+async fn a_limiter_that_fails_on_a_repeat_is_logged_without_its_source(
+    as_rate_limiter: bool,
+    logged: &str,
+) {
     let capture = Capture::default();
     let _guard = tracing::subscriber::set_default(capture.clone());
     let server = MockServer::start().await;
@@ -116,7 +127,10 @@ async fn a_limiter_that_fails_on_a_repeat_is_logged_without_its_source() {
     let transport = Transport::builder("https://api.monobank.ua")
         .base_url(server.uri())
         .retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))
-        .rate_limiter(FailsOnRepeat::default())
+        .rate_limiter(FailsOnRepeat {
+            asked: AtomicUsize::new(0),
+            as_rate_limiter,
+        })
         .build()
         .unwrap();
     let request = ApiRequest::get("/x/{id}")
@@ -135,11 +149,7 @@ async fn a_limiter_that_fails_on_a_repeat_is_logged_without_its_source() {
         .filter(|line| line.contains("the rate limiter failed before a repeat"))
         .collect();
     assert_eq!(ours.len(), 1, "{lines:?}");
-    assert!(
-        ours.iter()
-            .all(|line| line.contains("the client-side rate limiter failed")),
-        "{ours:?}"
-    );
+    assert!(ours.iter().all(|line| line.contains(logged)), "{ours:?}");
     for secret in SECRETS {
         assert!(!lines.iter().any(|l| l.contains(secret)), "{secret}");
     }
@@ -148,7 +158,13 @@ async fn a_limiter_that_fails_on_a_repeat_is_logged_without_its_source() {
 #[tokio::test]
 async fn nothing_private_in_logs() {
     // In this test, not one of its own: see the top of the file.
-    a_limiter_that_fails_on_a_repeat_is_logged_without_its_source().await;
+    for (as_rate_limiter, logged) in [
+        (true, "the client-side rate limiter failed"),
+        (false, "not an Error::RateLimiter"),
+    ] {
+        a_limiter_that_fails_on_a_repeat_is_logged_without_its_source(as_rate_limiter, logged)
+            .await;
+    }
 
     let capture = Capture::default();
     let _guard = tracing::subscriber::set_default(capture.clone());
