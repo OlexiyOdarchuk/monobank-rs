@@ -362,7 +362,7 @@ pub use registry::{TargetId, TargetOwner};
 
 pub(crate) use self::deliver::Sender;
 pub(crate) use self::raw::RawEvent;
-pub(crate) use self::raw::{body_text, event_time};
+pub(crate) use self::raw::event_time;
 pub(crate) use self::registry::Registration;
 use super::{StatementEvent, WebhookEvent};
 use crate::client::Client;

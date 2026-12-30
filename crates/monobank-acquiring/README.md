@@ -13,6 +13,11 @@
 Підпис замовлень кнопки monopay (`monopay::MonopaySigningKey`) зроблено за опублікованим
 алгоритмом, але з живим банком його ще не перевірено.
 
+Окрім асинхронного клієнта (tokio) є блокуючий (`blocking::Client`, feature `blocking`,
+без tokio) і чисті виклики `calls`, що будують запит і читають відповідь без
+вводу-виводу: для власного транспорту чи пристрою. Без feature `std` крейт збирається як
+`no_std` з `alloc`.
+
 ```rust
 use monobank_acquiring::invoice::InvoiceRequest;
 use monobank_acquiring::{Client, Currency, Money};

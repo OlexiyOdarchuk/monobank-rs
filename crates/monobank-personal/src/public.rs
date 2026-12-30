@@ -1,90 +1,25 @@
 //! The client for the endpoints of the personal API that need no token.
 
-use monobank_core::{ApiRequest, Call, NoAuth, Result, Transport, TransportBuilder, endpoints};
+use monobank_core::ApiRequest;
+
+#[cfg(feature = "blocking")]
+use crate::blocking;
 
 use crate::rates::Rates;
 use crate::server_key::ServerKey;
+#[cfg(feature = "tokio")]
+pub use with_tokio::{PublicClient, PublicClientBuilder};
 
 /// Where the personal API lives (`servers` of the spec).
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 pub(crate) const API_BASE_URL: &str = "https://api.monobank.ua";
 
-/// A client for the public endpoints of the personal API: exchange rates and the bank's
-/// public key. No token and no account are needed.
-///
-/// `new` never fails and does no I/O; `builder` changes the defaults (see
-/// [`PublicClientBuilder`]). Cheap to clone: clones share the connection pool and the
-/// rate limiter.
-///
-/// ```no_run
-/// use monobank_personal::PublicClient;
-///
-/// # async fn run() -> monobank_personal::Result<()> {
-/// let client = PublicClient::new();
-/// let rates = client.rates().await?;
-/// println!("{} rates", rates.len());
-/// # Ok(())
-/// # }
-/// ```
-#[derive(Debug, Clone)]
-pub struct PublicClient {
-    transport: Transport,
-}
-
-impl Default for PublicClient {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PublicClient {
-    /// How the reports of undocumented behaviour of a receiver built on this client
-    /// leave: through its proxy, held back by its test settings.
-    pub(crate) fn report_via(&self) -> &monobank_core::report::Via {
-        self.transport.report_via()
-    }
-
-    /// A client with the defaults: `https://api.monobank.ua`, the SDK's own HTTP client
-    /// (built on the first call), [`RetryPolicy::default`](crate::RetryPolicy::default),
-    /// no rate limiter.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            transport: Transport::new(API_BASE_URL),
-        }
-    }
-
-    /// A builder to change the defaults: timeouts, a proxy, a test server, retries,
-    /// a rate limiter.
-    ///
-    /// ```
-    /// use std::time::Duration;
-    ///
-    /// use monobank_personal::{IntervalLimiter, PublicClient};
-    ///
-    /// # fn run() -> monobank_personal::Result<()> {
-    /// let client = PublicClient::builder()
-    ///     .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
-    ///     .build()?;
-    /// # let _ = client;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn builder() -> PublicClientBuilder {
-        PublicClientBuilder {
-            transport: Transport::builder(API_BASE_URL),
-        }
-    }
-
-    /// Runs a call of this client: the front-end of [`calls`](crate::calls).
-    async fn send<T>(&self, call: Call<T>) -> Result<T> {
-        self.transport.execute_call(call, &NoAuth).await
-    }
-}
-
-endpoints! {
+monobank_core::endpoints! {
     /// The pure forms of [`PublicClient`]'s endpoints, gathered in [`calls`](crate::calls).
     pub(crate) mod public_calls;
+    #[cfg(feature = "tokio")]
     impl PublicClient via send;
+    impl blocking::PublicClient via send;
 
     /// The bank's exchange rates: a [`Rate`](crate::Rate) row per currency pair.
     ///
@@ -174,33 +109,114 @@ endpoints! {
     }
 }
 
-/// Changes the defaults of a [`PublicClient`]; made by [`PublicClient::builder`].
-///
-/// Only [`build`](Self::build) can fail, for a base URL that is invalid or plain
-/// `http` to another machine.
-#[derive(Debug, Clone)]
-#[must_use]
-pub struct PublicClientBuilder {
-    transport: TransportBuilder,
-}
+/// The async client (`tokio` feature).
+#[cfg(feature = "tokio")]
+mod with_tokio {
+    use monobank_core::{Call, NoAuth, Result, Transport, TransportBuilder};
 
-impl PublicClientBuilder {
-    monobank_core::transport_builder_methods!(transport);
+    use super::API_BASE_URL;
 
-    /// Makes the client. Its HTTP client is built on the first call, or here with
-    /// `configure_reqwest_0_13` (`reqwest-0_13` feature).
+    /// A client for the public endpoints of the personal API: exchange rates and the bank's
+    /// public key. No token and no account are needed.
     ///
-    /// # Errors
+    /// `new` never fails and does no I/O; `builder` changes the defaults (see
+    /// [`PublicClientBuilder`]). Cheap to clone: clones share the connection pool and the
+    /// rate limiter.
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the base URL is not
-    ///   an absolute `http` or `https` URL, or has a user name, password, query or
-    ///   fragment.
-    /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
-    ///   `http` to a host other than this machine, without
-    ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
-    pub fn build(self) -> Result<PublicClient> {
-        Ok(PublicClient {
-            transport: self.transport.build()?,
-        })
+    /// ```no_run
+    /// use monobank_personal::PublicClient;
+    ///
+    /// # async fn run() -> monobank_personal::Result<()> {
+    /// let client = PublicClient::new();
+    /// let rates = client.rates().await?;
+    /// println!("{} rates", rates.len());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[derive(Debug, Clone)]
+    pub struct PublicClient {
+        transport: Transport,
+    }
+
+    impl Default for PublicClient {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl PublicClient {
+        /// How the reports of undocumented behaviour of a receiver built on this client
+        /// leave: through its proxy, held back by its test settings.
+        pub(crate) fn report_via(&self) -> &monobank_core::report::Via {
+            self.transport.report_via()
+        }
+
+        /// A client with the defaults: `https://api.monobank.ua`, the SDK's own HTTP client
+        /// (built on the first call), [`RetryPolicy::default`](crate::RetryPolicy::default),
+        /// no rate limiter.
+        #[must_use]
+        pub fn new() -> Self {
+            Self {
+                transport: Transport::new(API_BASE_URL),
+            }
+        }
+
+        /// A builder to change the defaults: timeouts, a proxy, a test server, retries,
+        /// a rate limiter.
+        ///
+        /// ```
+        /// use std::time::Duration;
+        ///
+        /// use monobank_personal::{IntervalLimiter, PublicClient};
+        ///
+        /// # fn run() -> monobank_personal::Result<()> {
+        /// let client = PublicClient::builder()
+        ///     .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
+        ///     .build()?;
+        /// # let _ = client;
+        /// # Ok(())
+        /// # }
+        /// ```
+        pub fn builder() -> PublicClientBuilder {
+            PublicClientBuilder {
+                transport: Transport::builder(API_BASE_URL),
+            }
+        }
+
+        /// Runs a call of this client: the front-end of [`calls`](crate::calls).
+        pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
+            self.transport.execute_call(call, &NoAuth).await
+        }
+    }
+
+    /// Changes the defaults of a [`PublicClient`]; made by [`PublicClient::builder`].
+    ///
+    /// Only [`build`](Self::build) can fail, for a base URL that is invalid or plain
+    /// `http` to another machine.
+    #[derive(Debug, Clone)]
+    #[must_use]
+    pub struct PublicClientBuilder {
+        transport: TransportBuilder,
+    }
+
+    impl PublicClientBuilder {
+        monobank_core::transport_builder_methods!(transport);
+
+        /// Makes the client. Its HTTP client is built on the first call, or here with
+        /// `configure_reqwest_0_13` (`reqwest-0_13` feature).
+        ///
+        /// # Errors
+        ///
+        /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the base URL is not
+        ///   an absolute `http` or `https` URL, or has a user name, password, query or
+        ///   fragment.
+        /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
+        ///   `http` to a host other than this machine, without
+        ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+        pub fn build(self) -> Result<PublicClient> {
+            Ok(PublicClient {
+                transport: self.transport.build()?,
+            })
+        }
     }
 }

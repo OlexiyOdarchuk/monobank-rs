@@ -50,28 +50,30 @@
 //! # }
 //! ```
 
-use std::fmt;
+use core::fmt;
 
 use monobank_core::Method;
 use monobank_core::{
-    Answer, ApiError, ApiRequest, Call, DecodeError, Error, InvalidRequest, NoAuth, Result,
-    RetryClass, Transport, TransportBuilder, endpoints,
+    Answer, ApiError, ApiRequest, Call, DecodeError, Error, InvalidRequest, Result, RetryClass,
 };
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
-use url::Url;
 
-use crate::public::API_BASE_URL;
+#[cfg(feature = "blocking")]
+use crate::blocking;
+use crate::prelude::*;
 use crate::redact::Redacted;
 use monobank_core::id_type;
 
 pub use crate::jar_link::JarPayLink;
+#[cfg(feature = "tokio")]
+pub use with_tokio::{JarClient, JarClientBuilder};
 
 /// Where the share links of jars live.
 pub(crate) const SEND_BASE_URL: &str = "https://send.monobank.ua";
 
 const LONG_ID_ROUTE: &str = "/bank/jar/{longJarId}";
-const SHORT_ID_ROUTE: &str = "/api/handler";
+pub(crate) const SHORT_ID_ROUTE: &str = "/api/handler";
 
 id_type! {
     /// The long id of a jar (`longJarId`, also sent as `extJarId`): 32 characters.
@@ -333,7 +335,7 @@ pub(crate) struct JarPageWire {
 }
 
 /// `null` read as the default value, like a missing field.
-fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+fn null_as_default<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Default + Deserialize<'de>,
@@ -390,85 +392,12 @@ impl ErrorProbe {
     }
 }
 
-/// A client for public jars. No token is needed.
-///
-/// It talks to two hosts: `https://api.monobank.ua` ([`by_long_id`](Self::by_long_id))
-/// and `https://send.monobank.ua` ([`by_short_id`](Self::by_short_id)). `new` never
-/// fails and does no I/O; `builder` changes the defaults (see [`JarClientBuilder`]).
-/// Cheap to clone: clones share the connection pools and the rate limiter.
-///
-/// ```no_run
-/// use monobank_personal::jar::{JarClient, LongJarId};
-///
-/// # async fn run() -> monobank_personal::Result<()> {
-/// let client = JarClient::new();
-/// let jar = client.by_long_id(&LongJarId::new("2zQL6sqnKgTYi7e69271YYWKTXTfMK8g")).await?;
-/// println!("{}: {}", jar.title, jar.amount());
-/// # Ok(())
-/// # }
-/// ```
-#[derive(Debug, Clone)]
-pub struct JarClient {
-    api: Transport,
-    send: Transport,
-}
-
-impl Default for JarClient {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl JarClient {
-    /// A client with the defaults: the bank's two hosts, the SDK's own HTTP client
-    /// (built on the first call), [`RetryPolicy::default`](crate::RetryPolicy::default),
-    /// no rate limiter.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            api: Transport::new(API_BASE_URL),
-            send: Transport::new(SEND_BASE_URL),
-        }
-    }
-
-    /// A builder to change the defaults: timeouts, a proxy, test servers, retries, a
-    /// rate limiter.
-    ///
-    /// ```
-    /// use monobank_personal::jar::JarClient;
-    ///
-    /// # fn run() -> monobank_personal::Result<()> {
-    /// let client = JarClient::builder()
-    ///     .base_url("http://127.0.0.1:9000")
-    ///     .send_base_url("http://127.0.0.1:9001")
-    ///     .build()?;
-    /// # let _ = client;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn builder() -> JarClientBuilder {
-        JarClientBuilder {
-            transport: Transport::builder(API_BASE_URL),
-            send_base_url: None,
-        }
-    }
-
-    /// Runs a call of this client: [`by_short_id`](Self::by_short_id)'s on
-    /// `send.monobank.ua`, the others on `api.monobank.ua`.
-    async fn send<T>(&self, call: Call<T>) -> Result<T> {
-        let transport = if call.request().route() == SHORT_ID_ROUTE {
-            &self.send
-        } else {
-            &self.api
-        };
-        transport.execute_call(call, &NoAuth).await
-    }
-}
-
-endpoints! {
+monobank_core::endpoints! {
     /// The pure forms of [`JarClient`]'s endpoints, gathered in [`calls`](crate::calls).
     pub(crate) mod jar_calls;
+    #[cfg(feature = "tokio")]
     impl JarClient via send;
+    impl blocking::JarClient via send;
 
     /// A jar by its long id: name, owner, balance, goal.
     ///
@@ -570,75 +499,165 @@ fn short_id_call(id: &ShortJarId) -> Result<Call<JarPage>> {
     }))
 }
 
-/// Changes the defaults of a [`JarClient`]; made by [`JarClient::builder`].
-///
-/// The settings apply to both hosts, except the addresses: [`base_url`](Self::base_url)
-/// replaces `https://api.monobank.ua` ([`JarClient::by_long_id`]) and
-/// [`send_base_url`](Self::send_base_url) replaces `https://send.monobank.ua`
-/// ([`JarClient::by_short_id`]). Both hosts share one rate limiter. Each call gives it
-/// the jar's id as the key ([`RateLimitContext::key`](crate::RateLimitContext::key)):
-/// the long id for `by_long_id`, the short id for `by_short_id`, so
-/// `IntervalLimiter::per_key` paces each jar on its own. The route
-/// ([`RateLimitContext::route`](crate::RateLimitContext::route):
-/// `/bank/jar/{longJarId}` or `/api/handler`) tells the hosts apart.
-///
-/// Only [`build`](Self::build) can fail, for a URL that is invalid or plain `http` to
-/// another machine.
-#[derive(Clone)]
-#[must_use]
-pub struct JarClientBuilder {
-    transport: TransportBuilder,
-    send_base_url: Option<String>,
-}
+/// The async client (`tokio` feature).
+#[cfg(feature = "tokio")]
+mod with_tokio {
+    use core::fmt;
 
-impl fmt::Debug for JarClientBuilder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Only the origin: the text is not checked yet and may hold a password or a
-        // query string.
-        let send_origin = self.send_base_url.as_deref().map(|url| {
-            Url::parse(url).map_or_else(
-                |_| "<invalid>".to_owned(),
-                |u| u.origin().ascii_serialization(),
-            )
-        });
-        f.debug_struct("JarClientBuilder")
-            .field("transport", &self.transport)
-            .field("send_base_url", &send_origin)
-            .finish()
-    }
-}
+    use monobank_core::{Call, NoAuth, Result, Transport, TransportBuilder};
+    use url::Url;
 
-impl JarClientBuilder {
-    monobank_core::transport_builder_methods!(transport);
+    use super::{SEND_BASE_URL, SHORT_ID_ROUTE};
+    use crate::public::API_BASE_URL;
+    // Names the docs link to; the code needs them only through paths.
+    #[cfg(doc)]
+    use crate::Error;
 
-    /// Sends [`JarClient::by_short_id`] to another address instead of
-    /// `https://send.monobank.ua`: a test server, a proxy. `build` checks it by the
-    /// same rules as [`base_url`](Self::base_url).
-    pub fn send_base_url(mut self, url: impl Into<String>) -> Self {
-        self.send_base_url = Some(url.into());
-        self
+    /// A client for public jars. No token is needed.
+    ///
+    /// It talks to two hosts: `https://api.monobank.ua` ([`by_long_id`](Self::by_long_id))
+    /// and `https://send.monobank.ua` ([`by_short_id`](Self::by_short_id)). `new` never
+    /// fails and does no I/O; `builder` changes the defaults (see [`JarClientBuilder`]).
+    /// Cheap to clone: clones share the connection pools and the rate limiter.
+    ///
+    /// ```no_run
+    /// use monobank_personal::jar::{JarClient, LongJarId};
+    ///
+    /// # async fn run() -> monobank_personal::Result<()> {
+    /// let client = JarClient::new();
+    /// let jar = client.by_long_id(&LongJarId::new("2zQL6sqnKgTYi7e69271YYWKTXTfMK8g")).await?;
+    /// println!("{}: {}", jar.title, jar.amount());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[derive(Debug, Clone)]
+    pub struct JarClient {
+        api: Transport,
+        send: Transport,
     }
 
-    /// Makes the client. Its HTTP clients are built on the first call to each host, or
-    /// here with `configure_reqwest_0_13`.
+    impl Default for JarClient {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl JarClient {
+        /// A client with the defaults: the bank's two hosts, the SDK's own HTTP client
+        /// (built on the first call), [`RetryPolicy::default`](crate::RetryPolicy::default),
+        /// no rate limiter.
+        #[must_use]
+        pub fn new() -> Self {
+            Self {
+                api: Transport::new(API_BASE_URL),
+                send: Transport::new(SEND_BASE_URL),
+            }
+        }
+
+        /// A builder to change the defaults: timeouts, a proxy, test servers, retries, a
+        /// rate limiter.
+        ///
+        /// ```
+        /// use monobank_personal::jar::JarClient;
+        ///
+        /// # fn run() -> monobank_personal::Result<()> {
+        /// let client = JarClient::builder()
+        ///     .base_url("http://127.0.0.1:9000")
+        ///     .send_base_url("http://127.0.0.1:9001")
+        ///     .build()?;
+        /// # let _ = client;
+        /// # Ok(())
+        /// # }
+        /// ```
+        pub fn builder() -> JarClientBuilder {
+            JarClientBuilder {
+                transport: Transport::builder(API_BASE_URL),
+                send_base_url: None,
+            }
+        }
+
+        /// Runs a call of this client: [`by_short_id`](Self::by_short_id)'s on
+        /// `send.monobank.ua`, the others on `api.monobank.ua`.
+        pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
+            let transport = if call.request().route() == SHORT_ID_ROUTE {
+                &self.send
+            } else {
+                &self.api
+            };
+            transport.execute_call(call, &NoAuth).await
+        }
+    }
+
+    /// Changes the defaults of a [`JarClient`]; made by [`JarClient::builder`].
     ///
-    /// # Errors
+    /// The settings apply to both hosts, except the addresses: [`base_url`](Self::base_url)
+    /// replaces `https://api.monobank.ua` ([`JarClient::by_long_id`]) and
+    /// [`send_base_url`](Self::send_base_url) replaces `https://send.monobank.ua`
+    /// ([`JarClient::by_short_id`]). Both hosts share one rate limiter. Each call gives it
+    /// the jar's id as the key ([`RateLimitContext::key`](crate::RateLimitContext::key)):
+    /// the long id for `by_long_id`, the short id for `by_short_id`, so
+    /// `IntervalLimiter::per_key` paces each jar on its own. The route
+    /// ([`RateLimitContext::route`](crate::RateLimitContext::route):
+    /// `/bank/jar/{longJarId}` or `/api/handler`) tells the hosts apart.
     ///
-    /// - [`Error::InvalidRequest`] if a base URL is not an absolute `http` or `https`
-    ///   URL, or has a user name, password, query or fragment.
-    /// - [`Error::InsecureUrl`] if a base URL is plain `http` to a host other than
-    ///   this machine, without
-    ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
-    pub fn build(self) -> Result<JarClient> {
-        let send_url = self
-            .send_base_url
-            .unwrap_or_else(|| SEND_BASE_URL.to_owned());
-        // A clone shares the rate limiter. Each transport builds its own HTTP client
-        // (on its first call, or here with `configure_reqwest_0_13`): two hosts, two
-        // connection pools anyway.
-        let send = self.transport.clone().base_url(send_url).build()?;
-        let api = self.transport.build()?;
-        Ok(JarClient { api, send })
+    /// Only [`build`](Self::build) can fail, for a URL that is invalid or plain `http` to
+    /// another machine.
+    #[derive(Clone)]
+    #[must_use]
+    pub struct JarClientBuilder {
+        transport: TransportBuilder,
+        send_base_url: Option<String>,
+    }
+
+    impl fmt::Debug for JarClientBuilder {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            // Only the origin: the text is not checked yet and may hold a password or a
+            // query string.
+            let send_origin = self.send_base_url.as_deref().map(|url| {
+                Url::parse(url).map_or_else(
+                    |_| "<invalid>".to_owned(),
+                    |u| u.origin().ascii_serialization(),
+                )
+            });
+            f.debug_struct("JarClientBuilder")
+                .field("transport", &self.transport)
+                .field("send_base_url", &send_origin)
+                .finish()
+        }
+    }
+
+    impl JarClientBuilder {
+        monobank_core::transport_builder_methods!(transport);
+
+        /// Sends [`JarClient::by_short_id`] to another address instead of
+        /// `https://send.monobank.ua`: a test server, a proxy. `build` checks it by the
+        /// same rules as [`base_url`](Self::base_url).
+        pub fn send_base_url(mut self, url: impl Into<String>) -> Self {
+            self.send_base_url = Some(url.into());
+            self
+        }
+
+        /// Makes the client. Its HTTP clients are built on the first call to each host, or
+        /// here with `configure_reqwest_0_13`.
+        ///
+        /// # Errors
+        ///
+        /// - [`Error::InvalidRequest`] if a base URL is not an absolute `http` or `https`
+        ///   URL, or has a user name, password, query or fragment.
+        /// - [`Error::InsecureUrl`] if a base URL is plain `http` to a host other than
+        ///   this machine, without
+        ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+        pub fn build(self) -> Result<JarClient> {
+            let send_url = self
+                .send_base_url
+                .unwrap_or_else(|| SEND_BASE_URL.to_owned());
+            // A clone shares the rate limiter. Each transport builds its own HTTP client
+            // (on its first call, or here with `configure_reqwest_0_13`): two hosts, two
+            // connection pools anyway.
+            let send = self.transport.clone().base_url(send_url).build()?;
+            let api = self.transport.build()?;
+            Ok(JarClient { api, send })
+        }
     }
 }
 

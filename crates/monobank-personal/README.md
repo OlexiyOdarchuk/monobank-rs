@@ -63,7 +63,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Запити до банок не описані в опублікованих специфікаціях банку й можуть змінитися без
 попередження.
 
-Features: `rustls` (типово) або `native-tls` для TLS.
+Features: `rustls` (типово) або `native-tls` для TLS. `tokio` (типово) дає асинхронні клієнти й
+приймач вебхуків; `blocking` дає блокувальні клієнти на ureq (`blocking::Client`,
+`blocking::PublicClient`, `blocking::JarClient`) без tokio і reqwest:
+`default-features = false, features = ["blocking", "rustls"]`. Без `std` (типово увімкнений)
+крейт збирається як `no_std` + `alloc` для пристроїв: моделі, чисті виклики `calls`, перевірка
+підпису й розбір вебхука.
 
 Ліцензія: MIT OR Apache-2.0.
 

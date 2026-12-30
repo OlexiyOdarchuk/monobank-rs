@@ -14,10 +14,10 @@ readme = "README.md"
 default = ["std", "tokio", "rustls"]
 # The standard library. Without it the crate is `no_std` + `alloc`: the models, the key,
 # request signing at a time the caller gives, the pure calls (`calls`) and the statement
-# walk (`calls::StatementPager`), for devices. (The device build also needs
-# `monobank-personal` without `std`, which is not split yet.)
+# walk (`calls::StatementPager`), for devices.
 std = [
     "monobank-core/std",
+    "monobank-personal/std",
     "monobank-types/std",
     "serde/std",
     "serde_json/std",
@@ -30,10 +30,9 @@ std = [
 ]
 # The async client on tokio and reqwest (`Client`), its statement stream and the webhook
 # `Receiver` (personal's).
-tokio = ["std", "monobank-core/tokio", "dep:futures-util"]
+tokio = ["std", "monobank-personal/tokio", "monobank-core/tokio", "dep:futures-util"]
 # The blocking client on ureq (`blocking::Client`). The crate's own code needs no tokio
-# or reqwest for it, but `monobank-personal` (models and the statement walk) still brings
-# both until its own split (#164).
+# or reqwest for it.
 blocking = ["std", "monobank-core/blocking"]
 autoreport = ["tokio", "monobank-core/autoreport"]
 rustls = ["monobank-core/rustls", "monobank-personal/rustls"]
