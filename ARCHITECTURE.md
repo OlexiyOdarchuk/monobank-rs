@@ -548,15 +548,18 @@ size, and the limit also counts what a user's HTTP client decompresses.
 - Retried: transport errors before a response, 429, 500, 502, 503, 504. Never 4xx
   otherwise. Once the status is known it decides, whatever became of the body (#453,
   2026-12-30, as go-monobank-sdk does): an error answer whose body breaks off or times out
-  is an `ApiError` with what was read, repeated by the same rule as a whole one, and a call
-  that does not need the body of a success (`Call::empty`) succeeds. Only a success whose
-  body the call needs is `Error::Transport` (`TransportError::is_body`). A read (GET, HEAD)
+  is an `ApiError` with what was read, repeated by the same rule as a whole one. A success
+  whose body breaks off is `Error::Transport` (`TransportError::is_body`). A read (GET, HEAD)
   is then retried by the usual rule, as a second one does nothing twice; anything else
   never is, whatever its key or class: the host has the request (maintainer, 2026-12-30;
   before that nothing was). If what came of a write's answer is one complete JSON value
   that the model reads, the call succeeds: the data is whole and only the end of the
   transfer is missing (agreed with go-monobank-sdk, 2026-12-30). A bare number, `true` or
-  `null` does not count, as it does not show its end. An answer past the size limit is not
+  `null` does not count, as it does not show its end. If that value is a refusal (`errCode`
+  with `errText`, or alone), it is an `ApiError`. A write that reads no answer
+  (`Call::empty`) has nothing to go by: a broken body is always the error, whatever came,
+  also when nothing of an announced body did, since it could have been an `errCode`; a body
+  that is really empty (`Content-Length: 0`, a finished chunked one, 204) is a success. An answer past the size limit is not
   asked again; to a write its error says that the operation may have been done.
 - A success to a write whose body is lost must not look like an ordinary failure to a retry
   loop around the SDK: its text names the status and says that the operation may have been

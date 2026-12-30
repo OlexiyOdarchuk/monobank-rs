@@ -107,16 +107,16 @@ impl TransportError {
         self.kind.request
     }
 
-    /// The bank answered with a success status, but the body, which the call needs, could
+    /// The bank answered with a success status, but the body could
     /// not be read to the end: the connection broke or the time ran out. The bank handled
     /// the request, so for a payment, or another call that changes something, **the
     /// operation may have been done**: read its state, do not send it again. The text
     /// names the status.
     ///
     /// An error status whose body was lost is [`Error::Api`](crate::Error::Api), and a
-    /// call that returns nothing succeeds without the body. So does a call that changes
-    /// something if what came is a complete JSON answer, with only the end of the transfer
-    /// missing.
+    /// call that changes something succeeds if what came is a complete JSON answer that it
+    /// reads, with only the end of the transfer missing. A call that returns nothing reads
+    /// none, so for it any broken body is this error: what is lost may be a refusal.
     #[must_use]
     pub fn is_body(&self) -> bool {
         self.kind.body

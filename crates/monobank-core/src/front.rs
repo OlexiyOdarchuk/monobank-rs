@@ -156,11 +156,10 @@ pub(crate) enum BodyEnd {
 /// [`ApiRequest::read_limit`].
 #[derive(Debug)]
 pub(crate) enum Verdict {
-    /// An expected status with the whole body, or a call that does not need it: the
-    /// call's step reads it. With an error, the end of a write's answer was lost after
+    /// An expected status with the whole body: the call's step reads it. With an error, the end of a write's answer was lost after
     /// one complete JSON value: the error stands if the step cannot read that value.
     Expected(Option<Error>),
-    /// An expected status whose body the call needs, and the body broke off. `repeat`
+    /// An expected status whose body broke off. `repeat`
     /// for a read, which a second request cannot do twice; never for a write, whatever
     /// its key: the bank handled it.
     Broken { error: Error, repeat: bool },
@@ -172,7 +171,8 @@ pub(crate) enum Verdict {
         status: StatusCode,
         hint: Option<Duration>,
     },
-    /// The final answer with a status the request does not expect. `whole` is false for
+    /// The final answer with a status the request does not expect, or a write's refusal
+    /// sent with one it does. `whole` is false for
     /// a body cut at the limit or broken off, which is not reported.
     Failed {
         error: ApiError,
@@ -200,19 +200,28 @@ pub(crate) fn judge(
     if request.expects(status) {
         return match end {
             BodyEnd::Exceeded => Verdict::TooLarge(request.too_large(status)),
-            BodyEnd::Broken(error) if needs_body => {
+            BodyEnd::Broken(error) => {
                 // Not `is_replay_safe`: a key makes the SDK's own repeat safe, but a loop
                 // around the SDK may make a new key.
                 let write = !matches!(request.retry_class(), RetryClass::Safe);
+                // A call that reads no answer cannot see a refusal in one either.
+                let complete = needs_body && is_complete_json(body);
+                if write && complete && is_error_body(body) {
+                    let error = request.error(&answer(status, headers, body), now);
+                    return Verdict::Failed {
+                        error,
+                        whole: false,
+                    };
+                }
                 let error = Error::Transport(error.after_status(status, write));
                 let repeat = !write && [Method::GET, Method::HEAD].contains(request.method());
-                if !repeat && is_complete_json(body) {
+                if !repeat && complete {
                     Verdict::Expected(Some(error))
                 } else {
                     Verdict::Broken { error, repeat }
                 }
             }
-            BodyEnd::Broken(_) | BodyEnd::Whole => Verdict::Expected(None),
+            BodyEnd::Whole => Verdict::Expected(None),
         };
     }
     // An error body cut at the limit is not parsed for a message (`ApiError` skips any
@@ -242,6 +251,22 @@ pub(crate) fn judge(
 fn is_complete_json(body: &[u8]) -> bool {
     matches!(body.trim_ascii_start().first(), Some(b'{' | b'[' | b'"'))
         && serde_json::from_slice::<serde::de::IgnoredAny>(body).is_ok()
+}
+
+/// Whether the JSON `body` is a refusal the bank sends with a success status: an `errCode`
+/// with its `errText`, or alone. Other keys next to an `errCode` make it a model's own: an
+/// invoice says so why its payment failed.
+fn is_error_body(body: &[u8]) -> bool {
+    use serde_json::{Map, Value};
+    let Ok(map) = serde_json::from_slice::<Map<String, Value>>(body) else {
+        return false;
+    };
+    let refused = match map.get("errCode") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(code)) => !code.is_empty(),
+        Some(_) => true,
+    };
+    refused && (map.contains_key("errText") || map.len() == 1)
 }
 
 /// The error of a call whose step returned `error`, `lost` being [`Verdict::Expected`]'s.
@@ -940,8 +965,8 @@ mod tests {
         }
     }
 
-    // Once the status is known it decides (issue #453): the body matters only for a
-    // success that the call reads.
+    // Once the status is known it decides (issue #453). A success needs its body whole, also
+    // for a call that does not read it: what is lost may be a refusal (2026-12-30).
     #[test]
     fn a_broken_body_does_not_hide_the_status() {
         let get = ApiRequest::get("/x");
@@ -959,18 +984,14 @@ mod tests {
                 judged(needs_body, StatusCode::BAD_REQUEST),
                 Verdict::Failed { whole: false, .. }
             ));
+            assert!(matches!(
+                judged(needs_body, StatusCode::OK),
+                Verdict::Broken {
+                    error: Error::Transport(_),
+                    repeat: true
+                }
+            ));
         }
-        assert!(matches!(
-            judged(false, StatusCode::OK),
-            Verdict::Expected(None)
-        ));
-        assert!(matches!(
-            judged(true, StatusCode::OK),
-            Verdict::Broken {
-                error: Error::Transport(_),
-                repeat: true
-            }
-        ));
     }
 
     #[test]

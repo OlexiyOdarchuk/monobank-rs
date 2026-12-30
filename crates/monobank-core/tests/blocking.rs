@@ -1162,26 +1162,101 @@ async fn a_403_whose_json_broke_off_is_not_an_edge_block() {
     }
 }
 
-// Issue #453, item 2.
+// The rule agreed with go-monobank-sdk (2026-12-30): what is lost could have been an
+// `errCode`, so a write that reads no answer is not known to be done, whatever came.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_success_whose_body_is_not_needed_stays_one_when_the_body_breaks_off() {
+async fn a_write_without_an_answer_to_read_is_unknown_when_the_body_breaks_off() {
     for stall in [false, true] {
-        for body in ["", "{\"a"] {
+        for body in [
+            "",
+            r#"{"errCode":"X","errText":"no""#,
+            r#"{"status":"ok"}"#,
+            r#"{"errCode":"X","errText":"no"}"#,
+        ] {
             let script = broken_answer("200 OK", body, stall);
             for (result, connections) in on_broken(vec![script], || {
                 Call::empty(ApiRequest::post("/x")).map(|()| "done")
             })
             .await
             {
-                assert_eq!(result.unwrap(), "done");
+                let Err(Error::Transport(e)) = result else {
+                    panic!("{body}: {result:?}");
+                };
+                assert!(e.is_body() && !e.is_timeout(), "{body}: {e:?}");
+                assert!(e.to_string().contains("may have been done"), "{body}: {e}");
                 assert_eq!(connections, 1);
             }
         }
     }
-    // Only a success: a refusal is one whatever the call reads.
+    // Chunked, and the last chunk never comes.
+    let unfinished = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+    let script = Script::Write(unfinished.as_bytes().to_vec());
+    for (result, _) in on_broken(vec![script], || Call::empty(ApiRequest::post("/x"))).await {
+        assert!(
+            matches!(&result, Err(Error::Transport(e)) if e.is_body()),
+            "{result:?}"
+        );
+    }
+    // A refusal is one whatever the call reads.
     let script = broken_answer("400 Bad Request", "", false);
     for (result, _) in on_broken(vec![script], || Call::empty(ApiRequest::post("/x"))).await {
         assert_eq!(result.unwrap_err().api_error().unwrap().status(), 400);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_whose_answer_is_really_empty_is_a_success() {
+    for answer in [
+        "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n",
+        "HTTP/1.1 204 No Content\r\n\r\n",
+    ] {
+        let script = Script::Write(answer.as_bytes().to_vec());
+        let call = || {
+            let expected = [StatusCode::OK, StatusCode::NO_CONTENT];
+            Call::empty(ApiRequest::post("/x").expect(&expected))
+        };
+        for (result, connections) in on_broken(vec![script], call).await {
+            assert!(result.is_ok(), "{answer}: {result:?}");
+            assert_eq!(connections, 1);
+        }
+    }
+}
+
+// The bank's refusal in a success status, complete although the transfer broke off: known,
+// also to a model that every object fits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_complete_error_body_before_the_break_is_an_api_error() {
+    #[derive(Debug, serde::Deserialize)]
+    struct Loose {
+        #[serde(rename = "errCode")]
+        code: Option<String>,
+    }
+    for body in [r#"{"errCode":"X","errText":"no"}"#, r#"{"errCode":"X"}"#] {
+        let script = broken_answer("200 OK", body, false);
+        let strict = || Call::<Paid>::json(ApiRequest::post("/pay")).map(|_| ());
+        let loose = || Call::<Loose>::json(ApiRequest::post("/pay")).map(|_| ());
+        let results = [
+            on_broken(vec![script.clone()], strict).await,
+            on_broken(vec![script], loose).await,
+        ];
+        for (result, connections) in results.into_iter().flatten() {
+            let err = result.unwrap_err();
+            let api = err.api_error().unwrap_or_else(|| panic!("{body}: {err:?}"));
+            assert_eq!((api.status().as_u16(), api.code()), (200, Some("X")));
+            assert_eq!(connections, 1);
+        }
+    }
+    // A model's own `errCode` (why an invoice failed) or an empty one is no error body.
+    for (body, code) in [
+        (r#"{"errCode":"59","invoiceId":"i"}"#, "59"),
+        (r#"{"errCode":"","errText":""}"#, ""),
+    ] {
+        let script = broken_answer("200 OK", body, false);
+        let call = || Call::<Loose>::json(ApiRequest::post("/pay"));
+        for (result, _) in on_broken(vec![script], call).await {
+            assert_eq!(result.unwrap().code.as_deref(), Some(code), "{body}");
+        }
     }
 }
 

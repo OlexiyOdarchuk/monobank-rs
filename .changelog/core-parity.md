@@ -1,10 +1,11 @@
 - **Changed behaviour:** once the bank's status is known, it is told although the body of the
-  answer broke off or timed out: an error status is `Error::Api` (it was `Error::Transport`),
-  and a call that returns nothing succeeds. New `Call::empty` makes such a call.
+  answer broke off or timed out: an error status is `Error::Api` (it was `Error::Transport`).
+- New `Call::empty` makes a call that reads no answer. If the body of its success breaks off,
+  it is an error all the same: what is lost may be a refusal.
 - **Changed behaviour:** when a call that changes something was answered with success and the
   body was lost, `TransportError::is_timeout()` is false, and the error's text names the
   status and says that the operation may have been done. If what came is a complete JSON
-  answer, the call succeeds. The text of `ResponseTooLarge` says the same for such a call.
+  answer, a call that reads one succeeds, or is `Error::Api` if it is a refusal (`errCode`). The text of `ResponseTooLarge` says the same for such a call.
 - **Changed behaviour:** a read (`GET`, `HEAD`) whose answer broke off is repeated by the
   usual rule. A call that changes something never is.
 - New `max_response_size(bytes)` on the builder of every client: the largest successful

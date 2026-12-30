@@ -43,7 +43,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 /// | Variant | What happened | What to do |
 /// |---|---|---|
 /// | [`Api`](Error::Api) | The bank answered with a status the call does not expect. | See [`ApiError`]: its helpers say whether to retry, re-authenticate or show the message. |
-/// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection; or a success status whose body did not come whole, which the call needs ([`TransportError`] says which). Rarely: the SDK's HTTP client, built on the first request, could not be built (TLS start-up failed). | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, and with [`is_body`](TransportError::is_body) the bank has answered it with success, so check its status before sending it again. A failed TLS start-up is a problem of the system (certificates, TLS library), not of the network; each call tries again. |
+/// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection; or a success status whose body did not come whole ([`TransportError`] says which). Rarely: the SDK's HTTP client, built on the first request, could not be built (TLS start-up failed). | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, and with [`is_body`](TransportError::is_body) the bank has answered it with success, so check its status before sending it again. A failed TLS start-up is a problem of the system (certificates, TLS library), not of the network; each call tries again. |
 /// | [`Decode`](Error::Decode) | The bank answered with success, but the body is not what the SDK expects. | Log it and report it as a bug of the SDK: the bank changed its format. Do not repeat a payment: it went through. |
 /// | [`ResponseTooLarge`](Error::ResponseTooLarge) | The answer is bigger than the SDK reads (8 MiB; a call that returns documents has more). The rest was not read: the SDK stopped and discarded it (HTTP/1.1 closes the connection, HTTP/2 resets the stream). | Check the base URL, the proxy and the network: the bank's answers are far smaller. The request was sent, so a payment may have gone through; check its status before sending it again. |
 /// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
@@ -94,7 +94,7 @@ pub enum Error {
     Api(ApiError),
 
     /// The request did not get an answer (DNS, connect, TLS, timeout), or the bank
-    /// answered with a success status and the body, which the call needs, broke off
+    /// answered with a success status and the body broke off
     /// ([`TransportError::is_body`]). An error status is [`Api`](Self::Api) also when its
     /// body broke off.
     ///

@@ -101,8 +101,8 @@ type Parse<T> = Box<dyn FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T
 pub struct Call<T> {
     request: ApiRequest,
     parse: Parse<T>,
-    /// Whether `parse` looks at the body; without it a success stays one when the body
-    /// breaks off ([`empty`](Call::empty)).
+    /// Whether `parse` looks at the body. Without it ([`empty`](Call::empty)) nothing that
+    /// came of a body that broke off can say that the call worked.
     #[cfg_attr(not(any(feature = "tokio", feature = "blocking")), allow(dead_code))]
     needs_body: bool,
     /// The report check of the model the body decodes into (`crate::report`).
@@ -323,9 +323,13 @@ impl<T> Call<T> {
 
 impl Call<()> {
     /// A call that needs only the status: for an endpoint whose success has no body, or
-    /// one that says nothing. Whatever body a success has is not looked at, and a
-    /// connection that breaks while it is read does not fail the call: the bank has
-    /// already said that it worked.
+    /// one that says nothing. Whatever body a success has is not looked at.
+    ///
+    /// If the body breaks off, the call fails with
+    /// [`Error::Transport`](crate::Error::Transport)
+    /// ([`is_body`](crate::TransportError::is_body)), although nothing would read it: some
+    /// APIs send a refusal with a success status, and what is lost may be one. An empty
+    /// body is a success.
     ///
     /// ```
     /// use monobank_core::{Answer, ApiRequest, Call, Headers, StatusCode};
