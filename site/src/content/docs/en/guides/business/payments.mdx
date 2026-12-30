@@ -52,6 +52,8 @@ The bank writes balances as decimal numbers. The SDK keeps them as their exact t
 `DecimalAmount`, and `balance_money()` and `balance_in(currency)` give `Money`, or an
 `AmountError` if the number does not fit the currency. The IBAN in the path never
 reaches an error's `Display` or `Debug`, or the logs: they carry the path template only.
+A currency without a minor unit (`XAU`, `XDR`, `XXX`) gives an `AmountError` too. A
+day's `date` is `None` if the bank wrote no readable date.
 
 ## 2. Prepare the payment
 
@@ -73,7 +75,9 @@ reaches an error's `Display` or `Debug`, or the logs: they carry the path templa
 ### The key and repeats
 
 Make one `IdempotencyKey` per payment and store it with the `externalReference` before
-sending. The bank takes a repeat with the same key as the same payment, so the SDK
+sending. A key of your own is any text of 3 to 256 characters (spaces and Cyrillic
+included) with no whitespace at its ends and no control characters; it is sent as its
+UTF-8 bytes. The bank takes a repeat with the same key as the same payment, so the SDK
 repeats the call itself after a network error or a 5xx. If the call still returns
 `Error::Transport`, a 5xx, `Error::Decode` or `Error::ResponseTooLarge`, the bank may
 have the payment. Then either call again **with the same key**, or find the payment by

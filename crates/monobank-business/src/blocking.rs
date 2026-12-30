@@ -38,6 +38,7 @@ use monobank_core::{Call, Result, Secret, TokenAuth};
 use crate::common::{Iban, Page};
 use crate::pages::ContactWalk;
 use crate::salary::SalaryContact;
+use crate::salary::{CONTACTS, CONTACTS_SEARCH};
 use crate::statement::StatementItem;
 use crate::{Timestamp, calls};
 
@@ -227,7 +228,7 @@ impl Client {
         &self,
     ) -> impl Iterator<Item = Result<SalaryContact>> + Send + 'static {
         let client = self.clone();
-        contact_rows(move |page| client.salary_contacts(page))
+        contact_rows(CONTACTS, move |page| client.salary_contacts(page))
     }
 
     /// The salary contacts that match `query`, one at a time: the blocking form of the
@@ -250,7 +251,9 @@ impl Client {
     ) -> impl Iterator<Item = Result<SalaryContact>> + Send + 'static {
         let client = self.clone();
         let query = query.to_owned();
-        contact_rows(move |page| client.search_salary_contacts(&query, page))
+        contact_rows(CONTACTS_SEARCH, move |page| {
+            client.search_salary_contacts(&query, page)
+        })
     }
 }
 
@@ -314,11 +317,14 @@ impl Iterator for StatementRows {
 }
 
 /// Every contact, fetched page by page with `fetch` as a [`ContactWalk`] says.
-fn contact_rows<F>(mut fetch: F) -> impl Iterator<Item = Result<SalaryContact>> + Send + 'static
+fn contact_rows<F>(
+    route: &'static str,
+    mut fetch: F,
+) -> impl Iterator<Item = Result<SalaryContact>> + Send + 'static
 where
     F: FnMut(Page) -> Result<crate::salary::SalaryContactPage> + Send + 'static,
 {
-    let mut walk = ContactWalk::new(Page::MAX_LIMIT);
+    let mut walk = ContactWalk::new(Page::MAX_LIMIT, route);
     let mut rows = Vec::new().into_iter();
     std::iter::from_fn(move || {
         loop {
@@ -326,8 +332,8 @@ where
                 return Some(Ok(row));
             }
             let page = walk.next_page()?;
-            match fetch(page) {
-                Ok(answer) => rows = walk.take(answer).into_iter(),
+            match fetch(page).and_then(|answer| walk.take(answer)) {
+                Ok(new) => rows = new.into_iter(),
                 Err(e) => {
                     walk.stop();
                     return Some(Err(e));

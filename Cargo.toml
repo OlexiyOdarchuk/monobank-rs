@@ -58,6 +58,10 @@ bytes = "1"
 # No default features (no `std`): `monobank-acquiring` builds `no_std` with them; the
 # crates that need `std` turn it on.
 url = { version = "2", default-features = false }
+# Both already in the tree through `url`.
+idna = "1"
+icu_normalizer = { version = "2", default-features = false }
+icu_properties = { version = "2", default-features = false }
 percent-encoding = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }

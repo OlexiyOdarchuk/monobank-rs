@@ -107,7 +107,9 @@ async fn balances(client: &Client) -> Result<(), Box<dyn Error>> {
     {
         // `is_final`: every operation of that day is done; today's may still change.
         let balance = day.balance_in(account.currency)?;
-        println!("{} {balance} final: {}", day.date, day.is_final);
+        // `None` only if the bank wrote no readable date.
+        let date = day.date.map(|date| date.to_string()).unwrap_or_default();
+        println!("{date} {balance} final: {}", day.is_final);
     }
     // endregion
     Ok(())

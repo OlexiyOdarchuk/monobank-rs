@@ -21,7 +21,10 @@ Handle both events and make each action safe to repeat.
 2. At `hookUrl` accept payment POSTs. Enable the `business,axum` features of
    `monobank`. Give the receiver a separate `signingSecret`, the token endpoint's
    `active_tokens` and a function that writes the event to a durable queue. Both
-   endpoints must work without redirects.
+   endpoints must work without redirects. The bank gets the URLs as written, so the SDK
+   refuses a user name, a fragment, a backslash, spaces, control characters, a `%`
+   without two hex digits after it, and a host or path the URL parser would change (`127.1`,
+   `..`, look-alike characters). Write a host name with `ß` in its `xn--` form.
 
 <Example example="monobank/business_webhook#receiver" />
 
