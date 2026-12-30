@@ -3,7 +3,7 @@
 use core::fmt;
 use core::ops::RangeInclusive;
 
-use monobank_core::{ApiRequest, IdempotencyKey, Result, endpoints};
+use monobank_core::{ApiRequest, Call, IdempotencyKey, Result, endpoints};
 use monobank_types::{Currency, Money};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::common::{ExternalReference, Iban, PaymentId, invalid, require_text};
+use crate::common::{ExternalReference, Iban, PaymentId, invalid, not_blank, require_text};
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted};
 
@@ -24,16 +24,13 @@ const STATE_BY_REFERENCE: &str = "/ext/v1/payment/state";
 /// spec: 100 000 000.00 UAH).
 pub(crate) const MAX_AMOUNT: i64 = 10_000_000_000;
 
-/// Refuses an amount outside `1..=MAX_AMOUNT` minor units, as the spec bounds it: zero
-/// or less is a bug of the caller, not a payment.
-pub(crate) fn check_amount(minor: i64) -> Result<()> {
-    if (1..=MAX_AMOUNT).contains(&minor) {
-        Ok(())
-    } else {
-        Err(invalid(
-            "an amount must be 1 to 10000000000 minor units (0.01 to 100000000.00)",
-        ))
-    }
+pub(crate) const AMOUNT_RULE: &str =
+    "an amount must be 1 to 10000000000 minor units (0.01 to 100000000.00)";
+
+/// Whether the amount is within `1..=MAX_AMOUNT` minor units, as the spec bounds it:
+/// zero or less is a bug of the caller, not a payment.
+pub(crate) fn is_amount(minor: i64) -> bool {
+    (1..=MAX_AMOUNT).contains(&minor)
 }
 
 /// Refuses a text whose length in characters is outside what the spec allows.
@@ -293,6 +290,7 @@ impl Serialize for PaymentRequest {
 #[doc(alias = "CreatePaymentResponse")]
 pub struct PreparedPayment {
     /// The payment's id (`id`), for [`Client::payment_state`](crate::LinkClient::payment_state).
+    #[serde(deserialize_with = "not_blank")]
     pub id: PaymentId,
 }
 
@@ -320,6 +318,7 @@ pub struct PaymentStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<PaymentId>,
     /// Where it is (`state`).
+    #[serde(deserialize_with = "not_blank")]
     pub state: PaymentState,
 }
 
@@ -363,8 +362,8 @@ endpoints! {
     ///   [`description`](crate::ApiError::description) says why); 403 for a wrong
     ///   token or a token without the right to pay; 406. A 5xx: the bank may have the
     ///   payment, see above.
-    /// - [`Error::Decode`](crate::Error::Decode): the answer has no payment id (an
-    ///   empty body included). The bank may have the payment: see above.
+    /// - [`Error::Decode`](crate::Error::Decode): the answer has no payment id, or a
+    ///   blank one (an empty body included). The bank may have the payment: see above.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): see above.
     ///
@@ -403,7 +402,9 @@ endpoints! {
                 "corp-api pays in hryvnias only (currency 980): use Currency::UAH",
             ));
         }
-        check_amount(payment.amount.minor())?;
+        if !is_amount(payment.amount.minor()) {
+            return Err(invalid(AMOUNT_RULE));
+        }
         require_text(payment.sender_iban.as_str(), "the sender's IBAN is empty")?;
         require_text(
             &payment.destination,
@@ -438,9 +439,10 @@ endpoints! {
             require_text(reference.as_str(), "externalReference is empty or blank")?;
         }
         payment.check_texts()?;
-        ApiRequest::post(PREPARE)
+        let request = ApiRequest::post(PREPARE)
             .json(payment)?
-            .idempotency_key(key.clone())
+            .idempotency_key(key.clone());
+        Call::json(request).may_have_applied()
     }
 
     /// The state of a prepared payment, by the bank's id.
@@ -452,11 +454,11 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is empty;
-    ///   nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is empty or
+    ///   blank; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400, 403, 406 as the spec lists them.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::Decode`](crate::Error::Decode) (a blank `state` included),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/payment/{id}/state")]
     #[doc(alias = "get-payment-state")]
@@ -476,7 +478,8 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// As [`payment_state`](crate::LinkClient::payment_state).
+    /// As [`payment_state`](crate::LinkClient::payment_state): an empty or blank
+    /// `reference` is refused before sending.
     #[doc(alias = "/ext/v1/payment/state")]
     #[doc(alias = "get-payment-state-by-external-reference")]
     pub fn payment_state_by_reference(
@@ -494,11 +497,11 @@ mod tests {
 
     #[test]
     fn amounts_out_of_range_are_refused() {
-        assert!(check_amount(1).is_ok());
-        assert!(check_amount(MAX_AMOUNT).is_ok());
-        assert!(check_amount(0).is_err());
-        assert!(check_amount(-100).is_err());
-        assert!(check_amount(MAX_AMOUNT + 1).is_err());
+        assert!(is_amount(1));
+        assert!(is_amount(MAX_AMOUNT));
+        assert!(!is_amount(0));
+        assert!(!is_amount(-100));
+        assert!(!is_amount(MAX_AMOUNT + 1));
     }
 
     #[test]

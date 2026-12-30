@@ -291,6 +291,7 @@ struct DecodeErrorInner {
     status: StatusCode,
     source: serde_json::Error,
     body: String,
+    after_write: bool,
 }
 
 impl DecodeError {
@@ -310,7 +311,15 @@ impl DecodeError {
             status: status.into(),
             source,
             body: truncated_text(body),
+            after_write: false,
         }))
+    }
+
+    /// Marks the answer to a change, which [`Display`](fmt::Display) then says may have
+    /// been done.
+    pub(crate) fn after_write(mut self) -> Self {
+        self.0.after_write = true;
+        self
     }
 
     /// The HTTP method of the request.
@@ -383,7 +392,11 @@ impl fmt::Display for DecodeError {
             e.status,
             self.line(),
             self.column()
-        )
+        )?;
+        if e.after_write {
+            f.write_str("; the action may have been done: check before you repeat it")?;
+        }
+        Ok(())
     }
 }
 

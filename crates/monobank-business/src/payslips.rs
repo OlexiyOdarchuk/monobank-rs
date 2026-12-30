@@ -14,7 +14,9 @@ use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::empty;
-use crate::common::{invalid, lenient_time, require_text};
+use crate::common::{
+    invalid, invalid_row, lenient_date, lenient_time, null_as_default, require_text,
+};
 use crate::prelude::*;
 use crate::redact::Redacted;
 
@@ -42,7 +44,7 @@ const MAX_IDENTIFICATION_CHARS: usize = 50;
 /// let january: Period = "2026-01".parse()?;
 /// assert_eq!(january, Period::new(2026, 1)?);
 /// assert_eq!(january.to_string(), "2026-01");
-/// assert_eq!(Period::from(jiff::civil::date(2026, 1, 31)), january);
+/// assert_eq!(Period::try_from(jiff::civil::date(2026, 1, 31))?, january);
 /// # Ok::<(), monobank_business::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -81,13 +83,17 @@ impl Period {
     }
 }
 
-impl From<Date> for Period {
+impl TryFrom<Date> for Period {
+    type Error = Error;
+
     /// The month of `date`.
-    fn from(date: Date) -> Self {
-        Self {
-            year: date.year(),
-            month: date.month(),
-        }
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] for a date before year 1, which [`Period::new`] refuses
+    /// too.
+    fn try_from(date: Date) -> Result<Self> {
+        Self::new(date.year(), date.month())
     }
 }
 
@@ -260,23 +266,25 @@ impl PayslipBatch {
         if !(1..=MAX_BATCH_EMPLOYEES).contains(&self.employees.len()) {
             return Err(invalid("a payslip upload has 1 to 1000 employees"));
         }
-        for employee in &self.employees {
+        for (index, employee) in self.employees.iter().enumerate() {
+            let bad = |rule| Err(invalid_row("employee", index, rule));
             let identification = employee.identification.as_str();
-            require_text(identification, "an employee's identification is empty")?;
+            if monobank_core::is_blank(identification) {
+                return bad("the identification is empty");
+            }
             if identification.chars().count() > MAX_IDENTIFICATION_CHARS {
-                return Err(invalid(
-                    "an employee's identification is longer than 50 characters",
-                ));
+                return bad("the identification is longer than 50 characters");
             }
             if employee.attributes.is_empty() {
-                return Err(invalid("a payslip needs at least one line"));
+                return bad("a payslip needs at least one line");
             }
-            if employee
+            if let Some(line) = employee
                 .attributes
                 .iter()
-                .any(|line| line.attribute_name.is_empty())
+                .position(|line| line.attribute_name.is_empty())
             {
-                return Err(invalid("a payslip line has an empty name"));
+                let row = format!("employee {}, line", index + 1);
+                return Err(invalid_row(&row, line, "the name is empty"));
             }
         }
         Ok(())
@@ -351,7 +359,15 @@ pub struct OverallStats {
 #[doc(alias = "BatchPayslipResponse")]
 pub struct PayslipUpload {
     /// The month (`period`).
-    pub period: Period,
+    ///
+    /// `None` if the bank leaves it out or writes something that is not `YYYY-MM`:
+    /// the change is made by then, and the rest of the answer is worth having.
+    #[serde(
+        default,
+        deserialize_with = "lenient_date",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub period: Option<Period>,
     /// Its status (`status`, always `LOADED` here).
     pub status: ImportStatus,
     /// Counts of this upload (`batchStats`).
@@ -359,7 +375,7 @@ pub struct PayslipUpload {
     /// Counts of every upload of the month (`overallStats`).
     pub overall_stats: OverallStats,
     /// Employees of this upload not taken (`failedEmployees`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub failed_employees: Vec<FailedEmployee>,
     /// When the month's first upload came (`createdAt`); `None` if not RFC 3339.
     #[serde(
@@ -395,7 +411,7 @@ pub struct PayslipImport {
     /// Not taken (`totalFailedEmployees`).
     pub total_failed_employees: u32,
     /// Who was not taken (`failedEmployees`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub failed_employees: Vec<FailedEmployee>,
     /// When the first upload came (`createdAt`); `None` if not RFC 3339.
     #[serde(
@@ -419,7 +435,15 @@ pub struct PayslipImport {
 #[non_exhaustive]
 pub struct PayslipsSent {
     /// The month (`period`).
-    pub period: Period,
+    ///
+    /// `None` if the bank leaves it out or writes something that is not `YYYY-MM`:
+    /// the change is made by then, and the rest of the answer is worth having.
+    #[serde(
+        default,
+        deserialize_with = "lenient_date",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub period: Option<Period>,
     /// Its status (`status`, `SENT`).
     pub status: ImportStatus,
     /// To how many employees they were sent (`employeesSent`). The spec does not say
@@ -496,7 +520,9 @@ endpoints! {
     pub fn upload_payslips(&self, batch: &PayslipBatch) -> PayslipUpload {
         batch.check()?;
         let request = ApiRequest::post(BATCH).json(batch)?;
-        Call::json(request).map(|wrapped: Wrapped<PayslipUpload>| wrapped.result)
+        Call::json(request)
+            .map(|wrapped: Wrapped<PayslipUpload>| wrapped.result)
+            .may_have_applied()
     }
 
     /// Deletes the payslips of some employees from a month's import. Employees not in
@@ -529,8 +555,15 @@ endpoints! {
         if identifications.is_empty() {
             return Err(invalid("no employees to delete payslips of"));
         }
-        for id in identifications {
-            require_text(id.as_str(), "an employee's identification is empty")?;
+        if let Some(index) = identifications
+            .iter()
+            .position(|id| monobank_core::is_blank(id.as_str()))
+        {
+            return Err(invalid_row(
+                "identification",
+                index,
+                "the identification is empty",
+            ));
         }
         #[derive(Serialize)]
         struct Body<'a> {
@@ -610,7 +643,9 @@ endpoints! {
     #[doc(alias = "sendToMobile")]
     pub fn send_payslips(&self, period: Period) -> PayslipsSent {
         let request = ApiRequest::post(SEND).query("period", period.to_string());
-        Call::json(request).map(|wrapped: Wrapped<PayslipsSent>| wrapped.result)
+        Call::json(request)
+            .map(|wrapped: Wrapped<PayslipsSent>| wrapped.result)
+            .may_have_applied()
     }
 
     /// One employee's payslip for a month, as a PDF document.

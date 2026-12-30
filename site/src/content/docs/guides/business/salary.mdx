@@ -30,11 +30,14 @@ MONO_BUSINESS_TOKEN=... MONO_SENDER_IBAN=UA... MONO_ALLOW_SALARY=yes-change-real
 
 ## Людина: ІПН або документ
 
-Банк знає людину або за ІПН (`inn`), або за документом, але не за обома. `PersonId` це
-й виражає: `Inn::new("…").into()` або `Document::new(DocumentType::…, "номер")`.
-Для `OldPassport` і `ForeignPassport` додайте `.series("АБ")`: без серії номер може бути
-не унікальним. Для `IdCard` банк серію ігнорує. Порожній ІПН чи номер документа SDK
-відхиляє до відправлення.
+`PersonId` це людина за ІПН (`inn`) або за документом: `Inn::new("…").into()` чи
+`Document::new(DocumentType::…, "номер")`. Пошук одержувача й пакети відомості беруть
+рівно одне з двох. Для нового контакту й відомості, створеної одним викликом,
+специфікація не вимагає жодного й не забороняє обидва: `NewSalaryContact::without_person`
+і `SalaryRecipient::without_person`, а тоді `.inn(..)`, `.document(..)` чи обидва. Для
+`OldPassport` і `ForeignPassport` додайте `.series("АБ")`: без серії номер може бути не
+унікальним. Для `IdCard` банк серію ігнорує. Порожній ІПН чи номер документа SDK
+відхиляє до відправлення й називає рядок списку за номером.
 
 ## Типи відомостей
 
@@ -122,7 +125,8 @@ MONO_BUSINESS_TOKEN=... MONO_SENDER_IBAN=UA... MONO_ALLOW_SALARY=yes-change-real
   Обмеження на кількість одержувачів специфікація не називає. Ключ працює так само, як
   для пакета.
 - `Client::salary_registry_status`, `GET /ext/v1/payments/salary/registries/{id}/status`.
-  Опитуйте, доки `RegistryStatus::is_final()`.
+  Опитуйте, доки `RegistryStatus::is_final()`. `is_failed()` каже, що реєстр відхилено; обидва методи читають і старі `FAIL` та
+  `PAYMENTS_DONE`.
 
 | `RegistryStatus` | Що це означає |
 |---|---|

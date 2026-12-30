@@ -31,11 +31,15 @@ top of the file.
 
 ## A person: tax number or document
 
-The bank knows a person by tax number (`inn`) or by a document, never both. `PersonId`
-says exactly that: `Inn::new("…").into()` or `Document::new(DocumentType::…, "number")`.
-For `OldPassport` and `ForeignPassport` add `.series(..)`: without the series a number
-may not be unique. The bank ignores the series of an `IdCard`. The SDK refuses an empty
-tax number or document number before sending.
+`PersonId` is a person by tax number (`inn`) or by a document: `Inn::new("…").into()` or
+`Document::new(DocumentType::…, "number")`. The recipient search and the batches of a
+registry take exactly one of the two. For a new contact and a registry made in one call
+the spec requires neither and does not forbid both:
+`NewSalaryContact::without_person` and `SalaryRecipient::without_person`, then `.inn(..)`,
+`.document(..)` or both. For `OldPassport` and `ForeignPassport` add `.series(..)`:
+without the series a number may not be unique. The bank ignores the series of an
+`IdCard`. The SDK refuses a blank tax number or document number before sending, and names
+a row of a list by its position.
 
 ## Registry types
 
@@ -123,7 +127,8 @@ second registry.
   `Idempotency-Key` header (a UUID). Every recipient here needs a `full_name`. The spec
   states no limit on the number of recipients. The key works as for a batch.
 - `Client::salary_registry_status`, `GET /ext/v1/payments/salary/registries/{id}/status`.
-  Poll until `RegistryStatus::is_final()`.
+  Poll until `RegistryStatus::is_final()`. `is_failed()` says the registry was declined; both helpers also read the older
+  `FAIL` and `PAYMENTS_DONE`.
 
 | `RegistryStatus` | What it means |
 |---|---|

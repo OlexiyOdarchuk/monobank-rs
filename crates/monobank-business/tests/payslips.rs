@@ -65,7 +65,7 @@ async fn upload_sends_the_batch_and_unwraps_the_result() {
     );
     let upload = client.upload_payslips(&batch).await.unwrap();
 
-    assert_eq!(upload.period, january());
+    assert_eq!(upload.period, Some(january()));
     assert_eq!(upload.status, ImportStatus::Loaded);
     assert_eq!(upload.batch_stats.failed_in_batch, 1);
     assert_eq!(upload.overall_stats.total_employees, 100);
