@@ -82,7 +82,7 @@ store it, and then the token is written in clear, on purpose.
 ### After a lost answer
 
 Wait for the webhook, and follow [the rules for a new attempt](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt): the card may have
-been charged, so the exception for an ordinary invoice does not apply. A payment waiting
+been charged, so never just send it again. A payment waiting
 for 3-D Secure may not be in the statement yet. Read a `success` row's `cancel_list` before
 you ship: it lists what went back.
 

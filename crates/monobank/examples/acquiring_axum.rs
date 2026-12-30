@@ -34,7 +34,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use monobank::acquiring::invoice::{Invoice, InvoiceRequest, InvoiceStatus};
+use monobank::acquiring::invoice::{CancelStatus, Invoice, InvoiceRequest, InvoiceStatus};
 use monobank::acquiring::order::MerchantPaymInfo;
 use monobank::acquiring::webhook::Receiver;
 use monobank::acquiring::{Client, InvoiceId, Mode};
@@ -158,10 +158,10 @@ fn router(
 // endregion
 
 // region: again
-/// An earlier attempt to have an order paid, by its invoice.
+/// An earlier attempt to have an order paid.
 struct Earlier {
     /// Read just now with `invoice_status`.
-    status: InvoiceStatus,
+    invoice: Invoice,
     /// `remove_invoice` was called before that read.
     invalidated: bool,
 }
@@ -169,12 +169,25 @@ struct Earlier {
 /// Whether an order may get a new invoice: every earlier one can no longer be paid. One in
 /// `created` still can.
 fn may_charge_again(earlier: &[Earlier]) -> bool {
-    earlier.iter().all(|attempt| match attempt.status {
-        // `reversed`: paid, and all of it went back.
-        InvoiceStatus::Failure | InvoiceStatus::Expired | InvoiceStatus::Reversed => true,
+    earlier.iter().all(|attempt| match attempt.invoice.status {
+        InvoiceStatus::Failure | InvoiceStatus::Expired => true,
+        InvoiceStatus::Reversed => all_went_back(&attempt.invoice),
         InvoiceStatus::Processing | InvoiceStatus::Hold | InvoiceStatus::Success => false,
         _ => attempt.invalidated,
     })
+}
+
+/// The finished refunds add up to the whole amount. The status alone does not say it: the
+/// bank does not document whether a partial refund makes an invoice `reversed` too.
+fn all_went_back(invoice: &Invoice) -> bool {
+    let back = invoice
+        .cancel_list
+        .iter()
+        .filter(|entry| entry.status == CancelStatus::Success)
+        .filter(|entry| entry.ccy.is_none_or(|ccy| ccy == invoice.ccy))
+        .filter_map(|entry| entry.amount)
+        .fold(0_i64, i64::saturating_add);
+    back >= invoice.amount
 }
 // endregion
 
@@ -257,17 +270,17 @@ async fn run() -> Result<(), Box<dyn Error>> {
     // region: status
     // The webhook is what to act on, and asking is the check. An invoice like this one (no
     // hold, no `saveCardData`) gets no `expired` webhook: only asking shows it.
-    let mut status = client.invoice_status(&created.invoice_id).await?.status;
-    println!("the bank says: {status}");
-    let invalidated = status == InvoiceStatus::Created;
+    let mut invoice = client.invoice_status(&created.invoice_id).await?;
+    println!("the bank says: {}", invoice.status);
+    let invalidated = invoice.status == InvoiceStatus::Created;
     if invalidated {
         client.remove_invoice(&created.invoice_id).await?;
         // Read again: the buyer may have paid just before.
-        status = client.invoice_status(&created.invoice_id).await?.status;
-        println!("invoice removed; the bank says: {status}");
+        invoice = client.invoice_status(&created.invoice_id).await?;
+        println!("invoice removed; the bank says: {}", invoice.status);
     }
     let earlier = [Earlier {
-        status,
+        invoice,
         invalidated,
     }];
     if may_charge_again(&earlier) {
@@ -323,20 +336,65 @@ mod tests {
         assert!(path(&format!("{SECRET}?x")).is_none());
     }
 
+    /// An invoice of 4200 kopiykas with refunds of (status, amount, currency).
+    fn refunded(status: &str, refunds: &[(&str, Option<i64>, u16)]) -> Invoice {
+        let list: Vec<_> = refunds
+            .iter()
+            .map(|(status, amount, ccy)| {
+                serde_json::json!({
+                    "status": status, "amount": amount, "ccy": ccy,
+                    "createdDate": "2026-12-24T10:00:00Z", "modifiedDate": "2026-12-24T10:00:00Z",
+                })
+            })
+            .collect();
+        // `finalAmount` is optional and not relied on: here it contradicts the refunds.
+        serde_json::from_value(serde_json::json!({
+            "invoiceId": "p2_9ZgpZVsl3", "status": status, "amount": 4200, "ccy": 980,
+            "finalAmount": 0, "cancelList": list,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_reversed_invoice_is_closed_only_if_all_of_it_went_back() {
+        let may = |refunds: &[(&str, Option<i64>, u16)]| {
+            may_charge_again(&[Earlier {
+                invoice: refunded("reversed", refunds),
+                invalidated: true,
+            }])
+        };
+        assert!(may(&[("success", Some(4200), 980)]));
+        assert!(may(&[
+            ("success", Some(2000), 980),
+            ("success", Some(2200), 980)
+        ]));
+        assert!(!may(&[]));
+        assert!(!may(&[("success", Some(4199), 980)]));
+        assert!(!may(&[("success", None, 980)]));
+        // Only finished refunds, and only in the invoice's currency.
+        for status in ["processing", "failure"] {
+            assert!(!may(&[
+                ("success", Some(2000), 980),
+                (status, Some(2200), 980)
+            ]));
+        }
+        assert!(!may(&[("success", Some(4200), 840)]));
+    }
+
     #[test]
     fn an_order_gets_a_new_invoice_only_when_every_earlier_one_is_closed() {
         let may = |earlier: &[(&str, bool)]| {
             let earlier: Vec<Earlier> = earlier
                 .iter()
                 .map(|(status, invalidated)| Earlier {
-                    status: serde_json::from_value(serde_json::json!(status)).unwrap(),
+                    invoice: refunded(status, &[]),
                     invalidated: *invalidated,
                 })
                 .collect();
             may_charge_again(&earlier)
         };
         assert!(may(&[]));
-        for closed in ["failure", "expired", "reversed"] {
+        for closed in ["failure", "expired"] {
             assert!(may(&[(closed, false)]), "{closed}");
         }
         // Not paid yet is not closed: the buyer still can pay it.

@@ -82,10 +82,11 @@ Give every attempt to pay an order a new `reference` (the docs leave its value t
 merchant), store it before sending, and keep all the attempts with the order.
 
 **Close the earlier attempts first.** An invoice is closed when `invoice_status` says
-`failure`, `expired` or `reversed` (refunded in full). One in `created` can still be paid:
-call `remove_invoice`, read it again, and go on only if it is not `processing`, `hold` or
-`success`. The bank does not document whether a `failure` invoice can still be paid on its
-page.
+`failure` or `expired`, or `reversed` with successful `cancel_list` entries that add up to
+the whole amount (the bank does not say whether a partial refund gives this status too).
+One in `created` can still be paid: call `remove_invoice`, read it again, and go on only if
+it is not `processing`, `hold` or `success`. Do the same with a `failure` invoice whose
+page the buyer has: the bank does not document whether it can still be paid.
 
 <Example example="monobank/acquiring_axum#again" />
 
@@ -101,10 +102,14 @@ row's date is the time of the payment), with the same submerchant `code` if you 
 | `failure` | Closed, if this `reference` was sent exactly once; otherwise keep looking |
 | none, or the statement could not be read | Still unknown: look again later |
 
-**If it stays unknown**, a person checks the web cabinet or asks the bank's support before
-anything is sent again. The one exception is an ordinary invoice, not for a
-[QR desk](/rust/en/guides/acquiring/qr-desk/): the buyer never got its page address, so
-just create a new one.
+Nothing found, or a read failed: **do not charge again**, look again later. If it stays
+unknown, a person checks the web cabinet or asks the bank's support before anything is sent
+again.
+
+The one exception is `create_invoice` without a `qr_id`: the buyer never got the page
+address, so just create a new invoice. It does not cover `wallet_payment`, `payment_direct`
+and `sync_payment`, which charge at once, or an invoice for a
+[QR desk](/rust/en/guides/acquiring/qr-desk/).
 
 ## What can go wrong
 

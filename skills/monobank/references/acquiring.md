@@ -47,17 +47,20 @@ unknown, not failed. Rules in full:
 <https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt>
 (payments) and <https://monobank.ishawyha.dev/rust/en/guides/acquiring/refunds/> (refunds).
 
-- New payment for an order: only when every earlier invoice is `failure`, `expired`,
-  `reversed`, or was removed and then read as not `processing`, `hold` or `success`;
-  `created` can still be paid. Use a new `reference` per attempt, stored before sending.
+- New payment for an order: only when every earlier invoice is `failure` or `expired`, is
+  `reversed` with successful `cancel_list` entries adding up to the whole amount, or was
+  removed and then read as not `processing`, `hold` or `success`. `created` can still be
+  paid; remove a `failure` one too if the buyer has its page. Use a new `reference` per attempt, stored before sending.
 - Lost answer to a payment: look for its `reference` in the statement; `success` is paid, a
-  `failure` row counts only if that `reference` was sent once, no row proves nothing. For a
-  QR desk read `qr_details` and its invoice before the statement.
+  `failure` row counts only if that `reference` was sent once; no row or a failed read
+  means do not charge again, look later. For a QR desk read `qr_details` and its invoice
+  before the statement.
 - Refund: record every attempt and its answer. A `success` entry with that `ext_ref` in the
   invoice's `cancel_list` means done, never send it again; send nothing while any attempt
   has neither its own 4xx (not 408 or 429) nor its own finished entry.
 - Still unknown: a person checks the web cabinet or asks the bank's support before anything
-  is sent again. Only a lost ordinary `create_invoice` (no `qr_id`) may simply be made anew.
+  is sent again. Only a lost `create_invoice` without `qr_id` may simply be made anew, never
+  `wallet_payment`, `payment_direct` or `sync_payment`: they charge at once.
 - `finalize_invoice`: read the invoice before trying again.
 - `cancel_subscription` with a refund: read `subscription_status`; no field shows the
   refund, so never resend the amount blindly.
