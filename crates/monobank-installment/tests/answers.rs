@@ -385,23 +385,29 @@ fn deep_nesting_is_refused_without_a_deep_stack() {
     assert!(extract_pdf(&b"\x30\x80".repeat(1_000_000)).is_err());
 }
 
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 /// A store id no request could carry: blank, or not a header value.
 const BAD_STORE_IDS: [&str; 4] = ["", "  ", "store\nid", "store\r"];
 
+#[cfg(feature = "tokio")]
 #[test]
 fn build_refuses_a_bad_store_id() {
     for id in BAD_STORE_IDS {
         let built = monobank_installment::Client::builder(id, "secret").build();
         assert!(matches!(built, Err(Error::InvalidRequest(_))), "{id:?}");
-        #[cfg(feature = "blocking")]
-        {
-            let built = monobank_installment::blocking::Client::builder(id, "secret").build();
-            assert!(matches!(built, Err(Error::InvalidRequest(_))), "{id:?}");
-        }
     }
     assert!(
         monobank_installment::Client::builder("test_store_with_confirm", "secret")
             .build()
             .is_ok()
     );
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn the_blocking_build_refuses_a_bad_store_id() {
+    for id in BAD_STORE_IDS {
+        let built = monobank_installment::blocking::Client::builder(id, "secret").build();
+        assert!(matches!(built, Err(Error::InvalidRequest(_))), "{id:?}");
+    }
 }
