@@ -1,7 +1,7 @@
 //! Helpers shared by the mock-server tests. The mock server speaks plain HTTP, so the
-//! client has no certificate: `configure_reqwest_0_13` (feature `reqwest-0_13`, on for
-//! the tests in Cargo.toml) lets it be built without one; tests/identity.rs checks the
-//! certificate over real TLS.
+//! async client has no certificate: `configure_reqwest_0_13` (feature `reqwest-0_13`,
+//! which its tests need: run them with `--all-features`) lets it be built without one;
+//! tests/identity.rs checks the certificate over real TLS.
 
 #![allow(
     dead_code,
@@ -12,17 +12,20 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
+#[cfg(feature = "reqwest-0_13")]
 use monobank_openbanking::{Client, ClientBuilder, Environment, RetryPolicy};
 use serde_json::Value;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 /// A mock server and a client of it that does not repeat requests.
+#[cfg(feature = "reqwest-0_13")]
 pub(crate) async fn setup() -> (MockServer, Client) {
     setup_with(|builder| builder.retry(RetryPolicy::none())).await
 }
 
 /// As [`setup`], with other settings on the builder (the default retries unless
 /// `configure` changes them).
+#[cfg(feature = "reqwest-0_13")]
 pub(crate) async fn setup_with(
     configure: impl FnOnce(ClientBuilder) -> ClientBuilder,
 ) -> (MockServer, Client) {
@@ -145,55 +148,3 @@ pub(crate) fn assert_only_headers(request: &Request, expected: &[&str]) {
 pub(crate) fn assert_no_psu(request: &Request) {
     assert_only_headers(request, &[]);
 }
-
-/// Run each blocking method against a refusal so even a write is safe to compare.
-/// The async tests check these same calls against the spec's successful responses.
-#[cfg(feature = "rustls")]
-pub(crate) async fn compare_calls(
-    run: impl FnOnce(monobank_openbanking::blocking::Client) -> Vec<monobank_core::ApiRequest>
-    + Send
-    + 'static,
-) {
-    let server = MockServer::start().await;
-    Mock::given(wiremock::matchers::any())
-        .respond_with(ResponseTemplate::new(400))
-        .mount(&server)
-        .await;
-    let leaf = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-    let client = monobank_openbanking::blocking::Client::builder(Environment::Stage)
-        .base_url(server.uri())
-        .identity(leaf.cert.pem(), leaf.signing_key.serialize_pem())
-        .retry(RetryPolicy::none())
-        .build()
-        .unwrap();
-    let expected = tokio::task::spawn_blocking(move || run(client))
-        .await
-        .unwrap();
-    let sent = requests(&server).await;
-    assert_eq!(sent.len(), expected.len());
-    for (sent, request) in sent.iter().zip(expected) {
-        assert_eq!(sent.method.as_str(), request.method().as_str());
-        assert_eq!(sent.url.path(), request.path().unwrap());
-        assert_eq!(sent.url.query(), request.query_string().as_deref());
-        assert_eq!(sent.body, request.body_bytes().unwrap_or_default());
-        assert!(sent.headers.contains_key("x-request-id"));
-        for (name, value) in request.headers().iter() {
-            assert_eq!(sent.headers.get(name).unwrap().as_bytes(), value.as_bytes());
-        }
-    }
-}
-
-#[cfg(feature = "rustls")]
-macro_rules! compare {
-    ($client:ident, $($method:ident($($arg:expr),*) $(=> $extra:expr)?),+ $(,)?) => {{
-        let mut requests = Vec::new();
-        $(
-            let call = monobank_openbanking::calls::$method($($arg),* $(, $extra)?).unwrap();
-            assert!(matches!($client.$method($($arg),*), Err(Error::Api(_))));
-            requests.push(call.request().clone());
-        )+
-        requests
-    }};
-}
-#[cfg(feature = "rustls")]
-pub(crate) use compare;

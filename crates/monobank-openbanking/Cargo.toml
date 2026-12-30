@@ -31,6 +31,8 @@ tokio = ["std", "monobank-core/tokio", "dep:futures-util"]
 blocking = ["std", "monobank-core/blocking"]
 autoreport = ["tokio", "monobank-core/autoreport"]
 rustls = ["monobank-core/rustls"]
+# TLS through the platform's library. With the default features off, turn on `tokio` or
+# `blocking` too: without one there is no client.
 native-tls = ["monobank-core/native-tls"]
 # `configure_reqwest_0_13` on the async client builders: adjust the reqwest 0.13 client.
 reqwest-0_13 = ["tokio", "monobank-core/reqwest-0_13"]
@@ -53,10 +55,6 @@ sha2 = { workspace = true, optional = true }
 [dev-dependencies]
 # The report vocabulary check of the models (`src/report_names_tests.rs`).
 monobank-core = { workspace = true, features = ["__report-names"] }
-# The mock-server tests build an async client without a certificate through
-# `configure_reqwest_0_13` (the mock speaks plain HTTP) and run the blocking client next
-# to it; tests/identity.rs presents a certificate over real TLS, from both clients.
-monobank-openbanking = { path = ".", default-features = false, features = ["reqwest-0_13", "blocking"] }
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util"] }
 wiremock = { workspace = true }

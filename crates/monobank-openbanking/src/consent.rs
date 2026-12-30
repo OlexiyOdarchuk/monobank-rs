@@ -832,6 +832,7 @@ monobank_core::endpoints! {
     /// # Examples
     ///
     /// ```no_run
+    /// # #[cfg(feature = "tokio")] mod example {
     /// use jiff::civil::date;
     /// use monobank_openbanking::consent::{
     ///     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest,
@@ -863,6 +864,7 @@ monobank_core::endpoints! {
     /// }
     /// # Ok(())
     /// # }
+    /// # }
     /// ```
     #[doc(alias = "/v2/consents/account-access")]
     #[doc(alias = "createConsent")]
@@ -891,7 +893,7 @@ monobank_core::endpoints! {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
-    ///   nothing sent.
+    ///   nothing sent (the pure form refuses it when the path is built).
     /// - [`Error::Transport`](crate::Error::Transport): no answer; read the consent's
     ///   status before trying again.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -916,7 +918,7 @@ monobank_core::endpoints! {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
-    ///   nothing sent.
+    ///   nothing sent (the pure form refuses it when the path is built).
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
@@ -938,7 +940,7 @@ monobank_core::endpoints! {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
-    ///   nothing sent.
+    ///   nothing sent (the pure form refuses it when the path is built).
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
@@ -964,7 +966,7 @@ monobank_core::endpoints! {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
-    ///   nothing sent.
+    ///   nothing sent (the pure form refuses it when the path is built).
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be revoked.
     #[doc(alias = "/v2/consents/account-access/{consentId}")]
     #[doc(alias = "deleteConsent")]
@@ -1084,6 +1086,7 @@ mod tests {
 
     /// Hosts, ports and the rest that URIs of the agreement test below are made of: ones
     /// the parser takes and ones it refuses.
+    #[cfg(feature = "std")]
     const SCHEMES: [&str; 8] = [
         "https://",
         "http://",
@@ -1094,6 +1097,7 @@ mod tests {
         "HTTPS://",
         "a+b.c-d://",
     ];
+    #[cfg(feature = "std")]
     const HOSTS: [&str; 30] = [
         "example.com",
         "EXAMPLE.com",
@@ -1126,7 +1130,9 @@ mod tests {
         "ex*ample.com",
         "ex$ample.com",
     ];
+    #[cfg(feature = "std")]
     const PORTS: [&str; 6] = ["", ":", ":443", ":65535", ":65536", ":8a"];
+    #[cfg(feature = "std")]
     const TAILS: [&str; 4] = ["", "/done", "/done?x=1#top", "?x"];
 
     /// Never looser: what the text check takes, the parser takes too. The corpus must

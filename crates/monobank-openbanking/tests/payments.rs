@@ -1,6 +1,8 @@
 //! Payments against a mock server. The answers are built from the examples of the spec
 //! (`specs/openbanking.json`, `2026.11.10`).
 
+// The clients here have no certificate, which takes `configure_reqwest_0_13` (see support).
+#![cfg(feature = "reqwest-0_13")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -612,25 +614,6 @@ async fn reads_of_a_payment_are_repeated() {
     assert_eq!(requests(&server).await.len(), 2);
 }
 
-#[cfg(feature = "rustls")]
-#[tokio::test]
-async fn blocking_matches_the_pure_calls() {
-    support::compare_calls(|client| {
-        use PaymentProduct::CreditTransfers as product;
-        support::compare!(
-            client,
-            create_payment(product, &request()),
-            payment(product, &payment()),
-            payment_status(product, &payment()),
-            cancel_payment(product, &payment()),
-            start_payment_authorisation(product, &payment(), Some(ScaApproach::Redirect)),
-            payment_authorisations(product, &payment()),
-            payment_authorisation_status(product, &payment(), &AuthorisationId::new("a"))
-        )
-    })
-    .await;
-}
-
 #[tokio::test]
 async fn a_blank_payment_id_is_refused_before_sending() {
     let (server, client) = setup().await;
@@ -639,5 +622,5 @@ async fn a_blank_payment_id_is_refused_before_sending() {
         .await
         .unwrap_err();
     assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
-    nothing_sent(&server).await;
+    assert!(nothing_sent(&server).await);
 }

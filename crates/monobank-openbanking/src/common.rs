@@ -544,7 +544,8 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 /// ends with `…` there and is whole here. Empty if the body is not such an answer (an HTML
 /// page of a proxy, say), or was longer than the 4 KiB an [`ApiError`] keeps.
 ///
-/// ```no_run
+#[cfg_attr(feature = "tokio", doc = "```no_run")]
+#[cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 /// # async fn run(client: monobank_openbanking::Client, consent: monobank_openbanking::ConsentId) {
 /// use monobank_openbanking::{CURRENCY_MISMATCH, Error, client_messages};
 ///
@@ -736,8 +737,24 @@ where
 mod tests {
     use super::*;
 
+    /// Without a URL parser the whole URL is hidden; only an empty one shows as such.
+    #[cfg(not(feature = "std"))]
+    #[test]
+    fn urls_are_hidden_whole_without_std() {
+        for (url, shown) in [
+            ("https://e.example:8443/s3cret?order=1042#x", "***"),
+            ("http://ivan:secret@e.example/p", "***"),
+            ("myapp://x", "***"),
+            ("not a url", "***"),
+            ("", "\"\""),
+        ] {
+            assert_eq!(format!("{:?}", UrlOrigin(url)), shown, "{url}");
+        }
+    }
+
     /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
     /// an app URL with `//`, nothing of anything else.
+    #[cfg(feature = "std")]
     #[test]
     fn url_origin_cases() {
         for (url, shown) in [
@@ -790,6 +807,7 @@ mod tests {
     /// The redirect URI and links in `Debug` and logs: an http(s) origin, an app
     /// scheme's name only when `//` follows it (its "host" can carry anything), nothing
     /// of what is unparsable or has no `//`.
+    #[cfg(feature = "std")]
     #[test]
     fn urls_show_only_their_origin_or_scheme() {
         for (url, shown) in [
@@ -808,8 +826,11 @@ mod tests {
 
     #[test]
     fn request_ids_are_uuids() {
-        let id = RequestId::random().unwrap();
-        assert!(id.is_uuid(), "{id}");
+        #[cfg(feature = "std")]
+        {
+            let id = RequestId::random().unwrap();
+            assert!(id.is_uuid(), "{id}");
+        }
         assert!(RequestId::new("99391c7e-ad88-49ec-a2ad-99ddcb1f7721").is_uuid());
         for bad in [
             "",
@@ -892,10 +913,12 @@ mod tests {
         let link = Href {
             href: "https://ob.example/sca/abc?session=secret".to_owned(),
         };
-        assert_eq!(
-            format!("{link:?}"),
-            r"Href { href: https://ob.example/*** }"
-        );
+        // Without `std` there is no URL parser to find the origin with.
+        #[cfg(feature = "std")]
+        let shown = "Href { href: https://ob.example/*** }";
+        #[cfg(not(feature = "std"))]
+        let shown = "Href { href: *** }";
+        assert_eq!(format!("{link:?}"), shown);
         assert_eq!(format!("{:?}", Initial("Іваненко")), "І***");
         assert_eq!(format!("{:?}", redact_opt(Some(&1))), "Some(***)");
     }

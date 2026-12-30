@@ -496,6 +496,7 @@ mod tests {
 
     /// An adjustment of the HTTP client that changes nothing: a client with no
     /// certificate of the SDK's.
+    #[cfg(feature = "reqwest-0_13")]
     fn own(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
         builder
     }
@@ -511,6 +512,11 @@ mod tests {
             Environment::Stage.base_url(),
             "https://openbanking-ext.mono.st4g3.com/ext"
         );
+    }
+
+    #[cfg(feature = "reqwest-0_13")]
+    #[test]
+    fn every_environment_builds() {
         for env in [Environment::Production, Environment::Stage] {
             assert!(
                 Client::builder(env)
@@ -521,6 +527,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "reqwest-0_13")]
     #[test]
     fn a_certificate_or_an_own_client_is_required() {
         let err = Client::builder(Environment::Stage).build().unwrap_err();
@@ -569,6 +576,11 @@ mod tests {
         let debug = format!("{builder:?}");
         assert!(!debug.contains("SECRETKEY"), "{debug}");
         assert!(debug.contains("sha256"), "{debug}");
+    }
+
+    #[cfg(feature = "reqwest-0_13")]
+    #[test]
+    fn debug_hides_the_customers_address() {
         let client = Client::builder(Environment::Stage)
             .configure_reqwest_0_13(own)
             .build()
@@ -579,6 +591,7 @@ mod tests {
         assert!(debug.contains("<no certificate>"), "{debug}");
     }
 
+    #[cfg(feature = "reqwest-0_13")]
     #[test]
     fn plain_http_is_refused_except_loopback() {
         assert!(matches!(

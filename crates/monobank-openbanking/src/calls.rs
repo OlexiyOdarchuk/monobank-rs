@@ -6,6 +6,12 @@
 //! answer to [`Call::finish`](monobank_core::Call::finish). The async client
 //! (`tokio` feature) and the blocking one (`blocking`) run these same calls.
 //!
+//! A function refuses the arguments its `# Errors` names, with one exception: an id that
+//! goes into the path (an account, a consent, a payment, an authorisation) is checked
+//! when the path is built. [`ApiRequest::path`](monobank_core::ApiRequest::path) and
+//! `path_and_query` fail with [`Error::InvalidRequest`](crate::Error::InvalidRequest)
+//! for a blank one, so a request with it is never sent.
+//!
 //! What a front-end adds itself:
 //!
 //! - **The client certificate.** The bank knows the TPP by the QWAC its TLS connection

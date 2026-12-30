@@ -31,7 +31,8 @@
 //! [`Error::Transport`], not with an HTTP status; the spec also lists 401 on most
 //! calls.
 //!
-//! ```no_run
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! use jiff::civil::date;
 //! use monobank_openbanking::consent::{
 //!     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest,
@@ -132,7 +133,9 @@
 //! - `rustls` (default): TLS through rustls. Whenever it is compiled in, a client with
 //!   a certificate uses it, also next to `native-tls` (other clients of the build keep
 //!   native-tls). The key may be PKCS#8, SEC1 (EC) or PKCS#1 (RSA).
-//! - `native-tls` alone: the platform's TLS. The key must be PKCS#8, and on macOS RSA
+//! - `native-tls` alone: the platform's TLS. It does not turn a client on: with
+//!   `default-features = false` add `tokio` or `blocking` (the `monobank` crate turns
+//!   `tokio` on by itself). The key must be PKCS#8, and on macOS RSA
 //!   (the test desk issues ECDSA certificates). On Windows schannel cannot present a
 //!   client certificate given as PEM, so `ClientBuilder::build` refuses it and asks
 //!   for the `rustls` feature.

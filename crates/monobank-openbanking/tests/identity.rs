@@ -7,7 +7,10 @@
 //! TLS. CI runs both on Linux and macOS, and rustls on Windows, where native-tls alone
 //! refuses the identity when the client is built.
 
-#![cfg(any(feature = "rustls", feature = "native-tls"))]
+#![cfg(all(
+    any(feature = "tokio", feature = "blocking"),
+    any(feature = "rustls", feature = "native-tls")
+))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -17,8 +20,12 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::{Timestamp, ToSpan, tz::TimeZone};
+#[cfg(feature = "tokio")]
+use monobank_openbanking::Client;
+#[cfg(feature = "blocking")]
+use monobank_openbanking::blocking;
 use monobank_openbanking::consent::ConsentStatus;
-use monobank_openbanking::{Client, ConsentId, Environment, Error, RetryPolicy};
+use monobank_openbanking::{ConsentId, Environment, Error, RetryPolicy};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
     KeyPair, KeyUsagePurpose, SignatureAlgorithm,
@@ -195,10 +202,12 @@ fn base_url(port: u16) -> String {
     format!("https://localhost:{port}")
 }
 
+#[cfg(feature = "tokio")]
 async fn ask(client: &Client) -> monobank_openbanking::Result<ConsentStatus> {
     client.consent_status(&ConsentId::new("c")).await
 }
 
+#[cfg(feature = "tokio")]
 #[tokio::test]
 #[cfg_attr(
     all(feature = "native-tls", not(feature = "rustls"), windows),
@@ -231,12 +240,9 @@ async fn the_certificate_is_presented() {
     assert_eq!(seen, [client_leaf.der]);
 }
 
+#[cfg(feature = "reqwest-0_13")]
 #[tokio::test]
-#[cfg_attr(
-    all(feature = "native-tls", not(feature = "rustls"), windows),
-    ignore = "native-tls alone on Windows refuses a client certificate when the client is built"
-)]
-async fn no_certificate_or_a_foreign_one_fails_the_handshake() {
+async fn no_certificate_fails_the_handshake() {
     let ca = Ca::new("monobank-sdk test CA");
     let (port, seen) = server(&ca, &ca).await;
 
@@ -250,7 +256,18 @@ async fn no_certificate_or_a_foreign_one_fails_the_handshake() {
         .unwrap();
     let err = ask(&bare).await.unwrap_err();
     assert!(matches!(err, Error::Transport(_)), "{err:?}");
+    assert!(seen.lock().unwrap().is_empty());
+}
 
+#[cfg(feature = "tokio")]
+#[tokio::test]
+#[cfg_attr(
+    all(feature = "native-tls", not(feature = "rustls"), windows),
+    ignore = "native-tls alone on Windows refuses a client certificate when the client is built"
+)]
+async fn a_foreign_certificate_fails_the_handshake() {
+    let ca = Ca::new("monobank-sdk test CA");
+    let (port, seen) = server(&ca, &ca).await;
     // A certificate from a CA the server does not know.
     let other = Ca::new("someone else's CA");
     let leaf = other.issue(params("intruder"), ExtendedKeyUsagePurpose::ClientAuth);
@@ -266,6 +283,7 @@ async fn no_certificate_or_a_foreign_one_fails_the_handshake() {
     assert!(seen.lock().unwrap().is_empty());
 }
 
+#[cfg(feature = "tokio")]
 #[tokio::test]
 #[cfg_attr(
     all(feature = "native-tls", not(feature = "rustls"), windows),
@@ -289,6 +307,7 @@ async fn the_server_must_be_trusted() {
     assert!(matches!(err, Error::Transport(_)), "{err:?}");
 }
 
+#[cfg(feature = "reqwest-0_13")]
 #[tokio::test]
 #[cfg_attr(
     all(feature = "native-tls", not(feature = "rustls"), windows),
@@ -318,6 +337,7 @@ async fn an_adjustment_cannot_turn_off_certificate_checks() {
     assert!(seen.lock().unwrap().is_empty());
 }
 
+#[cfg(feature = "reqwest-0_13")]
 #[tokio::test]
 #[cfg_attr(
     all(feature = "native-tls", not(feature = "rustls"), windows),
@@ -344,6 +364,7 @@ async fn an_adjustment_cannot_turn_off_host_name_checks() {
     assert!(seen.lock().unwrap().is_empty());
 }
 
+#[cfg(feature = "tokio")]
 #[test]
 #[cfg_attr(
     all(feature = "native-tls", not(feature = "rustls"), windows),
@@ -396,6 +417,7 @@ fn identities_are_checked_when_the_client_is_built() {
     assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
 }
 
+#[cfg(feature = "tokio")]
 #[test]
 #[cfg_attr(
     not(all(feature = "native-tls", not(feature = "rustls"), windows)),
@@ -415,6 +437,7 @@ fn native_tls_alone_on_windows_is_refused_when_built() {
     assert!(err.to_string().contains("rustls feature"), "{err}");
 }
 
+#[cfg(feature = "blocking")]
 #[tokio::test]
 #[cfg_attr(
     all(feature = "native-tls", not(feature = "rustls"), windows),
@@ -424,7 +447,7 @@ async fn blocking_presents_the_leaf_over_tls() {
     let ca = Ca::new("Test CA");
     let leaf = ca.issue(params("Test TPP"), ExtendedKeyUsagePurpose::ClientAuth);
     let (port, seen) = server(&ca, &ca).await;
-    let client = monobank_openbanking::blocking::Client::builder(Environment::Stage)
+    let client = blocking::Client::builder(Environment::Stage)
         .base_url(base_url(port))
         .identity(format!("{}{}", leaf.pem, ca.pem()), leaf.key_pem)
         .root_certificate(ca.pem())
@@ -439,16 +462,33 @@ async fn blocking_presents_the_leaf_over_tls() {
     assert_eq!(*seen.lock().unwrap(), [leaf.der]);
 }
 
-#[cfg(feature = "rustls")]
+#[cfg(all(feature = "blocking", feature = "rustls"))]
 #[test]
 fn blocking_refuses_a_mismatched_key_before_ureq() {
     let ca = Ca::new("Test CA");
     let leaf = ca.issue(params("Test TPP"), ExtendedKeyUsagePurpose::ClientAuth);
     let other = KeyPair::generate_for(algorithm()).unwrap();
-    let err = monobank_openbanking::blocking::Client::builder(Environment::Stage)
+    let err = blocking::Client::builder(Environment::Stage)
         .identity(leaf.pem, other.serialize_pem())
         .build()
         .unwrap_err();
     assert!(matches!(err, Error::InvalidRequest(_)));
     assert!(!format!("{err:?}").contains("PRIVATE KEY"));
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+#[cfg_attr(
+    not(all(feature = "native-tls", not(feature = "rustls"), windows)),
+    ignore = "only native-tls alone on Windows refuses a client certificate"
+)]
+fn blocking_with_native_tls_alone_on_windows_is_refused_when_built() {
+    let ca = Ca::new("Test CA");
+    let leaf = ca.issue(params("Test TPP"), ExtendedKeyUsagePurpose::ClientAuth);
+    let err = blocking::Client::builder(Environment::Stage)
+        .identity(leaf.pem, leaf.key_pem)
+        .build()
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+    assert!(err.to_string().contains("rustls feature"), "{err}");
 }

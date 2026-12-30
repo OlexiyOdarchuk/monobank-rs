@@ -3170,7 +3170,6 @@ dependencies = [
  "futures-util",
  "jiff",
  "monobank-core",
- "monobank-openbanking",
  "monobank-types",
  "rcgen",
  "reqwest",
