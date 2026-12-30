@@ -673,12 +673,14 @@ pub(crate) fn redact_opt<T>(value: Option<&T>) -> Option<Redacted> {
     value.map(|_| Redacted)
 }
 
-/// A name as its first letter and `***`: enough to tell two apart in a log.
+/// A name as its first letter and `***`: enough to tell two apart in a log. A name of
+/// one letter would be shown whole, so it is `***`.
 pub(crate) struct Initial<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for Initial<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(first) = self.0.chars().next() {
+        let mut chars = self.0.chars();
+        if let (Some(first), Some(_)) = (chars.next(), chars.next()) {
             write!(f, "{first}")?;
         }
         f.write_str("***")

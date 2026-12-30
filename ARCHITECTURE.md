@@ -1951,6 +1951,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   fingerprint. Base URLs include `/ext` (the spec's servers), routes are the spec's
   paths. `X-Request-ID` is a fresh UUID v4 per call, set before the retry loop so
   repeats carry the same id; `Client::with_request_id` pins one (must be a UUID).
+  `Debug` of a statement query and of the pager hides the page cursor, and a one-letter
+  name shows as `***`.
   The `PSU-*` headers are a typed `Psu` (address required where the spec requires it;
   `Client::with_psu_ip_address` adds it to account calls). Response headers
   (`ASPSP-SCA-Approach`, `Location`) are returned in the typed response structs, not

@@ -153,7 +153,7 @@ impl BookingStatus {
 }
 
 /// What [`Client::transactions`] asks for: the rows (`bookingStatus`, required), the
-/// period, and the page.
+/// period, and the page. `Debug` hides the page's cursor.
 ///
 /// ```
 /// use jiff::civil::date;
@@ -164,13 +164,24 @@ impl BookingStatus {
 ///     .date_to(date(2026, 11, 30));
 /// # let _ = query;
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[must_use]
 pub struct TransactionsQuery {
     booking_status: BookingStatus,
     date_from: Option<Date>,
     date_to: Option<Date>,
     page: Option<PageId>,
+}
+
+impl fmt::Debug for TransactionsQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransactionsQuery")
+            .field("booking_status", &self.booking_status)
+            .field("date_from", &self.date_from)
+            .field("date_to", &self.date_to)
+            .field("page", &redact_opt(self.page.as_ref()))
+            .finish()
+    }
 }
 
 impl TransactionsQuery {
@@ -702,7 +713,8 @@ impl fmt::Debug for TransactionsPager {
             .field("psu_ip_address", &redact_opt(self.psu_ip_address.as_ref()))
             .field("query", &self.query)
             .field("pending", &self.pending)
-            .field("seen", &self.seen)
+            // How many, not which: they are page cursors.
+            .field("seen", &self.seen.len())
             .field("stuck", &self.stuck)
             .finish()
     }
