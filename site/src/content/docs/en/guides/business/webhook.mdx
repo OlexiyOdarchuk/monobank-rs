@@ -28,10 +28,15 @@ Handle both events and make each action safe to repeat.
 A token lasts `expires_in`, 600 seconds, and the receiver accepts it a minute or two
 longer, also on a server whose clock is up to a minute behind. Keep the clocks
 synchronised: a delivery with a token out of force is answered 401 and not sent
-again. If you read the body yourself, pass the headers and the body
-(at most 64 KiB) to `TokenEndpoint::issue` and answer with what it returns. A longer
-body, or one cut off, never reaches `issue`: answer with what `refuse_too_large` or
-`refuse_incomplete_body` returns, and `on_rejected` sees the refusal.
+again. If you read the body yourself, pass the headers and the body (at most 64 KiB) to
+`TokenEndpoint::issue`. Answer a token with `IssuedToken::response()` (200, JSON,
+`Cache-Control: no-store`, as the ready endpoints send it), and a refusal with its
+`status()`, its `body()` and `Content-Type: application/json`. A longer body, or one cut
+off, never reaches `issue`: answer the same way with the refusal that `refuse_too_large` or
+`refuse_incomplete_body` returns, and `on_rejected` sees it.
+
+To name your own setting when a pair is wrong, ask it before `build`:
+`TokenCredentials::problem()` says what the endpoint would refuse it for.
 
 On actix-web (the `actix-web` feature instead of `axum`), the same receiver gives
 `Receiver::into_actix_resource(path, handler)`: an `actix_web::Resource` that answers POST

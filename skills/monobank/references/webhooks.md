@@ -203,6 +203,10 @@ impl Deduper for TableDeduper {
   business; and `TokenEndpoint`) reports what it refused before `handle` with
   `receiver.refuse_too_large()` (413) or `receiver.refuse_incomplete_body()` (408): each
   logs it, calls `on_rejected` and returns the error to answer with.
+- Your own handler for the business token endpoint (a server without a ready one): pass the
+  headers and the body (at most `MAX_TOKEN_REQUEST_BYTES`) to `TokenEndpoint::issue`. Answer
+  `Ok` with `IssuedToken::response()`, the whole 200 with `Cache-Control: no-store`; answer
+  `Err` with its `status()`, its `body()` and `Content-Type: application/json`.
 - Only some accounts in the handler (personal and corporate receivers):
   `ReceiverBuilder::accounts` with the ids of the accounts and jars from client-info
   (`AccountId::from(jar_id)` for a jar). An event of any other account is answered 200, never

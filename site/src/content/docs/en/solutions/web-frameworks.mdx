@@ -168,7 +168,8 @@ Every ready handler is a thin layer over a call you can make from any server:
   client_address)`, which returns the whole answer;
 - the business token endpoint is `TokenEndpoint::issue(&headers, &body)`, with
   `refuse_too_large()` and `refuse_incomplete_body()` for a body your server could not
-  read whole.
+  read whole. `IssuedToken::response()` is the whole answer with a token; a refusal goes out
+  with its `status()`, its `body()` and `Content-Type: application/json`.
 
 [The relay](/rust/en/guides/personal/webhook-relay/#the-worker-loop) shows `handle`
 used on events pulled from a relay, with no server at all.

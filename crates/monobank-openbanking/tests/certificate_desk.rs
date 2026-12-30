@@ -1,6 +1,7 @@
 //! The test-certificate desk against a mock server, with the spec's examples
 //! (`specs/openbanking.json`, `2026.11.10`).
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
