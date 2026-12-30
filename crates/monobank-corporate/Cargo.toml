@@ -76,6 +76,7 @@ thiserror = { workspace = true }
 monobank-core = { workspace = true, features = ["__report-names"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "net"] }
 wiremock = { workspace = true }
+tracing = { workspace = true }
 proptest = { workspace = true }
 
 [package.metadata.docs.rs]

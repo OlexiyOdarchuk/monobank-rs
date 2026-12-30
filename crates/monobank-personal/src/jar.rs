@@ -55,6 +55,7 @@ use core::fmt;
 use monobank_core::Method;
 use monobank_core::{
     Answer, ApiError, ApiRequest, Call, DecodeError, Error, InvalidRequest, Result, RetryClass,
+    StatusCode,
 };
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
@@ -364,6 +365,22 @@ impl From<JarPageWire> for JarPage {
     }
 }
 
+/// What `send.monobank.ua` answers and [`JarPage`] does not read (go-monobank-sdk,
+/// the fields of 2026-12-17), so a report does not call them new; `errCode` and
+/// `errText` are the refusal's, which a success may carry empty.
+const UNREAD_PAGE_FIELDS: [&str; 10] = [
+    "Ps",
+    "caption",
+    "clientType",
+    "config",
+    "errCode",
+    "errText",
+    "googleApplePay",
+    "isReplenishable",
+    "jarType",
+    "rate",
+];
+
 /// The body `send.monobank.ua` expects; `c` and `Pc` are the values the bank's own page
 /// sends (go-monobank-sdk).
 #[derive(Serialize)]
@@ -476,7 +493,7 @@ fn short_id_call(id: &ShortJarId) -> Result<Call<JarPage>> {
         .limiter_key(id.as_str());
     // `new_at`: the error comes with a 200, so `finish` does not read it, and a
     // `Retry-After` date in it needs the time.
-    Ok(Call::new_at(request, |answer: &Answer<'_>, now| {
+    let call = Call::new_at(request, |answer: &Answer<'_>, now| {
         if ErrorProbe::is_error(answer.body()) {
             return Err(ApiError::from_answer(
                 Method::POST,
@@ -496,7 +513,12 @@ fn short_id_call(id: &ShortJarId) -> Result<Call<JarPage>> {
                 answer.body(),
             ))
         })
-    }))
+    });
+    // The 200 is the page (or an error, which is not compared): the report of
+    // undocumented behaviour names what `JarPage` does not read.
+    Ok(call
+        .with_model_on::<JarPage>(StatusCode::OK)
+        .with_known_fields(&UNREAD_PAGE_FIELDS))
 }
 
 /// The async client (`tokio` feature).
@@ -648,15 +670,50 @@ mod with_tokio {
         ///   [`user_agent`](Self::user_agent) is empty or has anything but visible ASCII and
         ///   spaces.
         pub fn build(self) -> Result<JarClient> {
-            let send_url = self
-                .send_base_url
-                .unwrap_or_else(|| SEND_BASE_URL.to_owned());
             // A clone shares the rate limiter. Each transport builds its own HTTP client
             // (on its first call, or here with `configure_reqwest_0_13`): two hosts, two
             // connection pools anyway.
-            let send = self.transport.clone().base_url(send_url).build()?;
+            let send = self.transport.clone().default_base_url(SEND_BASE_URL);
+            let send = match self.send_base_url {
+                Some(url) => send.base_url(url),
+                None => send,
+            }
+            .build()?;
             let api = self.transport.build()?;
             Ok(JarClient { api, send })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::JarClient;
+
+        /// A changed address holds reports of the host it replaces, and only of that
+        /// one; the bank's own addresses hold none.
+        #[test]
+        fn only_a_changed_address_holds_the_reports_of_its_host() {
+            let held = |transport: &monobank_core::Transport| {
+                !format!("{:?}", transport.report_via()).contains("held: None")
+            };
+            let local = "http://127.0.0.1:9";
+            for (builder, api, send) in [
+                (JarClient::builder(), false, false),
+                (JarClient::builder().base_url(local), true, false),
+                (JarClient::builder().send_base_url(local), false, true),
+                (
+                    JarClient::builder().base_url(local).send_base_url(local),
+                    true,
+                    true,
+                ),
+            ] {
+                let client = builder.build().unwrap();
+                assert_eq!((held(&client.api), held(&client.send)), (api, send));
+            }
+            let client = JarClient::builder().base_url(local).build().unwrap();
+            assert_eq!(
+                client.send.base_url().unwrap().as_str(),
+                "https://send.monobank.ua/"
+            );
         }
     }
 }

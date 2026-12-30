@@ -1022,16 +1022,23 @@ a known error format) and `new-field` (a key the model does not have).
 
 - Detection. The transport decodes as before, inside a thread-local watch that
   `string_enum!` marks when it makes an `Unknown`. Only when the decode failed, or the
-  watch saw an unknown value, or (with `autoreport`) on the first success per endpoint in
-  the process (a lock-free flag per route), the body is read again into a tree and the model's own `Deserialize` is
+  watch saw an unknown value, or (with `autoreport`) on the first success per endpoint and
+  model in the process (lock-free slots per route: `client_info` and `mono_id` share an
+  endpoint and are each checked), the body is read again into a tree and the model's own `Deserialize` is
   driven over it by a probe deserializer, which records the field names the model asks
   for, the first mismatch (path of names, expected and found JSON type), unknown enum
   values and keys the model lacks. So the models need no list or derive of their own.
-  An answer that ends as `MissingData` is not checked: the bank documents it, for another
-  call. Unknown values of monoID's `gender` and `documentType` are reported without
-  the value.
+  An answer the call's step turns into another error than `Decode` is not checked: it is
+  not the model (an error `send.monobank.ua` sends with a 200, an answer the bank
+  documents for another call, `MissingData`). A call may name top-level keys its
+  endpoint documents and its model does not read, which are then not new: the other
+  answer of `GET /personal/client-info`, what the jar page sends besides `JarPage`.
+  Unknown values of monoID's `gender` and `documentType`, and an access end that is not
+  a time (`AccessEnd::Unknown`), are reported as `unknown-value` without the value.
   `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,
-  empty and non-JSON bodies, and endpoints with no statuses in the vocabulary (jars).
+  empty and non-JSON bodies, and endpoints with no statuses in the vocabulary (jars:
+  `POST /api/handler`; `GET /bank/jar/{longJarId}` is not listed yet, so its reports are
+  only warned about).
   Webhook receivers (statement, acquiring, installment, business) report a signed body
   they cannot read; the statement receiver also an event of an unknown type.
 - The report holds names and JSON types only: where (an endpoint template from the spec,
