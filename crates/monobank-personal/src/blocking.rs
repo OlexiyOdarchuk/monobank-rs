@@ -52,7 +52,8 @@ use crate::statement::StatementItem;
 /// [`IntervalLimiter`](crate::IntervalLimiter) in an `Arc` can pace this client and an
 /// async one together. `Debug` does not show the token. The limits of the async client
 /// hold here too: one [`client_info`](Self::client_info) and one
-/// [`statement`](Self::statement) per 60 s.
+/// [`statement`](Self::statement) per 60 s per token across accounts. All statements
+/// share the same limiter key. Give each token its own limiter.
 #[derive(Clone)]
 pub struct Client {
     transport: Transport,

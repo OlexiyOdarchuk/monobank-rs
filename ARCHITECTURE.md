@@ -1150,22 +1150,47 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `row` and `end_answer` for one row at a time, so a device never holds an answer);
   `statement_stream` and corporate's are a small async loop around it that paces and
   fetches, and the property test checks that the machine, fed either way, gives the
-  stream's rows and calls. Its seen ids are a `BTreeSet`. Not done yet (later pull
-  requests of #164): the `std`/`tokio`/`blocking` features and the `no_std` build, and
-  the blocking forms after #163.
-  Personal API (`Client`, X-Token): the statement call's limiter key is the account
-  id. The spec allows one statement call per 60 s; monobank's support said on
-  2026-12-23 that it counts per token. A live check on 2026-12-24 (a token with 4
+  stream's rows and calls. Its seen ids are a `BTreeSet`. Features (#164): `std`
+  (default), `tokio` (default: the async clients, `statement_stream`, the webhook
+  receiver and the relay), `blocking` (`blocking::{Client, PublicClient, JarClient}` on
+  core's ureq transport, each endpoint's blocking form written by `endpoints!`, and
+  `statement`/`statement_iter` by hand). Without `std` the crate builds `no_std` +
+  `alloc` (checked on `riscv32imc-unknown-none-elf`, Rust 1.89): the models, the calls
+  with `StatementPager`, `webhook::verify`, `webhook::parse` and `UnparsedEvent` (its
+  `reason`; `report()` and the "seen" flag need the receiver, so `tokio`). The async
+  stream and the blocking `statement_iter` share one step machine around the walk
+  (`RowLoop` in `pages.rs`: "give this row", "send this call", "stop"), so they differ
+  only in how they wait and fetch; the property test runs both and compares rows and
+  calls. Without `std` three things change. `set_webhook` and a payment's
+  `callbackUrl` are checked as text, not by the `url` crate, which needs atomic
+  read-modify-write that riscv32imc lacks: the text check accepts only what the parsed
+  check accepts (a property test against the parser) and refuses more (an upper-case or
+  non-ASCII host, `http://127.1`, a backslash); with `std` the check is the parser's, as
+  before. `Debug` of a webhook URL is `***` instead of its origin. The field names
+  `UnparsedEvent::reason` keeps are probed again for each key instead of once
+  (`OnceLock` needs `std`). `f64::round` (rates) is written out for `core`, tested
+  against `f64::round` on every float. `monobank_personal::__private` keeps
+  `check_window` and, with `tokio`, `statement_rows` for corporate; with `blocking` it
+  adds `statement_rows_blocking` for corporate's blocking client. `tests/blocking.rs`
+  runs every method through both kinds of client against one mock and compares the
+  requests and the results.
+  Personal API (`Client`, X-Token): every statement call has one limiter key,
+  its route without parameters (`/personal/statement`), whatever the account. The
+  spec allows one statement call per 60 s; monobank's support said on 2026-12-23 that
+  it counts per token. A live check on 2026-12-24 (a token with 4
   accounts: three accounts 5 s apart, the same account again after 20 s, eight
   31-day calls for one account within 1.1 s, then the other accounts) got 200 every
   time, no 429 and no rate-limit or `Retry-After` header: the limit was not enforced
-  then, neither per token nor per account. The code stays keyed by account (maintainer, 2026-12-24): the
-  docs suggest `IntervalLimiter::per_key` of 60 s, and `IntervalLimiter::new` of 60 s
-  (which also paces `client-info`) for staying within a per-token limit.
+  then, neither per token nor per account. The key follows the bank's answer
+  (maintainer, 2026-12-24; #384; until then it was the account id): with the suggested
+  `IntervalLimiter::per_key` of 60 s a token's statements are 60 s apart, and
+  `client-info` does not wait for them. The key does not name the token, so clients of
+  different tokens must not share a `per_key` limiter: their statements would wait for
+  each other.
   `client-info` and the webhook have no key. Each payment call's key is its route
   (`/personal/payment/create`, `/status`, `/cancel`; #261), so with `per_key` a status
   poll in the 3-minute confirmation window waits neither behind `client-info` nor
-  behind the create; a route has slashes, which no account or jar id has.
+  behind the create; a route has slashes, which no jar id (the key of the jar calls) has.
   `statement_stream` paces its own calls
   (`statement_pacing`, measured from the end of the previous call) and also goes
   through the limiter. Statement money: `currencyCode` is the operation's currency
@@ -1523,8 +1548,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (punycode is refused, as it cannot be verified here), and a test over about 2,800
   URLs shows it accepts nothing the parser refuses. Without `std`,
   `Debug` hides a whole URL, and `url` is optional because it does not build for
-  riscv32imc. The `no_std` build waits on personal's own split (the rest of #164):
-  corporate uses its models.
+  riscv32imc. The `no_std` build uses personal’s models and statement walk with `alloc`.
 - **business**: all 27 calls of spec `1.0.2`. Idempotency (maintainer, 2026-12-17): an
   `IdempotencyKey` is required only on the three operations whose spec declares
   `idempotency-key`: `POST /ext/v1/payment/prepare` (any 3 to 256 characters),

@@ -73,6 +73,7 @@ jobs:
       - run: cargo clippy -p monobank-installment --lib --no-default-features --locked -- -D warnings
       - run: cargo clippy -p monobank-installment --lib --no-default-features --features blocking,rustls --locked -- -D warnings
       # Exercise the corporate dependency on personal without Tokio.
+      - run: cargo clippy -p monobank-corporate --lib --no-default-features --locked -- -D warnings
       - run: cargo clippy -p monobank-corporate --lib --no-default-features --features std --locked -- -D warnings
       - run: cargo clippy -p monobank-corporate --lib --no-default-features --features blocking,rustls --locked -- -D warnings
       # The workspace runs build monobank-business with tokio (the facade turns it on);
