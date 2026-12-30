@@ -228,9 +228,10 @@ impl Transport {
         let unknown = watch.saw_unknown();
         drop(watch);
         // `MissingData` is an answer the bank documents, for another call: its fields are
-        // no news to report.
+        // no news to report. `Api` is an error the bank sent with a success status, read
+        // by the call: not the model's body either.
         if let Some(model) = model
-            && !matches!(decoded, Err(Error::MissingData(_)))
+            && !matches!(decoded, Err(Error::MissingData(_) | Error::Api(_)))
         {
             // What a report of undocumented behaviour may say about the request: names
             // and the body's shape only.

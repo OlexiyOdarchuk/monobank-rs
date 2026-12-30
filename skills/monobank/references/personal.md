@@ -102,7 +102,8 @@ println!("{hundred} = {converted}");
 
 `Rates::convert` takes the buy rate from A to B and the sell rate from B to A, falls back to the
 cross rate, goes through the hryvnia when there is no direct pair, and rounds once at the end.
-`ConvertError::NoRate` means the table has no usable rate.
+`ConvertError::NoRate` means the table has no usable rate, `ConvertError::NegativeRate` that the
+bank's row is wrong. `Rate::date` is an `Option`.
 
 ## Jars (unofficial endpoints)
 
@@ -110,6 +111,7 @@ Not in the bank's specs; they can change. The share link `https://send.monobank.
 holds the short id; `by_short_id` (tight limits) returns `JarPage::long_jar_id`. Look it up once
 and keep it, then poll `by_long_id`. An unknown long id answers HTTP 400 `invalid alias`, not 404;
 `send.monobank.ua` can send an error with HTTP 200 (the SDK reports it as an `ApiError`).
+The link of a person looks the same; `by_short_id` then ends with `Error::MissingData`.
 Never show `owner_name` or `owner_icon` without the owner's consent.
 
 <!-- example: monobank/jar_progress#resolve -->

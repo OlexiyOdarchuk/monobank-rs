@@ -1,1 +1,6 @@
 - Fixed (`monobank-personal`, `monobank-corporate`, `monobank-business`): the statement streams dropped a row without an error when it had the id of a row already given: a reversal under the payment's id, or one of several rows without an id. Rows are now compared by second, id, amount (and `reverse` in corp-api), and counted, only at the second where a full answer was cut.
+- Fixed (`monobank-personal`): `create_payment` keeps the `paymentId` when another field of the answer is missing or odd, so `CreatedPayment::status` is now an `Option`; an answer without a usable id is an error that says the payment may have been made. A purpose of only spaces is refused.
+- Fixed (`monobank-personal`): `null` reads as a missing field in client info, a row's `description`, public jars and a payment's `legs`; `counterEdrpou` may be a number.
+- Fixed (`monobank-personal`): a rate without a readable `date` no longer fails the table (`Rate::date` is now an `Option`), and a negative rate is the new `ConvertError::NegativeRate`.
+- Fixed (`monobank-personal`): `JarClient::by_long_id` reads an `errCode` sent with HTTP 200 as an error; `by_short_id` answers `Error::MissingData` for a page that is not a jar.
+- Changed (`monobank-personal`): `Debug` of payments hides card masks and the amounts of `legs`.

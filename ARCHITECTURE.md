@@ -1126,7 +1126,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 ## Per-API notes (details belong to each crate's issue)
 
 - **personal**: `/bank/currency` + `Rates::convert` (direct pair or cross through UAH,
-  buy/sell side by direction, rounded once; rates are per major unit, so the decimals
+  buy/sell side by direction, rounded once; a rate below zero is
+  `ConvertError::NegativeRate`, not a reason to take the cross rate; a row without a readable
+  `date` has `None`, so it does not fail the table (#450); rates are per major unit, so the decimals
   of both currencies count: JPY has none); `/bank/sync` server key (secp256k1,
   uncompressed point). Public jars in their own module `monobank_personal::jar` with
   their own `JarClient` that needs no token: by long id (`/bank/jar/{id}`) and by short
@@ -1135,7 +1137,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   answers 400 `{"errCode":"DEFAULT_ERROR","errText":"invalid alias"}` (not 404);
   `/bank/jar`'s `jarId` is the short id of the share link; `send.monobank.ua` sends the
   long id as `extJarId` and the currency as text (`"980"`), and some errors with
-  HTTP 200 (read as `ApiError` with status 200). `JarClient` holds two transports
+  HTTP 200 (read as `ApiError` with status 200, for either id: an answer with a non-empty
+  `errCode` is an error whatever else it has). A page without a field only a jar has
+  (`jarAmount`, `jarGoal`, `jarStatus`, a long id) is `Error::MissingData`: `{}`, or the
+  page of a person, whose link looks the same (#450). `JarClient` holds two transports
   made from one `TransportBuilder`: the clone shares the rate limiter; each transport
   builds its own HTTP client (two hosts, two pools).
   Jar calls give the jar's id as the limiter key. `/bank/jar` answered 429 `TMR` once
@@ -1233,7 +1238,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   only `operationAmount` gets it (`operation_amount()`); `amount` and `balance` take
   the account's currency from the caller (`amount_in`), and cashback has no currency
   attached. `managedClients[].tin` is read as
-  a string or a number (the spec's example is a number). `Debug` masks client,
+  a string or a number (the spec's example is a number), and so is a row's `counterEdrpou`.
+  `null` reads as a missing field in client-info's texts and lists, a row's `description`, a
+  public jar's fields and a payment's `legs`; not for ids and amounts (#450). `Debug` masks client,
   account, jar and send ids, IBANs (country + last 4), card masks (last 4), names
   (first letter), the webhook URL's path, the TIN, a statement row's description,
   comment, receipt number, invoice id, balance and counterparty, and a jar's title
@@ -1250,7 +1257,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   token has one webhook, so that turns delivery off for every program on the token,
   a relay included. `ClientInfo::is_adult` is present with grant `A` and redacted in
   `Debug`.
-  Client payments require separate activation for the token. Creation, status
+  Client payments require separate activation for the token. `create_payment` never loses the
+  `paymentId` of a payment that was made (#450): it is the only field of the answer that must
+  be readable, the others are `None` when missing or odd (`status` too), and an answer
+  without a usable id is `Error::Decode` whose text says that the payment may have been made.
+  `Debug` of payments hides card masks and the amounts of `legs`. Creation, status
   and cancellation are POSTs; creation and cancellation are not replayed once sent,
   status is retried as a read (#262). An empty `PaymentId` is refused before
   sending, as go-monobank-sdk's `ErrEmptyID`. The callback
@@ -2028,7 +2039,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | An old signed event replayed to a relaying receiver | Older than `max_event_age` (24 h): 200, not processed, not relayed. |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |
 | 500 or more rows in one second | `Error::PageOverflow` ends the stream (some rows of that second may be missing); no endless loop. |
-| A readable answer without the data the call is for (`mono_id` on an access without permission `d`) | `Error::MissingData`, not retried and not reported as undocumented behaviour. |
+| A payment was created, but the answer has no readable `paymentId` | `Error::Decode` whose text says that the payment may have been made; not sent again. |
+| A readable answer without the data the call is for (`mono_id` on an access without permission `d`, `by_short_id` on a person's page) | `Error::MissingData`, not retried and not reported as undocumented behaviour. |
 | Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's (in `monobank-laravel`, `CacheDeduper` on a shared cache store), and its unfinished claims run out with their leases. |
 
 ## Tests

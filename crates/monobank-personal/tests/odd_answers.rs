@@ -1,0 +1,387 @@
+//! Answers that are not as the spec draws them, and requests refused before sending,
+//! through the pure `calls` layer that every client runs (async, blocking, without `std`).
+//! The rule for each is in ARCHITECTURE.md ("personal").
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "helpers outside #[test] functions: clippy.toml allows these only inside them"
+)]
+
+use std::fmt::Debug;
+
+use monobank_core::{Answer, Call, Headers, StatusCode};
+use monobank_personal::jar::{LongJarId, ShortJarId};
+use monobank_personal::payment::{CreatedPayment, ExternalId, Payee, PaymentId, PaymentRequest};
+use monobank_personal::{AccountId, Currency, Error, Money, Result, Secret, Timestamp, calls};
+use serde_json::{Value, json};
+
+const ID: &str = "2026121500012345";
+
+/// A `200` answer with `body`, read by `call`.
+fn finish<T>(call: Call<T>, body: &str) -> Result<T> {
+    let headers = Headers::new();
+    call.finish(
+        &Answer::new(StatusCode::OK, &headers, body.as_bytes()),
+        None,
+    )
+}
+
+fn order(purpose: &str) -> PaymentRequest {
+    PaymentRequest::new(
+        ExternalId::new("order-2026-000123"),
+        Payee::Phone {
+            phone: Secret::new("380501234567"),
+        },
+        Money::new(15_000, Currency::UAH),
+        purpose,
+    )
+}
+
+fn created(body: &str) -> Result<CreatedPayment> {
+    finish(calls::create_payment(&order("Оплата")).unwrap(), body)
+}
+
+fn refused<T: Debug>(result: Result<T>) {
+    let error = result.unwrap_err();
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+}
+
+// Create payment: the payment is made by then, so its id comes back whatever the rest of
+// the answer looks like.
+
+/// `ClientPaymentCreateResponse` with the spec's examples.
+fn full() -> Value {
+    json!({
+        "paymentId": ID, "status": "awaiting_confirmation", "expiresAt": "2026-12-15T10:03:00Z",
+        "payer": {"maskedPan": "444111******1111", "type": "personal"},
+        "receiver": {"maskedName": "Іван П."}
+    })
+}
+
+#[test]
+fn a_created_payment_keeps_its_id_whatever_the_other_fields_are() {
+    for field in ["status", "expiresAt", "payer", "receiver"] {
+        for odd in [
+            json!(null),
+            json!(""),
+            json!(5),
+            json!(true),
+            json!([1]),
+            json!({"maskedPan": 5, "type": [], "maskedName": {}}),
+            json!("2026-12-15T10:03:00"),
+        ] {
+            let mut body = full();
+            body[field] = odd.clone();
+            let payment =
+                created(&body.to_string()).unwrap_or_else(|e| panic!("{field} {odd}: {e}"));
+            assert_eq!(payment.payment_id.as_str(), ID);
+        }
+        let mut body = full();
+        body.as_object_mut().unwrap().remove(field);
+        assert_eq!(created(&body.to_string()).unwrap().payment_id.as_str(), ID);
+    }
+    // The fields next to an odd one are still read.
+    let mut body = full();
+    body["expiresAt"] = json!("");
+    let payment = created(&body.to_string()).unwrap();
+    assert!(payment.expires_at.is_none());
+    assert!(payment.payer.unwrap().masked_pan.is_some());
+    // An id sent as a number is an id.
+    let mut body = full();
+    body["paymentId"] = json!(2_026_121_500_012_345_u64);
+    assert_eq!(created(&body.to_string()).unwrap().payment_id.as_str(), ID);
+}
+
+#[test]
+fn a_created_payment_without_a_usable_id_says_it_may_have_been_made() {
+    let mut bodies: Vec<String> = [
+        json!(null),
+        json!(""),
+        json!(" \u{a0}"),
+        json!({}),
+        json!([1]),
+    ]
+    .into_iter()
+    .map(|id| {
+        let mut body = full();
+        body["paymentId"] = id;
+        body.to_string()
+    })
+    .collect();
+    let mut missing = full();
+    missing.as_object_mut().unwrap().remove("paymentId");
+    bodies.push(missing.to_string());
+    bodies.extend(["", "null", "{}", "[]", "<html>", r#"{"paymentId":"#].map(str::to_owned));
+    for body in bodies {
+        let error = created(&body).unwrap_err();
+        let Error::Decode(decode) = &error else {
+            panic!("{body}: {error:?}")
+        };
+        assert_eq!(decode.route(), "/personal/payment/create");
+        let text = error.to_string();
+        assert!(text.contains("the payment may have been made"), "{text}");
+        assert!(!text.contains("Іван"), "{text}");
+    }
+}
+
+#[test]
+fn a_purpose_of_spaces_is_refused() {
+    for purpose in ["   ", "\u{a0}\u{a0}\u{a0}", "\t \n "] {
+        refused(calls::create_payment(&order(purpose)));
+    }
+    assert!(calls::create_payment(&order(" Оплата ")).is_ok());
+}
+
+// `null` is a missing field, except for ids and amounts.
+
+#[test]
+fn null_in_client_info_reads_as_missing() {
+    let info = |body: Value| finish(calls::client_info().unwrap(), &body.to_string());
+    let bare = info(
+        json!({"clientId": "c", "name": "Т", "permissions": null, "accounts": null,
+        "jars": null, "managedClients": null}),
+    )
+    .unwrap();
+    assert_eq!(bare, info(json!({"clientId": "c", "name": "Т"})).unwrap());
+    assert!(bare.permissions.is_empty() && bare.accounts.is_empty());
+
+    let account = json!({"id": "a", "balance": 1, "creditLimit": 0, "type": "black",
+        "currencyCode": 980, "maskedPan": null});
+    let jar = json!({"id": "j", "title": null, "description": null, "currencyCode": 980,
+        "balance": 1, "goal": null});
+    let full = json!({"clientId": "c", "name": "Т", "accounts": [account], "jars": [jar],
+    "managedClients": [
+        {"clientId": "m", "tin": null, "name": null, "accounts": null},
+        {"clientId": "m", "name": "М", "accounts": [account]}
+    ]});
+    let read = info(full.clone()).unwrap();
+    assert!(read.accounts[0].masked_pan.is_empty());
+    assert_eq!(read.jars[0].title, "");
+    assert_eq!(read.jars[0].description, "");
+    assert_eq!(read.managed_clients[0].name, "");
+    assert!(read.managed_clients[0].accounts.is_empty());
+    assert_eq!(read.managed_clients[1].accounts.len(), 1);
+
+    // Ids and amounts stay required.
+    for pointer in [
+        "/clientId",
+        "/accounts/0/id",
+        "/accounts/0/balance",
+        "/jars/0/id",
+        "/jars/0/balance",
+    ] {
+        let mut body = full.clone();
+        *body.pointer_mut(pointer).unwrap() = Value::Null;
+        assert!(matches!(info(body), Err(Error::Decode(_))), "{pointer}");
+    }
+}
+
+fn statement_row(field: &str, value: Value) -> Result<Vec<monobank_personal::StatementItem>> {
+    let mut row = json!({"id": "ZuHWzqkKGVo=", "time": 1_554_466_347, "description": "Покупка",
+        "mcc": 7997, "originalMcc": 7997, "hold": false, "amount": -95000,
+        "operationAmount": -95000, "currencyCode": 980, "commissionRate": 0,
+        "cashbackAmount": 19000, "balance": 10_050_000, "counterEdrpou": "3096889974"});
+    row[field] = value;
+    let at = |second| Timestamp::from_second(second).unwrap();
+    let call = calls::statement(
+        &AccountId::default_account(),
+        at(1_554_466_000),
+        Some(at(1_554_467_000)),
+        at(1_554_468_000),
+    );
+    finish(call.unwrap(), &json!([row]).to_string())
+}
+
+#[test]
+fn a_statement_row_reads_a_null_description_and_a_numeric_edrpou() {
+    let rows = statement_row("description", Value::Null).unwrap();
+    assert_eq!(rows[0].description, "");
+    let rows = statement_row("counterEdrpou", json!(21_133_352)).unwrap();
+    assert_eq!(rows[0].counter_edrpou.as_deref(), Some("21133352"));
+    let rows = statement_row("counterEdrpou", json!("0123456789")).unwrap();
+    assert_eq!(rows[0].counter_edrpou.as_deref(), Some("0123456789"));
+    let rows = statement_row("counterEdrpou", Value::Null).unwrap();
+    assert_eq!(rows[0].counter_edrpou, None);
+    for (field, value) in [
+        ("counterEdrpou", json!([1])),
+        ("id", Value::Null),
+        ("amount", Value::Null),
+    ] {
+        assert!(
+            matches!(statement_row(field, value), Err(Error::Decode(_))),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn null_legs_of_a_payment_read_as_none() {
+    let body = json!({"paymentId": ID, "status": "cancelled", "legs": null}).to_string();
+    let id = PaymentId::new(ID);
+    for call in [calls::payment_status(&id), calls::cancel_payment(&id)] {
+        assert!(finish(call.unwrap(), &body).unwrap().legs.is_empty());
+    }
+}
+
+// Rates.
+
+#[test]
+fn a_rate_without_a_readable_date_does_not_fail_the_table() {
+    for date in [
+        Value::Null,
+        json!(""),
+        json!("today"),
+        json!(-1.5),
+        json!({}),
+        // Past the last time there is.
+        json!(i64::MAX),
+        json!(u64::MAX),
+    ] {
+        let mut row = json!({"currencyCodeA": 840, "currencyCodeB": 980, "rateBuy": 41.5});
+        let whole = json!({"currencyCodeA": 978, "currencyCodeB": 980, "date": 1_552_392_228,
+            "rateBuy": 45});
+        for with_date in [true, false] {
+            if with_date {
+                row["date"] = date.clone();
+            } else {
+                row.as_object_mut().unwrap().remove("date");
+            }
+            let body = json!([row, whole]).to_string();
+            let rates =
+                finish(calls::rates().unwrap(), &body).unwrap_or_else(|e| panic!("{date}: {e}"));
+            assert_eq!(rates.len(), 2);
+            assert_eq!(
+                rates.convert(Money::new(100, Currency::USD), Currency::UAH),
+                Ok(Money::new(4150, Currency::UAH))
+            );
+            // Written and read back the same.
+            let text = serde_json::to_string(&rates).unwrap();
+            assert_eq!(
+                serde_json::from_str::<monobank_personal::Rates>(&text).unwrap(),
+                rates
+            );
+        }
+    }
+}
+
+// Jars.
+
+#[test]
+fn an_error_code_with_http_200_is_an_error_for_both_ids() {
+    // With the jar's fields next to it too.
+    let bodies = [
+        json!({"errCode": "TMR", "errText": "Too many requests"}),
+        json!({"errCode": "TMR", "errText": "Too many requests", "jarId": "5BZHrPrJwr",
+            "title": "Т", "amount": 50, "currency": 980, "jarAmount": 1}),
+    ];
+    for body in bodies.map(|body| body.to_string()) {
+        let long = finish(
+            calls::by_long_id(&LongJarId::new("long/id")).unwrap(),
+            &body,
+        );
+        let short = finish(
+            calls::by_short_id(&ShortJarId::new("short")).unwrap(),
+            &body,
+        );
+        let (long, short) = (long.unwrap_err(), short.unwrap_err());
+        for (error, route) in [(&long, "/bank/jar/{longJarId}"), (&short, "/api/handler")] {
+            let error = error.api_error().unwrap();
+            assert!(error.is_rate_limited());
+            assert_eq!(error.status(), StatusCode::OK);
+            assert_eq!(error.route(), route);
+            assert_eq!(error.description(), Some("Too many requests"));
+        }
+    }
+    // No code: no error.
+    let jar = r#"{"errCode":"","jarId":"5BZHrPrJwr","title":"Т","amount":50,"currency":980}"#;
+    assert!(finish(calls::by_long_id(&LongJarId::new("a")).unwrap(), jar).is_ok());
+}
+
+#[test]
+fn null_in_a_public_jar_reads_as_missing() {
+    let jar = |body: Value| {
+        finish(
+            calls::by_long_id(&LongJarId::new("a")).unwrap(),
+            &body.to_string(),
+        )
+    };
+    let bare = json!({"jarId": "5BZHrPrJwr", "amount": 50, "currency": 980});
+    let read = jar(bare.clone()).unwrap();
+    assert!(read.title.is_empty() && read.owner_name.is_empty() && !read.closed);
+    assert_eq!(read.goal(), None);
+    let mut nulls = bare.clone();
+    for field in [
+        "title",
+        "description",
+        "ownerName",
+        "ownerIcon",
+        "goal",
+        "closed",
+    ] {
+        nulls[field] = Value::Null;
+    }
+    assert_eq!(jar(nulls).unwrap(), read);
+    for field in ["jarId", "amount", "currency"] {
+        let mut body = bare.clone();
+        body[field] = Value::Null;
+        assert!(matches!(jar(body), Err(Error::Decode(_))), "{field}");
+    }
+}
+
+#[test]
+fn a_page_that_is_not_a_jar_is_refused() {
+    let page = |body: &str| finish(calls::by_short_id(&ShortJarId::new("a")).unwrap(), body);
+    for body in [
+        "{}",
+        "[]",
+        r#"{"errorDescription":"internal error"}"#,
+        // A person's page: the same names as a jar's, without the jar.
+        r#"{"clientType":"person","name":"Тарас Ш.","avatar":"https://example.com/a.png","ownerName":"Тарас Ш.","currency":"980"}"#,
+        r#"{"name":"Т","jarAmount":null,"jarGoal":null,"jarStatus":null,"extJarId":""}"#,
+    ] {
+        let error = page(body).unwrap_err();
+        assert!(matches!(error, Error::MissingData(_)), "{body}: {error:?}");
+        assert!(!error.to_string().contains("Тарас"), "{error}");
+    }
+    // Any field of a jar is enough.
+    for body in [
+        r#"{"extJarId":"2S9ehWkVCcYY4SdcXQw3HDHzpsCUq81d"}"#,
+        r#"{"longJarId":"2S9ehWkVCcYY4SdcXQw3HDHzpsCUq81d"}"#,
+        r#"{"jarAmount":0}"#,
+        r#"{"jarGoal":0}"#,
+        r#"{"jarStatus":"ACTIVE"}"#,
+    ] {
+        assert!(page(body).is_ok(), "{body}");
+    }
+}
+
+#[test]
+fn a_blank_short_id_is_refused() {
+    for id in ["", " ", "\u{a0}\t"] {
+        refused(calls::by_short_id(&ShortJarId::new(id)));
+    }
+}
+
+// Debug.
+
+#[test]
+fn debug_of_payments_hides_the_card_and_the_debited_amounts() {
+    let payment = created(&full().to_string()).unwrap();
+    let body = json!({"paymentId": ID, "status": "success", "legs": [
+        {"maskedPan": "444111******1111", "amount": 15099, "status": "success"}, {}]});
+    let call = calls::payment_status(&PaymentId::new(ID)).unwrap();
+    let status = finish(call, &body.to_string()).unwrap();
+    let debug = format!(
+        "{payment:?} {:?} {:?} {status:?}",
+        payment.payer, status.legs
+    );
+    for hidden in ["1111", "444111", "15099", "Іван"] {
+        assert!(!debug.contains(hidden), "{hidden}: {debug}");
+    }
+    // Whether there is one, and what is no personal data.
+    for shown in [ID, "Personal", "masked_pan: Some(***)", "amount: None"] {
+        assert!(debug.contains(shown), "{shown}: {debug}");
+    }
+}
