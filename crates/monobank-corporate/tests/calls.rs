@@ -361,8 +361,15 @@ fn statement_calls() {
         true,
     );
     assert_eq!(header(&call, "x-request-id").as_deref(), Some(REQUEST_ID));
-    assert_eq!(call.request().limiter_key_str(), Some("kKGVoZuHWzqVoZuH"));
+    let key = call.request().limiter_key_str().unwrap().to_owned();
+    assert!(!key.contains(REQUEST_ID));
+    let mut pager = StatementPager::new(&id, &account, at(1_554_466_347), None, now).unwrap();
+    assert_eq!(
+        pager.next_call().unwrap().request().limiter_key_str(),
+        Some(key.as_str())
+    );
     let call = calls::statement(&id, &account, at(1_554_466_347), None, now).unwrap();
+    assert_eq!(call.request().limiter_key_str(), Some(key.as_str()));
     assert_request(
         &call,
         Method::GET,

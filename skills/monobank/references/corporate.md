@@ -35,6 +35,8 @@ Rules that are easy to get wrong:
 - `KeyRefused::of(&error)` reads the bank's 403. Since 2026-12-05 an approved key gets
   `AgreementNotSigned` or `UnknownKey` until the company signs the bank's new agreement in the
   cabinet (monobank staff in the developer chat; not in the official docs).
+- A per-key statement limiter groups calls by access and account. Different accesses
+  can share a client even for default account `"0"`. Treat the limiter key as opaque.
 - A statement row's `amount` is in the account's currency and its `currency_code` is the
   operation's: use `row.amount_in(account.currency_code)` or `row.operation_amount()`, never
   `amount` with `currency_code`.
