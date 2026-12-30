@@ -56,6 +56,8 @@ impl PaymentRequest {
     /// For fop the bank requires a purpose of at least six characters and
     /// [`Payee::Card`] with the owner's black, white, platinum or iron card.
     /// Only the bank can check these rules from the account ID.
+    ///
+    /// Without this call the bank picks a card by priority: iron, platinum, black.
     pub fn account(mut self, account: crate::AccountId) -> Self {
         self.account = Some(account);
         self
