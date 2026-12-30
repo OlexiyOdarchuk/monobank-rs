@@ -74,6 +74,8 @@ struct Http {
 struct ClientSettings {
     connect_timeout: Duration,
     timeout: Duration,
+    /// The base URL is on this machine: the proxy of the environment is not for it.
+    direct: bool,
     /// In order: the API crate's adjustments (Open Banking's identity), then the
     /// proxy and the roots the user gave.
     configure: Vec<ConfigureClient>,
@@ -805,6 +807,7 @@ impl TransportBuilder {
             settings: ClientSettings {
                 connect_timeout: self.connect_timeout.unwrap_or(CONNECT_TIMEOUT),
                 timeout: self.timeout.unwrap_or(REQUEST_TIMEOUT),
+                direct: base_url.as_ref().is_ok_and(is_loopback),
                 configure: self.configure,
                 custom: self.custom,
             },
@@ -850,6 +853,12 @@ fn default_http_client(settings: &ClientSettings) -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder()
         .connect_timeout(settings.connect_timeout)
         .timeout(settings.timeout);
+    // First, so a proxy the user set below still counts.
+    let builder = if settings.direct {
+        builder.no_proxy()
+    } else {
+        builder
+    };
     #[cfg(feature = "native-tls")]
     let builder = builder.tls_backend_native();
     // Named, not left to reqwest's default: if another crate of the build turns on

@@ -1412,17 +1412,17 @@ async fn a_server_error_with_a_huge_body_keeps_the_status_only() {
 }
 
 /// Set in the environment of the children that `run_child_with_proxy` starts.
-const SOCKS_CHILD: &str = "MONOBANK_TEST_SOCKS_CHILD";
+const PROXY_CHILD: &str = "MONOBANK_TEST_PROXY_CHILD";
 
 /// Runs the ignored test `child` of this binary in a process of its own, with the
-/// proxy variable `name` set to `value` and the others removed, and checks it passed.
+/// variables `set` and the other proxy ones removed, and checks it passed.
 /// The variables belong to the process, and setting them in this one needs `unsafe`.
 #[allow(clippy::unwrap_used)] // a test helper, outside a `#[test]` fn
-fn run_child_with_proxy(child: &str, name: &str, value: &str) {
+fn run_child_with_proxy(child: &str, set: &[(&str, &str)]) {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", child, "--ignored", "--nocapture"])
-        .env(SOCKS_CHILD, "1");
+        .env(PROXY_CHILD, "1");
     for unset in [
         "ALL_PROXY",
         "all_proxy",
@@ -1436,7 +1436,7 @@ fn run_child_with_proxy(child: &str, name: &str, value: &str) {
     ] {
         command.env_remove(unset);
     }
-    let output = command.env(name, value).output().unwrap();
+    let output = command.envs(set.iter().copied()).output().unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
@@ -1446,43 +1446,116 @@ fn run_child_with_proxy(child: &str, name: &str, value: &str) {
     assert!(text.contains("1 passed"), "{text}");
 }
 
-// ureq takes a SOCKS proxy from the environment and, without its `socks-proxy` feature,
-// panics on every request through it.
+/// Says what the child should find, for [`socks_child`].
+const EXPECTED: &str = "MONOBANK_TEST_EXPECTED";
+
+// The maintainer's decision of 2026-12-30 (issue #453): the blocking client cannot use a
+// SOCKS proxy, and someone who set one does not expect a direct connection.
 #[test]
-fn a_socks_proxy_in_the_environment_is_not_used() {
-    run_child_with_proxy("direct_child", "ALL_PROXY", "socks5://127.0.0.1:1080");
-    run_child_with_proxy("direct_child", "HTTP_PROXY", "socks5h://127.0.0.1:1080");
+fn a_socks_proxy_in_the_environment_fails_the_build() {
+    for (name, value) in [
+        ("ALL_PROXY", "socks5://user:s3cret@127.0.0.1:1080"),
+        ("HTTPS_PROXY", "socks5h://127.0.0.1:1080"),
+        ("https_proxy", "socks4://127.0.0.1:1080"),
+    ] {
+        run_child_with_proxy("socks_child", &[(name, value), (EXPECTED, "refused")]);
+    }
+    for (name, value) in [
+        ("NO_PROXY", "monobank.ua"),
+        // Read before `ALL_PROXY`.
+        ("HTTPS_PROXY", "http://127.0.0.1:9"),
+        // In a CGI script no variable is read.
+        ("REQUEST_METHOD", "GET"),
+    ] {
+        let socks = ("ALL_PROXY", "socks5://127.0.0.1:1080");
+        run_child_with_proxy("socks_child", &[socks, (name, value), (EXPECTED, "built")]);
+    }
+    // The proxy for `http`; the bank is `https`.
+    let socks = ("HTTP_PROXY", "socks5://127.0.0.1:1080");
+    run_child_with_proxy("socks_child", &[socks, (EXPECTED, "built")]);
 }
 
-// hyper-util takes this one (it decodes the password lossily); ureq refuses it, so the
-// blocking client connects directly instead of failing to build. Were the proxy used,
-// the request would go to port 9 and fail.
 #[test]
-fn a_proxy_url_ureq_refuses_is_not_used() {
-    run_child_with_proxy("direct_child", "HTTP_PROXY", "http://u:%FF@127.0.0.1:9");
+#[ignore = "run by the tests that set proxy variables"]
+fn socks_child() {
+    let Ok(expected) = std::env::var(EXPECTED) else {
+        return;
+    };
+    let builder = || blocking::Transport::builder("https://api.monobank.ua");
+    let built = builder().build();
+    // `Client::new` cannot fail: there the first call says it, and sends nothing.
+    let first_call = blocking::Transport::new("https://api.monobank.ua");
+    if expected == "refused" {
+        let call = json_call(ApiRequest::get("/bank/currency"));
+        let on_call = first_call.execute_call(call, &NoAuth).map(|_| ());
+        for refused in [built.map(|_| ()), on_call] {
+            let Err(Error::InvalidRequest(e)) = refused else {
+                panic!("{refused:?}");
+            };
+            // What is wrong and the ways out, never the URL.
+            for part in ["SOCKS", "NO_PROXY", "proxy("] {
+                assert!(e.message().contains(part), "{part}: {e}");
+            }
+            assert!(!format!("{e:?}").contains("s3cret"), "{e}");
+        }
+        assert!(first_call.base_url().is_some());
+    } else {
+        built.unwrap();
+    }
+    // A proxy on the builder wins.
+    builder().proxy("http://127.0.0.1:9").build().unwrap();
+    // No proxy of the environment for this machine.
+    for local in [
+        "http://127.0.0.1:9",
+        "http://localhost:9",
+        "https://[::1]:9",
+    ] {
+        builder().base_url(local).build().unwrap();
+    }
 }
 
-/// A request to a local server, which must go there directly.
+// Issue #453: as go-monobank-sdk, whose net/http does so.
+#[test]
+fn a_base_url_on_this_machine_is_called_past_the_environments_proxies() {
+    let proxy = raw_server("http", vec![ok_answer()]);
+    for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        run_child_with_proxy("direct_child", &[(name, &proxy.url)]);
+    }
+    assert_eq!(proxy.connections(), 0);
+}
+
+/// Requests of both clients to a local server, which must go there directly.
 #[test]
 #[ignore = "run by the tests that set proxy variables"]
 fn direct_child() {
-    if std::env::var_os(SOCKS_CHILD).is_none() {
+    if std::env::var_os(PROXY_CHILD).is_none() {
         return;
     }
     let raw = raw_server("http", vec![ok_answer()]);
-    let client = blocking::Transport::builder("https://api.monobank.ua")
+    let by_name = raw.url.replace("127.0.0.1", "localhost");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for url in [&raw.url, &by_name] {
+        let (async_client, blocking_client) =
+            both_on(url, RetryPolicy::none(), Duration::from_secs(5));
+        let call = || json_call(ApiRequest::get("/x"));
+        let answer = runtime.block_on(async_client.execute_call(call(), &NoAuth));
+        assert_eq!(answer.unwrap(), serde_json::json!({}));
+        let answer = blocking_client.execute_call(call(), &NoAuth);
+        assert_eq!(answer.unwrap(), serde_json::json!({}));
+    }
+    assert_eq!(raw.connections(), 4);
+    // The user's own proxy stays: the request goes there, not to the server.
+    let proxy = raw_server("http", vec![ok_answer()]);
+    let base = "https://api.monobank.ua";
+    let async_client = Transport::builder(base)
         .base_url(&raw.url)
-        .retry(RetryPolicy::none())
+        .proxy(&proxy.url)
         .build()
         .unwrap();
-    let answer = client
-        .execute_call(
-            Call::<serde_json::Value>::json(ApiRequest::get("/x")),
-            &NoAuth,
-        )
+    runtime
+        .block_on(async_client.execute_call(json_call(ApiRequest::get("/x")), &NoAuth))
         .unwrap();
-    assert_eq!(answer, serde_json::json!({}));
-    assert_eq!(raw.connections(), 1);
+    assert_eq!((proxy.connections(), raw.connections()), (1, 4));
 }
 
 // An API that answers an error with an expected status (200) can send a `Retry-After`

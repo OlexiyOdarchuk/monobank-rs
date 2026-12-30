@@ -550,10 +550,16 @@ macro_rules! __transport_builder_methods {
         /// scheme means `http`), and no proxy for a host that `NO_PROXY` names. Of each
         /// name the upper case one is read first, and if it is set, even empty, the
         /// lower case one is not. In a CGI script (`REQUEST_METHOD` is set) none of them
-        /// is read: a request header can set `HTTP_PROXY` there. The blocking client
-        /// cannot use a SOCKS proxy and connects directly instead; the same for a proxy
-        /// URL its HTTP library refuses (a user name or password that is not UTF-8 once
-        /// decoded), with a warning in the log. An `@` in a user name or password must
+        /// is read: a request header can set `HTTP_PROXY` there. A base URL on this machine
+        /// (`localhost`, `127.0.0.0/8`, `::1`) is called directly, past the environment's
+        /// proxies.
+        ///
+        /// The blocking client cannot use a SOCKS proxy: if the environment names one for
+        /// the base URL, `build` fails with `Error::InvalidRequest` (and a client made
+        /// with `new` fails its calls so). Set another proxy here, or add the host to
+        /// `NO_PROXY` to connect directly. A proxy URL its HTTP library refuses (a user
+        /// name or password that is not UTF-8 once decoded) is left out, with a warning in
+        /// the log. An `@` in a user name or password must
         /// be written `%40`: left as it is, the blocking client splits the URL at the
         /// last `@` and the async one at the first. `build` checks the URL and
         /// refuses one that is not `http` or `https` with `Error::InvalidRequest`,

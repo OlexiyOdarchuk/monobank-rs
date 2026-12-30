@@ -23,6 +23,7 @@ use crate::front::{
 };
 use crate::front::{broken_answer, check_max_response_size, is_loopback};
 use crate::limit::{BlockingRateLimiter, RateLimitContext};
+use crate::proxy_env::{EnvProxy, proxy_for};
 use crate::request::ApiRequest;
 use crate::request::DEFAULT_MAX_BODY;
 use crate::retry::{Attempt, RetryPolicy, run_blocking};
@@ -50,8 +51,21 @@ struct Inner {
     retry: RetryPolicy,
     limiter: Option<Arc<dyn BlockingRateLimiter>>,
     max_response_size: usize,
+    /// The environment's proxy cannot be used. `new` cannot fail, so every call says it.
+    unusable_proxy: Option<Deferred>,
     /// `monobank-rs/<version>`, after the application's part if it set one.
     user_agent: HeaderValue,
+}
+
+impl Inner {
+    /// The base URL, if requests can be sent to it.
+    fn base_url(&self) -> Result<&Url> {
+        let base_url = self.base_url.as_ref().map_err(Deferred::to_error)?;
+        match &self.unusable_proxy {
+            Some(deferred) => Err(deferred.to_error()),
+            None => Ok(base_url),
+        }
+    }
 }
 
 impl fmt::Debug for Transport {
@@ -138,7 +152,7 @@ impl Transport {
         span: &tracing::Span,
     ) -> Result<(StatusCode, Headers, Vec<u8>)> {
         let inner = &*self.inner;
-        let base_url = inner.base_url.as_ref().map_err(Deferred::to_error)?;
+        let base_url = inner.base_url()?;
         let url = request_url(base_url, request)?;
         let uri = http::Uri::try_from(url.as_str())
             .map_err(|_| Error::invalid("the request URL is not valid"))?;
@@ -437,6 +451,8 @@ impl TransportBuilder {
     /// - [`Error::InvalidRequest`] if a root certificate has no PEM block or does not
     ///   parse, or no TLS feature is on to use it; if the proxy URL is not an `http` or
     ///   `https` URL (the message does not quote it: it may hold a password).
+    /// - [`Error::InvalidRequest`] if the environment names a SOCKS proxy for the base URL
+    ///   and no proxy is set here.
     /// - [`Error::InvalidRequest`] for a [`max_response_size`](Self::max_response_size) of 0.
     /// - [`Error::InvalidRequest`] if the application name given to [`user_agent`](Self::user_agent)
     ///   is empty or has anything but visible ASCII and spaces (the message does not
@@ -451,9 +467,7 @@ impl TransportBuilder {
         }
         let identity = self.identity.take();
         let transport = self.into_transport(proxy, &roots, identity.as_ref(), user_agent);
-        if let Err(deferred) = &transport.inner.base_url {
-            return Err(deferred.to_error());
-        }
+        transport.inner.base_url()?;
         Ok(transport)
     }
 
@@ -484,11 +498,19 @@ impl TransportBuilder {
         config = crate::tls::ureq_tls(config, roots, identity);
         // Without one, the proxy of the environment, by the async client's rules
         // (`proxy_env`), not ureq's own reading of it, which would also take a SOCKS
-        // proxy and then panic on every request.
+        // proxy and then panic on every request. Not for this machine.
+        let mut unusable_proxy = None;
         let proxy = proxy.or_else(|| {
-            let base = base_url.as_ref().ok()?;
+            let base = base_url.as_ref().ok().filter(|url| !is_loopback(url))?;
             let is_cgi = std::env::var_os("REQUEST_METHOD").is_some();
-            let url = crate::proxy_env::proxy_for(base, is_cgi, |name| std::env::var(name).ok())?;
+            let url = match proxy_for(base, is_cgi, |name| std::env::var(name).ok())? {
+                EnvProxy::Url(url) => url,
+                // Someone who set one does not expect a direct connection.
+                EnvProxy::Socks => {
+                    unusable_proxy = Some(Deferred::Invalid(SOCKS_PROXY.into()));
+                    return None;
+                }
+            };
             // ureq refuses some URLs that hyper-util uses, such as a password that is
             // not UTF-8 once decoded. Say so once, for this client, without the URL: it
             // may hold the password.
@@ -513,6 +535,7 @@ impl TransportBuilder {
                 retry: self.retry,
                 limiter: self.limiter,
                 max_response_size: self.max_response_size,
+                unusable_proxy,
                 user_agent,
             }),
         }
