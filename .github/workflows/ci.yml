@@ -67,6 +67,11 @@ jobs:
       - run: cargo test -p monobank-acquiring --no-default-features --locked
       - run: cargo test -p monobank-acquiring --no-default-features --features std --locked
       - run: cargo test -p monobank-acquiring --no-default-features --features blocking,rustls --locked
+      # The workspace runs build monobank-business with tokio (the facade turns it on);
+      # these build its library without tokio: with no features, and with the blocking
+      # client alone. `--lib`: the dev-dependencies would turn tokio and std back on.
+      - run: cargo clippy -p monobank-business --lib --no-default-features --locked -- -D warnings
+      - run: cargo clippy -p monobank-business --lib --no-default-features --features blocking,rustls --locked -- -D warnings
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.
@@ -98,6 +103,17 @@ jobs:
       # Open Banking's client certificate over real TLS with the default features
       # (rustls), as most users build it.
       - run: cargo test -p monobank-openbanking --locked
+      # The runs above build every feature. An API crate with a build without tokio also
+      # runs its tests there: with no features, with `std`, and with the blocking client
+      # alone (its doc tests must not name the async client).
+      - name: Tests of the builds without tokio
+        if: runner.os == 'Linux'
+        run: |
+          for crate in monobank-business; do
+            cargo test -p "$crate" --no-default-features --locked
+            cargo test -p "$crate" --no-default-features --features std --locked
+            cargo test -p "$crate" --no-default-features --features blocking,rustls --locked
+          done
       # cargo test only builds the examples. This one needs no network and proves every
       # claim it makes with an assert (the guide on money shows its code); the others call
       # the bank, so they are only compiled.
@@ -242,7 +258,7 @@ jobs:
       # dependencies). A crate joins by its name in the list.
       - name: no_std build on riscv32imc
         run: |
-          for crate in monobank-acquiring; do
+          for crate in monobank-acquiring monobank-business; do
             cargo build -p "$crate" --no-default-features --target riscv32imc-unknown-none-elf --locked
           done
         env:
@@ -281,16 +297,18 @@ jobs:
           fi
       - name: Check that the blocking client pulls no tokio and no reqwest, and native-tls no rustls
         run: |
-          for tls in rustls native-tls; do
-            cargo tree -p monobank-core --no-default-features --features "blocking,$tls" --edges normal,build --locked --prefix none > tree.txt
-            if grep -E '^(tokio|reqwest|hyper) ' tree.txt; then
+          for crate in monobank-core monobank-business; do
+            for tls in rustls native-tls; do
+              cargo tree -p "$crate" --no-default-features --features "blocking,$tls" --edges normal,build --locked --prefix none > tree.txt
+              if grep -E '^(tokio|reqwest|hyper) ' tree.txt; then
+                exit 1
+              fi
+            done
+            cargo tree -p "$crate" --no-default-features --features blocking,native-tls --edges normal,build --locked --prefix none > tree.txt
+            if grep -E '^(rustls|aws-lc-sys) ' tree.txt; then
               exit 1
             fi
           done
-          cargo tree -p monobank-core --no-default-features --features blocking,native-tls --edges normal,build --locked --prefix none > tree.txt
-          if grep -E '^(rustls|aws-lc-sys) ' tree.txt; then
-            exit 1
-          fi
       # Keep this last and in its own checkout. Removing dev dependencies changes Cargo.lock.
       - run: cargo install cargo-hack --version '=0.6.48' --locked
       - run: cargo hack check -p monobank --each-feature --no-dev-deps
