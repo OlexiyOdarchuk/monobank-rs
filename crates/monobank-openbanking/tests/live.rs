@@ -7,7 +7,7 @@
 //! calling the bank when they are not set. The consent is for the stage's test account
 //! `UA973220010000026204373247216`. Nothing personal is printed.
 
-#![cfg(any(feature = "rustls", feature = "native-tls"))]
+#![cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
