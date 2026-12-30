@@ -1,6 +1,7 @@
 //! The one HTTP path of every API crate.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -14,9 +15,9 @@ use crate::auth::{Authorizer, SignableRequest};
 use crate::call::{Answer, Call, decode_json};
 use crate::error::{Error, Result};
 use crate::front::{
-    CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large, check_proxy_url,
-    checked_base_url, judge, request_headers, request_span, request_url, transport_failure,
-    url_origin, user_agent_value,
+    CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat, announced_too_large,
+    check_proxy_url, checked_base_url, judge, request_headers, request_span, request_url,
+    transport_failure, url_origin, user_agent_value,
 };
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
@@ -331,6 +332,8 @@ impl Transport {
         // Shared references only: each attempt's future copies them.
         let (url, path, query_string, headers, body, http_method) =
             (&url, &path, &query_string, &headers, &body, &http_method);
+        // Whether an earlier attempt may have reached the bank: a later 404 then says less.
+        let went_out = &AtomicBool::new(false);
         run_with_retries(&inner.retry, admit, |attempt| async move {
             span.record("attempt", attempt);
             let mut attempt_headers = headers.clone();
@@ -362,7 +365,11 @@ impl Transport {
             }
             let response = match builder.send().await {
                 Ok(response) => response,
-                Err(e) => return transport_failure(TransportError::from_reqwest(e), replay_safe),
+                Err(e) => {
+                    let error = TransportError::from_reqwest(e);
+                    went_out.fetch_or(!error.is_connect(), Ordering::Relaxed);
+                    return transport_failure(error, replay_safe);
+                }
             };
             if let Err(e) = same_url(url, response.url()) {
                 return Attempt::Done(Err(Error::Transport(e)));
@@ -389,7 +396,7 @@ impl Transport {
             };
             span.record("status", status.as_u16());
             let own_headers = Headers::from(&response_headers);
-            let verdict = judge(
+            let mut verdict = judge(
                 request,
                 status,
                 &own_headers,
@@ -397,6 +404,9 @@ impl Transport {
                 read.exceeded,
                 Some(jiff::Timestamp::now()),
             );
+            if went_out.swap(true, Ordering::Relaxed) {
+                verdict = after_repeat(request, status, verdict);
+            }
             match verdict {
                 Verdict::Expected => Attempt::Done(Ok((
                     ApiResponse {
