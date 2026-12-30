@@ -111,6 +111,8 @@ impl Client {
     ///
     /// # fn run() -> monobank_acquiring::Result<()> {
     /// let client = Client::builder("token")
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .cms("WooCommerce", "8.9")
     ///     .build()?;
     /// # let _ = client;
@@ -265,6 +267,9 @@ impl ClientBuilder {
     /// - [`Error::InsecureUrl`] if the base URL is plain `http` to a host other than
     ///   this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`] if the application name given to
+    ///   [`user_agent`](Self::user_agent) is empty or has anything but visible ASCII and
+    ///   spaces.
     pub fn build(self) -> Result<Client> {
         let cms = match self.cms {
             None => None,

@@ -80,6 +80,8 @@ impl Client {
     ///
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = Client::builder("token")
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     // With `per_key`, one statement call per minute, whatever the account; the
     ///     // calls without a key (client info, webhook) share one more minute. Each
     ///     // payment route (create, status, cancel) is a key too, so it also gets one
@@ -776,6 +778,9 @@ impl ClientBuilder {
     /// - [`Error::InsecureUrl`] if the base URL is plain `http` to a host other than
     ///   this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`] if the application name given to
+    ///   [`user_agent`](Self::user_agent) is empty or has anything but visible ASCII and
+    ///   spaces.
     pub fn build(self) -> Result<Client> {
         Ok(Client {
             transport: self.transport.build()?,

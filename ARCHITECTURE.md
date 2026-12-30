@@ -248,8 +248,23 @@ let client = monobank::personal::Client::builder(token)
     .base_url("http://127.0.0.1:9000")     // tests; plain http only for loopback
     .retry(RetryPolicy::default())
     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
+    .user_agent("myshop/2.1")              // User-Agent: myshop/2.1 monobank-rs/<version>
     .build()?;
 ```
+
+Every request carries `User-Agent: monobank-rs/<version>`, so the bank can tell calls
+from this SDK. `user_agent(app)` of every client builder (#361) puts the
+application's part before it; the SDK's part always stays, so the bank sees which version
+sent a call. Spaces and tabs around the part are dropped; `build` refuses an empty part
+or one with anything but visible ASCII and spaces (0x20 to 0x7E) with
+`Error::InvalidRequest`, without quoting it, and it is never logged. A `User-Agent` a
+single request sets still wins. go-monobank-sdk's `WithUserAgentPrefix(app)` follows the
+same rules. Two differences remain: Go also appends `(<os>; <go version>)`, and Go keeps
+`WithUserAgent(ua)` as an explicit replacement of the whole header. Rust has neither. The
+bank needs the SDK's name and version; the compiler's would need a build script, and a
+full replacement would drop the SDK's part (decided by recommendation, 2026-12-24).
+Reports of undocumented behaviour keep the SDK's own `User-Agent`: they go to the SDK's
+maintainers, not to the bank.
 
 `Client::new` never fails, never panics and does no I/O (maintainer, 2026-12-16): the
 SDK's HTTP client is built on the first request, once, and shared by all clones; if that
@@ -965,7 +980,9 @@ a known error format) and `new-field` (a key the model does not have).
 - The report holds names and JSON types only: where (an endpoint template from the spec,
   or `webhook:statement`, `webhook:acquiring`, `webhook:installment`,
   `webhook:business`), the client crate,
-  the names of the options set, query names, header names from a short list, the body
+  the names of the options set (not `user_agent`: the vocabulary shared with Go and the
+  Worker has no word for it, and an unknown one is refused), query names, header names
+  from a short list, the body
   shapes (JSON type names as leaves, a model's keys in its order, any other key `?`),
   expected and got. For `unknown-value` the payload has the value's class and length,
   never the value; the local link shows it only when it is a short plain word. The
