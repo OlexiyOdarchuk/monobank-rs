@@ -61,8 +61,9 @@ impl Csr {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): only a certificate
-    /// signing request is accepted. The error never quotes the text.
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): the text is not one PEM
+    /// block labelled as a certificate signing request, with base64 inside. The error
+    /// never quotes the text.
     pub fn from_pem(pem: &str) -> Result<Self> {
         check_request(pem.as_bytes())?;
         Ok(Self(STANDARD.encode(pem.as_bytes())))
@@ -99,8 +100,11 @@ fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
     STANDARD.decode(compact).ok()
 }
 
+const NOT_A_REQUEST: &str =
+    "the text is not one PEM block labelled as a certificate signing request, with base64 inside";
+
 fn not_a_request() -> monobank_core::Error {
-    InvalidRequest::new("only a certificate signing request is accepted").into()
+    InvalidRequest::new(NOT_A_REQUEST).into()
 }
 
 /// Refuses all but one PEM block of a certificate signing request.
@@ -575,7 +579,7 @@ mod tests {
                 let Err(Error::InvalidRequest(error)) = result else {
                     panic!("accepted: {text}");
                 };
-                let expected = "only a certificate signing request is accepted";
+                let expected = NOT_A_REQUEST;
                 assert_eq!(error.to_string(), InvalidRequest::new(expected).to_string());
             }
         }

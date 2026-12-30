@@ -101,11 +101,16 @@
 //! client's [`RetryPolicy`]. So are revoking a consent and cancelling a payment, which
 //! end the same way when sent twice. Nothing that creates is: the API has no
 //! idempotency key, so a repeat of a payment after a lost answer could make a second
-//! one. After [`Error::Transport`] on such a call, read the status before sending again.
+//! one.
+//!
 //! When the answer to a consent, payment or authorisation began and then broke off or
-//! timed out, the clients return [`Error::MissingData`] instead: the bank has the
-//! request and whether it was done is unknown, so a retry of timeouts must not send it
-//! again. A front-end of your own on [`calls`] has to tell this apart itself.
+//! timed out, the clients return [`Error::MissingData`], not [`Error::Transport`]: the
+//! bank has the request and whether it was done is unknown, so a retry of timeouts must
+//! not send it again. A front-end of your own on [`calls`] has to tell this apart
+//! itself. A lost or unreadable answer to a new consent or payment leaves no id to look
+//! it up by, and the API lists neither: for a payment what is left is the payer's
+//! statement, if you hold a consent of theirs.
+//!
 //! A consent's `frequencyPerDay` is your budget of account calls a day; the spec does
 //! not say how the bank enforces it, and the account calls give the consent id to the
 //! client's rate limiter as its key, so

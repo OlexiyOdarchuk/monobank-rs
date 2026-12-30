@@ -831,7 +831,9 @@ monobank_core::endpoints! {
     ///
     /// The consent starts as [`ConsentStatus::Received`] and is no use until the
     /// customer confirms it: go on with
-    /// [`start_consent_authorisation`](Self::start_consent_authorisation). Sent once,
+    /// [`start_consent_authorisation`](Self::start_consent_authorisation). When the
+    /// answer is lost there is no id to look the consent up by, and the API lists no
+    /// consents: a new request may make a second one. Sent once,
     /// never repeated by the SDK: the API has no idempotency key, and a repeat makes a
     /// second consent.
     ///
@@ -992,8 +994,8 @@ monobank_core::endpoints! {
     /// Repeated after a lost connection, 429 and 5xx, as the client's
     /// [`RetryPolicy`](crate::RetryPolicy) says. A 404 on a repeat that follows an
     /// attempt which may have reached the bank is success; a 404 at once is an error.
-    /// After [`Error::Transport`](crate::Error::Transport) or a 5xx, read
-    /// [`consent_status`](Self::consent_status).
+    /// After any error, read [`consent_status`](Self::consent_status): an error here
+    /// does not say what state the consent is in.
     ///
     /// # Errors
     ///

@@ -534,6 +534,10 @@ monobank_core::endpoints! {
     /// Sent once, never repeated by the SDK: the API has no idempotency key, and a
     /// repeat registers a second payment.
     ///
+    /// When the answer is lost there is no id to look the payment up by, and the API
+    /// lists no payments. Without the id you cannot start its confirmation; what is
+    /// left to check is the payer's statement, if you hold a consent of theirs.
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (a wrong request; with
@@ -674,8 +678,8 @@ monobank_core::endpoints! {
     /// Repeated after a lost connection, 429 and 5xx, as the client's
     /// [`RetryPolicy`](crate::RetryPolicy) says. A 404 on a repeat that follows an
     /// attempt which may have reached the bank is success; a 404 at once is an error.
-    /// After [`Error::Transport`](crate::Error::Transport) or a 5xx, read
-    /// [`payment_status`](Self::payment_status).
+    /// After any error, read [`payment_status`](Self::payment_status): a 400 does not
+    /// prove that it was too late to cancel.
     ///
     /// # Errors
     ///

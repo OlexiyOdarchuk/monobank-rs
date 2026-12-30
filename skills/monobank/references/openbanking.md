@@ -31,8 +31,13 @@ Rules that are easy to get wrong:
 - `revoke_consent` and `cancel_payment` are repeated after a lost connection, 429 and 5xx; a
   404 on a repeat is success.
 - Nothing that creates is repeated: the API has no idempotency key, so a repeated
-  `create_payment` registers a second payment. After `Error::Transport`, or `Error::MissingData`
-  (the answer to a create began and broke off), read the state first.
+  `create_payment` registers a second payment. After `Error::Transport`, `Error::MissingData`
+  (the answer to a create began and broke off) or `Error::Decode` (such as a `201` without an
+  id), do not send it again without finding out: there is no id to look it up by, and the API
+  lists neither payments nor consents. For a payment, check the payer's statement if you hold
+  a consent of theirs.
+- After any error of `revoke_consent` or `cancel_payment`, read the status: a 400 does not
+  prove that it was too late.
 - A payment moves no money until the customer confirms. `AcceptedSettlementCompleted` is debited
   from the payer, `AcceptedCreditSettlementCompleted` credited to the payee; `Rejected` and
   `Cancelled` are final failures.
