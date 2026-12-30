@@ -113,8 +113,8 @@ impl<'a> RawEvent<'a> {
             account: Some(Cow::Borrowed(event.account.as_str())),
             amount: Some(item.amount),
             currency_code: Some(item.currency_code.numeric()),
-            mcc: Some(item.mcc.code()),
-            hold: Some(item.hold),
+            mcc: item.mcc.map(monobank_types::Mcc::code),
+            hold: item.hold,
         }
     }
 }

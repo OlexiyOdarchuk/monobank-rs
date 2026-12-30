@@ -112,6 +112,7 @@ count: 100 yen (no decimals) at 0.2824 is 28.24 hryvnias.
 | The address is blocked | `Error::Api`, `is_edge_block()` | Stop calling from this address. The block lasts about a day, and each new call can lengthen it. |
 | No network | `Error::Transport` | Serve the cached rates. With its default settings the SDK has already retried (reading is safe to repeat); the example's client tries again at the next refresh. |
 | The table has no rate for the pair | `ConvertError::NoRate` | Show nothing, or say that the rate is unavailable. |
+| The rate to use is below zero | `ConvertError::NegativeRate` | The same: the bank's data is wrong. |
 | The result does not fit 64 bits | `ConvertError::Overflow` | Only for absurd amounts. |
 
 If the very first call fails, `RateCache::start` returns the error and there is nothing to

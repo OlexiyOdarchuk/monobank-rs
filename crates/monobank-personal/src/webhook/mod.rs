@@ -291,8 +291,8 @@
 //!
 //! # Events this SDK cannot read
 //!
-//! When the bank changes its format (a fractional `amount`, `mcc: null`, a field of
-//! another type), the SDK may not be able to parse a signed event. The receiver does
+//! When the bank changes its format (a fractional `amount`, `currencyCode: null`, no
+//! `id`), the SDK may not be able to parse a signed event. The receiver does
 //! not refuse it: answering 400 would make the bank deliver it twice more and then
 //! switch the webhook off, for every program on the token. Your handler gets it as
 //! [`WebhookEvent::Unparsed`]: the bank's bytes ([`UnparsedEvent::body`]) and the

@@ -70,8 +70,8 @@ const MAX_DEPTH: usize = 128;
 const MAX_PATH: usize = 160;
 
 /// A signed webhook event this SDK could not parse: a value of another JSON type than
-/// the SDK expects (a fractional `amount`, `mcc: null`), a field missing, or a body
-/// that is not JSON. The bank signed it, so the receiver answers it 200 once your
+/// the SDK expects (a fractional `amount`, `currencyCode: null`), a field it needs
+/// missing, or a body that is not JSON. The bank signed it, so the receiver answers it 200 once your
 /// handler succeeds, as any event, rather than 400, which would bring it back twice
 /// and then switch the webhook off.
 ///
@@ -1216,16 +1216,12 @@ mod tests {
             "data.statementItem.amount: expected an integer, got a string"
         );
         assert_eq!(
-            reason(&item(r#""mcc":null"#)),
-            "data.statementItem.mcc: expected an integer, got null"
+            reason(&item(r#""amount":null"#)),
+            "data.statementItem.amount: expected an integer, got null"
         );
         assert_eq!(
-            reason(&item(r#""mcc":70000"#)),
-            "data.statementItem.mcc: an integer this SDK does not accept"
-        );
-        assert_eq!(
-            reason(&item(r#""hold":"no""#)),
-            "data.statementItem.hold: expected a boolean, got a string"
+            reason(&item(r#""currencyCode":70000"#)),
+            "data.statementItem.currencyCode: an integer this SDK does not accept"
         );
         // Out of jiff's range: jiff's message quotes the number, so it is dropped.
         assert_eq!(
@@ -1356,7 +1352,7 @@ mod tests {
         assert_eq!(s, inner);
         assert!(shape(b"nope", full).is_none());
         // Cut, it is still JSON and says so, in an object or in an array.
-        let body = item(r#""hold":1.5"#);
+        let body = item(r#""amount":1.5"#);
         for limit in [0, 10, 130, 200, 300] {
             let s = shape(body.as_bytes(), limit).unwrap();
             assert!(s.len() <= limit.max(SHAPE_ROOM), "{limit}: {s}");
@@ -1558,7 +1554,7 @@ mod tests {
             .map(|at| format!(r#"{{"amount":[1,true,null,{at}]}}"#))
             .collect();
         // Spliced in by hand: `item` splits its fields at `,"`.
-        let body = item(r#""hold":1.5"#).replace(
+        let body = item(r#""amount":1.5"#).replace(
             r#""balance":10050000"#,
             &format!(r#""balance":10050000,"extra":[{}]"#, fields.join(",")),
         );
@@ -1580,12 +1576,12 @@ mod tests {
         // The other fields are whole.
         assert_eq!(
             param(&url, "reason"),
-            "data.statementItem.hold: expected a boolean, got a number with a fraction or \
+            "data.statementItem.amount: expected an integer, got a number with a fraction or \
              an exponent"
         );
         assert_eq!(
             param(&url, "title"),
-            "Undocumented behaviour: unparsed webhook:statement (data.statementItem.hold)"
+            "Undocumented behaviour: unparsed webhook:statement (data.statementItem.amount)"
         );
         // A small event is not cut.
         let url = UnparsedEvent::from_body(item(r#""amount":1.5"#).as_bytes())
