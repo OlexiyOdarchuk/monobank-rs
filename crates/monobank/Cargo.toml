@@ -58,6 +58,8 @@ futures-util = { workspace = true }
 getrandom = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 axum = { workspace = true, features = ["tokio", "http1"] }
+# The tests of the `web_axum` example call its router with it, without a socket.
+tower = { workspace = true }
 # Spans (`ToSpan`) and the time zone ("Europe/Kyiv") in the business, installment and
 # Open Banking examples; the time types themselves come from the API modules'
 # re-exports. The time-zone database: the system's, or bundled on Windows. Both crates
@@ -147,11 +149,15 @@ required-features = ["personal", "acquiring", "installment", "business", "actix-
 
 [[example]]
 name = "web_axum"
-required-features = ["personal", "axum"]
+required-features = ["personal", "business", "axum"]
+# Its settings and the business routes have tests: `cargo test` runs them.
+test = true
 
 [[example]]
 name = "web_actix"
-required-features = ["personal", "actix-web"]
+required-features = ["personal", "business", "actix-web"]
+# Its settings and the business routes have tests: `cargo test` runs them.
+test = true
 
 [[example]]
 name = "offline"

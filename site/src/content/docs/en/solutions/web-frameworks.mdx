@@ -17,6 +17,7 @@ and
 
 ```sh
 cargo add monobank --features axum        # or: --features actix-web
+# with the business webhook: --features business,axum (or business,actix-web)
 ```
 
 ## A client in the app's state
@@ -45,13 +46,47 @@ table says.
 |---|---|---|
 | A webhook receiver (personal, acquiring, installment, business) | `receiver.into_router(handler)`, under `Router::nest(path, …)` | `receiver.into_actix_resource(path, handler)`, in `App::service` |
 | The personal relay's HTTP API | `receiver.relay_api_router()`, as `Router::fallback_service` | `receiver.relay_api_actix_service()`, in `App::default_service` |
-| The business token endpoint | `TokenEndpoint::into_router()` | none yet: read the body up to `MAX_TOKEN_REQUEST_BYTES`, call `issue(&headers, &body)` and answer `IssuedToken::body` or `TokenError::status` with `TokenError::body`; for a body over the limit `refuse_too_large()`, for one that broke off `refuse_incomplete_body()` |
+| The business token endpoint | `tokens.into_router()`, under `Router::nest(path, …)` | `tokens.into_actix_resource(path)`, in `App::service` |
 
 A server that reads the body itself, not through a ready handler, answers a body over the
 limit with `receiver.refuse_too_large()` (`413`) and one that broke off or came too slowly
 with `receiver.refuse_incomplete_body()` (`408`). As with `TokenEndpoint`, every receiver
 logs the refusal and gives it to its `on_rejected` hook, and the method returns the
 `WebhookError` to answer with.
+
+The business webhook has two halves: the bank asks the token endpoint (`tokenUrl`) for an
+access token, then sends the payments with it to the receiver (`hookUrl`). Mount both. When
+you save the settings, the bank checks only `tokenUrl`: with the token endpoint alone the
+settings are saved, and then every payment gets a `404` and the bank does not send it again.
+The examples read from the environment the login, the token secret and the signing secret
+you put in `WebhookSettings`. Without all three the app runs with no business webhook; with
+only some of them it does not start. This part is the same in both examples:
+
+<Example example="monobank/web_axum#business" />
+
+The token endpoint takes only `POST` and issues a token only for the right login and token
+secret; any other pair gets `401` (see [the business webhook
+guide](/rust/en/guides/business/webhook/)).
+
+To replace the token secret:
+
+1. Add the new pair beside the old one with `add_credentials` in every instance; the same with
+   `add_signing_secret` if the signing secret changes too.
+2. Wait 30 minutes with no instance down and no delivery the bank would repeat, then call
+   `save_webhook` with the new values.
+3. If it failed, keep the old values and call it again. Once it succeeds, wait at least 30
+   minutes and remove the old pair and the old signing secret.
+4. Compare the statement with the payments received since before the change.
+
+If a secret has leaked, do not wait: call `save_webhook` as soon as every instance has the new
+values, and remove the old pair and the old signing secret right after it succeeds. If it
+returned an error, call it again at once; the old values go only after it succeeds. Find the
+payments lost in between in the statement.
+
+[The business webhook guide](/rust/en/guides/business/webhook/#replace-the-token-secret) says
+why the wait matters.
+
+The routes:
 
 <Example example="monobank/web_axum#routes" />
 
@@ -72,8 +107,8 @@ actix-web gives it on its own. Behind a reverse proxy, list the proxy in
 
 ## Timeouts
 
-The bank waits about 5 seconds for the answer to a webhook and then delivers again later,
-so keep your handler short and put long work on a queue. The ready handlers finish it even
+The bank waits 5 seconds for the answer to a personal webhook and 15 seconds to a business
+one, then delivers again later, so keep your handler short and put long work on a queue. The ready handlers finish it even
 when the bank hangs up.
 
 A device that pulls its events from the relay keeps a request open for up to 25 seconds.
@@ -81,6 +116,10 @@ A server timeout on reading or writing a request must be above 26 seconds, or it
 legal wait. `axum::serve` has no such timeout unless you add one (a `tower_http` timeout
 layer, for example). actix-web has none on the handler: its `client_request_timeout`
 covers only reading the request's head.
+
+The routes are public, and neither these servers nor the ready handlers limit how long a
+request's body may take to arrive. Set that limit in the reverse proxy in front of the app.
+It may be short: a pull waits for the answer, not for the body.
 
 ## Stop cleanly
 
