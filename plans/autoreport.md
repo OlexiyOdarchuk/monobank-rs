@@ -31,6 +31,10 @@ for jars (no spec), an embedded or blocking mode (Rust has none).
 | `unexpected-status` | a status the spec does not list for the endpoint, or an error body in no known format | `{"path":"","type":"object"}` / the body's JSON type | `returned-api-error` |
 | `new-field` | a key the model does not read; only with `autoreport`, once per endpoint and model per process | `{"path":"a.b.?","type":"object"}` / the new value's type | `decoded-as-unknown` |
 
+For the fields that describe a person, `gender` and `documentType`, `got` of
+`unknown-value` is `{"type":"string"}` alone (2026-12-30, #457): nothing about their value
+is sent. The golden is `unknown-value-hidden.json`, written here for Go to copy.
+
 Not reported as `unexpected-status`: 401, 403, 404 on a path with an id, 429, every 5xx,
 a non-JSON error body. A route with no documented statuses (jars, routes not in a spec)
 has no `unexpected-status`.

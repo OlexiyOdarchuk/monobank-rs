@@ -41,6 +41,7 @@ change with their content, so not a year; the rest of the hub is revalidated on 
 |---|---|
 | `src/worker.js` | The Worker. Plain JavaScript, no build step, no dependencies. |
 | `src/report.js` | `POST /report/v1` and the hourly cron that opens the reports which waited. |
+| `report/hidden.json` | The fields that describe a person: an unknown value of theirs comes as its JSON type alone, without class and length (#457). The crate has the same list. |
 | `report/where.json`, `report/fields.json` | The closed vocabulary shared with go-monobank-sdk: every `where` (endpoint or webhook kind) and every JSON name a report may hold. monobank-core's tests check its own copy (`crates/monobank-core/src/report/vocabulary.json`) against them; `scripts/report-vocab.py` rebuilds all three after a spec change. |
 | `wrangler.toml` | Name, custom domain, static assets (`hub/`), and the variables below. |
 | `hub/` | The hub: two HTML pages, a 404 page, one CSS file, `theme.js` (the theme, applied before the first paint) and `hub.js` (the theme button and the copy buttons), the courier icons (`*-bare-light.svg`, `*-bare-dark.svg`, copies from `assets/brand`), the fonts in `hub/fonts/` with their licence texts (copies from `assets/fonts`), link previews. |
@@ -120,6 +121,10 @@ that no IP of a reporting app is kept anywhere.
 
 ### Turn reports on (once)
 
+Steps 1 to 4 are done (2026-12-30): the labels exist, the token is stored and the KV
+namespace is in `wrangler.toml`. Steps 5 and 6 turn the reports on. Step 3 is also how the
+token is renewed.
+
 1. Create the labels `undocumented behaviour` (if missing) and `autoreport` in both
    repositories, OlexiyOdarchuk/monobank-rs and OlexiyOdarchuk/go-monobank-sdk
    (GitHub would create a missing label, but without its colour and description).
@@ -135,15 +140,14 @@ that no IP of a reporting app is kept anywhere.
    wrangler secret put GITHUB_TOKEN     # paste the token when asked
    ```
 
-4. Create the KV namespace, then uncomment the `[[kv_namespaces]]` block in
-   `wrangler.toml` and put the printed id in it:
+4. Create the KV namespace and put the printed id in the `[[kv_namespaces]]` block of
+   `wrangler.toml` (the id is not a secret):
 
    ```sh
    wrangler kv namespace create monobank-reports
    ```
 
-5. `node --test && wrangler deploy`. Commit the `wrangler.toml` change (the id is not a
-   secret) in a pull request.
+5. `node --test && wrangler deploy`.
 6. Check: `curl -i -X POST https://monobank.ishawyha.dev/report/v1 -H 'content-type: application/json' -d '{}'`
    answers 400 (with no token or KV it would answer 503).
 
