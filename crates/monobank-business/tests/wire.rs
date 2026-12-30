@@ -16,9 +16,12 @@ use monobank_business::payments::{PaymentReceiver, PaymentRequest};
 use monobank_business::payslips::{
     Identification, PayslipAttribute, PayslipBatch, PayslipEmployee, Period,
 };
-use monobank_business::salary::{RecipientSearch, RegistryReference, SalaryContactId};
+use monobank_business::salary::{
+    NewSalaryContact, RecipientSearch, RegistryReference, SalaryContactId,
+};
+use monobank_business::webhooks::WebhookSettings;
 use monobank_business::{
-    Client, Currency, Error, Iban, IdempotencyKey, Inn, Money, RetryPolicy, blocking,
+    Client, Currency, Error, Iban, IdempotencyKey, Inn, Money, RetryPolicy, Secret, blocking,
 };
 use support::{TOKEN, mount, setup};
 use wiremock::matchers::any;
@@ -150,11 +153,40 @@ async fn changes_and_reads(url: String) {
     outcome_unknown(client.upload_payslips(&batch()).await, true);
     outcome_unknown(client.send_payslips(january).await, true);
     outcome_unknown(client.accounts().await, false);
+
+    // The calls whose answer has no body to read (`empty()`).
+    let id = || SalaryContactId::new("123e4567-e89b-12d3-a456-426614174000");
+    let contact = || NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into());
+    let reference = || RegistryReference::new("salary-2026-09-acme-001");
+    let webhook = || {
+        WebhookSettings::new(
+            "monobusiness-client-id",
+            Secret::new("monobusiness-client-secret"),
+            Secret::new("signing-secret"),
+            "https://api.company.example/webhooks/token",
+            "https://api.company.example/webhooks/payments",
+        )
+    };
+    let person = || [Identification::new("3262002039")];
+    outcome_unknown(client.create_salary_contact(&contact()).await, true);
+    outcome_unknown(client.finalize_salary_registry(&reference()).await, true);
+    outcome_unknown(client.save_webhook(&webhook()).await, true);
+    outcome_unknown(client.delete_salary_contact(&id()).await, true);
+    outcome_unknown(client.delete_salary_contacts(&[id()]).await, true);
+    outcome_unknown(client.delete_payslips(january, &person()).await, true);
+    outcome_unknown(client.delete_payslip_import(january).await, true);
     tokio::task::spawn_blocking(move || {
         let client = blocking_on(url);
         outcome_unknown(client.upload_payslips(&batch()), true);
         outcome_unknown(client.send_payslips(january), true);
         outcome_unknown(client.accounts(), false);
+        outcome_unknown(client.create_salary_contact(&contact()), true);
+        outcome_unknown(client.finalize_salary_registry(&reference()), true);
+        outcome_unknown(client.save_webhook(&webhook()), true);
+        outcome_unknown(client.delete_salary_contact(&id()), true);
+        outcome_unknown(client.delete_salary_contacts(&[id()]), true);
+        outcome_unknown(client.delete_payslips(january, &person()), true);
+        outcome_unknown(client.delete_payslip_import(january), true);
     })
     .await
     .unwrap();
