@@ -338,6 +338,7 @@ mod redact;
 pub mod signature;
 #[cfg(feature = "tokio")]
 pub mod webhook;
+mod wire;
 
 // Where the docs shared by every build link a client method: the async client when it
 // is built, else the blocking one, else the pure call of the same name, so that no link

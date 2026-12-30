@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::permission::Permissions;
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, redact_opt};
+use crate::wire::{null_as_default, without_nulls};
 
 monobank_core::string_enum! {
     #[no_report_value]
@@ -157,10 +158,10 @@ pub struct ClientInfo {
     /// a shortened name without it. Personal data.
     ///
     /// [`Permission::Name`]: crate::Permission::Name
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
     /// The permissions the client gave (`permissions`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub permissions: Permissions,
     /// Whether the client is 18 or older (`isAdult`): only with
     /// [`Permission::IsAdult`](crate::Permission::IsAdult). `None` says nothing about
@@ -168,14 +169,18 @@ pub struct ClientInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_adult: Option<bool>,
     /// The client's accounts (`accounts`; with `s`, `f`, `S` or `F`). Only open ones.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub accounts: Vec<Account>,
     /// The client's jars (`jars`; with `j`, only those of the request's `sendIds`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub jars: Vec<Jar>,
     /// The clients whose sole proprietor accounts this client keeps as an accountant
     /// (`managedClients`; with `m`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub managed_clients: Vec<ManagedClient>,
 }
 
@@ -238,7 +243,11 @@ pub struct Account {
     pub cashback_type: Option<CashbackType>,
     /// The masked numbers of the account's cards (`maskedPan`; empty for sole
     /// proprietor accounts).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "without_nulls",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub masked_pan: Vec<MaskedPan>,
     /// The account's IBAN (`iban`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,10 +305,10 @@ pub struct ManagedClient {
     )]
     pub tin: Option<Tin>,
     /// The client's name (`name`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
     /// Their sole proprietor accounts (`accounts`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub accounts: Vec<Account>,
 }
 

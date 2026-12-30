@@ -5,6 +5,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::access::lenient_time;
 use crate::prelude::*;
+use crate::wire::{null_as_default, without_nulls};
 use crate::{AccessEnd, Permissions, SendId, Timestamp};
 
 monobank_core::id_type! {
@@ -39,7 +40,7 @@ impl fmt::Debug for RequestIdMask {
 #[doc(alias = "GrantsListResponse")]
 pub struct GrantsPage {
     /// Client grants in descending order of issue.
-    #[serde(default, deserialize_with = "null_as_empty")]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub grants: Vec<GrantInfo>,
     /// Where the next page starts; `None` on the last page (`nextCursor` is null,
     /// missing or blank).
@@ -66,7 +67,7 @@ pub struct GrantInfo {
     /// Partial ID for matching against stored access IDs. Masks may collide.
     pub request_id_mask: Option<RequestIdMask>,
     /// Allowed accounts and jars with permission `j`.
-    #[serde(default, deserialize_with = "null_as_empty")]
+    #[serde(default, deserialize_with = "without_nulls")]
     pub send_ids: Vec<SendId>,
 }
 
@@ -74,15 +75,6 @@ impl fmt::Debug for GrantInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GrantInfo").finish_non_exhaustive()
     }
-}
-
-/// `null` read as an empty list, like a missing field.
-fn null_as_empty<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// A blank cursor is the end of the list, as null is: sent back, it would be refused, and

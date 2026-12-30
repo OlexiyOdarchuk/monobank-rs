@@ -13,6 +13,7 @@ use crate::key::KeyId;
 use crate::permission::Permissions;
 use crate::prelude::*;
 use crate::redact::{Initial, Len, Redacted, UrlOrigin, redact_opt};
+use crate::wire::null_as_default;
 
 /// The most a registration logo may have: 200 KB (the spec).
 pub const MAX_REGISTRATION_LOGO_BYTES: usize = 200 * 1024;
@@ -229,7 +230,7 @@ pub struct Settings {
     /// The public key, hex of the uncompressed point (`pubkey`, 65 bytes).
     pub pubkey: String,
     /// The logo, base64 (`logo`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub logo: String,
     /// Where the bank sends the events of all clients (`webhook`); `None` if not set.
     /// The only way to read it.
@@ -391,10 +392,10 @@ pub struct PermissionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<PermissionRequestStatus>,
     /// What was asked for (`requested`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub requested: Permissions,
     /// What was given (`granted`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub granted: Permissions,
     /// The operator's comment (`cause`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -460,7 +461,7 @@ pub struct RenameRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<RenameStatus>,
     /// The new name (`name`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
     /// The name before (`oldName`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

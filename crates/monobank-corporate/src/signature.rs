@@ -41,6 +41,7 @@ use crate::access::lenient_time;
 use crate::check::{self, invalid};
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, UrlOrigin, redact_opt};
+use crate::wire::null_as_default;
 
 monobank_core::id_type! {
     #[no_debug]
@@ -300,7 +301,7 @@ pub struct SignatureStatus {
     /// The request's id (`requestId`).
     pub request_id: SignatureRequestId,
     /// The documents (`documents`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub documents: Vec<SignedDocument>,
 }
 
@@ -350,7 +351,11 @@ pub struct SignedDocument {
     /// Its state (`status`).
     pub status: DocumentStatus,
     /// Who signed it (`signers`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub signers: Vec<Signer>,
 }
 
