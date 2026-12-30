@@ -26,6 +26,7 @@ std = [
     "base64/simd-unsafe",
     "k256/std",
     "dep:url",
+    "monobank-core/__url-check",
 ]
 # The async clients on tokio and reqwest (`Client`, `PublicClient`, `jar::JarClient`),
 # `Client::statement_stream`, the webhook `Receiver` and the relay.

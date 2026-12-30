@@ -504,10 +504,11 @@ fn the_pager_walks_with_the_statement_call() {
     let from = Timestamp::from_second(1_767_000_000).unwrap();
     let mut pager = calls::StatementPager::new(&Iban::new(IBAN), from, None, now).unwrap();
     let call = pager.next_call().unwrap().unwrap();
-    // One second more on each side: whether the bank includes the bounds is unknown.
+    // One second more before the period: whether the bank includes the bounds is unknown.
+    // The one after it is yet to come (the period ends now), so it is not asked for.
     assert_plain_get(
         &call,
-        &format!("/ext/v1/statement/{IBAN}/1766999999/1767225601?limit=500"),
+        &format!("/ext/v1/statement/{IBAN}/1766999999/1767225600?limit=500"),
         "/ext/v1/statement/{account}/{from}/{to}",
     );
     let answer = finish(

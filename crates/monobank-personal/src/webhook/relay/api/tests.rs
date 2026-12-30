@@ -4331,6 +4331,70 @@ async fn a_stored_target_each_option_forbids_is_held_back_and_kept() {
     }
 }
 
+/// A URL that an older version took, and this one cannot send to: only its target waits.
+#[tokio::test]
+async fn a_stored_target_with_a_url_of_no_use_does_not_stop_the_relay() {
+    for (n, bad) in [
+        "https:/s3cret.example/hook",
+        "https:///s3cret.example/hook",
+        "https://s3cret example/hook",
+        "https://s3cret.example/%zz",
+        "https://s3cret.example/ho\nok",
+        "https://user:s3cret@t.example/hook",
+        "https://xn--s3cret-.example/hook",
+        "s3cret",
+        "",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = temp_file(&format!("url-of-no-use-{n}"));
+        let clock = TestClock::new();
+        let config = || {
+            RelayApi::new(INGRESS)
+                .admin_secret(ADMIN.into())
+                .state_file(&path)
+        };
+        let mut api = api_with(config(), None, &clock);
+        fake_targets(&mut api, Sent::Delivered);
+        for url in ["https://one.example/", "https://two.example/"] {
+            let body = format!(r#"{{"url":"{url}"}}"#);
+            let answer = call(&api, Method::POST, "/relay/v1/targets", ADMIN, &body).await;
+            assert_eq!(answer.status, 200);
+        }
+        drop(api);
+        edit_state(&path, |state| state["targets"][0]["url"] = json!(bad));
+
+        let mut api = api_with(config(), None, &clock);
+        let gets = fake_targets(&mut api, Sent::Delivered);
+        let list = targets_of(&call(&api, Method::GET, "/relay/v1/targets", ADMIN, "").await);
+        assert_eq!(list.len(), 2, "{bad:?}");
+        assert_eq!(live_urls(&api), ["https://two.example/"], "{bad:?}");
+        assert_eq!(
+            [&list[0]["paused"], &list[1]["paused"]],
+            [&json!(true), &json!(false)],
+            "{bad:?}"
+        );
+
+        // It cannot be resumed or registered, and stays in the file until it is removed.
+        let target = format!("/relay/v1/targets/{}", list[0]["id"].as_str().unwrap());
+        let resume = r#"{"paused":false}"#;
+        let answer = call(&api, Method::PATCH, &target, ADMIN, resume).await;
+        assert!((400..500).contains(&answer.status), "{bad:?}");
+        let body = json!({ "url": bad }).to_string();
+        let answer = call(&api, Method::POST, "/relay/v1/targets", ADMIN, &body).await;
+        assert!((400..500).contains(&answer.status), "{bad:?}");
+        issue_for_target(&api, 1).await;
+        let saved = stored_targets(&path);
+        assert_eq!(saved.len(), 2, "{bad:?}");
+        assert_eq!(saved[0]["url"], bad);
+        assert_eq!(gets.load(Ordering::SeqCst), 0);
+        let answer = call(&api, Method::DELETE, &target, ADMIN, "").await;
+        assert_eq!(answer.status, 204, "{bad:?}");
+        assert_eq!(stored_targets(&path).len(), 1, "{bad:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_held_back_target_registered_again_is_refused_until_allowed() {
     for slots in [1, 2] {

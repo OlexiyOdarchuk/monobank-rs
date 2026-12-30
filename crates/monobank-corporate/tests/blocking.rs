@@ -341,6 +341,103 @@ async fn statement_stream_asks_a_full_window_again() {
     }
 }
 
+/// The page is cut inside a second that holds a payment and its reversal under one id,
+/// rows without an id and two rows alike, which come in another order when the second is
+/// asked again; and the id comes once more at an older second. Each row comes as often as
+/// the bank has it, from both clients.
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_that_share_an_id_are_all_given() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, ResponseTemplate};
+
+    let (cut, newest) = (1_554_476_000, 1_554_476_496);
+    let with = |id: &str, time: i64, amount: i64| {
+        let mut value: serde_json::Value = serde_json::from_str(&row(id, time)).unwrap();
+        value["amount"] = amount.into();
+        value
+    };
+    // 496 newer rows, so that four of the seven at `cut` fit in the first page.
+    let mut bank: Vec<serde_json::Value> = (0..496)
+        .map(|i| with(&format!("r{i}"), newest - i, -1))
+        .collect();
+    bank.extend(
+        [
+            ("X", -5),
+            ("X", 5),
+            ("", -5),
+            ("", -6),
+            ("", -7),
+            ("Y", 1),
+            ("Y", 1),
+        ]
+        .map(|(id, amount)| with(id, cut, amount)),
+    );
+    bank.push(with("X", cut - 10, -5));
+    let expected = bank.len();
+
+    let (server, client) = setup().await;
+    let rows = bank.clone();
+    Mock::given(method("GET"))
+        .respond_with(move |request: &Request| {
+            let mut ends = request
+                .url
+                .path()
+                .rsplit('/')
+                .map(|s| s.parse::<i64>().unwrap());
+            let (to, from) = (ends.next().unwrap(), ends.next().unwrap());
+            let time = |row: &serde_json::Value| row["time"].as_i64().unwrap();
+            let mut answer: Vec<_> = rows
+                .iter()
+                .filter(|row| (from..=to).contains(&time(row)))
+                .cloned()
+                .collect();
+            if to == cut {
+                answer.reverse();
+            }
+            answer.sort_by_key(|row| std::cmp::Reverse(time(row)));
+            answer.truncate(500);
+            ResponseTemplate::new(200).set_body_json(answer)
+        })
+        .mount(&server)
+        .await;
+    let id = RequestId::new(REQUEST_ID);
+    let account = AccountId::new("kKGVoZuHWzqVoZuH");
+    let (from, to) = (at(cut - 1000), Some(at(newest)));
+    let asynchronous: Vec<_> = client
+        .statement_stream(&id, &account, from, to)
+        .try_collect()
+        .await
+        .unwrap();
+    let blocking_client = blocking_on(&server);
+    let blocking: Vec<_> = tokio::task::spawn_blocking(move || {
+        blocking_client
+            .statement_iter(&id, &account, from, to)
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(asynchronous, blocking);
+    assert_eq!(asynchronous.len(), expected);
+    let mut got: Vec<_> = asynchronous
+        .iter()
+        .map(|row| (row.time.as_second(), row.id.to_string(), row.amount))
+        .collect();
+    let mut want: Vec<_> = bank
+        .iter()
+        .map(|row| {
+            (
+                row["time"].as_i64().unwrap(),
+                row["id"].as_str().unwrap().to_owned(),
+                row["amount"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+}
+
 /// The first statement call of a client answered with the example, every other with
 /// `status` and an empty list or an error text.
 fn mount_first_then(status: u16) -> (wiremock::Mock, wiremock::Mock) {
