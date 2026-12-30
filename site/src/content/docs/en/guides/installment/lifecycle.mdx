@@ -48,10 +48,10 @@ limit.
 <Example example="monobank/installment_lifecycle#reject" />
 
 Both calls are sent once. After `Error::Transport`, `Error::Decode` (an answer without an id
-or a state) or `Error::Api` with a 5xx or an unexpected 2xx the action may have been done: read
+or a state) or `Error::Api` with 408, 429, 5xx or an unexpected 2xx the action may have been done: read
 `order_state`. Hand over the goods only on `SUCCESS`. The same holds after creating an order
 (send the same request again, then read the state) and after a return (read `reverse_list` of
-`order_data`). A 4xx is a refusal: nothing changed.
+`order_data`). Any other 4xx is a refusal: nothing changed.
 
 ## Is it paid off
 

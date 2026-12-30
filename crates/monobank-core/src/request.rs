@@ -292,8 +292,8 @@ impl ApiRequest {
     }
 
     /// For a call that changes something: `note` goes into the text of an error answer
-    /// that leaves open whether it was done (a 5xx, or a 2xx the request does not
-    /// expect). A 4xx is a refusal and gets no note.
+    /// that leaves open whether it was done (408, 429, a 5xx, or a 2xx the request does
+    /// not expect). Any other 4xx is a refusal and gets no note.
     #[doc(hidden)]
     pub fn note_when_unknown(mut self, note: &'static str) -> Self {
         self.unknown_note = Some(note);
@@ -452,7 +452,13 @@ impl ApiRequest {
         let error = ApiError::from_answer(self.method, self.route, &path, answer, now);
         let status = answer.status();
         match self.unknown_note {
-            Some(note) if status.is_success() || status.is_server_error() => error.with_note(note),
+            Some(note)
+                if status.is_success()
+                    || status.is_server_error()
+                    || matches!(status.as_u16(), 408 | 429) =>
+            {
+                error.with_note(note)
+            }
             _ => error,
         }
     }
