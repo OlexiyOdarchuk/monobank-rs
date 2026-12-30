@@ -148,6 +148,64 @@ async fn an_unknown_value_is_reported_and_the_call_succeeds() {
     assert!(!report.payload().contains("platinumCard"));
 }
 
+crate::string_enum! {
+    #[no_report_value]
+    /// An enum whose unknown values are reported without the value.
+    pub enum Quiet {
+        /// Known.
+        Known = "known",
+    }
+}
+
+#[tokio::test]
+async fn an_enum_can_be_reported_without_its_value() {
+    #[derive(Debug, Deserialize)]
+    struct Model {
+        gender: Quiet,
+    }
+    // Its own route: new fields are looked for once per route in the process.
+    let route = "/api/merchant/wallet";
+    let server = server(route, 200, r#"{"gender":"quietword"}"#, "application/json").await;
+    let answer = transport(&server)
+        .execute::<Model>(ApiRequest::get(route), &NoAuth)
+        .await
+        .unwrap();
+    // The caller still gets it.
+    assert_eq!(answer.body.gender, Quiet::Unknown("quietword".to_owned()));
+    let reports = noticed("GET /api/merchant/wallet", "unknown-value");
+    let report = reports
+        .iter()
+        .find(|r| payload(r)["expected"]["path"] == "gender")
+        .expect("a report");
+    for text in [
+        report.payload(),
+        &report.issue_url(),
+        &report.warn(Sending::Off),
+    ] {
+        assert!(!text.contains("quietword"), "{text}");
+    }
+}
+
+/// An answer the bank documents for another call is no news about the bank.
+#[tokio::test]
+async fn an_answer_without_the_calls_data_is_not_reported() {
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code, reason = "only decoded")]
+    struct Model {
+        kind: Option<AccountType>,
+    }
+    let route = "/personal/corp/grants";
+    let server = server(route, 200, r#"{"kind":"missingword"}"#, "application/json").await;
+    let call = crate::Call::<Model>::json(ApiRequest::get(route))
+        .and_then::<()>(|_| Err(Error::MissingData("the data")));
+    let error = transport(&server)
+        .execute_call(call, &NoAuth)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::MissingData(_)), "{error:?}");
+    assert!(noticed("GET /personal/corp/grants", "unknown-value").is_empty());
+}
+
 /// A call that decodes its answers itself (`Call::new_at`, as corporate's access
 /// status: 200 is the model, an expected 401 an error text) reports what the model
 /// does not read once it names the model, and checks no other status against it.

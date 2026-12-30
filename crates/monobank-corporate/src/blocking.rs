@@ -346,7 +346,7 @@ impl ClientBuilder {
     monobank_core::transport_builder_methods!(blocking transport);
 
     /// How long [`Client::statement_iter`] waits between its own calls (default
-    /// none: this API documents no rate limit).
+    /// none: the bank documents no limit for statements).
     pub fn statement_pacing(mut self, pacing: Duration) -> Self {
         self.statement_pacing = pacing;
         self

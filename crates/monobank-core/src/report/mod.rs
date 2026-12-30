@@ -304,7 +304,14 @@ pub fn __note_enum() {
 /// Called by `string_enum!` when it kept a value as `Unknown`. Not part of the API.
 #[doc(hidden)]
 pub fn __note_unknown(value: &str) {
-    probe::note_unknown(value);
+    probe::note_unknown(value, true);
+}
+
+/// As [`__note_unknown`], for an enum whose values a report leaves out. Not part of the
+/// API.
+#[doc(hidden)]
+pub fn __note_unknown_unshown(value: &str) {
+    probe::note_unknown(value, false);
 }
 
 /// The shape of a request body the SDK sends: struct field names and JSON types only.
@@ -401,23 +408,23 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         };
         let found = probe::probe::<T>(&tree);
         let (body_shape, cut) = shape::of_tree(&tree, &found.schema);
-        let report = |what: What, action: Action| {
+        let behaviour = |what: What, action: Action| {
             let shape = Some(body_shape.clone());
-            notice(Behaviour::new(
-                Env::current(),
-                what,
-                action,
-                seen,
-                shape,
-                cut,
-            ));
+            Behaviour::new(Env::current(), what, action, seen, shape, cut)
         };
+        let report = |what: What, action: Action| notice(behaviour(what, action));
         if let Outcome::Failed(action) = outcome {
             report(What::Unparsed(found.mismatch), action);
             return;
         }
         for (path, value) in found.unknown {
-            report(What::UnknownValue { path, value }, unknown_action);
+            let shown = !found.unshown.contains(&path);
+            let noticed = behaviour(What::UnknownValue { path, value }, unknown_action);
+            notice(if shown {
+                noticed
+            } else {
+                noticed.without_value()
+            });
         }
         if new_fields {
             for (path, got) in found.new_fields {

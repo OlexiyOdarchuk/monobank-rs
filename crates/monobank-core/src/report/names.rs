@@ -29,7 +29,8 @@ use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, Visit
 
 /// What `T` does not take of `body`, for the API crates' tests of the spec's examples:
 /// `new field: <path>` for a key the model does not read (the path ends in `?`, as a
-/// report writes it), `unknown value: <path>` for an enum value kept as `Unknown`,
+/// report writes it), `unknown value: <path>` for an enum value kept as `Unknown`
+/// (`unknown value, not shown: <path>` when a report leaves the value out),
 /// `does not fit: <path>` for the first field that does not decode, or `not JSON`.
 /// Sorted; empty when the model reads the whole body. A call made while another probe
 /// runs on the same thread (from inside a model's `Deserialize`) is not run and returns
@@ -42,10 +43,14 @@ pub fn __misread_by<T: DeserializeOwned>(body: &[u8]) -> Vec<String> {
     };
     let found = super::probe::probe::<T>(&tree);
     let fits = found.mismatch.map(|m| format!("does not fit: {}", m.path));
-    let unknown = found
-        .unknown
-        .into_iter()
-        .map(|(path, _)| format!("unknown value: {path}"));
+    let unknown = found.unknown.into_iter().map(|(path, _)| {
+        let note = if found.unshown.contains(&path) {
+            ", not shown"
+        } else {
+            ""
+        };
+        format!("unknown value{note}: {path}")
+    });
     let new = found
         .new_fields
         .into_iter()

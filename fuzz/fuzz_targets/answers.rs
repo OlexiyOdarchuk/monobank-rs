@@ -73,7 +73,7 @@ fuzz_target!(|input: Input<'_>| {
     let now = input
         .now
         .and_then(|seconds| jiff::Timestamp::from_second(i64::from(seconds)).ok());
-    match input.model % 6 {
+    match input.model % 8 {
         0 => check::<monobank_personal::ClientInfo>("/personal/client-info", &answer, now),
         1 => check::<Vec<monobank_personal::StatementItem>>(
             "/personal/statement/{account}/{from}/{to}",
@@ -87,6 +87,8 @@ fuzz_target!(|input: Input<'_>| {
             now,
         ),
         4 => check::<monobank_installment::OrderStateInfo>("/api/order/state", &answer, now),
+        6 => check::<monobank_corporate::GrantsPage>("/personal/corp/grants", &answer, now),
+        7 => check::<monobank_corporate::MonoIdInfo>("/personal/client-info", &answer, now),
         _ => check::<Vec<monobank_business::Account>>("/v1/accounts", &answer, now),
     }
 });

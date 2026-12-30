@@ -189,6 +189,13 @@ pub enum Error {
     /// depends on the stream (see its docs).
     #[error(transparent)]
     PageOverflow(PageOverflow),
+
+    /// The bank answered with a success status and a body the SDK can read, but the
+    /// data the call is for is not in it: corporate's `mono_id` for an access without
+    /// the monoID permission, say. The text says what is missing and why, with nothing
+    /// from the body. A repeat gives the same answer.
+    #[error("the answer has no data for this call: {0}")]
+    MissingData(&'static str),
 }
 
 impl Error {

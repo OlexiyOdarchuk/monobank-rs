@@ -472,6 +472,7 @@ pub enum Error {
     RateLimiter(Box<dyn std::error::Error + Send + Sync>), // own limiter failed; nothing sent
     Deduper(Box<dyn std::error::Error + Send + Sync>),     // own webhook deduper failed
     PageOverflow(PageOverflow),  // a page's worth of rows in one second: some may be missing
+    MissingData(&'static str),   // readable answer without the data the call is for
 }
 ```
 
@@ -979,6 +980,9 @@ a known error format) and `new-field` (a key the model does not have).
   driven over it by a probe deserializer, which records the field names the model asks
   for, the first mismatch (path of names, expected and found JSON type), unknown enum
   values and keys the model lacks. So the models need no list or derive of their own.
+  An answer that ends as `MissingData` is not checked: the bank documents it, for another
+  call. Unknown values of monoID's `gender` and `documentType` are reported without
+  the value.
   `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,
   empty and non-JSON bodies, and endpoints with no statuses in the vocabulary (jars).
   Webhook receivers (statement, acquiring, installment, business) report a signed body
@@ -1492,6 +1496,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 - **corporate**: statement limiter keys group all windows by access and account.
   Different accesses can share a client even when using account `"0"`. The key
   hashes the length-prefixed access id and the account id with SHA-256.
+  When an access ends (`Grant::valid_until`, `GrantInfo::expires_at`) is an `AccessEnd`:
+  `Never` only for a missing or null field, and `Unknown(String)` for an end that is not
+  RFC 3339, so it cannot look like a permanent access (go-monobank-sdk returns an error
+  there). `mono_id` on an answer with no identity field (an access without permission
+  `d`) is `Error::MissingData`, as go-monobank-sdk's `ErrNoMonoIDData`. `grants` has a
+  documented limit of 10 requests a minute per key; the SDK does not pace it.
   Corporate key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
   secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its
   `Debug` shows only the key id. Key files, here and for the monopay key (#298): a
@@ -1523,13 +1533,13 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   including `Key is not active: agreement is not signed`, which monobank staff
   described in the API developer chat (December 2026): since 2026-12-05 a key of a
   provider who has not signed the new agreement is refused although its application
-  shows `Approved`, and signing it revives the key. Reads (settings, access status,
+  shows `Approved`, and signing it revives the key. Reads (grants, settings, access status,
   client info, statements, registration status, signature status) are `Safe`;
   everything that changes something is `Never`. The statement stream is personal's,
   with no pacing by default (no documented limit). The company webhook is personal's
   receiver re-exported (same body and signature; the bank's test when it is set is a
   POST without a body, which the receiver answers 200, see "Webhooks"). The company's
-  own calls (`settings`, `set_webhook`, `delete_webhook`) send no `X-Request-Id`: the
+  own calls (`grants`, `settings`, `set_webhook`, `delete_webhook`) send no `X-Request-Id`: the
   spec lists only `X-Key-Id`, `X-Time` and `X-Sign` for them, and `X-Sign` covers
   `X-Time` and the path (its error examples still name `X-Request-Id` among the
   missing headers, copied from the client calls; the tests assert the header is
@@ -1970,6 +1980,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | An old signed event replayed to a relaying receiver | Older than `max_event_age` (24 h): 200, not processed, not relayed. |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |
 | 500 or more rows in one second | `Error::PageOverflow` ends the stream (some rows of that second may be missing); no endless loop. |
+| A readable answer without the data the call is for (`mono_id` on an access without permission `d`) | `Error::MissingData`, not retried and not reported as undocumented behaviour. |
 | Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's (in `monobank-laravel`, `CacheDeduper` on a shared cache store), and its unfinished claims run out with their leases. |
 
 ## Tests
