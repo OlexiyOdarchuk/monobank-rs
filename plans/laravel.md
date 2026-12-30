@@ -101,7 +101,9 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   answer within the bank's 5 s; the guide recommends it for slow work.
 - **Errors in controllers.** `errors.status::<monobank::Error>(502)`: a bank failure is
   an upstream failure, not the app's own 500. The app overrides it in `with_errors`.
-- **Boot checks**, no network calls. The app does not start when a mounted route needs
+- **Boot checks**, no network calls. A `MONOBANK_*` variable of the process that is not
+  valid UTF-8 stops the start (#440; `vars_os`, since laravel-rust's `Env` leaves it out);
+  not under `APP_ENV=testing` or with an `Env` of the app's own. The app does not start when a mounted route needs
   a client whose variables are missing (the error names the variable, for example
   `MONOBANK_ACQUIRING_TOKEN is not set`), when no listener takes its event (the events would be confirmed and lost;
   `event::has_listeners` exists, whether it works inside `boot` is still to check), or

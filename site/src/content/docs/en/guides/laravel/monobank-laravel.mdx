@@ -386,6 +386,9 @@ The package makes no call to the bank at startup. It stops the start, with a mes
 the variable and never its value, when:
 
 - `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` is set without the current signing secret, or equals it;
+- a `MONOBANK_*` variable of the process is not valid UTF-8: Laravel would leave it out as if it
+  were not set (not checked under `APP_ENV=testing` or with an `Env` of the app's own,
+  `replace_env`);
 - a variable is set but blank (only spaces), or only one of a pair is set (the installment
   store id and secret, the Open Banking certificate and key);
 - `MONOBANK_USER_AGENT` holds anything but printable ASCII and spaces;

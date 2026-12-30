@@ -104,7 +104,8 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
   `with_errors`.
 - A variable set without its API's feature does not stop the start: the boot logs a
   warning that names the variable and the feature.
-- The app does not start when `MONOBANK_USER_AGENT` holds anything but printable ASCII and
+- The app does not start when a `MONOBANK_*` variable of the process is not valid UTF-8 (not
+  checked under `APP_ENV=testing` or with an `Env` of the app's own), when `MONOBANK_USER_AGENT` holds anything but printable ASCII and
   spaces, a variable is set but blank (only spaces), only one of the
   installment pair or of the Open Banking certificate and key is set, both acquiring
   tokens are set, the Open Banking environment is neither `production` nor `stage`, or

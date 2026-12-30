@@ -1,10 +1,10 @@
 //! The service provider.
 
+use laravel::config::app::Environment;
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 
-use crate::config::MonobankConfig;
 #[cfg(any(
     feature = "personal",
     feature = "acquiring",
@@ -14,6 +14,7 @@ use crate::config::MonobankConfig;
     feature = "openbanking"
 ))]
 use crate::config::usable;
+use crate::config::{MonobankConfig, Unreadable, check_unreadable, unreadable_variables};
 #[cfg(any(
     feature = "personal",
     feature = "acquiring",
@@ -98,7 +99,9 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// included. It goes to the bank, so no secrets or personal data. A client the app
 /// registers itself is not changed: give it its own `user_agent`.
 ///
-/// The app does not start (its `boot` fails, with no call to the bank) when
+/// The app does not start (its `boot` fails, with no call to the bank) when a `MONOBANK_*`
+/// variable of the process is not valid UTF-8 (not looked at under `APP_ENV=testing`, or
+/// with an `Env` of the app's own, `replace_env`), when
 /// `MONOBANK_USER_AGENT` holds anything but printable ASCII and spaces or only spaces, a
 /// variable of a compiled-in API is set but blank, only one of the installment pair is set,
 /// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, both
@@ -121,6 +124,9 @@ pub struct MonobankServiceProvider;
 impl ServiceProvider for MonobankServiceProvider {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
+        // Looked at here, the only place that has the `Env`; refused in `boot`.
+        let process: Vec<_> = std::env::vars_os().collect();
+        config.set(Unreadable(unreadable_variables(env, &process)));
     }
 
     fn register(&self, app: &mut Registrar) {
@@ -152,6 +158,14 @@ impl ServiceProvider for MonobankServiceProvider {
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        // First: such a variable would otherwise be reported as unset. Not under test
+        // (`for_testing` reads the process too), where the machine's variables must not
+        // fail the app.
+        if app.config().app.env != Environment::Testing
+            && let Some(Unreadable(names)) = app.config().get()
+        {
+            check_unreadable(names).map_err(laravel::Error::msg)?;
+        }
         if let Some(config) = app.config().get::<MonobankConfig>() {
             // Not an error: one `.env` may serve builds with different features.
             for (variable, feature) in config.unused() {

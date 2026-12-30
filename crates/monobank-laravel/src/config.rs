@@ -1,6 +1,8 @@
 //! The credentials, read from `MONOBANK_*` environment variables.
 
-use laravel::config::Section;
+use std::ffi::OsString;
+
+use laravel::config::{Env, Section};
 use monobank::Secret;
 
 /// The monobank credentials of the app, one environment variable each.
@@ -190,6 +192,9 @@ pub struct MonobankConfig {
     pub acquiring_webhook_path_secret: Option<Secret>,
 }
 
+/// What the name of every variable of the package starts with.
+const PREFIX: &str = "MONOBANK_";
+
 // The names again, for the messages of the startup checks: `#[env(..)]` takes only
 // literals. A test reads each one through `from_env`, so they cannot drift apart.
 pub(crate) const PERSONAL_TOKEN: &str = "MONOBANK_PERSONAL_TOKEN";
@@ -240,6 +245,60 @@ pub(crate) fn usable(value: Option<&str>) -> bool {
 
 pub(crate) fn exposed(secret: Option<&Secret>) -> Option<&str> {
     secret.map(Secret::expose_secret)
+}
+
+/// The names [`unreadable_variables`] found, kept from the time the config is read until
+/// the boot refuses them.
+pub(crate) struct Unreadable(pub(crate) Vec<String>);
+
+/// The `MONOBANK_*` variables of the process whose value is not valid UTF-8, sorted, or
+/// none when `env` is not read from the process.
+///
+/// laravel-rust leaves such a variable out of its `Env` without a word, so it would read
+/// as unset, or be taken from `.env` instead.
+///
+/// `Env` does not say where it was read from, so it counts as the process's when it has
+/// every variable of the process that it can have. One made by hand (`replace_env` in a
+/// test) does not, and the machine's variables are then none of the app's.
+pub(crate) fn unreadable_variables(env: &Env, process: &[(OsString, OsString)]) -> Vec<String> {
+    let reads_process = process
+        .iter()
+        .filter_map(|(name, value)| Some((name.to_str()?, value.to_str()?)))
+        // The app may override these with `with_envs`, also with no value.
+        .filter(|(name, _)| !name.starts_with(PREFIX))
+        // Laravel reads some values, such as an empty one, as none: ask it.
+        .filter(|&(name, value)| {
+            Env::from_iter([(name, value)])
+                .get::<String>(name)
+                .is_some()
+        })
+        .all(|(name, _)| env.get::<String>(name).is_some());
+    if !reads_process {
+        return Vec::new();
+    }
+    let mut names: Vec<String> = process
+        .iter()
+        .filter(|(_, value)| value.to_str().is_none())
+        .filter_map(|(name, _)| name.to_str())
+        .filter(|name| name.starts_with(PREFIX))
+        .map(str::to_owned)
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// Refuses the variables [`unreadable_variables`] found, by name.
+pub(crate) fn check_unreadable(names: &[String]) -> Result<(), String> {
+    let (verb, them) = match names {
+        [] => return Ok(()),
+        [_] => ("is", "it"),
+        _ => ("are", "they"),
+    };
+    Err(format!(
+        "{} {verb} not valid UTF-8, so {them} cannot be read: set text, or remove the \
+         variable",
+        names.join(", ")
+    ))
 }
 
 impl MonobankConfig {
@@ -768,9 +827,111 @@ fn token_pair_refusal(
 
 #[cfg(test)]
 mod tests {
-    use laravel::config::Env;
-
     use super::*;
+
+    /// A value that starts with `private-` and is not valid UTF-8.
+    fn not_utf8() -> OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            OsString::from_vec(b"private-\xff".to_vec())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt as _;
+            let mut wide: Vec<u16> = "private-".encode_utf16().collect();
+            // Half of a surrogate pair.
+            wide.push(0xD800);
+            OsString::from_wide(&wide)
+        }
+    }
+
+    fn text(name: &str, value: &str) -> (OsString, OsString) {
+        (name.into(), value.into())
+    }
+
+    /// What `Env::from_process` reads of `process`, with `dotenv` under it.
+    fn env_of(process: &[(OsString, OsString)], dotenv: &[(&str, &str)]) -> Env {
+        let read = process
+            .iter()
+            .filter_map(|(name, value)| Some((name.to_str()?, value.to_str()?)));
+        dotenv.iter().copied().chain(read).collect()
+    }
+
+    #[test]
+    fn a_value_that_is_not_utf8_is_named_and_not_quoted() {
+        let process = [text("PATH", "/bin"), (PERSONAL_TOKEN.into(), not_utf8())];
+        let names = unreadable_variables(&env_of(&process, &[]), &process);
+        assert_eq!(names, [PERSONAL_TOKEN]);
+        let error = check_unreadable(&names).unwrap_err();
+        assert!(
+            error.starts_with("MONOBANK_PERSONAL_TOKEN is not valid UTF-8"),
+            "{error}"
+        );
+        assert!(!error.contains("private"), "{error}");
+    }
+
+    #[test]
+    fn every_such_variable_is_named() {
+        let process = [
+            (PERSONAL_TOKEN.into(), not_utf8()),
+            text("PATH", "/bin"),
+            // One the package does not read has the prefix all the same.
+            ("MONOBANK_MISTYPED".into(), not_utf8()),
+        ];
+        let names = unreadable_variables(&env_of(&process, &[]), &process);
+        assert_eq!(names, ["MONOBANK_MISTYPED", PERSONAL_TOKEN]);
+        let error = check_unreadable(&names).unwrap_err();
+        assert!(
+            error.starts_with("MONOBANK_MISTYPED, MONOBANK_PERSONAL_TOKEN are not valid UTF-8"),
+            "{error}"
+        );
+        assert!(!error.contains("private"), "{error}");
+    }
+
+    #[test]
+    fn other_variables_are_not_the_packages_business() {
+        let process = [
+            text("PATH", "/bin"),
+            text(PERSONAL_TOKEN, "token"),
+            ("APP_NAME".into(), not_utf8()),
+            ("OLD_MONOBANK_TOKEN".into(), not_utf8()),
+            // A name that is not text is none the package reads.
+            (not_utf8(), not_utf8()),
+        ];
+        let names = unreadable_variables(&env_of(&process, &[]), &process);
+        assert!(names.is_empty(), "{names:?}");
+        assert_eq!(check_unreadable(&names), Ok(()));
+    }
+
+    #[test]
+    fn the_same_name_in_dotenv_does_not_hide_it() {
+        let process = [
+            text("PATH", "/bin"),
+            // Laravel reads these two as no value, in the process's environment as here.
+            text("EMPTY", ""),
+            text("NOTHING", "null"),
+            (PERSONAL_TOKEN.into(), not_utf8()),
+        ];
+        let env = env_of(&process, &[(PERSONAL_TOKEN, "from-dotenv")]);
+        assert_eq!(unreadable_variables(&env, &process), [PERSONAL_TOKEN]);
+    }
+
+    /// `replace_env` in a test: the app does not read the process's variables, so the
+    /// machine's cannot stop it.
+    #[test]
+    fn an_environment_of_the_apps_own_ignores_the_machines_variables() {
+        let process = [
+            text("PATH", "/bin"),
+            text("HOME", "/home/dev"),
+            (PERSONAL_TOKEN.into(), not_utf8()),
+        ];
+        for own in [vec![], vec![("APP_ENV", "local")], vec![("PATH", "/bin")]] {
+            let env = Env::from_iter(own.clone());
+            let names = unreadable_variables(&env, &process);
+            assert!(names.is_empty(), "{own:?}: {names:?}");
+        }
+    }
 
     #[test]
     fn user_agent_is_opt_in() {
