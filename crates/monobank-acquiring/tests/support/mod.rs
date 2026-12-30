@@ -9,6 +9,7 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
+#[cfg(feature = "tokio")]
 use monobank_acquiring::{Client, ClientBuilder, RetryPolicy};
 use serde_json::Value;
 use wiremock::matchers::{method, path};
@@ -17,11 +18,13 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 pub(crate) const TOKEN: &str = "test-acquiring-token";
 
 /// A mock server and a client of it that does not repeat requests.
+#[cfg(feature = "tokio")]
 pub(crate) async fn setup() -> (MockServer, Client) {
     setup_with(|builder| builder).await
 }
 
 /// As [`setup`], with more settings on the builder.
+#[cfg(feature = "tokio")]
 pub(crate) async fn setup_with(
     configure: impl FnOnce(ClientBuilder) -> ClientBuilder,
 ) -> (MockServer, Client) {

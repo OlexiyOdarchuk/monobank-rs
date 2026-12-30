@@ -8,7 +8,7 @@
 /// plain string. It also gets a derived `Debug`, unless the first attribute is
 /// `#[no_debug]`: then write a `Debug` that masks it, for an id that is personal data
 /// (`Display` and `as_str` still give the value). Any text is accepted: the bank
-/// decides what is valid, and the transport refuses an empty path parameter before
+/// decides what is valid, and the transport refuses a blank path parameter before
 /// sending.
 ///
 /// ```

@@ -16,9 +16,11 @@
 //!    with the URL afterwards.
 //! 3. For each transaction the bank POSTs `{"type": "StatementItem", "data":
 //!    {"account": ..., "statementItem": ...}}`, a [`WebhookEvent`]. Answer 200 within
-//!    5 s; otherwise it delivers again after 60 and 600 s, and after the third failure
-//!    it switches the webhook off (the spec). Asked about delivery attempts,
-//!    monobank's support answered "after three attempts" on 2026-12-23.
+//!    5 s. According to the spec, the bank retries after 60 and 600 s and
+//!    disables the webhook after the third failure. Bank support confirmed on
+//!    2026-12-24 that sending stops after the failures, and said on 2026-12-30 that
+//!    the webhook has to be registered again for later transactions. Fix the
+//!    endpoint, then call [`Client::set_webhook`](crate::Client::set_webhook) again.
 //!
 //! A [client payment](crate::payment) created without a `callbackUrl` sends its final
 //! status to this webhook too. That body is no statement event, so the receiver hands
@@ -351,22 +353,29 @@
 //! [`monobank_core::webhook`].
 
 pub(crate) mod event;
+#[cfg(feature = "tokio")]
 pub(crate) mod receiver;
+#[cfg(feature = "tokio")]
 pub mod relay;
+mod text;
 mod unparsed;
 mod verify;
 
 pub use event::{StatementEvent, UnknownEvent, WebhookEvent, parse};
+#[cfg(feature = "tokio")]
 pub use receiver::{DEFAULT_KEY_TIMEOUT, Receiver, ReceiverBuilder};
 pub use unparsed::UnparsedEvent;
 
+#[cfg(feature = "tokio")]
 pub use monobank_core::report::Report;
 pub use verify::verify;
 
+#[cfg(feature = "tokio")]
 pub use http::HeaderMap;
 pub use monobank_core::SignatureError;
+pub use monobank_core::webhook::InvalidBody;
+#[cfg(feature = "tokio")]
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL,
-    Deduper, Delivery, InvalidBody, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending,
-    WebhookError,
+    Deduper, Delivery, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
 };

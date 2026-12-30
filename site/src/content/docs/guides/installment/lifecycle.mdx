@@ -13,12 +13,6 @@ import Example from '~/components/Example.astro';
 в [першому посібнику](/rust/guides/installment/order/). Потрібні ідентифікатор магазину й
 секрет від банку; пісочниці вистачає публічного тестового магазину.
 
-:::caution[Пісочниця зараз відхиляє створення]
-2026-12-24 пісочниця відповідала на `create_order` помилкою 400 «Не вказано обов'язковий
-параметр type», тож прохід пісочницею зупиняється на першому замовленні:
-[issue #341](https://github.com/OlexiyOdarchuk/monobank-rs/issues/341).
-:::
-
 Програма лежить у репозиторії як
 [`examples/installment_lifecycle.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_lifecycle.rs):
 
@@ -72,7 +66,8 @@ cargo run -p monobank --features installment --example installment_lifecycle -- 
 
 <Example example="monobank/installment_lifecycle#data" />
 
-У пісочниці `check/paid` і `data` 2026-12-24 відповідали 400 на тестове замовлення.
+У пісочниці `check/paid` і `data` 2026-12-24 відповідали 400 з порожнім тілом на
+підтверджене тестове замовлення.
 
 ## Колбек
 

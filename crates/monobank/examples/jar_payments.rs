@@ -256,7 +256,7 @@ async fn poll(
         // A read that starts after the deadline sees every on-time top-up.
         let last = Timestamp::now() > expires;
         // The limiter makes this call wait for its minute (one statement call per
-        // account per 60 s). One answer holds at most 500 rows: for a busy jar or a
+        // token per 60 s). One answer holds at most 500 rows: for a busy jar or a
         // longer period, use `statement_stream`.
         for item in client.statement(&account, from, None).await? {
             report(&orders.record(&item, jar.currency_code)?);

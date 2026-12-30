@@ -139,10 +139,45 @@ impl<T> Call<T> {
         }
     }
 
+    /// Names the model of the answers with `status`, for a call made with
+    /// [`new`](Self::new) or [`new_at`](Self::new_at) that decodes them itself: the
+    /// async client then reports what that model does not read, as it does for
+    /// [`json`](Self::json). Answers with another status are not checked.
+    #[doc(hidden)]
+    pub fn with_model_on<B: DeserializeOwned + 'static>(self, status: StatusCode) -> Self {
+        #[cfg(feature = "tokio")]
+        {
+            let mut call = self;
+            call.model = Some(crate::report::ModelCheck::on::<B>(status.as_u16()));
+            call
+        }
+        #[cfg(not(feature = "tokio"))]
+        {
+            let _ = status;
+            self
+        }
+    }
+
     /// The request to send.
     #[must_use]
     pub fn request(&self) -> &ApiRequest {
         &self.request
+    }
+
+    /// The same call with its request changed by `f`: for what a client adds from its
+    /// own settings before sending (headers the pure form cannot know). The step that
+    /// reads the answer stays.
+    ///
+    /// ```
+    /// use monobank_core::{ApiRequest, Call};
+    ///
+    /// let call: Call<serde_json::Value> = ApiRequest::post("/x").into();
+    /// let call = call.map_request(|request| request.header("x-cms", "WooCommerce"));
+    /// assert_eq!(call.request().headers().get_str("x-cms"), Some("WooCommerce"));
+    /// ```
+    pub fn map_request(mut self, f: impl FnOnce(ApiRequest) -> ApiRequest) -> Self {
+        self.request = f(self.request);
+        self
     }
 
     /// The same call, its result passed through `f` (an answer wrapped in an object,
@@ -151,10 +186,44 @@ impl<T> Call<T> {
     where
         T: 'static,
     {
+        self.map_with_headers(|value, _| f(value))
+    }
+
+    /// The same call, its result passed through `f` with the headers of the same answer.
+    /// `f` runs only when the answer was read: an error passes by it.
+    ///
+    /// ```
+    /// use monobank_core::{Answer, ApiRequest, Call, Headers, StatusCode};
+    ///
+    /// # fn main() -> monobank_core::Result<()> {
+    /// let ids: Call<Vec<u32>> = Call::json(ApiRequest::get("/v1/ids"));
+    /// let call = ids.map_with_headers(|ids, headers| {
+    ///     let trace = headers.get_str("x-trace-id").map(str::to_owned);
+    ///     (ids, trace)
+    /// });
+    ///
+    /// let mut headers = Headers::new();
+    /// headers.insert("x-trace-id", "abc");
+    /// let answer = Answer::new(StatusCode::OK, &headers, b"[1, 2]");
+    /// let (ids, trace) = call.finish(&answer, None)?;
+    /// assert_eq!(ids, [1, 2]);
+    /// assert_eq!(trace.as_deref(), Some("abc"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn map_with_headers<U>(
+        self,
+        f: impl FnOnce(T, &Headers) -> U + Send + Sync + 'static,
+    ) -> Call<U>
+    where
+        T: 'static,
+    {
         let parse = self.parse;
         Call {
             request: self.request,
-            parse: Box::new(move |answer: &Answer<'_>, now| parse(answer, now).map(f)),
+            parse: Box::new(move |answer: &Answer<'_>, now| {
+                parse(answer, now).map(|value| f(value, answer.headers()))
+            }),
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -330,8 +399,13 @@ impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
 /// (`#[cfg(feature = "tokio")]`) go onto the generated `impl` block. Then each
 /// endpoint, written like a method:
 ///
-/// - its docs (`///` lines), then `#[doc(alias = "<wire path>")]`, which is required,
-///   then any other attributes, in this order;
+/// - its docs (`///` lines), then, if a client must check something before the
+///   arguments, `#[guard(method(args))]`, then `#[doc(alias = "<wire path>")]`, which is
+///   required, then any other attributes, in this order. The guard is a client method
+///   `fn method(&self, ..) -> Result<()>` that each client form calls first, so its
+///   error comes before any from the body (a client that refuses a call outright says
+///   so, not that an argument of the call is wrong); the pure form has no client and
+///   leaves it out;
 ///
 ///   ```compile_fail
 ///   # use monobank_core::{ApiRequest, Call, Result, endpoints};
@@ -447,6 +521,7 @@ macro_rules! endpoints {
         impl $($blocking:ident)::+ via $blocking_exec:ident;
         $(
             $(#[doc = $doc:literal])*
+            $(#[guard($check:ident($($check_arg:expr),* $(,)?))])?
             #[doc(alias = $alias:literal)]
             $(#[$meta:meta])*
             $vis:vis fn $name:ident(&self $(, $arg:ident : $ty:ty)* $(,)?) -> $ret:ty $body:block
@@ -459,6 +534,7 @@ macro_rules! endpoints {
             impl $client via $exec;
             $(
                 $(#[doc = $doc])*
+                $(#[guard($check($($check_arg),*))])?
                 #[doc(alias = $alias)]
                 $(#[$meta])*
                 $vis fn $name(&self $(, $arg: $ty)*) -> $ret $body
@@ -483,6 +559,7 @@ macro_rules! endpoints {
                 #[doc(alias = $alias)]
                 $(#[$meta])*
                 $vis fn $name(&self $(, $arg: $ty)*) -> $crate::Result<$ret> {
+                    $(self.$check($($check_arg),*)?;)?
                     self.$blocking_exec($calls::$name($($arg),*)?)
                 }
             )*
@@ -495,6 +572,7 @@ macro_rules! endpoints {
         impl $client:ident via $exec:ident;
         $(
             $(#[doc = $doc:literal])*
+            $(#[guard($check:ident($($check_arg:expr),* $(,)?))])?
             #[doc(alias = $alias:literal)]
             $(#[$meta:meta])*
             $vis:vis fn $name:ident(&self $(, $arg:ident : $ty:ty)* $(,)?) -> $ret:ty $body:block
@@ -535,6 +613,7 @@ macro_rules! endpoints {
                 #[doc(alias = $alias)]
                 $(#[$meta])*
                 $vis async fn $name(&self $(, $arg: $ty)*) -> $crate::Result<$ret> {
+                    $(self.$check($($check_arg),*)?;)?
                     self.$exec($calls::$name($($arg),*)?).await
                 }
             )*
@@ -659,6 +738,42 @@ mod tests {
         assert!(matches!(
             refuse.finish(&answer(200, &h, br#"{"name":"C"}"#), None),
             Err(Error::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn map_with_headers_gets_the_headers_of_a_read_answer_only() {
+        let mut h = Headers::new();
+        h.append("x-left", "1");
+        h.append("x-left", "2");
+        let call = || {
+            Call::<Info>::json(ApiRequest::get("/x")).map_with_headers(|info, headers| {
+                let left: Vec<String> = headers
+                    .get_all("X-Left")
+                    .map(|value| value.to_str().unwrap().into())
+                    .collect();
+                (info.name, left)
+            })
+        };
+        #[cfg(feature = "tokio")]
+        assert!(call().model.is_some(), "the report check is kept");
+        let body = br#"{"name":"D"}"#;
+        assert_eq!(
+            call().finish(&answer(200, &h, body), None).unwrap(),
+            ("D".into(), vec!["1".into(), "2".into()])
+        );
+        // The step is not reached: an unexpected status, a body of another shape.
+        let reached = || {
+            Call::<Info>::json(ApiRequest::get("/x"))
+                .map_with_headers(|_, _| -> u8 { panic!("the step ran on a failed answer") })
+        };
+        assert!(matches!(
+            reached().finish(&answer(429, &h, body), None),
+            Err(Error::Api(_))
+        ));
+        assert!(matches!(
+            reached().finish(&answer(200, &h, b"[]"), None),
+            Err(Error::Decode(_))
         ));
     }
 

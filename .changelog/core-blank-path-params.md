@@ -1,0 +1,1 @@
+- Core: reject whitespace-only path parameters before sending. Preserve spaces in nonblank values.

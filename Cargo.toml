@@ -55,16 +55,18 @@ thiserror = { version = "2", default-features = false }
 http = "1"
 h2 = { version = "0.4", default-features = false }
 bytes = "1"
-url = "2"
+# No default features (no `std`): `monobank-acquiring` builds `no_std` with them; the
+# crates that need `std` turn it on.
+url = { version = "2", default-features = false }
 percent-encoding = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
-base64 = "0.23"
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 getrandom = "0.4"
-k256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
-p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
+k256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem"] }
 sha1 = "0.11"
-sec1 = { version = "0.8", default-features = false, features = ["der", "std"] }
+sec1 = { version = "0.8", default-features = false, features = ["der"] }
 sha2 = "0.11"
 hmac = "0.13"
 subtle = "2.6"

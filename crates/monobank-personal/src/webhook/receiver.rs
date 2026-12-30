@@ -149,7 +149,9 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// (`https://api.monobank.ua` unless you give another with
 /// [`key_client`](ReceiverBuilder::key_client)), never through the client the
 /// webhook was set with: whatever receives or registers events, the key that checks
-/// them comes from the bank.
+/// them comes from the bank. For the same reason an application name given to your
+/// [`Client`](crate::Client) with `user_agent` is not on this request: without a
+/// `key_client` of yours it carries the SDK's name only.
 ///
 /// Redeliveries are recognised by the account and the transaction id (`account|id`;
 /// see [`WebhookEvent`]'s `DedupKey`) with a [`MemoryDeduper`] of the last 10 000
@@ -994,7 +996,9 @@ impl ReceiverBuilder {
     /// [`PublicClient::new`], which asks `https://api.monobank.ua`.
     ///
     /// Give one for other HTTP settings (a proxy, timeouts), retries, a rate limiter,
-    /// or a test server. It must reach the bank's own `/bank/sync`: the key decides
+    /// your application's name in the `User-Agent`
+    /// ([`user_agent`](crate::PublicClientBuilder::user_agent); the default client sends
+    /// the SDK's only), or a test server. It must reach the bank's own `/bank/sync`: the key decides
     /// which events are genuine, so never point it at anything that also forwards or
     /// receives events.
     pub fn key_client(mut self, client: PublicClient) -> Self {

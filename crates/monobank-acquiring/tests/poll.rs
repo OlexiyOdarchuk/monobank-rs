@@ -1,6 +1,7 @@
 //! `poll_invoice` against a mock bank, in real time (short intervals). The loop itself,
 //! with paused time, is tested in `src/poll.rs`.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -109,11 +110,14 @@ async fn a_429_is_waited_out_and_other_errors_end_the_poll() {
         "{error:?}"
     );
 
-    let error = client
-        .poll_invoice(&InvoiceId::new(" "), options())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, Error::InvalidRequest(_)));
+    // A blank id is refused even when there is no time to read.
+    for options in [options(), PollOptions::new(Duration::ZERO)] {
+        let error = client
+            .poll_invoice(&InvoiceId::new(" "), options)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidRequest(_)));
+    }
 }
 
 #[tokio::test]

@@ -13,8 +13,8 @@
 //!    ([`InvoiceRequest::webhook_url`](crate::invoice::InvoiceRequest::webhook_url)).
 //! 3. At each change of the invoice's status the bank POSTs the invoice, in the form of
 //!    [`Client::invoice_status`](crate::Client::invoice_status), signed with `X-Sign`
-//!    ([`verify`]). Answer 200; anything else makes it try again (up to 3 times, no
-//!    timing given).
+//!    ([`verify`]). Answer 200; anything else makes it try again (up to 3 attempts in
+//!    all, no timing given).
 //!
 //! What to rely on:
 //!
@@ -60,7 +60,7 @@
 //! use monobank_acquiring::invoice::{Invoice, InvoiceStatus};
 //! use monobank_acquiring::webhook::Receiver;
 //!
-//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! # async fn run() -> Result<(), Box<dyn core::error::Error>> {
 //! let client = Client::new(std::env::var("MONO_ACQUIRING_TOKEN")?);
 //! let webhook = Receiver::new(client).into_router(|invoice: Invoice| async move {
 //!     if invoice.status == InvoiceStatus::Success {
@@ -262,19 +262,23 @@
 
 mod event;
 pub(crate) mod key;
+#[cfg(feature = "tokio")]
 mod receiver;
 mod verify;
 
 pub(crate) use event::BodyDigest;
 pub use event::parse;
 pub use key::{InvalidWebhookKey, WebhookKey};
+#[cfg(feature = "tokio")]
 pub use receiver::{DEFAULT_KEY_TIMEOUT, Receiver, ReceiverBuilder};
 pub use verify::verify;
 
+#[cfg(feature = "tokio")]
 pub use http::HeaderMap;
 pub use monobank_core::SignatureError;
+#[cfg(feature = "tokio")]
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL,
-    DedupKey, Deduper, Delivery, InvalidBody, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper,
-    Pending, WebhookError,
+    Deduper, Delivery, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
 };
+pub use monobank_core::webhook::{DedupKey, InvalidBody};

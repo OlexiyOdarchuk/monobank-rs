@@ -1,12 +1,17 @@
 //! Terminals in a smartphone (tap to phone, T2P): the merchant's phones that take cards,
 //! and the status of a payment one of them took.
 
-use monobank_core::{ApiRequest, Result, id_type};
+use monobank_core::{ApiRequest, Call, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::require_id;
 use crate::common::{ListBody, MaskedPan, Rrn};
+use crate::prelude::*;
 
 const TERMINALS: &str = "/api/merchant/t2p/terminal/list";
 const PAYMENT_STATUS: &str = "/api/merchant/t2p/terminal/payment/external/status";
@@ -140,7 +145,11 @@ impl T2pPayment {
     }
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// The merchant's terminals in smartphones.
     ///
     /// `GET /api/merchant/t2p/terminal/list`.
@@ -158,11 +167,8 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/t2p/terminal/list")]
-    pub async fn t2p_terminals(&self) -> Result<Vec<T2pTerminal>> {
-        Ok(self
-            .send::<ListBody<T2pTerminal>>(ApiRequest::get(TERMINALS))
-            .await?
-            .list)
+    pub fn t2p_terminals(&self) -> Vec<T2pTerminal> {
+        Call::json(ApiRequest::get(TERMINALS)).map(|body: ListBody<T2pTerminal>| body.list)
     }
 
     /// A T2P payment of the last 90 days, by your id of it.
@@ -185,11 +191,10 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/t2p/terminal/payment/external/status")]
-    pub async fn t2p_payment_status(&self, payment: &ExternalPaymentId) -> Result<T2pPayment> {
+    pub fn t2p_payment_status(&self, payment: &ExternalPaymentId) -> T2pPayment {
         require_id(payment.as_str(), "the payment id is empty")?;
-        let api = ApiRequest::get(PAYMENT_STATUS)
+        ApiRequest::get(PAYMENT_STATUS)
             .query("externalPaymentId", payment.as_str())
-            .limiter_key(payment.as_str());
-        self.send(api).await
+            .limiter_key(payment.as_str())
     }
 }

@@ -1,6 +1,7 @@
 //! Invoices and holds against a mock server. The answers are the examples of the
 //! portal's pages (monobank.ua/api-docs/acquiring) unless a test says otherwise.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"

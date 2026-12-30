@@ -192,6 +192,14 @@ mod transport_error;
 mod walk;
 #[cfg(feature = "tokio")]
 pub mod webhook;
+/// What parsing a webhook event returns, without I/O. With the `tokio` feature this
+/// module also holds the building blocks of receivers (the bank's key, redelivery
+/// filtering, body limits, what to answer).
+#[cfg(not(feature = "tokio"))]
+pub mod webhook {
+    pub use crate::webhook_body::{DedupKey, InvalidBody};
+}
+mod webhook_body;
 mod wire;
 
 pub use call::{Answer, Call};
@@ -215,6 +223,8 @@ pub use wire::{HeaderName, HeaderValue, Headers, Method, StatusCode};
 
 #[doc(hidden)]
 pub use auth::{Authorizer, NoAuth, SignableRequest, TokenAuth};
+#[doc(hidden)]
+pub use error::is_hidden_char;
 #[doc(hidden)]
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 pub use front::{USER_AGENT, ensure_secure_url};
@@ -254,6 +264,15 @@ pub mod __private {
     pub fn note_unknown(value: &str) {
         #[cfg(feature = "tokio")]
         crate::report::__note_unknown(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
+
+    /// As [`note_unknown`], for an enum whose values a report leaves out.
+    #[inline]
+    pub fn note_unknown_unshown(value: &str) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_unknown_unshown(value);
         #[cfg(not(feature = "tokio"))]
         let _ = value;
     }
