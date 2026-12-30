@@ -1092,23 +1092,31 @@ endpoints! {
     /// `DELETE /ext/v1/salary-contacts/{id}`.
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/delete-salary-contact-by-id).
     ///
-    /// Sent once: had the bank deleted it and a proxy answered 502, a repeat would get
-    /// 404 for a delete that worked. After [`Error::Transport`](crate::Error::Transport)
-    /// or a 5xx, read the contact to see whether it is gone.
+    /// Repeated after a lost connection, 429 and a temporary 5xx, as the client's
+    /// [`RetryPolicy`](crate::RetryPolicy) says. A 404 on a repeat is success: an earlier
+    /// attempt deleted the contact, or it was not there. A 404 on the first attempt is an
+    /// error. After any other error the contact may or may not be gone; deleting it again
+    /// is safe.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is not a UUID;
     ///   nothing was sent.
-    /// - [`Error::Api`](crate::Error::Api): 404 for an unknown id; otherwise as
-    ///   [`salary_contacts`](crate::LinkClient::salary_contacts).
+    /// - [`Error::Api`](crate::Error::Api): 404 for an unknown id (on the first attempt);
+    ///   otherwise as [`salary_contacts`](crate::LinkClient::salary_contacts).
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/salary-contacts/{id}")]
     #[doc(alias = "delete-salary-contact-by-id")]
     pub fn delete_salary_contact(&self, id: &SalaryContactId) -> () {
         require_uuid(id.as_str(), "a salary contact id is a UUID")?;
-        empty(ApiRequest::delete(CONTACT).param("id", id.as_str()))
+        empty(
+            ApiRequest::delete(CONTACT)
+                .param("id", id.as_str())
+                // One contact: a 404 after a repeat means it is gone.
+                .retry(RetryClass::Safe)
+                .gone_if_repeated(),
+        )
     }
 
     /// Deletes several salary contacts in one call.
@@ -1116,7 +1124,10 @@ endpoints! {
     /// `DELETE /ext/v1/salary-contacts/batch` with `{"ids": [...]}`.
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/delete-salary-contacts-batch).
     ///
-    /// Sent once, as [`delete_salary_contact`](crate::LinkClient::delete_salary_contact).
+    /// Repeated as [`delete_salary_contact`](crate::LinkClient::delete_salary_contact),
+    /// but a 404 stays an error on a repeat too: it may mean that one id never existed
+    /// and nothing was deleted. After an earlier attempt that went out, the error's text
+    /// says that the outcome is unknown: read the contacts before you try again.
     ///
     /// # Errors
     ///
@@ -1136,7 +1147,16 @@ endpoints! {
         struct Body<'a> {
             ids: &'a [SalaryContactId],
         }
-        empty(ApiRequest::delete(CONTACTS_BATCH).json(&Body { ids })?)
+        let request = ApiRequest::delete(CONTACTS_BATCH)
+            .json(&Body { ids })?
+            // Repeating a delete is safe, but a 404 may mean that one id never existed
+            // and nothing was deleted.
+            .retry(RetryClass::Safe)
+            .unknown_if_repeated(
+                "an earlier attempt may have deleted them, so the outcome is unknown: read \
+                 the contacts before you try again",
+            );
+        empty(request)
     }
 
     /// Creates a salary registry in one call.

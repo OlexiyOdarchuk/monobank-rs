@@ -15,5 +15,8 @@
   `RecipientSearch` is `***`.
 - `monobank-business`: a new contact and a registry made in one call may have a tax number,
   a document, both or neither (`without_person`, `inn`, `document`), as the spec says.
+- `monobank-business`: the deletes of contacts, imports and payslips are repeated after a
+  temporary failure. For one contact or an import a 404 on a repeat is success; for a list
+  it stays an error that says the outcome is unknown.
 - `monobank-core`: `IdempotencyKey` takes any text of 3 to 256 characters without
   whitespace at its ends or control characters, as the spec of `payment/prepare` says.
