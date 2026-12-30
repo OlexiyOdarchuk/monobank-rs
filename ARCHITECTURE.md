@@ -1421,7 +1421,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   the file write, run in a spawned task on the blocking pool so a dropped request
   cannot stop between the write and the change in memory; issue and update write
   first, revoke takes effect at once and comes back if the write fails (`500
-  INTERNAL_ERROR`, the cause only in a `warn` after the lock is released). The
+  INTERNAL_ERROR`, the cause only in a `warn` after the lock is released). While a
+  revocation or a target removal is being written, the targets and mailbox concerned
+  are held (#352): they queue but start no delivery and hand out no event (a pull
+  already waiting waits on), and after a failed write they deliver what came, so a
+  failed write loses no event. A target whose slot gets another URL is not held: it
+  gets events until the write is done. The
   receiver's `Debug` and `RelayApi`'s show no secret, URL path or client id; `KeyInfo`
   and the requests mask the key's name; `IssuedKey` holds the key in `Secret`.
   Targets over HTTP (#180, `relay/registry.rs`, `relay/address.rs`,
