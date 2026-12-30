@@ -363,22 +363,39 @@ async fn a_pinned_request_id_is_sent_and_must_be_a_uuid() {
 
 /// The API has no idempotency key: a repeated write could register a second payment.
 #[tokio::test]
-async fn writes_are_sent_once_with_the_default_retries() {
+async fn creates_are_sent_once_with_the_default_retries() {
     let server = always(503).await;
     let expected = refused!(
         client(&server),
         create_payment(PRODUCT, &new_payment()),
-        cancel_payment(PRODUCT, &payment()),
         start_payment_authorisation(PRODUCT, &payment(), None),
         create_consent(&new_consent()),
         start_consent_authorisation(&consent()),
-        revoke_consent(&consent()),
     );
     assert_sent(&requests(&server).await, &expected);
 
     let server = always(503).await;
     let expected = refused!(desk(&server), request_certificate(&application()));
     assert_sent(&requests(&server).await, &expected);
+}
+
+/// Revoking and cancelling end the same way when sent twice.
+#[tokio::test]
+async fn cancel_and_revoke_are_repeated_with_the_same_request_id() {
+    let server = always(503).await;
+    refused!(
+        client(&server),
+        cancel_payment(PRODUCT, &payment()),
+        revoke_consent(&consent()),
+    );
+    let sent = requests(&server).await;
+    assert_eq!(sent.len(), 6);
+    for attempts in sent.chunks(3) {
+        let id = assert_id(attempts.first().unwrap());
+        for attempt in attempts {
+            assert_eq!(assert_id(attempt), id);
+        }
+    }
 }
 
 #[tokio::test]

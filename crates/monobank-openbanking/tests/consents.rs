@@ -596,7 +596,7 @@ async fn a_pinned_request_id_is_sent_and_must_be_a_uuid() {
 }
 
 #[tokio::test]
-async fn revoke_consent_takes_204_and_is_not_repeated() {
+async fn revoke_consent_takes_204() {
     let (server, client) = setup().await;
     let route = format!("/v2/consents/account-access/{CONSENT}");
     mount(&server, "DELETE", &route, 204, "", &[]).await;
@@ -610,17 +610,6 @@ async fn revoke_consent_takes_204_and_is_not_repeated() {
         serde_json::Value::Null
     );
     assert_no_psu(&sent);
-
-    // go-monobank-sdk repeated a DELETE after a 502 and reported the "already revoked"
-    // answer of the repeat as the error.
-    let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
-    mount(&server, "DELETE", &route, 502, "", &[]).await;
-    let err = client
-        .revoke_consent(&ConsentId::new(CONSENT))
-        .await
-        .unwrap_err();
-    assert_eq!(err.api_error().unwrap().status(), 502);
-    assert_eq!(requests(&server).await.len(), 1);
 
     let (server, client) = setup().await;
     for dot in ["", ".", ".."] {

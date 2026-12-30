@@ -28,7 +28,9 @@ Rules that are easy to get wrong:
 - The SDK checks requests against the spec before sending (IBAN pattern, redirect URI, creditor
   id form for its `CreditorIdType`, amounts, lengths); a refusal is `Error::InvalidRequest` and
   nothing is sent.
-- Nothing that creates or deletes is repeated: the API has no idempotency key, so a repeated
+- `revoke_consent` and `cancel_payment` are repeated after a lost connection, 429 and 5xx; a
+  404 on a repeat is success.
+- Nothing that creates is repeated: the API has no idempotency key, so a repeated
   `create_payment` registers a second payment. After `Error::Transport`, or `Error::MissingData`
   (the answer to a create began and broke off), read the state first.
 - A payment moves no money until the customer confirms. `AcceptedSettlementCompleted` is debited

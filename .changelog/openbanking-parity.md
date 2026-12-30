@@ -23,4 +23,6 @@
 - **Breaking:** the Open Banking builders' `root_certificate` is now
   `trust_only_root_certificate`, and the given roots replace the system's in the async client
   too, as they did in the blocking one.
+- Open Banking: revoking a consent and cancelling a payment are repeated after a lost
+  connection, 429 and 5xx; a 404 on a repeat is success, a 404 at once stays an error.
 - Open Banking docs: repeated reads may count towards a consent's `frequencyPerDay`.

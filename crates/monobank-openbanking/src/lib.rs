@@ -98,7 +98,8 @@
 //! # Repeats and limits
 //!
 //! Reads (`GET`, and the desk's status) are repeated after a temporary failure, per the
-//! client's [`RetryPolicy`]. Nothing that creates or deletes is: the API has no
+//! client's [`RetryPolicy`]. So are revoking a consent and cancelling a payment, which
+//! end the same way when sent twice. Nothing that creates is: the API has no
 //! idempotency key, so a repeat of a payment after a lost answer could make a second
 //! one. After [`Error::Transport`] on such a call, read the status before sending again.
 //! When the answer to a consent, payment or authorisation began and then broke off or

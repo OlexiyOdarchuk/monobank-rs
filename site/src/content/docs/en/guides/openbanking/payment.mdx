@@ -86,7 +86,8 @@ state, the amount and both sides.
 
 `Client::cancel_payment` (`DELETE /v2/payments/{paymentProduct}/{paymentId}`) cancels a
 payment while the bank still can; the spec states no condition, and the bank answers 400
-when it is too late. Sent once: after a transport error or a 5xx, read the state.
+when it is too late. It is repeated after a lost connection, 429 and 5xx, and a 404 on a
+repeat means it is done; after a transport error or a 5xx that remains, read the state.
 
 The full list of calls and types is in the
 [`openbanking::payment` docs](https://docs.rs/monobank-openbanking/latest/monobank_openbanking/payment/)

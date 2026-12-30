@@ -435,7 +435,7 @@ async fn a_partial_creditor_in_the_payment_decodes() {
 }
 
 #[tokio::test]
-async fn cancel_payment_takes_204_once() {
+async fn cancel_payment_takes_204() {
     let (server, client) = setup().await;
     let route = format!("/v2/payments/instant-credit-transfers/{PAYMENT}");
     mount(&server, "DELETE", &route, 204, "", &[]).await;
@@ -446,16 +446,6 @@ async fn cancel_payment_takes_204_once() {
     let sent = only_request(&server).await;
     assert_eq!(assert_call(&sent, "DELETE", &route, None), Value::Null);
     assert_no_psu(&sent);
-
-    let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
-    mount(&server, "DELETE", &route, 503, "", &[]).await;
-    assert!(
-        client
-            .cancel_payment(PaymentProduct::InstantCreditTransfers, &payment())
-            .await
-            .is_err()
-    );
-    assert_eq!(requests(&server).await.len(), 1);
 }
 
 #[tokio::test]

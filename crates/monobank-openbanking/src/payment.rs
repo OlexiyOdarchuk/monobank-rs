@@ -20,6 +20,7 @@
 
 use core::fmt;
 
+use monobank_core::RetryClass;
 use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
 use monobank_types::Money;
 use serde::de::IgnoredAny;
@@ -668,10 +669,13 @@ monobank_core::endpoints! {
     /// `DELETE /v2/payments/{paymentProduct}/{paymentId}`, answered `204 No Content`.
     /// [Official docs](https://ob.mono.bank/#tag/Platizhni-poslugi/paths/~1v2~1payments~1{paymentProduct}~1{paymentId}/delete).
     ///
-    /// The spec states no condition; read the state afterwards. Sent once: if a proxy
-    /// answered 502 after the bank cancelled it, a repeat would fail although the
-    /// cancel worked. After [`Error::Transport`](crate::Error::Transport) or a 5xx,
-    /// read [`payment_status`](Self::payment_status).
+    /// The spec states no condition; read the state afterwards.
+    ///
+    /// Repeated after a lost connection, 429 and 5xx, as the client's
+    /// [`RetryPolicy`](crate::RetryPolicy) says. A 404 on a repeat that follows an
+    /// attempt which may have reached the bank is success; a 404 at once is an error.
+    /// After [`Error::Transport`](crate::Error::Transport) or a 5xx, read
+    /// [`payment_status`](Self::payment_status).
     ///
     /// # Errors
     ///
@@ -686,7 +690,11 @@ monobank_core::endpoints! {
         let call = ApiRequest::delete(PAYMENT)
             .param("paymentProduct", product.as_str())
             .param("paymentId", payment.as_str())
-            .expect(NO_CONTENT);
+            .expect(NO_CONTENT)
+            // Cancelling twice ends the same way; a 404 on a repeat means the first
+            // attempt cancelled it.
+            .retry(RetryClass::Safe)
+            .gone_if_repeated();
         Call::<IgnoredAny>::json(call).map(drop)
     }
 

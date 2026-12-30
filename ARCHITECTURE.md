@@ -2025,8 +2025,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   The `PSU-*` headers are a typed `Psu` (address required where the spec requires it;
   `Client::with_psu_ip_address` adds it to account calls). Response headers
   (`ASPSP-SCA-Approach`, `Location`) are returned in the typed response structs, not
-  through hooks. Once sent, create and delete calls are never repeated (the spec has no
-  idempotency key); `GET`s and the desk's status `POST` are. When the answer to one of
+  through hooks. Once sent, create calls are never repeated (the spec has no
+  idempotency key); `GET`s and the desk's status `POST` are. Revoking a consent and
+  cancelling a payment are repeated too, and a 404 on a repeat that follows an attempt
+  which may have reached the bank is success (`gone_if_repeated`; the maintainer,
+  2026-12-30). When the answer to one of
   the bank's `POST`s (consent, payment, authorisation) begins and then breaks off or
   times out, both clients return `Error::MissingData`, not `Error::Transport`: the
   outcome is unknown and a general retry of transport failures must not send it again

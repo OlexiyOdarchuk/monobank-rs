@@ -22,6 +22,7 @@
 use core::fmt;
 
 use jiff::civil::Date;
+use monobank_core::RetryClass;
 use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -986,9 +987,12 @@ monobank_core::endpoints! {
     /// [Official docs](https://ob.mono.bank/#tag/Nadannya-i-vidklikannya-zgodi/paths/~1v2~1consents~1account-access~1{consentId}/delete).
     ///
     /// The spec does not name the state it leaves the consent in
-    /// ([`ConsentStatus::TerminatedByTpp`] is the likely one). Sent once: if a proxy
-    /// answered 502 after the bank revoked it, a repeat would fail although the revoke
-    /// worked. After [`Error::Transport`](crate::Error::Transport) or a 5xx, read
+    /// ([`ConsentStatus::TerminatedByTpp`] is the likely one).
+    ///
+    /// Repeated after a lost connection, 429 and 5xx, as the client's
+    /// [`RetryPolicy`](crate::RetryPolicy) says. A 404 on a repeat that follows an
+    /// attempt which may have reached the bank is success; a 404 at once is an error.
+    /// After [`Error::Transport`](crate::Error::Transport) or a 5xx, read
     /// [`consent_status`](Self::consent_status).
     ///
     /// # Errors
@@ -1002,7 +1006,11 @@ monobank_core::endpoints! {
     pub fn revoke_consent(&self, consent: &ConsentId) -> () {
         let call = ApiRequest::delete(CONSENT)
             .param("consentId", consent.as_str())
-            .expect(NO_CONTENT);
+            .expect(NO_CONTENT)
+            // Revoking twice ends the same way; a 404 on a repeat means the first
+            // attempt revoked it.
+            .retry(RetryClass::Safe)
+            .gone_if_repeated();
         Call::<IgnoredAny>::json(call).map(drop)
     }
 }

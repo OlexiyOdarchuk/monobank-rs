@@ -104,13 +104,16 @@ prints only amounts.
 
 Call `Client::revoke_consent` (`DELETE /v2/consents/account-access/{consentId}`) when
 the customer leaves your service. The spec does not name the state it leaves
-(`ConsentStatus::TerminatedByTpp` is the likely one). It is sent once: after a transport error or a 5xx, read `consent_status`. `Client::consent`
+(`ConsentStatus::TerminatedByTpp` is the likely one). It is repeated after a lost connection,
+429 and 5xx, and a 404 on a repeat means it is done; after a transport error or a 5xx that
+remains, read `consent_status`. `Client::consent`
 reads the whole consent: its accounts and rights, `valid_to`, `frequency_per_day` and its
 state. The example revokes only with `MONO_ALLOW_OPENBANKING_REVOKE=yes-revoke-the-consent`.
 
 ## Repeats and payments
 
-Reads (`GET`) are repeated after a temporary failure. Nothing that creates or deletes is:
+Reads (`GET`) are repeated after a temporary failure, and so are revoking a consent and
+cancelling a payment. Nothing that creates is:
 the API has no idempotency key, so repeating a payment after a lost answer could make a
 second one. After `Error::Transport` on such a call, or `Error::MissingData` (the answer
 began and then broke off), read the status before sending again.
