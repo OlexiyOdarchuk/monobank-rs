@@ -88,12 +88,12 @@ covers only reading the request's head.
 
 <Example example="monobank/web_actix#serve" />
 
-On Ctrl+C the relay stops first: the bank's POSTs get `503` and the bank delivers them
-again later, a waiting pull is answered `503` at once, and deliveries already queued for
-the relay's targets get the timeout given to `shutdown`. Then the server lets the
-requests in flight finish. Without a relay, there is nothing to stop but the server: the
-receivers keep no background work. actix-web's own Ctrl+C handling is turned off with
-`disable_signals()`, so that the relay goes first.
+On Ctrl+C the relay stops first: the bank's POSTs get `503` (the spec does not say
+whether it delivers them again), a waiting pull is answered `503` at once, and deliveries
+already queued for the relay's targets get the timeout given to `shutdown`. Then the server
+lets the requests in flight finish. Without a relay, there is nothing to stop but the
+server: the receivers keep no background work. actix-web's own Ctrl+C handling is turned off
+with `disable_signals()`, so that the relay goes first.
 
 ## Another framework, or none
 

@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::permission::Permissions;
 use crate::prelude::*;
-use crate::redact::Initial;
+use crate::redact::{Initial, Redacted, redact_opt};
 
 /// The client of an access, as [`Client::client_info`](crate::LinkClient::client_info)
 /// returns it (`UserInfo`).
@@ -20,8 +20,9 @@ use crate::redact::Initial;
 /// permissions the client gave, so balances, the client's id and the adult flag are
 /// optional. The ids, the jars and the statement rows are `monobank-personal`'s.
 ///
-/// `Debug` shows the first letter of the name, masks ids, IBANs and card numbers, and
-/// hides [`is_adult`](Self::is_adult). `Serialize` writes the SDK's JSON form (the bank's names).
+/// `Debug` is the personal `ClientInfo`'s: the first letter of the name and how many
+/// accounts, jars and managed clients there are; it hides the id, the permissions and
+/// [`is_adult`](Self::is_adult). `Serialize` writes the SDK's JSON form (the bank's names).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -69,12 +70,11 @@ impl fmt::Debug for ClientInfo {
         f.debug_struct("ClientInfo")
             .field("client_id", &self.client_id)
             .field("name", &Initial(&self.name))
-            .field("permissions", &self.permissions)
-            // Hidden as the personal `ClientInfo` hides it.
-            .field("is_adult", &crate::redact::Redacted)
-            .field("accounts", &self.accounts)
-            .field("jars", &self.jars)
-            .field("managed_clients", &self.managed_clients)
+            .field("permissions", &Redacted)
+            .field("is_adult", &Redacted)
+            .field("accounts", &self.accounts.len())
+            .field("jars", &self.jars.len())
+            .field("managed_clients", &self.managed_clients.len())
             .finish()
     }
 }
@@ -85,7 +85,7 @@ impl fmt::Debug for ClientInfo {
 /// [`Permission::PersonalAccounts`](crate::Permission::PersonalAccounts) or
 /// [`Permission::SoleProprietorAccounts`](crate::Permission::SoleProprietorAccounts);
 /// with the list permissions (`S`, `F`) they are `None`, not 0. `Debug` masks the id,
-/// the IBAN and the card numbers.
+/// the IBAN and the card numbers and hides the credit limit and cashback type.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -145,10 +145,10 @@ impl fmt::Debug for Account {
             .field("id", &self.id)
             .field("send_id", &self.send_id)
             .field("balance", &self.balance)
-            .field("credit_limit", &self.credit_limit)
+            .field("credit_limit", &redact_opt(self.credit_limit.as_ref()))
             .field("account_type", &self.account_type)
             .field("currency_code", &self.currency_code)
-            .field("cashback_type", &self.cashback_type)
+            .field("cashback_type", &redact_opt(self.cashback_type.as_ref()))
             .field("masked_pan", &self.masked_pan)
             .field("iban", &self.iban)
             .finish()
@@ -156,8 +156,8 @@ impl fmt::Debug for Account {
 }
 
 /// A client whose sole proprietor accounts this client keeps as an accountant (an item
-/// of `managedClients`). `Debug` shows the first letter of the name and hides the
-/// taxpayer number.
+/// of `managedClients`). `Debug` shows the first letter of the name and how many accounts
+/// there are, and hides the id and the taxpayer number.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -187,7 +187,7 @@ impl fmt::Debug for ManagedClient {
             .field("client_id", &self.client_id)
             .field("tin", &self.tin)
             .field("name", &Initial(&self.name))
-            .field("accounts", &self.accounts)
+            .field("accounts", &self.accounts.len())
             .finish()
     }
 }
@@ -269,6 +269,67 @@ mod tests {
         ] {
             assert!(!debug.contains(hidden), "{hidden}: {debug}");
         }
+    }
+
+    /// The same masks as `monobank-personal`'s types of the same names.
+    #[test]
+    fn client_info_debug_masks_personal_data() {
+        let info: ClientInfo = serde_json::from_str(SPEC_EXAMPLE).unwrap();
+        let debug = format!("{info:?}");
+        assert_eq!(
+            debug,
+            "ClientInfo { client_id: Some(ClientId(***)), name: М***, permissions: ***, \
+             is_adult: ***, accounts: 1, jars: 1, managed_clients: 1 }"
+        );
+        let pretty = format!("{info:#?}");
+        for hidden in ["Account {", "Jar {", "ManagedClient {", "Мазепа", "psf"] {
+            assert!(!pretty.contains(hidden), "{hidden} in {pretty}");
+        }
+    }
+
+    #[test]
+    fn account_debug_masks_personal_data() {
+        let mut info: ClientInfo = serde_json::from_str(SPEC_EXAMPLE).unwrap();
+        // The spec example gives balance and credit limit the same value.
+        info.accounts[0].credit_limit = Some(87_654_321);
+        info.accounts[0].cashback_type = Some(CashbackType::Miles);
+        let account = &info.accounts[0];
+        let debug = format!("{account:?} {account:#?}");
+        for hidden in [
+            "87654321",
+            "Miles",
+            "kKGVoZuHWzqVoZuH",
+            "uHWzqVoZuH",
+            "UA733220010000026201234567890",
+            "537541",
+        ] {
+            assert!(!debug.contains(hidden), "{hidden} in {debug}");
+        }
+        for shown in [
+            "balance: Some(10000000)",
+            "credit_limit: Some(***)",
+            "cashback_type: Some(***)",
+            "Iban(UA***7890)",
+            "MaskedPan(***1234)",
+        ] {
+            assert!(debug.contains(shown), "{shown} not in {debug}");
+        }
+        // Whether the access shows them stays visible: `None` is not a value.
+        info.accounts[0].credit_limit = None;
+        info.accounts[0].cashback_type = None;
+        let debug = format!("{:?}", info.accounts[0]);
+        assert!(debug.contains("credit_limit: None"), "{debug}");
+        assert!(debug.contains("cashback_type: None"), "{debug}");
+    }
+
+    #[test]
+    fn managed_client_debug_shows_only_how_many_accounts() {
+        let info: ClientInfo = serde_json::from_str(SPEC_EXAMPLE).unwrap();
+        assert_eq!(
+            format!("{:?}", info.managed_clients[0]),
+            "ManagedClient { client_id: ClientId(***), tin: Some(Tin(***)), name: М***, \
+             accounts: 1 }"
+        );
     }
 
     /// The spec types `tin` as a string; the personal API's same endpoint has been

@@ -648,8 +648,9 @@ pub enum WebhookError {
     UnsupportedVersion,
 
     /// The body did not arrive whole (the connection broke or stalled while it was
-    /// read). Answered 408, retried by corp-api. (Every receiver's ready router and
-    /// resource, and its `refuse_incomplete_body` for a host that reads the body itself.)
+    /// read). Answered 408; corp-api and acquiring document another attempt after it.
+    /// (Every receiver's ready router and resource, and its `refuse_incomplete_body` for
+    /// a host that reads the body itself.)
     #[error("the webhook body did not arrive whole")]
     IncompleteBody,
 

@@ -395,8 +395,8 @@ impl fmt::Debug for Jar {
 /// accountant (an item of `managedClients`).
 ///
 /// The bank sends no events of these accounts to the webhook. `Debug` shows the
-/// first letter of the name and masks the taxpayer number. `Serialize` writes the
-/// SDK's JSON form.
+/// first letter of the name and how many accounts there are, and hides the id and the
+/// taxpayer number. `Serialize` writes the SDK's JSON form.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -426,7 +426,7 @@ impl fmt::Debug for ManagedClient {
             .field("client_id", &self.client_id)
             .field("tin", &self.tin)
             .field("name", &Initial(&self.name))
-            .field("accounts", &self.accounts)
+            .field("accounts", &self.accounts.len())
             .finish()
     }
 }
@@ -469,6 +469,20 @@ mod tests {
         assert_eq!(read(r#"{"clientId":"c","tin":null}"#), None);
         assert_eq!(read(r#"{"clientId":"c"}"#), None);
         assert!(serde_json::from_str::<ManagedClient>(r#"{"clientId":"c","tin":-1}"#).is_err());
+    }
+
+    #[test]
+    fn managed_client_debug_shows_only_how_many_accounts() {
+        let client: ManagedClient = serde_json::from_str(
+            r#"{"clientId":"c-1","tin":1234567890,"name":"Мазепа Іван","accounts":[
+            {"id":"a-1","balance":4200,"creditLimit":0,"type":"fop","currencyCode":980}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            format!("{client:?}"),
+            "ManagedClient { client_id: ClientId(***), tin: Some(Tin(***)), name: М***, \
+             accounts: 1 }"
+        );
     }
 
     #[test]

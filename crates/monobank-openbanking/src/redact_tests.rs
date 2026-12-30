@@ -62,6 +62,16 @@ fn certificate_applications_hide_the_applicant() {
         &[NAME, "BEGIN CERTIFICATE"],
         &["certificate: Some(***)"],
     );
+    // The operator's free text about the applicant.
+    let refused: CertificateStatus = serde_json::from_str(&format!(
+        r#"{{"status":"rejected","rejectReason":"Телефон {PHONE} не належить {NAME}"}}"#
+    ))
+    .unwrap();
+    check(
+        &refused,
+        &[NAME, PHONE, "Телефон"],
+        &["Rejected", "reject_reason: Some(***)"],
+    );
 }
 
 #[test]

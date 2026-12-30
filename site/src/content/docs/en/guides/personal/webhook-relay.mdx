@@ -93,7 +93,7 @@ target unchanged, and the relay cannot forge or change an event. It adds
 | Network error, timeout (5 s), `408`, `429`, `5xx` | Tried again 60 s after, then 600 s after that, then dropped for that target. |
 | Any other answer, including a redirect | Dropped for that target, not followed. |
 | More than 4 deliveries to one target at once | The rest wait; at most 1024 wait, then the oldest is dropped. |
-| Your handler fails | The bank delivers again and the handler runs again; the event is **not** sent to the targets a second time. |
+| Your handler fails | The event is released: if the bank delivers it again, the handler runs again; the event is **not** sent to the targets a second time. |
 | An event older than 24 h comes in (a replay) | Answered 200, not processed, not relayed (`max_event_age`). |
 | A request that fails the bank's signature | Never relayed. |
 | The bank delivers an event again after it was relayed | Not relayed again while the relay's record remembers it (`relay_record`; the in-memory one forgets on a restart). |
@@ -115,8 +115,9 @@ it lets the queue reach the targets.
 <Example example="monobank/webhook_relay#shutdown" />
 
 This is the one place the SDK runs work in the background: one task per target, on your
-tokio runtime. `shutdown` stops it: the receiver answers `503` from then on, so the bank
-delivers again later, and the queued deliveries get until the timeout.
+tokio runtime. `shutdown` stops it: the receiver answers `503` from then on, and the
+queued deliveries get until the timeout. The spec does not say whether the bank delivers an
+event again after a `503`.
 
 ## Register with a relay instead of the bank
 

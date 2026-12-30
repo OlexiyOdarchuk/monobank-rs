@@ -40,8 +40,8 @@ fn company_registration_and_settings_hide_contacts_and_descriptions() {
     );
     check(
         &registration,
-        &[NAME, "Тарас", PHONE, EMAIL, "Бухгалтерія"],
-        &["Помічник", "Ш***", "<4 bytes>"],
+        &[NAME, "Тарас", PHONE, EMAIL, "Бухгалтерія", "Помічник"],
+        &["name: П***", "Ш***", "<4 bytes>"],
     );
     let settings: Settings = serde_json::from_str(&format!(
         r#"{{"id":"key-1","name":"Помічник","permission":"p","pubkey":"PUBKEY",
@@ -51,8 +51,16 @@ fn company_registration_and_settings_hide_contacts_and_descriptions() {
     .unwrap();
     check(
         &settings,
-        &[NAME, "Тарас", PHONE, EMAIL, "Бухгалтерія", "s3cret"],
-        &["key-1", "Помічник", "https://hook.example/***"],
+        &[
+            NAME,
+            "Тарас",
+            PHONE,
+            EMAIL,
+            "Бухгалтерія",
+            "s3cret",
+            "Помічник",
+        ],
+        &["key-1", "name: ***", "https://hook.example/***"],
     );
     let info: CompanyInfo = serde_json::from_str(&format!(
         r#"{{"description":"Бухгалтерія для {NAME}","contactPerson":"{NAME}",
@@ -63,6 +71,33 @@ fn company_registration_and_settings_hide_contacts_and_descriptions() {
         &info,
         &[NAME, "Тарас", PHONE, EMAIL, "Бухгалтерія"],
         &["Ш***"],
+    );
+}
+
+/// The company can be a sole trader, so its old and new names are a person's; the
+/// operator's comments are free text about it.
+#[test]
+fn company_requests_hide_names_and_comments() {
+    let info: CompanyInfo = serde_json::from_str(&format!(
+        r#"{{"renameRequest":{{"id":"r-1","status":"failed","name":"ФОП {NAME}",
+        "oldName":"Крамниця","cause":"Не той паспорт","created":"2026-12-01"}},
+        "permissionRequest":{{"id":"p-1","status":"partial","requested":"ps","granted":"p",
+        "cause":"Уточніть у Тараса"}}}}"#
+    ))
+    .unwrap();
+    check(
+        &info,
+        &[NAME, "ФОП", "Крамниця", "паспорт", "Уточніть", "Тарас"],
+        &[
+            "r-1",
+            "Failed",
+            "name: ***",
+            "old_name: Some(***)",
+            "cause: Some(***)",
+            "2026-12-01",
+            "p-1",
+            "Partial",
+        ],
     );
 }
 

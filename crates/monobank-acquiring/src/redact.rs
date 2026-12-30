@@ -14,19 +14,6 @@ impl fmt::Debug for Redacted {
     }
 }
 
-/// A name as its first letter and `***`: enough to tell two apart in a log.
-pub(crate) struct Initial<'a>(pub(crate) &'a str);
-
-impl fmt::Debug for Initial<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut chars = self.0.chars();
-        if let (Some(first), Some(_)) = (chars.next(), chars.next()) {
-            write!(f, "{first}")?;
-        }
-        f.write_str("***")
-    }
-}
-
 /// `Some(***)` or `None`: shows whether an optional value is there, not what it is.
 pub(crate) fn redact_opt<T>(value: Option<&T>) -> Option<Redacted> {
     value.map(|_| Redacted)
@@ -211,13 +198,6 @@ impl fmt::Debug for PanMask<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn initials_hide_single_characters() {
-        for (name, shown) in [("", "***"), ("A", "***"), ("Ї", "***"), ("Їж", "Ї***")] {
-            assert_eq!(format!("{:?}", Initial(name)), shown);
-        }
-    }
 
     #[test]
     fn iban_mask_boundaries() {
@@ -660,7 +640,11 @@ mod tests {
             r#"{{"merchantId":"m-12","merchantName":"{NAME}","edrpou":"{EDRPOU}"}}"#
         ))
         .unwrap();
-        check(&merchant, &[NAME, EDRPOU, "Тарас"], &["m-12", "Ш***"]);
+        check(
+            &merchant,
+            &[NAME, EDRPOU, "Тарас", "Ш*"],
+            &["m-12", "merchant_name: ***"],
+        );
     }
 
     #[test]

@@ -435,9 +435,11 @@ while the owner was away, 2026-12-24):
   The same rules apply to the bank's payment pages and deep links.
 - Unless an API has stricter rules below, show ids the bank or the SDK makes
   (invoice, order, payment ids, references), amounts, currencies, statuses,
-  timestamps, booleans, kinds, counts and the bank's own texts (failure reasons,
-  operator comments). A few ids that name one person's grant
-  (corporate's `RequestId` and `SignatureRequestId`) show only their last four.
+  timestamps, booleans, kinds, counts and the bank's own texts (failure reasons). An
+  operator's comment on an application (corporate's `cause`, Open Banking's
+  `rejectReason`) is hidden: it is free text about the applicant. A few ids that name one
+  person's grant (corporate's `RequestId` and `SignatureRequestId`) show only their last
+  four.
 
 Each crate's `redact_tests` (in acquiring, `redact.rs`) formats every such type with
 `{:?}` and `{:#?}` over fake values and checks that none of them comes out. An id
@@ -1190,7 +1192,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   comment, receipt number, invoice id, balance and counterparty, and a jar's title
   and description. `ClientInfo` hides permissions and shows only counts of accounts,
   jars and managed clients. `Account` hides credit limit and cashback type (#265,
-  #388). Corporate's `ClientInfo` reuses this `Jar` and hides `is_adult` too. The public
+  #388). `ManagedClient` shows how many accounts it has. Corporate's types of the same names
+  have the same masks and reuse this `Jar`. The public
   jar reads (`jar::Jar`, `JarPage`) hide the title, the description (only whether there
   is one), the owner's name and the pictures (`ownerIcon`, `avatar`) (#323). `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
