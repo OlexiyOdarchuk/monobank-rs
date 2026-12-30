@@ -50,8 +50,8 @@ monobank-openbanking = { workspace = true, optional = true }
 [dev-dependencies]
 monobank-testkit.workspace = true
 http.workspace = true
-# `signal`: the `web_axum` example stops on Ctrl+C (signal-hook-registry is in the tree
-# through actix-web).
+# `signal`: the `web_axum` and `web_actix` examples stop on Ctrl+C and SIGTERM
+# (signal-hook-registry is in the tree through actix-web).
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util", "signal"] }
 futures-util = { workspace = true }
 # The jar payment example: a random order code, and the webhook server (with `axum`).

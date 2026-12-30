@@ -113,12 +113,27 @@ It may be short: a pull waits for the answer, not for the body.
 
 <Example example="monobank/web_actix#serve" />
 
-On Ctrl+C (SIGINT) or, on Unix, SIGTERM, the relay stops first. The bank's POSTs get `503` and the bank delivers them
-again later, a waiting pull is answered `503` at once, and deliveries already queued for
-the relay's targets get the timeout given to `shutdown`. Then the server lets the
-requests in flight finish. Without a relay, there is nothing to stop but the server: the
-receivers keep no background work. actix-web's own signal handling is turned off with
-`disable_signals()`, so that the relay goes first.
+On Ctrl+C (SIGINT) or, on Unix, SIGTERM, the relay stops first. The bank's POSTs to the
+personal webhook get `503` and the bank delivers them again later, a waiting pull is
+answered `503` at once, and deliveries already queued for the relay's targets get up to
+10 seconds. Business payments are handled as usual meanwhile. Then the server takes no new
+connections, and requests in flight get up to 30 seconds to finish. A payment whose
+connection is refused is delivered again too. So the stop has a time limit, and a second
+signal ends it at once.
+
+Without a relay, there is nothing to stop but the server: the receivers keep no background
+work. actix-web's own signal handling is turned off with `disable_signals()`, so that the
+relay goes first.
+
+What runs the app must wait longer than both limits together before it kills the process:
+about 45 seconds for these 10 and 30. The defaults of Docker and Kubernetes are too short for
+that, so set the time yourself, or make the limits in the code smaller:
+
+| Where | Setting | Default |
+|---|---|---|
+| Docker | `docker stop -t 45`, or `stop_grace_period: 45s` in Compose | 10 s |
+| Kubernetes | `terminationGracePeriodSeconds: 45` | 30 s |
+| systemd | `TimeoutStopSec=45` | usually 90 s |
 
 ## Another framework, or none
 

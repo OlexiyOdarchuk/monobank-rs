@@ -219,63 +219,118 @@ impl Site {
     }
 }
 
-fn main() -> std::io::Result<()> {
-    actix_web::rt::System::new().block_on(serve())
+// region: serve
+/// How long the stop may take. Give the app longer than both together before the system
+/// kills it: 45 s for these.
+#[derive(Clone, Copy)]
+struct StopLimits {
+    /// For the deliveries already queued for the relay's targets.
+    relay: Duration,
+    /// For the requests in flight, after that.
+    server: Duration,
 }
 
-async fn serve() -> std::io::Result<()> {
-    let site = Site::from_env(&|name| std::env::var(name))?;
-    let receiver = site.receiver.clone();
+const STOP_LIMITS: StopLimits = StopLimits {
+    relay: Duration::from_secs(10),
+    server: Duration::from_secs(30),
+};
 
-    // region: serve
+/// Serves until `stop` ends, then stops within the limits, or at once when `stop_now`
+/// ends too.
+async fn serve(
+    listener: std::net::TcpListener,
+    site: Site,
+    stop: impl Future<Output = ()> + 'static,
+    stop_now: impl Future<Output = ()> + 'static,
+    limits: StopLimits,
+) -> std::io::Result<()> {
+    let receiver = site.receiver.clone();
     let server = HttpServer::new(move || App::new().configure(|config| site.routes(config)))
         // Reading the request's head only: a pull of the relay's API may then wait
         // 25 s, which actix-web does not cut. Nor does it cut a body that comes slowly:
         // limit that in the proxy in front.
         .client_request_timeout(Duration::from_secs(5))
         // Requests in flight get this long once the server stops.
-        .shutdown_timeout(30)
+        .shutdown_timeout(limits.server.as_secs())
         // Signals are handled below, so that the relay stops first.
         .disable_signals()
-        .bind(("127.0.0.1", 8080))?
+        .listen(listener)?
         .run();
     let handle = server.handle();
     actix_web::rt::spawn(async move {
-        shutdown_signal().await;
-        // A waiting pull is answered 503 at once, the bank's POSTs get 503 (it delivers
-        // again later) and deliveries already queued for the targets get 10 s.
-        receiver.relay().shutdown(Duration::from_secs(10)).await;
-        handle.stop(true).await;
+        stop.await;
+        let in_order = async {
+            // First the relay: a waiting pull and the bank's POSTs to the personal webhook
+            // are answered 503 at once (the bank delivers again later). The business
+            // webhook works as usual until the next step.
+            receiver.relay().shutdown(limits.relay).await;
+            // Then the server: it takes no new connections, and requests in flight finish.
+            handle.stop(true).await;
+        };
+        tokio::select! {
+            () = in_order => {}
+            () = stop_now => handle.stop(false).await,
+        }
     });
-    server.await?;
-    // endregion
-    Ok(())
+    server.await
 }
 
+/// Ends at Ctrl+C or, on Unix, at SIGTERM. A signal the app cannot listen for is
+/// reported and never ends it.
 async fn shutdown_signal() {
+    let interrupt = async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            eprintln!("cannot listen for Ctrl+C: {error}");
+            std::future::pending::<()>().await;
+        }
+    };
     #[cfg(unix)]
-    {
+    let terminate = async {
         use tokio::signal::unix::{SignalKind, signal};
         match signal(SignalKind::terminate()) {
             Ok(mut terminate) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {},
-                    _ = terminate.recv() => {},
-                }
-                return;
+                terminate.recv().await;
             }
-            Err(error) => eprintln!("could not listen for SIGTERM: {error}"),
+            Err(error) => {
+                eprintln!("cannot listen for SIGTERM: {error}");
+                std::future::pending::<()>().await;
+            }
         }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = interrupt => {}
+        () = terminate => {}
     }
-    let _ = tokio::signal::ctrl_c().await;
 }
+
+fn main() -> std::io::Result<()> {
+    let site = Site::from_env(&|name| std::env::var(name))?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:8080")?;
+    // The second signal is listened for only once the first one has come.
+    let serving = serve(
+        listener,
+        site,
+        shutdown_signal(),
+        shutdown_signal(),
+        STOP_LIMITS,
+    );
+    actix_web::rt::System::new().block_on(serving)
+}
+// endregion
 
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::net::SocketAddr;
 
     use actix_web::test::{TestRequest, call_service, init_service, read_body};
     use monobank_testkit::InstallmentSigner;
+
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpStream;
+    use tokio::sync::oneshot;
 
     use super::*;
 
@@ -388,7 +443,7 @@ mod tests {
         let app = init_service(App::new().configure(|config| site.routes(config))).await;
         let mut request = TestRequest::post()
             .uri(path)
-            .peer_addr(std::net::SocketAddr::from(([127, 0, 0, 1], 50_000)))
+            .peer_addr(SocketAddr::from(([127, 0, 0, 1], 50_000)))
             .insert_header(("content-type", "application/json"))
             .set_payload(body);
         for (name, value) in headers {
@@ -532,5 +587,101 @@ mod tests {
         assert!(text.contains(TOKEN_SECRET), "{text}");
         assert!(text.contains(SIGNING_SECRET), "{text}");
         assert!(!text.contains(SECRET), "{text}");
+    }
+
+    /// Fails the test instead of hanging it.
+    async fn soon<T>(future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(20), future)
+            .await
+            .expect("took too long")
+    }
+
+    /// Sends a token request up to the middle of its body, once the app reads the body, and
+    /// returns the rest of it.
+    async fn half_a_request(address: SocketAddr) -> (TcpStream, String) {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let mut body = token_request(SECRET);
+        let rest = body.split_off(10);
+        let head = format!(
+            "POST {TOKEN_PATH} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Expect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+            body.len() + rest.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut go_on = [0; 25];
+        soon(stream.read_exact(&mut go_on)).await.unwrap();
+        assert_eq!(&go_on, b"HTTP/1.1 100 Continue\r\n\r\n");
+        stream.write_all(body.as_bytes()).await.unwrap();
+        (stream, rest)
+    }
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    /// Serves with these limits for the relay and the server: the address, the senders of the
+    /// first and the second signal, and the running server.
+    async fn running(
+        relay: Duration,
+        server: Duration,
+    ) -> (
+        SocketAddr,
+        oneshot::Sender<()>,
+        oneshot::Sender<()>,
+        actix_web::rt::task::JoinHandle<std::io::Result<()>>,
+    ) {
+        let site = site(&all()).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = oneshot::channel();
+        let (stop_now, stopped_now) = oneshot::channel();
+        let server = actix_web::rt::spawn(serve(
+            listener,
+            site,
+            async { stopped.await.unwrap() },
+            async { stopped_now.await.unwrap() },
+            StopLimits { relay, server },
+        ));
+        (address, stop, stop_now, server)
+    }
+
+    #[test]
+    fn a_request_in_flight_finishes_after_the_signal() {
+        actix_web::rt::System::new().block_on(async {
+            let (address, stop, _stop_now, server) = running(LONG, LONG).await;
+            let (mut stream, rest) = half_a_request(address).await;
+            stop.send(()).unwrap();
+            // The stop has begun once the app takes no new connections.
+            soon(async {
+                while TcpStream::connect(address).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            stream.write_all(rest.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            soon(stream.read_to_string(&mut answer)).await.unwrap();
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+            soon(server).await.unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_hanging_request_does_not_block_the_exit() {
+        actix_web::rt::System::new().block_on(async {
+            let (address, stop, _stop_now, server) = running(LONG, Duration::from_secs(1)).await;
+            let (_stream, _rest) = half_a_request(address).await;
+            stop.send(()).unwrap();
+            soon(server).await.unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_second_signal_ends_the_stop_at_once() {
+        actix_web::rt::System::new().block_on(async {
+            let (address, stop, stop_now, server) = running(LONG, LONG).await;
+            let (_stream, _rest) = half_a_request(address).await;
+            stop.send(()).unwrap();
+            stop_now.send(()).unwrap();
+            soon(server).await.unwrap().unwrap();
+        });
     }
 }
