@@ -1,0 +1,30 @@
+name: Xtensa
+on:
+  schedule:
+    - cron: '17 5 * * 2'
+  pull_request:
+    paths:
+      - 'crates/monobank-embassy/**'
+      - '.github/workflows/xtensa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: esp-rs/xtensa-toolchain@ec6d36527049a7f4fb2cb0c1a644668c1bb8a2a4 # v1.7.0
+        with:
+          buildtargets: esp32,esp32s3
+          # Avoid an unauthenticated GitHub API lookup on shared runners.
+          version: "1.100.0.0"
+      - run: |
+          for chip in esp32 esp32s3; do
+            cargo +esp build -Zbuild-std=core,alloc -p monobank-embassy --no-default-features --target "xtensa-$chip-none-elf" --locked
+          done

@@ -1,0 +1,33 @@
+[workspace]
+
+[package]
+name = "mono-tracker"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.100"
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+[target.'cfg(target_os = "none")'.dependencies]
+monobank-embassy = { path = "../../crates/monobank-embassy", features = ["embedded-tls-0_19"] }
+embassy-executor = "0.10"
+embassy-time = "0.5"
+embassy-net = { version = "0.9", features = ["tcp","dhcpv4","dns","medium-ethernet"] }
+embassy-embedded-hal = "0.6"
+esp-alloc = { version = "0.12", features = ["esp32c3"] }
+esp-hal = { version = "1.3", features = ["esp32c3","unstable"] }
+esp-radio = { version = "=1.0.0-rc.0", features = ["esp32c3","wifi"] }
+esp-rtos = { version = "0.5", features = ["esp32c3","embassy","esp-radio","esp-alloc"] }
+esp-bootloader-esp-idf = { version = "0.7", features = ["esp32c3","embedded-storage","unstable-hal"] }
+esp-nvs = "0.6.3"
+embedded-io-async = "0.7"
+static_cell = "2"
+sequential-storage = "8"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1

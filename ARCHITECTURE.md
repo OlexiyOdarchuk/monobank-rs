@@ -129,6 +129,12 @@ Rules:
 
 ## Dependencies
 
+The standalone `examples/esp32c3` firmware uses esp-hal and esp-rtos with esp-alloc for
+the timer, scheduler and heap. esp-radio, embassy-executor, embassy-net, embassy-time,
+static_cell and embedded-io-async supply Wi-Fi and TCP for the SDK. esp-bootloader-esp-idf
+locates partitions and reads the encrypted image, esp-nvs decodes it, and embassy-embedded-hal
+wraps the journal for sequential-storage. serde and serde_json encode cursor checkpoints.
+
 Policy: a dependency must be worth more than the code it replaces. A few lines we can
 test well are written by hand; parsers of untrusted input and cryptography are not.
 
