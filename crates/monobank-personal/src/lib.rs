@@ -261,9 +261,12 @@ pub mod __fuzz {
     }
 }
 
-/// What `monobank-corporate` shares with this crate; not part of the API.
+/// What `monobank-corporate` and `monobank-laravel` share with this crate; not part of
+/// the API.
 #[doc(hidden)]
 pub mod __private {
+    pub use monobank_core::ensure_explicit_host;
+
     #[cfg(feature = "tokio")]
     pub use crate::pages::statement_rows;
     #[cfg(feature = "blocking")]

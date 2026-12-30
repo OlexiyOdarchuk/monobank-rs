@@ -436,7 +436,7 @@ impl Transport {
 
 /// What the bank answered with an expected status.
 #[doc(hidden)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ApiResponse<T> {
     /// The status, one of the expected ones.
     pub status: http::StatusCode,
@@ -444,6 +444,18 @@ pub struct ApiResponse<T> {
     pub headers: HeaderMap,
     /// The decoded body.
     pub body: T,
+}
+
+impl<T: fmt::Debug> fmt::Debug for ApiResponse<T> {
+    /// The headers' names only: their values can hold ids. The body masks itself.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let headers: Vec<&str> = self.headers.keys().map(http::HeaderName::as_str).collect();
+        f.debug_struct("ApiResponse")
+            .field("status", &self.status)
+            .field("headers", &headers)
+            .field("body", &self.body)
+            .finish()
+    }
 }
 
 /// Redirects are off in every client the SDK builds; this holds even if a later change
@@ -1025,6 +1037,24 @@ mod tests {
     }
 
     #[test]
+    fn api_response_debug_shows_header_names_only() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-request-id", http::HeaderValue::from_static("s3cret"));
+        let response = ApiResponse {
+            status: http::StatusCode::OK,
+            headers,
+            body: 7,
+        };
+        let debug = format!("{response:?}");
+        assert!(
+            debug.contains("x-request-id") && debug.contains("200"),
+            "{debug}"
+        );
+        assert!(debug.contains("body: 7"), "{debug}");
+        assert!(!debug.contains("s3cret"), "{debug}");
+    }
+
+    #[test]
     fn insecure_check_does_not_depend_on_order() {
         let built = Transport::builder("https://api.monobank.ua")
             .base_url("http://example.com")
@@ -1058,6 +1088,49 @@ mod tests {
             invalid.contains("<invalid>") && !invalid.contains("abc"),
             "{invalid}"
         );
+    }
+
+    #[test]
+    fn a_base_url_without_two_slashes_is_refused_unquoted() {
+        for url in [
+            "http:/s3cret/x",
+            "http:///s3cret/x",
+            "http:s3cret/x",
+            "https:/s3cret/v1",
+            "https:///s3cret/v1",
+            "https:s3cret/x",
+            "https:\\s3cret\\x",
+        ] {
+            for allow in [false, true] {
+                let builder = Transport::builder("https://api.monobank.ua")
+                    .base_url(url)
+                    .allow_insecure_base_url(allow);
+                assert!(!format!("{builder:?}").contains("s3cret"), "{url}");
+                let error = builder.build().unwrap_err();
+                assert!(
+                    matches!(error, Error::InvalidRequest(_)),
+                    "{url}: {error:?}"
+                );
+                assert!(!format!("{error} {error:?}").contains("s3cret"), "{url}");
+            }
+        }
+        // As a default base URL: what the built client prints.
+        for url in ["http:/s3cret/x", "https:/s3cret/v1", "https:s3cret/x"] {
+            let debug = format!("{:?}", Transport::new(url));
+            assert!(!debug.contains("s3cret"), "{url}: {debug}");
+        }
+        for (url, shown) in [
+            ("HTTPS://H.example/v1", "https://h.example"),
+            ("https://h.example:8443/v1", "https://h.example:8443"),
+            ("https://[2001:db8::1]/v1", "https://[2001:db8::1]"),
+            ("http://127.0.0.1/v1", "http://127.0.0.1"),
+        ] {
+            let built = Transport::builder("https://api.monobank.ua")
+                .base_url(url)
+                .build()
+                .unwrap();
+            assert!(format!("{built:?}").contains(shown), "{url}: {built:?}");
+        }
     }
 
     #[test]

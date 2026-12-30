@@ -450,6 +450,49 @@ fn a_refused_connection_is_a_connect_error_without_the_url() {
 }
 
 #[test]
+fn a_base_url_without_two_slashes_is_refused_unquoted() {
+    for url in [
+        "http:/s3cret/x",
+        "http:///s3cret/x",
+        "http:s3cret/x",
+        "https:/s3cret/v1",
+        "https:///s3cret/v1",
+        "https:s3cret/x",
+        "https:\\s3cret\\x",
+    ] {
+        for allow in [false, true] {
+            let builder = blocking::Transport::builder("https://api.monobank.ua")
+                .base_url(url)
+                .allow_insecure_base_url(allow);
+            assert!(!format!("{builder:?}").contains("s3cret"), "{url}");
+            let error = builder.build().unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{url}: {error:?}"
+            );
+            assert!(!format!("{error} {error:?}").contains("s3cret"), "{url}");
+        }
+    }
+    // As a default base URL: what the built client prints.
+    for url in ["http:/s3cret/x", "https:/s3cret/v1", "https:s3cret/x"] {
+        let debug = format!("{:?}", blocking::Transport::new(url));
+        assert!(!debug.contains("s3cret"), "{url}: {debug}");
+    }
+    for (url, shown) in [
+        ("HTTPS://H.example/v1", "https://h.example"),
+        ("https://h.example:8443/v1", "https://h.example:8443"),
+        ("https://[2001:db8::1]/v1", "https://[2001:db8::1]"),
+        ("http://127.0.0.1/v1", "http://127.0.0.1"),
+    ] {
+        let built = blocking::Transport::builder("https://api.monobank.ua")
+            .base_url(url)
+            .build()
+            .unwrap();
+        assert!(format!("{built:?}").contains(shown), "{url}: {built:?}");
+    }
+}
+
+#[test]
 fn the_builder_checks_what_it_is_given() {
     let insecure = blocking::Transport::builder("https://api.monobank.ua")
         .base_url("http://example.com")
