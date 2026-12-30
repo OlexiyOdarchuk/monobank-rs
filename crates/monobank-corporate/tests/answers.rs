@@ -10,8 +10,10 @@
 
 mod support;
 
+use futures_util::StreamExt as _;
 use monobank_corporate::signature::{
-    Document, DocumentStatus, DocumentType, HashType, SignatureRequest, SignatureStatus,
+    Document, DocumentStatus, DocumentType, HashType, SignatureRequest, SignatureRequestId,
+    SignatureStatus,
 };
 use monobank_corporate::{
     AccessDenied, AccessEnd, AccessRequest, AuthStatus, ClientInfo, Error, GrantsPage, Permission,
@@ -536,4 +538,65 @@ fn a_documents_hash_is_checked_by_its_type() {
     for hash in ["", " ", "g1", "a1 ", "0x12"] {
         assert!(!ok(hash, other.clone()), "{hash:?}");
     }
+}
+
+/// A struct also reads from a list, field by field.
+#[tokio::test]
+async fn a_list_is_not_a_client_or_a_page_of_grants() {
+    let (server, client) = setup().await;
+    mount(&server, "GET", "/personal/client-info", 200, "[]").await;
+    let result = client.client_info(&RequestId::new("request")).await;
+    assert!(matches!(result, Err(Error::Decode(_))), "{result:?}");
+    for body in [r#"[[],"c"]"#, "[[]]"] {
+        let (server, client) = setup().await;
+        mount(&server, "GET", "/personal/corp/grants", 200, body).await;
+        let result = client.grants(None, None).await;
+        assert!(
+            matches!(result, Err(Error::Decode(_))),
+            "{body}: {result:?}"
+        );
+        let rows: Vec<_> = client.grants_stream(None).collect().await;
+        assert!(
+            matches!(rows.as_slice(), [Err(Error::Decode(_))]),
+            "{body}: {rows:?}"
+        );
+    }
+}
+
+/// The bank takes a request without a type for Gost, so a type that may read as none is
+/// refused, and the two known ones keep their length in any letter case.
+#[test]
+fn a_blank_hash_type_is_refused_and_a_known_one_is_known_in_any_case() {
+    let ok = |hash: &str, hash_type: &str| {
+        let hash_type = HashType::Unknown(hash_type.to_owned());
+        let document = Document::new("a", hash, DocumentType::Pdf).hash_type(hash_type);
+        calls::create_signature(&SignatureRequest::new([document])).is_ok()
+    };
+    let digits = "a1".repeat(32);
+    for blank in ["", " ", "\t", " Sha384", "Sha384 ", "Dstu256\n"] {
+        assert!(!ok(&digits, blank), "{blank:?}");
+    }
+    for known in ["gost", "GOST", "dstu256", "DSTU256"] {
+        assert!(ok(&digits, known), "{known}");
+        assert!(!ok("a1", known), "{known}");
+    }
+}
+
+#[tokio::test]
+async fn a_signing_request_id_is_checked_as_an_access_id() {
+    let (server, client) = setup().await;
+    for id in [" abc", "abc ", "\tabc", "a\nc", "a\u{0}c"] {
+        let id = SignatureRequestId::new(id);
+        let status = client.signature_status(&id).await;
+        assert!(
+            matches!(status, Err(Error::InvalidRequest(_))),
+            "{status:?}"
+        );
+        let cancel = client.cancel_signature(&id).await;
+        assert!(
+            matches!(cancel, Err(Error::InvalidRequest(_))),
+            "{cancel:?}"
+        );
+    }
+    assert_eq!(support::request_count(&server).await, 0);
 }

@@ -150,10 +150,15 @@ async fn a_repeated_cursor_ends_the_walk_with_an_error() {
         // The rows of the page that repeats come before the error.
         assert_eq!(masks(&rows).len(), circle.len(), "{circle:?}");
         assert_eq!(rows.len(), circle.len() + 1, "{circle:?}");
+        let Some(Err(error @ Error::Decode(_))) = rows.last() else {
+            panic!("{rows:?}");
+        };
+        let text = error.to_string();
         assert!(
-            matches!(rows.last(), Some(Err(Error::Decode(_)))),
-            "{rows:?}"
+            text.contains("the bank gave a grants cursor again"),
+            "{text}"
         );
+        assert!(!text.contains("line 0"), "{text}");
         assert_eq!(request_count(&server).await, circle.len());
     }
 }

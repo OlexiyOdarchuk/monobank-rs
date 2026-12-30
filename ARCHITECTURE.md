@@ -1570,7 +1570,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Different accesses can share a client even when using account `"0"`. The key
   hashes the length-prefixed access id and the account id with SHA-256.
   When an access ends (`Grant::valid_until`, `GrantInfo::expires_at`) is an `AccessEnd`:
-  `Never` only for a missing or null field, and `Unknown(String)` for an end that is not
+  `Never` only for a null field (or a missing `validUntil`; a missing `expiresAt` of a
+  grant is `Unknown("")`, as the spec gives `null` alone for no end), and `Unknown(String)` for an end that is not
   RFC 3339, so it cannot look like a permanent access (go-monobank-sdk returns an error
   there). `mono_id` on an answer with no identity field (an access without permission
   `d`) is `Error::MissingData`, as go-monobank-sdk's `ErrNoMonoIDData`. `grants` has a
@@ -1631,7 +1632,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   so one does not hide the others. A missing `permissions` of `client_info` is `None`
   (not "none given") and the rest is kept; the answer for permission `c` is not in the
   spec. A document's hash is hex, of 64 digits for `Dstu256` and `Gost`, of any length
-  but none for another type.
+  but none for another type; a blank type or one with spaces at its ends is refused (the
+  bank takes a missing one for Gost), and the two known ones are matched in any case. A
+  signing request id is checked as an access id. `client_info`, a page of grants and an
+  access status must be JSON objects.
   A grant needs only `requestIdMask` (another odd field reads as missing, an end as
   `Unknown`). A row without it, `null` or unreadable is never dropped: one page fails
   with `Error::Decode` naming the row's number (`DecodeError::with_item`), the walk
@@ -1648,8 +1652,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `ensure_url_as_written` and be `https` (`http` only to this machine). `redirectUrl`,
   where the client's browser goes, may also use an application's own scheme (maintainer,
   2026-12-30; the spec says only "URL"): `http`, `javascript`, `data`, `file`, `blob`,
-  `vbscript`, `about`, `filesystem` and `view-source` are refused, and spaces, control
-  characters and backslashes in every scheme. Another application can register the same
+  `vbscript`, `about`, `filesystem`, `view-source`, `jar`, `feed`, `content` and `intent`
+  are refused, also right after an application's own scheme, and spaces, control and
+  invisible characters (`is_hidden_char`) and backslashes in every scheme. Another application can register the same
   scheme, so the docs say to ask the bank and not to trust the redirect.
   The monoКЕП callback is parsed only: monobank staff said in the developer chat on
   2026-12-14 that it carries no `X-Key-Id`/`X-Sign`, as now reflected in the spec,

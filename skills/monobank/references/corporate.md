@@ -38,7 +38,7 @@ Rules that are easy to get wrong:
   `AgreementNotSigned` or `UnknownKey` until the company signs the bank's new agreement in the
   cabinet (monobank staff in the developer chat; not in the official docs).
 - `Grant::valid_until` and `GrantInfo::expires_at` are an `AccessEnd`: `Never`, `At(time)`, or
-  `Unknown(text)` for an end the SDK cannot read. Never treat `Unknown` as a permanent access;
+  `Unknown(text)` for an end the SDK cannot read (a grant without `expiresAt` too). Never treat `Unknown` as a permanent access;
   `timestamp()` is `None` for both.
 - `grants` allows 10 requests a minute per key, and retries count; `grants_stream` does not pace
   its pages and stops with an error when the bank repeats a cursor. It gives only a mask of each
@@ -52,7 +52,7 @@ Rules that are easy to get wrong:
   operation's: use `row.amount_in(account.currency_code)` or `row.operation_amount()`, never
   `amount` with `currency_code`.
 - The bank signs a document's hash, not the file: 64 hex digits of DSTU 7564:2014 Kupyna-256 by
-  default (`HashType::Dstu256`; another `HashType` takes any hex); the SDK does not compute it. A request holds 1 to 10 documents
+  default (`HashType::Dstu256`; a type the SDK does not know takes any hex); the SDK does not compute it. A request holds 1 to 10 documents
   and lives 3 days. Do not ask for a document again while a request for it is open.
 - `SignatureRequest::redirect_url` takes `https` or an app's own scheme (`myapp://done`). Any
   application can register that scheme: check the signature with `signature_status`, never by

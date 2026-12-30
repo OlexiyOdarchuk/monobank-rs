@@ -290,7 +290,9 @@ monobank_core::string_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum AccessEnd {
-    /// The access has no end: the field is missing or null.
+    /// The access has no end: the field is null, or `validUntil` is missing (a missing
+    /// [`GrantInfo::expires_at`](crate::GrantInfo::expires_at) is
+    /// [`Unknown`](Self::Unknown) with no text).
     #[default]
     Never,
     /// The access ends at this time.

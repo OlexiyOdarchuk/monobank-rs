@@ -474,14 +474,15 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `request_id` is empty or blank; nothing is sent.
+    /// - [`Error::InvalidRequest`]: `request_id` is empty, or has spaces at its ends or
+    ///   control characters; nothing is sent.
     /// - [`Error::Api`]: 404 for an unknown request; 400; 403
     ///   ([`KeyRefused`](crate::KeyRefused)).
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/signature/status")]
     #[doc(alias = "KepSignStatus")]
     pub fn signature_status(&self, request_id: &SignatureRequestId) -> SignatureStatus {
-        non_empty(request_id.as_str(), "the signing request id")?;
+        check_id(request_id.as_str(), "the signing request id")?;
         ApiRequest::get(SIGNATURE_STATUS).query("requestId", request_id.as_str())
     }
 
@@ -495,13 +496,14 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `request_id` is empty or blank; nothing is sent.
+    /// - [`Error::InvalidRequest`]: `request_id` is empty, or has spaces at its ends or
+    ///   control characters; nothing is sent.
     /// - [`Error::Api`]: 400 `requestId not filled`; 403
     ///   ([`KeyRefused`](crate::KeyRefused)).
     /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/signature/cancel")]
     pub fn cancel_signature(&self, request_id: &SignatureRequestId) -> () {
-        non_empty(request_id.as_str(), "the signing request id")?;
+        check_id(request_id.as_str(), "the signing request id")?;
         let request = ApiRequest::delete(SIGNATURE_CANCEL).query("requestId", request_id.as_str());
         Call::new(request, |_: &Answer<'_>| Ok(()))
     }
@@ -520,22 +522,31 @@ fn grants_request(limit: Option<u8>, cursor: Option<&GrantCursor>) -> Result<Api
         .query_opt("cursor", cursor.map(GrantCursor::as_str)))
 }
 
+/// A struct also reads from a list, field by field: an answer whose fields may all be
+/// missing, such as `[]`, would read as an empty one.
+fn require_object(answer: &Answer<'_>, route: &'static str) -> Result<()> {
+    decode::<serde_json::Map<String, serde_json::Value>>(Method::GET, route, answer).map(drop)
+}
+
+fn read_grants_answer(answer: &Answer<'_>) -> Result<GrantsAnswer> {
+    require_object(answer, GRANTS)?;
+    decode(Method::GET, GRANTS, answer)
+}
+
 /// The answer of `GET /personal/corp/grants` as one page: a row that is not a grant
 /// fails it, and the error names the row.
 fn read_grants_page(answer: &Answer<'_>) -> Result<GrantsPage> {
-    decode::<GrantsAnswer>(Method::GET, GRANTS, answer)?
-        .into_page()
-        .map_err(|number| {
-            DecodeError::new(
-                Method::GET,
-                GRANTS,
-                answer.status(),
-                serde::de::Error::custom("a row is not a grant"),
-                answer.body(),
-            )
-            .with_item(number)
-            .into()
-        })
+    read_grants_answer(answer)?.into_page().map_err(|number| {
+        DecodeError::new(
+            Method::GET,
+            GRANTS,
+            answer.status(),
+            serde::de::Error::custom("a row is not a grant"),
+            answer.body(),
+        )
+        .with_item(number)
+        .into()
+    })
 }
 
 /// The call of one page in a walk: the same request as `grants`, its rows left for the
@@ -545,10 +556,7 @@ pub(crate) fn grants_walk_call(
     cursor: Option<&GrantCursor>,
 ) -> Result<Call<GrantsAnswer>> {
     let request = grants_request(limit, cursor)?;
-    Ok(Call::new(request, |answer: &Answer<'_>| {
-        decode::<GrantsAnswer>(Method::GET, GRANTS, answer)
-    })
-    .with_model_on::<GrantsShape>(StatusCode::OK))
+    Ok(Call::new(request, read_grants_answer).with_model_on::<GrantsShape>(StatusCode::OK))
 }
 
 /// `POST /personal/corp/webhook` with `{"webHookUrl": url}`; the answer's body is not
@@ -569,7 +577,7 @@ fn read_access_status(answer: &Answer<'_>, now: Option<Timestamp>) -> Result<Aut
     if answer.status() == StatusCode::OK {
         // A struct also reads from a list, field by field, and every field of a grant
         // may be missing: `[]` would be an access without an end.
-        decode::<serde_json::Map<String, serde_json::Value>>(Method::GET, AUTH_REQUEST, answer)?;
+        require_object(answer, AUTH_REQUEST)?;
         let grant: Grant = decode(Method::GET, AUTH_REQUEST, answer)?;
         return Ok(AuthStatus::Granted(grant));
     }
@@ -601,6 +609,7 @@ fn read_client_info(answer: &Answer<'_>) -> Result<ClientInfo> {
         "passportSeries",
         "phoneNumber",
     ];
+    require_object(answer, CLIENT_INFO)?;
     let info: ClientInfo = decode(Method::GET, CLIENT_INFO, answer)?;
     let empty = info.name.is_empty()
         && info.accounts.is_empty()
@@ -932,12 +941,16 @@ pub(crate) fn with_request_id(request: ApiRequest, request_id: &RequestId) -> Re
 }
 
 fn check_request_id(request_id: &RequestId) -> Result<()> {
-    let id = request_id.as_str();
-    non_empty(id, "the request id")?;
+    check_id(request_id.as_str(), "the request id")
+}
+
+/// An access or signing request id: the bank trims what it is sent.
+fn check_id(id: &str, what: &'static str) -> Result<()> {
+    non_empty(id, what)?;
     if id.trim() != id || id.chars().any(char::is_control) {
-        return Err(invalid(
-            "the request id has spaces at its ends or control characters",
-        ));
+        return Err(invalid(format!(
+            "{what} has spaces at its ends or control characters"
+        )));
     }
     Ok(())
 }

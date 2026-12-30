@@ -757,7 +757,7 @@ fn an_odd_time_does_not_fail_the_grants_page() {
         r#""expiresAt":"2026-11-01","grantedAt":"01.05.2026""#,
         r#""expiresAt":"2026-11-01T09:00:00""#,
         r#""expiresAt":"2026-11-01T09:00:00Z""#,
-        r#""name":"n""#,
+        r#""expiresAt":null"#,
         r#""grantedAt":1801389600"#,
         r#""grantedAt":"2026-05-01T09:00:00Z""#,
     ]
@@ -772,9 +772,11 @@ fn an_odd_time_does_not_fail_the_grants_page() {
             AccessEnd::Unknown("2026-11-01".to_owned()),
             AccessEnd::Unknown("2026-11-01T09:00:00".to_owned()),
             AccessEnd::At(at(1_793_523_600)),
+            // Only `null` is "no end" (the spec: "null — безстроковий"); this test
+            // first took a missing `expiresAt` for it too.
             AccessEnd::Never,
-            AccessEnd::Never,
-            AccessEnd::Never,
+            AccessEnd::Unknown(String::new()),
+            AccessEnd::Unknown(String::new()),
         ]
     );
     assert_eq!(page.grants[1].granted_at, None);

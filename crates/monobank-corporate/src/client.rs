@@ -329,8 +329,9 @@ impl Client {
     /// Calls `GET /personal/statement/{account}/{from}/{to}` (see
     /// [`statement`](Self::statement)) as often as needed, the way the personal API's
     /// stream does: windows of at most 31 days, the newest first; when an answer is
-    /// full (500 rows) the window is asked again up to its oldest row, and rows already
-    /// given are dropped by id. It relies on the bank keeping the newest rows of a full
+    /// full (500 rows) the window is asked again up to the oldest row's second, and the
+    /// rows already given at that second are dropped: one for each given, with the same
+    /// id and amount or (a hold that closed) another amount of the same sign. It relies on the bank keeping the newest rows of a full
     /// answer (observed on the personal API; the spec says to repeat with `to` at the
     /// oldest row's time). The order of rows inside an answer is not relied on.
     ///

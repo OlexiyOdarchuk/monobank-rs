@@ -17,7 +17,7 @@
 //! | Task | Calls |
 //! |---|---|
 //! | Apply for access to the API | [`register`](LinkClient::register), [`registration_status`](LinkClient::registration_status), [`cancel_registration`](LinkClient::cancel_registration) |
-//! | The company | [`grants`](LinkClient::grants), [`settings`](LinkClient::settings), [`update`](LinkClient::update), [`rename`](LinkClient::rename), [`cancel_rename`](LinkClient::cancel_rename) |
+//! | The company | [`grants_stream`] (blocking: `grants_iter`), [`grants`](LinkClient::grants), [`settings`](LinkClient::settings), [`update`](LinkClient::update), [`rename`](LinkClient::rename), [`cancel_rename`](LinkClient::cancel_rename) |
 //! | Ask a client for access | [`request_access`](LinkClient::request_access), [`access_status`](LinkClient::access_status), [`revoke_grant`](LinkClient::revoke_grant) |
 //! | A client's data | [`client_info`](LinkClient::client_info), [`mono_id`](LinkClient::mono_id), [`statement`](LinkClient::statement), [`statement_stream`] (blocking: `statement_iter`) |
 //! | New transactions of all clients | [`set_webhook`](LinkClient::set_webhook), [`delete_webhook`](LinkClient::delete_webhook), [`webhook::Receiver`] |
@@ -101,19 +101,14 @@
 #![cfg_attr(feature = "tokio", doc = "```no_run")]
 #![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! # async fn run(client: monobank_corporate::Client) -> monobank_corporate::Result<()> {
-//! let mut cursor = None;
-//! loop {
-//!     let page = client.grants(None, cursor.as_ref()).await?;
-//!     for grant in &page.grants {
-//!         println!("{:?}", grant.expires_at);
-//!     }
-//!     // The last page has no cursor; the same one again would never end.
-//!     if page.next_cursor.is_none() || page.next_cursor == cursor {
-//!         break;
-//!     }
-//!     cursor = page.next_cursor;
-//!     // The bank allows 10 requests a minute per key.
-//!     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+//! use futures_util::TryStreamExt as _;
+//!
+//! // Every page. The walk stops with an error if the bank repeats a cursor. The bank
+//! // allows 10 requests a minute per key: for more than ten pages give the client a
+//! // rate limiter of 6 seconds.
+//! let mut grants = std::pin::pin!(client.grants_stream(None));
+//! while let Some(grant) = grants.try_next().await? {
+//!     println!("{:?}", grant.expires_at);
 //! }
 //! # Ok(())
 //! # }
@@ -255,6 +250,18 @@
         "[`statement_stream`]: https://docs.rs/monobank-corporate/",
         env!("CARGO_PKG_VERSION"),
         "/monobank_corporate/struct.Client.html#method.statement_stream"
+    )
+)]
+#![cfg_attr(
+    feature = "tokio",
+    doc = "[`grants_stream`]: crate::Client::grants_stream"
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`grants_stream`]: https://docs.rs/monobank-corporate/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_corporate/struct.Client.html#method.grants_stream"
     )
 )]
 #![cfg_attr(

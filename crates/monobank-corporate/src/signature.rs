@@ -179,7 +179,16 @@ impl Document {
     fn check(&self) -> Result<()> {
         check::text(&self.name, "the document name", usize::MAX, true)?;
         let hex = !self.hash.is_empty() && self.hash.bytes().all(|b| b.is_ascii_hexdigit());
-        let known = matches!(self.hash_type.as_str(), "Dstu256" | "Gost");
+        let kind = self.hash_type.as_str();
+        // The bank takes a request without a type for the obsolete Gost.
+        if kind.is_empty() || kind.trim() != kind {
+            return Err(invalid(
+                "a document hash type is empty or has spaces at its ends",
+            ));
+        }
+        let known = ["Dstu256", "Gost"]
+            .iter()
+            .any(|name| kind.eq_ignore_ascii_case(name));
         if known && !(hex && self.hash.len() == 64) {
             return Err(invalid("a document hash must be 64 hex digits (32 bytes)"));
         }
@@ -254,8 +263,10 @@ impl SignatureRequest {
     /// Where the client is sent after signing (`redirectUrl`): `https`, with a host,
     /// without a user name, password or fragment, or an application's own scheme
     /// (`myapp://auth/done`, `com.example.app:/done`) to come back to the app. `http`,
-    /// `javascript`, `data`, `file`, `blob`, `vbscript`, `about`, `filesystem` and
-    /// `view-source` are refused, as are spaces, control characters and backslashes.
+    /// `javascript`, `data`, `file`, `blob`, `vbscript`, `about`, `filesystem`,
+    /// `view-source`, `jar`, `feed`, `content` and `intent` are refused, also right
+    /// after an application's own scheme (`myapp:javascript:`), as are spaces, control
+    /// and invisible characters and backslashes.
     ///
     /// Any application on the phone can register the same scheme and receive the
     /// redirect, or open it without any signing. Do not take the redirect for a

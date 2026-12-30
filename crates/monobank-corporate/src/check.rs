@@ -2,6 +2,7 @@
 
 use alloc::borrow::Cow;
 
+use monobank_core::is_hidden_char;
 use monobank_core::{Error, InvalidRequest, Result, ensure_url_as_written};
 
 use crate::prelude::*;
@@ -49,7 +50,7 @@ pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
 }
 
 /// Schemes a redirect may not use: a browser runs them or reads them itself.
-const BROWSER_SCHEMES: [&str; 9] = [
+const BROWSER_SCHEMES: [&str; 13] = [
     "http",
     "javascript",
     "data",
@@ -59,44 +60,57 @@ const BROWSER_SCHEMES: [&str; 9] = [
     "about",
     "filesystem",
     "view-source",
+    "jar",
+    "feed",
+    "content",
+    "intent",
 ];
 
 /// `redirectUrl`, where the client's browser goes: `https` with the rules of [`url`],
 /// or an application's own scheme (`myapp://done`), of which only the text is checked:
-/// a scheme as RFC 3986 writes it that is not one of [`BROWSER_SCHEMES`], and no
-/// spaces, control characters or backslashes. Messages never quote the URL.
+/// a scheme as RFC 3986 writes it that is not one of [`BROWSER_SCHEMES`], nor is what
+/// follows it (`myapp:javascript:`). No spaces, control or invisible characters or
+/// backslashes, in any scheme. Messages never quote the URL.
 pub(crate) fn redirect_url(redirect: &str, what: &'static str) -> Result<()> {
     if redirect
         .chars()
-        .any(|c| c.is_whitespace() || c.is_control())
+        .any(|c| c.is_whitespace() || is_hidden_char(c))
         || redirect.contains('\\')
     {
         return Err(invalid(format!(
-            "{what} must not have spaces, line breaks, control characters or backslashes"
+            "{what} must not have spaces, line breaks, control or invisible characters or \
+             backslashes"
         )));
     }
-    let scheme = redirect
-        .split_once(':')
-        .map(|(scheme, _)| scheme)
-        .filter(|scheme| {
-            scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                && scheme
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        })
+    let (scheme, rest) = split_scheme(redirect)
         .ok_or_else(|| invalid(format!("{what} is not a valid absolute URL")))?;
     if scheme.eq_ignore_ascii_case("https") {
         return url(redirect, what);
     }
-    if BROWSER_SCHEMES
-        .iter()
-        .any(|refused| scheme.eq_ignore_ascii_case(refused))
+    let nested = core::iter::successors(split_scheme(rest), |(_, rest)| split_scheme(rest));
+    if core::iter::once(scheme)
+        .chain(nested.map(|(scheme, _)| scheme))
+        .any(|scheme| {
+            BROWSER_SCHEMES
+                .iter()
+                .any(|refused| scheme.eq_ignore_ascii_case(refused))
+        })
     {
         return Err(invalid(format!(
             "{what} must be https or an application's own scheme"
         )));
     }
     Ok(())
+}
+
+/// `scheme:rest`, the scheme as RFC 3986 writes it.
+fn split_scheme(text: &str) -> Option<(&str, &str)> {
+    text.split_once(':').filter(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 /// The rules of [`url`] checked on the text, without a URL parser (`url` does not
@@ -442,6 +456,8 @@ mod tests {
             "com.example.app:done",
             "my-app+v2://done?state=1#part",
             "MyApp://",
+            "myapp://javascript:x",
+            "myapp://open?next=data:x",
         ] {
             assert!(redirect_url(ok, "u").is_ok(), "{ok}");
         }
@@ -461,6 +477,22 @@ mod tests {
             "about:s3cret",
             "filesystem:https://example.com/s3cret",
             "view-source:https://example.com/s3cret",
+            "jar:file:///s3cret",
+            "feed:https://example.com/s3cret",
+            "content://s3cret",
+            "Intent://s3cret#Intent;end",
+            // A refused scheme inside an application's own.
+            "myapp:javascript:s3cret",
+            "myapp:other:DATA:,s3cret",
+            // Invisible and control characters, anywhere.
+            "myapp://s3cret\u{200b}",
+            "myapp\u{200d}://s3cret",
+            "\u{feff}myapp://s3cret",
+            "myapp://s3\u{ad}cret",
+            "myapp://s3cret\u{202e}",
+            "https://example.com/s3cret\u{2066}",
+            "https://exa\u{200b}mple.com/s3cret",
+            "myapp://s3cret\u{7f}",
             // `https` as the other URLs.
             "https:example.com/s3cret",
             "https:///s3cret",

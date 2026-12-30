@@ -590,7 +590,8 @@ async fn the_application_name_goes_out_from_both_clients() {
 }
 
 /// A signing request id that is empty, spaces or a no-break space is refused by both
-/// clients with nothing sent; one with spaces inside is sent.
+/// clients with nothing sent; one with spaces inside is sent (spaces at its ends are
+/// refused too, as for an access id: see `answers.rs`).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_blank_signing_request_id_is_refused_before_sending() {
     fn refused<T: std::fmt::Debug>(result: monobank_corporate::Result<T>) {
@@ -619,7 +620,7 @@ async fn a_blank_signing_request_id_is_refused_before_sending() {
     assert!(server.received_requests().await.unwrap().is_empty());
 
     // Nothing is mounted, so the mock server answers 404: the request reached it.
-    let id = SignatureRequestId::new(" a b ");
+    let id = SignatureRequestId::new("a b");
     assert!(matches!(
         client.signature_status(&id).await,
         Err(Error::Api(_))

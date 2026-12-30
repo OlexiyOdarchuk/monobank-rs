@@ -2,7 +2,7 @@
 use alloc::collections::BTreeSet;
 use core::fmt;
 
-use monobank_core::{Call, DecodeError, Method, Result, StatusCode};
+use monobank_core::{Call, DecodeError, Error, Method, Result, StatusCode};
 use serde::{Deserialize, Deserializer};
 use sha2::{Digest as _, Sha256};
 
@@ -126,8 +126,9 @@ impl GrantsAnswer {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct GrantInfo {
-    /// When the grant ends (`expiresAt`).
-    #[serde(default)]
+    /// When the grant ends (`expiresAt`): `null` means it does not. A grant without
+    /// the field is [`AccessEnd::Unknown`] with no text, not one without an end.
+    #[serde(default = "unsaid_end")]
     pub expires_at: AccessEnd,
     /// When the client granted access (`grantedAt`, RFC 3339); `None` if the bank did
     /// not send it or the SDK could not read it.
@@ -152,6 +153,11 @@ impl fmt::Debug for GrantInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GrantInfo").finish_non_exhaustive()
     }
+}
+
+/// The end of a grant that says nothing of it (the spec: only `null` is "no end").
+fn unsaid_end() -> AccessEnd {
+    AccessEnd::Unknown(String::new())
 }
 
 /// A blank cursor is the end of the list, as null is: sent back, it would be refused, and
@@ -255,7 +261,7 @@ impl GrantsPager {
     pub fn next_call(&mut self) -> Option<Result<Call<GrantsAnswer>>> {
         if let Some(why) = self.failure.take() {
             self.done = true;
-            return Some(Err(decode_error(why).into()));
+            return Some(Err(walk_error(why)));
         }
         if self.done {
             return None;
@@ -298,6 +304,10 @@ impl GrantsPager {
 }
 
 /// An answer, or a row of one, that the walk cannot use.
+fn walk_error(why: &'static str) -> Error {
+    decode_error(why).with_note(why).into()
+}
+
 fn decode_error(why: &'static str) -> DecodeError {
     DecodeError::new(
         Method::GET,
@@ -310,8 +320,6 @@ fn decode_error(why: &'static str) -> DecodeError {
 
 #[cfg(test)]
 mod tests {
-    use monobank_core::Error;
-
     use super::*;
 
     fn page(next: usize) -> GrantsAnswer {
@@ -329,7 +337,13 @@ mod tests {
             assert!(matches!(pager.next_call(), Some(Ok(_))), "{next}");
             drop(pager.take(page(next)));
         }
-        assert!(matches!(pager.next_call(), Some(Err(Error::Decode(_)))));
+        let Some(Err(error @ Error::Decode(_))) = pager.next_call() else {
+            panic!("no error");
+        };
+        assert!(
+            error.to_string().contains("too many pages of grants"),
+            "{error}"
+        );
         assert!(pager.next_call().is_none());
     }
 

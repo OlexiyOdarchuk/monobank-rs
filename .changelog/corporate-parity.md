@@ -37,3 +37,14 @@
   scheme (`myapp://auth/done`). `http`, loopback included, and the schemes a browser
   runs or reads itself are refused; check the signature with the bank, as any
   application can register the same scheme.
+- monobank-corporate: a grant without `expiresAt` is `AccessEnd::Unknown` with no text,
+  not one without an end: only `null` means that.
+- monobank-corporate: the errors of the grants walk say why it stopped.
+- monobank-corporate: `[]` and other lists are decode errors for `client_info` and a
+  page of grants.
+- monobank-corporate: a blank document hash type, or one with spaces at its ends, is
+  refused; `gost` and `dstu256` in any case need 64 digits.
+- monobank-corporate: a signing request id with spaces at its ends or control characters
+  is refused before sending.
+- monobank-corporate: `redirectUrl` also refuses `jar`, `feed`, `content`, `intent`, a
+  refused scheme nested after an application's own, and invisible characters.
