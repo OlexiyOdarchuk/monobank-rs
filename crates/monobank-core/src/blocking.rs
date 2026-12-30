@@ -380,6 +380,9 @@ impl TransportBuilder {
     /// - [`Error::InvalidRequest`] if a root certificate has no PEM block or does not
     ///   parse, or no TLS feature is on to use it; if the proxy URL is not an `http` or
     ///   `https` URL (the message does not quote it: it may hold a password).
+    /// - [`Error::InvalidRequest`] if the application name given to [`user_agent`](Self::user_agent)
+    ///   is empty or has anything but visible ASCII and spaces (the message does not
+    ///   quote it).
     pub fn build(mut self) -> Result<Transport> {
         let user_agent = user_agent_value(self.user_agent.as_deref())?;
         let proxy = self.proxy.take().map(|url| parse_proxy(&url)).transpose()?;

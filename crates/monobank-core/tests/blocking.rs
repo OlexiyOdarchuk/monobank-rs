@@ -480,8 +480,8 @@ impl BlockingClientBuilder {
     monobank_core::transport_builder_methods!(blocking transport);
 }
 
-#[test]
-fn a_blocking_builder_gets_the_transport_settings() {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocking_builder_gets_the_transport_settings() {
     let builder = BlockingClientBuilder {
         transport: blocking::Transport::builder("https://api.monobank.ua"),
     }
@@ -496,6 +496,24 @@ fn a_blocking_builder_gets_the_transport_settings() {
         transport.base_url().map(url::Url::as_str),
         Some("http://127.0.0.1:9/")
     );
+
+    // The header a server sees: a method that drops the name would still build.
+    let raw = raw_server("http", vec![ok_answer()]);
+    let named = BlockingClientBuilder {
+        transport: blocking::Transport::builder("https://api.monobank.ua"),
+    }
+    .base_url(&raw.url)
+    .user_agent("myshop/2.1")
+    .transport
+    .build()
+    .unwrap();
+    let call = Call::<serde_json::Value>::json(ApiRequest::get("/bank/currency"));
+    off_runtime(move || named.execute_call(call, &NoAuth))
+        .await
+        .unwrap();
+    let head = raw.heads.lock().unwrap()[0].clone();
+    let expected = format!("user-agent: myshop/2.1 {USER_AGENT}");
+    assert!(head.lines().any(|line| line == expected), "{head}");
 }
 
 // Answers wiremock cannot give (a stalled or broken body, a raw chunked body, a closed

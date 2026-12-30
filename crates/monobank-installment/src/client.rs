@@ -197,6 +197,9 @@ impl ClientBuilder {
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url): the body and its
     ///   signature together are a valid request, so they travel only encrypted.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
+    ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
+    ///   ASCII and spaces.
     pub fn build(self) -> Result<Client> {
         Ok(Client {
             inner: Arc::new(Inner {

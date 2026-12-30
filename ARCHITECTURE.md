@@ -253,14 +253,13 @@ let client = monobank::personal::Client::builder(token)
 ```
 
 Every request carries `User-Agent: monobank-rs/<version>`, so the bank can tell calls
-from this SDK. `user_agent(app)` (async and blocking builders, #361) puts the
+from this SDK. `user_agent(app)` of every client builder (#361) puts the
 application's part before it; the SDK's part always stays, so the bank sees which version
 sent a call. Spaces and tabs around the part are dropped; `build` refuses an empty part
 or one with anything but visible ASCII and spaces (0x20 to 0x7E) with
 `Error::InvalidRequest`, without quoting it, and it is never logged. A `User-Agent` a
 single request sets still wins. go-monobank-sdk's `WithUserAgentPrefix(app)` follows the
-same rules (its jar and installment clients have it, and its shared client is getting
-it). Two differences remain: Go also appends `(<os>; <go version>)`, and Go keeps
+same rules. Two differences remain: Go also appends `(<os>; <go version>)`, and Go keeps
 `WithUserAgent(ua)` as an explicit replacement of the whole header. Rust has neither. The
 bank needs the SDK's name and version; the compiler's would need a build script, and a
 full replacement would drop the SDK's part (decided by recommendation, 2026-12-24).
@@ -981,7 +980,9 @@ a known error format) and `new-field` (a key the model does not have).
 - The report holds names and JSON types only: where (an endpoint template from the spec,
   or `webhook:statement`, `webhook:acquiring`, `webhook:installment`,
   `webhook:business`), the client crate,
-  the names of the options set, query names, header names from a short list, the body
+  the names of the options set (not `user_agent`: the vocabulary shared with Go and the
+  Worker has no word for it, and an unknown one is refused), query names, header names
+  from a short list, the body
   shapes (JSON type names as leaves, a model's keys in its order, any other key `?`),
   expected and got. For `unknown-value` the payload has the value's class and length,
   never the value; the local link shows it only when it is a short plain word. The

@@ -14,7 +14,9 @@ use crate::retry::Attempt;
 use crate::transport_error::TransportError;
 use crate::wire::{HeaderValue, Headers, StatusCode};
 
-/// The `User-Agent` of every request.
+/// The SDK's part of the `User-Agent`: the whole header by default, and its end when the
+/// application adds its own part with a builder's `user_agent`. A request that sets the
+/// header itself replaces it.
 pub const USER_AGENT: &str = concat!("monobank-rs/", env!("CARGO_PKG_VERSION"));
 
 /// The `User-Agent` of a client: [`USER_AGENT`], with the application's own part
@@ -521,11 +523,6 @@ mod tests {
 
     const ERROR_BODY: &[u8] = br#"{"errCode":"X","errText":"no"}"#;
 
-    // The rules, from RetryPolicy's docs and ARCHITECTURE.md ("Retries and rate
-    // limits"): an expected status is read by the call; past the limit it is
-    // `ResponseTooLarge` and not repeated; 429/500/502/503/504 of a request that may be
-    // repeated are temporary (with the bank's `Retry-After` as the hint); any other
-    // unexpected status, or one of a request that may not be repeated, is the answer.
     fn user_agent(app: Option<&str>) -> Result<String> {
         user_agent_value(app).map(|value| value.to_str().unwrap().to_owned())
     }
@@ -591,6 +588,11 @@ mod tests {
         }
     }
 
+    // The rules, from RetryPolicy's docs and ARCHITECTURE.md ("Retries and rate
+    // limits"): an expected status is read by the call; past the limit it is
+    // `ResponseTooLarge` and not repeated; 429/500/502/503/504 of a request that may be
+    // repeated are temporary (with the bank's `Retry-After` as the hint); any other
+    // unexpected status, or one of a request that may not be repeated, is the answer.
     #[test]
     fn an_expected_status_is_for_the_call() {
         let get = ApiRequest::get("/bank/currency");

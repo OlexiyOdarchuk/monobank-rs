@@ -29,6 +29,7 @@ cargo test -p monobank --example http_client
 | `connect_timeout` | 10 s | Connecting, the TLS handshake included |
 | `proxy(url)` | The environment's proxy | `http://` or `https://`, with `user:password@` if needed. HTTPS to the bank is tunnelled, so the proxy does not see the requests |
 | `root_certificate(pem)` | None | An extra CA for a test host or a TLS-inspecting proxy. The bank needs none |
+| `user_agent(app)` | The SDK's name only | Your application before it: `myshop/2.1 monobank-rs/<version>`. Visible ASCII and spaces; it goes to the bank, so no secrets or personal data |
 | `base_url` | The bank's address | A test server. Plain `http://` only for this machine |
 | `retry`, `rate_limiter` | 3 attempts, no limiter | See [Errors and retries](/rust/en/solutions/errors-and-retries/) and [Rate limits](/rust/en/solutions/rate-limits/) |
 

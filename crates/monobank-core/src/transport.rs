@@ -687,7 +687,9 @@ impl TransportBuilder {
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
-    /// [`build`](Self::build).
+    /// [`build`](Self::build). Not among the options a report names: the vocabulary Go,
+    /// Rust and the Worker share has no word for it, and the Worker refuses a report
+    /// with an unknown one.
     pub fn user_agent(mut self, app: impl Into<String>) -> Self {
         self.user_agent = Some(app.into());
         self
@@ -737,6 +739,9 @@ impl TransportBuilder {
     /// - [`Error::InvalidRequest`] if a root certificate has no PEM block or does not
     ///   parse, or no TLS feature is on to use it; if the proxy URL is not an `http` or
     ///   `https` URL (the message does not quote it: it may hold a password).
+    /// - [`Error::InvalidRequest`] if the application name given to [`user_agent`](Self::user_agent)
+    ///   is empty or has anything but visible ASCII and spaces (the message does not
+    ///   quote it).
     /// - [`Error::Transport`] if the user adjusts the HTTP client and it cannot be
     ///   built (TLS start-up failed, or the adjustment is invalid).
     pub fn build(mut self) -> Result<Transport> {
@@ -937,6 +942,9 @@ macro_rules! __reqwest_0_13_builder_method {
         /// bytes, the token included, at trace level). A whole TLS configuration given
         /// with `tls_backend_preconfigured` cannot be checked or undone: it is used as
         /// is, and its safety is yours.
+        ///
+        /// A `user_agent` set here has no effect: every request carries the SDK's own
+        /// header. Name your application with [`user_agent`](Self::user_agent).
         ///
         /// With it the client is built by `build`, so a TLS start-up failure shows up
         /// there (`Error::Transport`), not on the first call. `configure` runs once per
