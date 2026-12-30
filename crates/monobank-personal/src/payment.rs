@@ -1,11 +1,12 @@
 //! Client payments. Enable payments for the token at <https://api.monobank.ua/>.
 //! Start with [`Client::create_payment`](crate::Client::create_payment).
-//! The bank chooses the source card and asks the client to confirm in the app.
+//! The client confirms in the app. Omit [`PaymentRequest::account`] to let the bank pick a card.
 
-use std::fmt;
+use core::fmt;
 
 use serde::Deserialize;
 
+use crate::prelude::*;
 use crate::{Currency, Iban, MaskedPan, Money, Secret, Timestamp};
 
 monobank_core::id_type! {
@@ -25,6 +26,7 @@ monobank_core::id_type! {
 #[must_use]
 #[doc(alias = "ClientPaymentCreateRequest")]
 pub struct PaymentRequest {
+    pub(crate) account: Option<crate::AccountId>,
     pub(crate) external_id: ExternalId,
     pub(crate) payee: Payee,
     pub(crate) amount: Money,
@@ -42,12 +44,24 @@ impl PaymentRequest {
         purpose: impl Into<String>,
     ) -> Self {
         Self {
+            account: None,
             external_id,
             payee,
             amount,
             purpose: purpose.into(),
             callback_url: None,
         }
+    }
+
+    /// Debit a UAH account from `client_info` (black, white, platinum, iron or fop).
+    /// For fop the bank requires a purpose of at least six characters and
+    /// [`Payee::Card`] with the owner's black, white, platinum or iron card.
+    /// Only the bank can check these rules from the account ID.
+    ///
+    /// Without this call the bank picks a card by priority: iron, platinum, black.
+    pub fn account(mut self, account: crate::AccountId) -> Self {
+        self.account = Some(account);
+        self
     }
 
     /// HTTPS URL (up to 2000 characters) for a POST with the final [`PaymentStatus`].
@@ -162,6 +176,10 @@ monobank_core::string_enum! {
 monobank_core::string_enum! {
     /// Source card type.
     pub enum CardType {
+        /// White card.
+        White = "white",
+        /// Sole proprietor account.
+        Fop = "fop",
         /// Iron card.
         Iron = "iron",
         /// Platinum card.

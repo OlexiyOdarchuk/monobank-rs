@@ -10,6 +10,7 @@
 //! the probe sees them; any other optional field without an example is left out. An
 //! enum field without an example takes the first value of the spec's `enum`.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
