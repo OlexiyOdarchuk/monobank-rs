@@ -340,3 +340,14 @@ fn builder_debug_hides_credentials_and_queries() {
         assert!(!debug.contains(hidden), "{hidden} in {debug}");
     }
 }
+
+#[tokio::test]
+async fn a_blank_long_id_is_refused_before_sending() {
+    let (api, _send, client) = setup().await;
+    let err = client
+        .by_long_id(&LongJarId::new(" \u{a0}"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+    assert!(api.received_requests().await.unwrap().is_empty());
+}

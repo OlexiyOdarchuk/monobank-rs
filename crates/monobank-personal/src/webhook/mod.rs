@@ -16,9 +16,11 @@
 //!    with the URL afterwards.
 //! 3. For each transaction the bank POSTs `{"type": "StatementItem", "data":
 //!    {"account": ..., "statementItem": ...}}`, a [`WebhookEvent`]. Answer 200 within
-//!    5 s; otherwise it delivers again after 60 and 600 s, and after the third failure
-//!    it switches the webhook off (the spec). Asked about delivery attempts,
-//!    monobank's support answered "after three attempts" on 2026-12-23.
+//!    5 s. According to the spec, the bank retries after 60 and 600 s and
+//!    disables the webhook after the third failure. Bank support confirmed on
+//!    2026-12-24 that sending stops after the failures, and said on 2026-12-30 that
+//!    the webhook has to be registered again for later transactions. Fix the
+//!    endpoint, then call [`Client::set_webhook`](crate::Client::set_webhook) again.
 //!
 //! A [client payment](crate::payment) created without a `callbackUrl` sends its final
 //! status to this webhook too. That body is no statement event, so the receiver hands
@@ -169,7 +171,7 @@
 //!
 //! # Laravel for Rust
 //!
-//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.5.0)
+//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.7.0)
 //! runs on axum 0.8, http 1 and tokio 1, as the SDK does. Four things differ from a
 //! plain axum handler:
 //!
@@ -208,7 +210,7 @@
 //! mounts the receiver at the secret path from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`.
 //! By hand, the route file below is `monobank-laravel`'s
 //! [`examples/personal_by_hand.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank-laravel/examples/personal_by_hand.rs),
-//! compiled in CI against `laravel-rust` 0.5.0 (`tests/manual_pattern.rs` runs the same
+//! compiled in CI (`tests/manual_pattern.rs` runs the same
 //! pattern in each of the places above):
 //!
 //! ```ignore
