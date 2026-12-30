@@ -1,0 +1,112 @@
+---
+title: "monobank API error codes"
+description: "Where the monobank Rust SDK keeps the bank's error code for each API, the code tables of acquiring and corp-api, the corporate API's refusals, Open Banking's messages, and how to decide what to do next."
+sidebar:
+  order: 2
+  label: "Error codes"
+---
+
+import Example from '~/components/Example.astro';
+
+When the bank answers with a status the call does not expect, you get `Error::Api` with
+an `ApiError`. The bank's code is its `code()`, the text its `description()`. Branch on
+the status and the code: the text is meant for a person, is often in Ukrainian, and the
+bank may change it. What each `Error` variant means and what the SDK retries by itself is
+in [Errors and retries](/rust/en/solutions/errors-and-retries/). The code is from
+[`examples/errors.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/errors.rs),
+and its functions are tested without the bank:
+
+```sh
+cargo test -p monobank --features acquiring,business --example errors
+```
+
+## Where the code is in each API
+
+| API | Error body | `code()` | What else there is |
+|---|---|---|---|
+| Personal | `errorDescription` | Usually none | `is_rate_limited()`, `is_vpn_blocked()`, `is_edge_block()` |
+| Corporate (providers) | Text, as personal | None | `AccessDenied::of`, `KeyRefused::of` (below) |
+| Acquiring | `errCode`, `errText` | `errCode` | The `acquiring::error_code` module |
+| corp-api (business) | `errorCode`, text | `errorCode` | The `business::error_code` module |
+| Installment | `message` | None | `trace_id()`: give it to the bank's support |
+| Open Banking | `apiClientMessages` | The first message's code | `client_messages`, `CURRENCY_MISMATCH` |
+
+The list of codes is open: the bank may send a code the SDK does not have, and `code()`
+gives it as is. So always keep an arm for the rest in a `match`.
+
+## Acquiring: `acquiring::error_code`
+
+| Constant | Code | Status | Meaning |
+|---|---|---|---|
+| `BAD_REQUEST` | `BAD_REQUEST` | 400 | The request is wrong |
+| `BAD_REQUEST_1001` | `1001` | 400 | The same; on `subscription/remove` also "this subscription already has a charge" |
+| `INVALID_MERCHANT_PAYM_INFO` | `INVALID_MERCHANT_PAYM_INFO` | 400 | A field of `merchantPaymInfo` is wrong |
+| `ORDER_IN_PROGRESS` | `ORDER_IN_PROGRESS` | 400 | The amount on a QR cash desk is being paid and cannot be reset |
+| `HOLD_INVOICE_NOT_FINALIZED` | `HOLD_INVOICE_NOT_FINALIZED` | 400 | A hold was paid but not finalized yet |
+| `WRONG_CANCEL_AMOUNT` | `WRONG_CANCEL_AMOUNT` | 400 | A refund of a wrong amount, or of a payment already refunded |
+| `TOKEN_NOT_FOUND` | `TOKEN_NOT_FOUND` | 400 | The card token was not found |
+| `FORBIDDEN` | `FORBIDDEN` | 403 | The token (`X-Token`) is wrong |
+| `NOT_FOUND` | `NOT_FOUND` | 404 | Nothing was found by a field of the request |
+| `NOT_FOUND_1004` | `1004` | 404 | The same |
+| `METHOD_NOT_ALLOWED` | `METHOD_NOT_ALLOWED` | 405 | A wrong HTTP method |
+| `TOO_MANY_REQUESTS` | `TMR` | 429 | Too many requests (`is_rate_limited()`) |
+| `INTERNAL_ERROR` | `INTERNAL_ERROR` | 500 | An unexpected failure at the bank |
+| `CANCEL_NOT_AVAILABLE` | `CANCEL_NOT_AVAILABLE` | 500 | This payment cannot be refunded |
+| `EXTERNAL_ERROR` | `EXTERNAL_ERROR` | no status | A Google Pay token could not be decrypted (Google's test tokens give it) |
+
+For example, what to do after a refund (`cancel_invoice`) failed. The decision depends
+only on the status and the code, so it is a plain function with tests:
+
+<Example example="monobank/errors#acquiring_codes" />
+
+## corp-api: `business::error_code`
+
+| Constant | Status | Meaning |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | A field is missing or empty, a URL is not HTTPS, a value has the wrong form |
+| `BAD_REQUEST` | 400 | The body is not valid JSON, or the request is wrong otherwise |
+| `SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED` | 400 | The registry's type takes no additional purpose and a recipient has one; the whole registry or batch is refused |
+| `REGISTRY_IDENTIFIER_REQUIRED` | 400 | A recipient search names neither `registryId` nor `registryReference` |
+| `RECIPIENT_IDENTIFIER_REQUIRED` | 400 | A recipient search names neither a tax number nor a document |
+| `INCORRECT_RECIPIENT_IDENTIFIERS` | 400 | A recipient search names both a tax number and a document |
+| `INCOMPLETE_DOCUMENT` | 400 | A document number without its type, or the type without the number |
+| `REGISTRY_NOT_FOUND` | 404 | No such registry, another company's, or deleted |
+| `RECIPIENT_NOT_FOUND` | 404 | Nobody with this tax number or document in the registry |
+| `REGISTRY_NOT_PROCESSED` | 409 | The registry is not with the bank yet: loading, being edited, waiting for a signature, or never sent |
+| `WEBHOOK_TOKEN_UNAUTHORIZED` | 400 | The webhook's token endpoint answered 401 or 403 |
+| `WEBHOOK_TOKEN_INVALID_RESPONSE` | 400 | The token endpoint answered 2xx without `access_token` |
+| `WEBHOOK_TOKEN_UNREACHABLE` | 400 | The token endpoint could not be reached, did not answer in time, or answered another status |
+
+The constants' values are their names. For example, what to tell the person who sets up
+the webhook when `save_webhook` failed because of the token endpoint:
+
+<Example example="monobank/errors#business_codes" />
+
+Most error answers in the corp-api spec carry no code: then branch on the status.
+
+## Corporate API: refusals without codes
+
+The corporate API explains a refusal in text, so the SDK reads it for you:
+
+- `AccessDenied::of(&error)` for the 401 and 404 of the client calls: `NotYetGranted`
+  (the client has not confirmed yet), `Rejected`, `Expired`, `AccessPeriodExpired`,
+  `PermissionDenied`, `NotFound`. Only `NotYetGranted` can change by itself; for the
+  others, create a new access request.
+- `KeyRefused::of(&error)` for a 403: `UnknownKey`, `AgreementNotSigned` (sign the
+  agreement in the cabinet and the same key works again), `InvalidSignature`.
+
+See [Client access](/rust/en/guides/corporate/client-access/).
+
+## Open Banking: `client_messages`
+
+An Open Banking error answer carries a list, `apiClientMessages` (`category`, `code`,
+`text`). `code()` and `description()` give the first message, `client_messages(&api)` all
+of them. The one code the spec spells out is `CURRENCY_MISMATCH`: the request's currency
+is not the account's or the card's.
+
+## Personal API and installment
+
+The personal API writes only text (`errorDescription`), so branch on the status and the
+helpers of `ApiError`. A limit gives 429 or the code `TMR`, a VPN block 400 with
+`VPN_BLOCKED`. Installment writes `{"message": "..."}` and a `Trace-Id` header; `trace_id()`
+gives it, so the bank's support can find the request.
