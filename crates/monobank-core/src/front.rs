@@ -549,7 +549,9 @@ macro_rules! __root_certificate_method {
         /// your credentials.
         ///
         /// `build` refuses a certificate that does not parse, and any root when no TLS
-        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`. With
+        /// `native-tls` alone the blocking client cannot try a root first: one that is
+        /// framed as PEM but is no certificate then fails the connections instead.
         pub fn root_certificate(mut self, pem: impl ::std::convert::AsRef<[u8]>) -> Self {
             self.$field = self.$field.root_certificate(pem);
             self
@@ -573,7 +575,9 @@ macro_rules! __only_root_certificate_method {
         /// your credentials.
         ///
         /// `build` refuses a certificate that does not parse, and any root when no TLS
-        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`. With
+        /// `native-tls` alone the blocking client cannot try a root first: one that is
+        /// framed as PEM but is no certificate then fails the connections instead.
         pub fn trust_only_root_certificate(
             mut self,
             pem: impl ::std::convert::AsRef<[u8]>,

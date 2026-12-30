@@ -195,12 +195,9 @@ pub(crate) fn root_certificates(pem: &[u8]) -> Result<Vec<reqwest::Certificate>>
             .tls_backend_rustls()
             .tls_certs_only(roots.iter().cloned());
         // The PEM decoded; this is where rustls parses each certificate.
-        trial.build().map_err(|_| {
-            Error::invalid(
-                "the root certificate is not a certificate rustls can trust as a root \
-                 (a CA certificate in X.509 DER inside the PEM block)",
-            )
-        })?;
+        trial
+            .build()
+            .map_err(|_| Error::invalid(UNTRUSTABLE_ROOT))?;
     }
     Ok(roots)
 }
@@ -214,6 +211,10 @@ pub(crate) fn check_root_without_backend(pem: &[u8]) -> Result<()> {
     Err(no_backend())
 }
 
+#[cfg(all(feature = "rustls", any(feature = "tokio", feature = "blocking")))]
+const UNTRUSTABLE_ROOT: &str = "the root certificate is not a certificate rustls can trust as \
+     a root (a CA certificate in X.509 DER inside the PEM block)";
+
 fn check_root_pem(pem: &[u8]) -> Result<()> {
     if find_block(pem, "CERTIFICATE").is_none() {
         return Err(Error::invalid(
@@ -224,9 +225,9 @@ fn check_root_pem(pem: &[u8]) -> Result<()> {
 }
 
 /// The roots of `pem` for the blocking client (ureq), which trusts them instead of the
-/// system's. The PEM is decoded here; a block that is not a certificate rustls or
-/// native-tls can use fails the TLS handshake (no root is trusted then), not `build`:
-/// ureq has no way to try a root first.
+/// system's. ureq has no way to try a root first and would skip one it cannot use, so
+/// with rustls each is tried in a root store here, as the async client's `build` does.
+/// With native-tls alone such a root fails the TLS handshake, not `build`.
 #[cfg(all(feature = "blocking", any(feature = "rustls", feature = "native-tls")))]
 pub(crate) fn ureq_roots(pem: &[u8]) -> Result<Vec<ureq::tls::Certificate<'static>>> {
     check_root_pem(pem)?;
@@ -240,6 +241,16 @@ pub(crate) fn ureq_roots(pem: &[u8]) -> Result<Vec<ureq::tls::Certificate<'stati
     }
     if roots.is_empty() {
         return Err(Error::invalid("the root certificate could not be read"));
+    }
+    #[cfg(feature = "rustls")]
+    {
+        let mut trial = rustls::RootCertStore::empty();
+        for root in &roots {
+            let der = rustls::pki_types::CertificateDer::from(root.der());
+            trial
+                .add(der)
+                .map_err(|_| Error::invalid(UNTRUSTABLE_ROOT))?;
+        }
     }
     Ok(roots)
 }
@@ -524,10 +535,13 @@ mod tests {
         ));
         let garbage = b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
         assert!(matches!(ureq_roots(garbage), Err(Error::InvalidRequest(_))));
-        // Base64 that decodes: two blocks, two roots. Whether they are certificates
-        // rustls takes is up to the handshake (see `ureq_roots`).
+        // Base64 that decodes but is no certificate: rustls refuses it here; native-tls
+        // alone cannot tell, and takes one root for each block.
         let two = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n\
                     -----BEGIN CERTIFICATE-----\nAAEC\n-----END CERTIFICATE-----\n";
+        #[cfg(feature = "rustls")]
+        assert!(matches!(ureq_roots(two), Err(Error::InvalidRequest(_))));
+        #[cfg(not(feature = "rustls"))]
         assert_eq!(ureq_roots(two).map(|r| r.len()).ok(), Some(2));
     }
 

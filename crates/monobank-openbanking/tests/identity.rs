@@ -586,3 +586,28 @@ async fn system_roots_child() {
     let error = blocking_answer(Some(own.pem())).await.unwrap().unwrap_err();
     assert!(matches!(error, Error::Transport(_)), "{error:?}");
 }
+
+/// The blocking client refuses it too, not only at the first handshake.
+#[cfg(all(feature = "blocking", feature = "rustls"))]
+#[test]
+fn a_root_that_is_no_certificate_is_refused_by_the_blocking_build() {
+    let ca = Ca::new("monobank-sdk test CA");
+    let leaf = ca.issue(
+        params("monobank-sdk test TPP"),
+        ExtendedKeyUsagePurpose::ClientAuth,
+    );
+    // Two real roots in one PEM are taken.
+    let other = Ca::new("monobank-sdk test other CA");
+    blocking::Client::builder(Environment::Stage)
+        .identity(leaf.pem.clone(), leaf.key_pem.clone())
+        .trust_only_root_certificate(format!("{}{}", ca.pem(), other.pem()))
+        .build()
+        .unwrap();
+    let garbage = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    let error = blocking::Client::builder(Environment::Stage)
+        .identity(leaf.pem, leaf.key_pem)
+        .trust_only_root_certificate(garbage)
+        .build()
+        .unwrap_err();
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+}
