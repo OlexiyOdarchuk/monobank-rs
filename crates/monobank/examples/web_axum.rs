@@ -96,13 +96,14 @@ async fn on_event(event: WebhookEvent) -> Result<(), std::convert::Infallible> {
 type Env<'a> = &'a dyn Fn(&str) -> Result<String, VarError>;
 
 fn var(env: Env<'_>, name: &str) -> std::io::Result<String> {
-    env(name).map_err(|error| {
-        std::io::Error::other(match error {
-            VarError::NotPresent => format!("set {name}"),
-            // Not the error's own text: that one quotes the value.
-            VarError::NotUnicode(_) => format!("{name} is not valid UTF-8"),
-        })
-    })
+    let problem = match env(name) {
+        Ok(value) if value.trim().is_empty() => format!("{name} is empty"),
+        Ok(value) => return Ok(value),
+        Err(VarError::NotPresent) => format!("set {name}"),
+        // Not the error's own text: that one quotes the value.
+        Err(VarError::NotUnicode(_)) => format!("{name} is not valid UTF-8"),
+    };
+    Err(std::io::Error::other(problem))
 }
 
 /// `hookUrl` of the `WebhookSettings`: the bank POSTs the payments here.
@@ -131,15 +132,20 @@ fn business(env: Env<'_>) -> std::io::Result<Option<Business>> {
     }
     // The same three values as in the `WebhookSettings`.
     let login = var(env, LOGIN)?;
-    let token_secret = Secret::new(var(env, TOKEN_SECRET)?);
-    let signing_secret = Secret::new(var(env, SIGNING_SECRET)?);
+    let token_secret = var(env, TOKEN_SECRET)?;
+    let signing_secret = var(env, SIGNING_SECRET)?;
+    if token_secret == signing_secret {
+        let problem = format!("{TOKEN_SECRET} and {SIGNING_SECRET} must differ");
+        return Err(std::io::Error::other(problem));
+    }
 
-    let tokens = TokenEndpoint::new(TokenCredentials::new(login, token_secret))
+    let tokens = TokenEndpoint::new(TokenCredentials::new(login, Secret::new(token_secret)))
         .map_err(|error| std::io::Error::other(format!("{LOGIN}, {TOKEN_SECRET}: {error}")))?;
     // The receiver accepts the tokens this endpoint issues.
     let active = tokens.clone();
-    let payments = BusinessReceiver::new(signing_secret, move || active.active_tokens())
-        .map_err(|error| std::io::Error::other(format!("{SIGNING_SECRET}: {error}")))?;
+    let payments =
+        BusinessReceiver::new(Secret::new(signing_secret), move || active.active_tokens())
+            .map_err(|error| std::io::Error::other(format!("{SIGNING_SECRET}: {error}")))?;
     Ok(Some(Business { tokens, payments }))
 }
 
@@ -183,19 +189,25 @@ impl Site {
 }
 // endregion
 
+const PUBLIC_URL: &str = "MONOBANK_PUBLIC_URL";
+const ADMIN_SECRET: &str = "MONO_RELAY_ADMIN_SECRET";
+
 impl Site {
     fn from_env(env: Env<'_>) -> std::io::Result<Self> {
         let personal_path = format!(
             "/webhooks/monobank/personal/{}",
             var(env, "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")?
         );
-        let ingress = format!("{}{personal_path}", var(env, "MONOBANK_PUBLIC_URL")?);
-        let admin_secret = var(env, "MONO_RELAY_ADMIN_SECRET")?;
+        let ingress = format!("{}{personal_path}", var(env, PUBLIC_URL)?);
+        let admin_secret = var(env, ADMIN_SECRET)?;
         let receiver = Receiver::builder()
             .relay_any_account()
             .relay_api(RelayApi::new(ingress).admin_secret(admin_secret.into()))
             .build()
-            .map_err(std::io::Error::other)?;
+            // The error says which of the two is wrong, and never shows a value.
+            .map_err(|error| {
+                std::io::Error::other(format!("{PUBLIC_URL}, {ADMIN_SECRET}: {error}"))
+            })?;
         Ok(Self {
             bank: Bank {
                 public: PublicClient::new(),
@@ -242,6 +254,7 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::extract::ConnectInfo;
     use axum::http::Request;
+    use monobank_testkit::InstallmentSigner;
     use tower::ServiceExt as _;
 
     use super::*;
@@ -264,13 +277,26 @@ mod tests {
         (SIGNING_SECRET, "a-signing-secret-only-for-the-tests"),
     ];
 
-    /// The app with the required variables and `business`; a value of `None` is not UTF-8.
-    fn site(business: &[(&str, Option<&str>)]) -> std::io::Result<Site> {
+    const EVENT: &str = "8e2dfb3c-b479-4623-a239-b0cc1b850d41";
+    const DELIVERY: &str = "c886ec90-a348-42ad-8340-f8fa25807ec9";
+    /// The corp-api spec's example body, section 4.
+    const PAYMENT: &str = r#"{"version":1,"payment":{
+        "id":"payment_123","externalReference":"external_ref_456","time":1789043696,
+        "completedTime":1789043700,"description":"Оплата рахунку","amount":1500.00,
+        "currencyCode":"UAH","receiptId":"receipt_789",
+        "salaryRegistryId":"42d72595-e256-4fcd-aa2f-bc92ae5fe4e4","counterEdrpou":"12345678",
+        "counterIban":"UA000000000000000000000000000",
+        "companyIban":"UA000000000000000000000000001","counterName":"Контрагент компанії",
+        "reverse":false,"status":"DONE",
+        "ultimateDebit":{"name":"Назва кінцевого платника","idCode":"87654321"}}}"#;
+
+    /// The app with the required variables, unless `vars` has another value for one, and
+    /// `vars`; a value of `None` is not UTF-8.
+    fn site(vars: &[(&str, Option<&str>)]) -> std::io::Result<Site> {
+        let required = REQUIRED.map(|(name, value)| (name, Some(value)));
         Site::from_env(&|name| {
-            if let Some((_, value)) = REQUIRED.iter().find(|(known, _)| *known == name) {
-                return Ok((*value).to_owned());
-            }
-            match business.iter().find(|(known, _)| *known == name) {
+            let mut known = vars.iter().chain(&required);
+            match known.find(|(known, _)| *known == name) {
                 Some((_, Some(value))) => Ok((*value).to_owned()),
                 Some((_, None)) => Err(VarError::NotUnicode(OsString::from("not-utf-8"))),
                 None => Err(VarError::NotPresent),
@@ -286,14 +312,67 @@ mod tests {
         format!(r#"{{"client_id":"shop-webhooks","client_secret":"{secret}"}}"#)
     }
 
-    /// POSTs `body` to `path`: the answer's status, `Cache-Control` and body.
+    /// The headers and body of a payment as the bank sends it, with this Bearer token and
+    /// signed with this secret (corp-api spec, "Перевірка підпису").
+    fn payment(token: &str, signing_secret: &str) -> (Vec<(&'static str, String)>, String) {
+        let body = PAYMENT;
+        let time = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap()
+            .as_secs();
+        let text = format!("{time}.{EVENT}.{DELIVERY}.payment.incoming.{body}");
+        // The testkit has no signer for corp-api, but this one is the same HMAC-SHA256, in
+        // base64 instead of hex.
+        let signed = InstallmentSigner::new(signing_secret).sign(text).unwrap();
+        let signature = hex(signed.headers["signature"].to_str().unwrap());
+        let headers = vec![
+            ("authorization", format!("Bearer {token}")),
+            ("x-bank-event-id", EVENT.to_owned()),
+            ("x-bank-delivery-id", DELIVERY.to_owned()),
+            ("x-bank-event-type", "payment.incoming".to_owned()),
+            ("x-bank-timestamp", time.to_string()),
+            ("x-bank-signature-version", "1".to_owned()),
+            ("x-bank-signature", signature),
+        ];
+        (headers, body.to_owned())
+    }
+
+    /// Base64 to lowercase hex.
+    fn hex(base64: &str) -> String {
+        let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let bits: String = base64
+            .trim_end_matches('=')
+            .chars()
+            .map(|c| format!("{:06b}", alphabet.find(c).unwrap()))
+            .collect();
+        bits.as_bytes()
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|byte| std::str::from_utf8(byte).unwrap())
+            .map(|byte| format!("{:02x}", u8::from_str_radix(byte, 2).unwrap()))
+            .collect()
+    }
+
     async fn post(site: Site, path: &str, body: String) -> (u16, String, String) {
-        let request = Request::post(path)
+        post_with(site, path, &[], body).await
+    }
+
+    /// POSTs `body` to `path`: the answer's status, `Cache-Control` and body.
+    async fn post_with(
+        site: Site,
+        path: &str,
+        headers: &[(&str, String)],
+        body: String,
+    ) -> (u16, String, String) {
+        let mut request = Request::post(path)
             .header("content-type", "application/json")
             // What `axum::serve` adds: the relay's API reads the client's address.
-            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))))
-            .body(Body::from(body))
-            .unwrap();
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))));
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        let request = request.body(Body::from(body)).unwrap();
         let answer = site.router().oneshot(request).await.unwrap();
         let status = answer.status().as_u16();
         let cache = answer.headers().get("cache-control");
@@ -324,6 +403,25 @@ mod tests {
         let site = site(&all()).unwrap();
         let (status, _, body) = post(site, HOOK_PATH, "{}".to_owned()).await;
         assert_eq!(status, 401, "{body}");
+    }
+
+    /// The two halves work together: the receiver accepts the token the endpoint issued.
+    #[tokio::test]
+    async fn a_signed_payment_with_the_issued_token_is_accepted() {
+        let site = site(&all()).unwrap();
+        let (_, _, answer) = post(site.clone(), TOKEN_PATH, token_request(SECRET)).await;
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        let token = answer["access_token"].as_str().unwrap();
+        let signing_secret = BUSINESS[2].1;
+        for (token, signing_secret, expected) in [
+            ("another-token", signing_secret, 401),
+            (token, "another-signing-secret", 401),
+            (token, signing_secret, 200),
+        ] {
+            let (headers, body) = payment(token, signing_secret);
+            let (status, _, answer) = post_with(site.clone(), HOOK_PATH, &headers, body).await;
+            assert_eq!(status, expected, "{answer}");
+        }
     }
 
     #[tokio::test]
@@ -374,5 +472,34 @@ mod tests {
         let text = site(&vars).err().unwrap().to_string();
         assert!(text.contains(TOKEN_SECRET), "{text}");
         assert!(!text.contains("too-short"), "{text}");
+    }
+
+    #[test]
+    fn a_bad_required_variable_is_named_and_not_shown() {
+        for (name, bad) in [
+            ("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET", ""),
+            ("MONOBANK_PUBLIC_URL", ""),
+            ("MONOBANK_PUBLIC_URL", "no-scheme.example"),
+            ("MONO_RELAY_ADMIN_SECRET", ""),
+            ("MONO_RELAY_ADMIN_SECRET", "too-short"),
+        ] {
+            let Err(error) = site(&[(name, Some(bad))]) else {
+                panic!("started with {name} = {bad:?}");
+            };
+            let text = error.to_string();
+            assert!(text.contains(name), "{text}");
+            assert!(bad.is_empty() || !text.contains(bad), "{text}");
+        }
+    }
+
+    /// corp-api spec: `signingSecret` must differ from `client_secret`.
+    #[test]
+    fn one_secret_for_both_the_token_and_the_signature_is_refused() {
+        let mut vars = all();
+        vars[2].1 = Some(SECRET);
+        let text = site(&vars).err().unwrap().to_string();
+        assert!(text.contains(TOKEN_SECRET), "{text}");
+        assert!(text.contains(SIGNING_SECRET), "{text}");
+        assert!(!text.contains(SECRET), "{text}");
     }
 }

@@ -28,9 +28,7 @@ Handle both events and make each action safe to repeat.
 A token lasts `expires_in`, 600 seconds, and the receiver accepts it a minute or two
 longer, also on a server whose clock is up to a minute behind. Keep the clocks
 synchronised: a delivery with a token out of force is answered 401 and not sent
-again. To replace the token secret, add the new pair beside the old one
-(`TokenEndpoint::builder(..).add_credentials(new)`), save the new settings, and drop
-the old pair 12 minutes later or more. Without axum, pass the headers and the body
+again. Without axum, pass the headers and the body
 (at most 64 KiB) to `TokenEndpoint::issue` and answer with what it returns. A longer
 body, or one cut off, never reaches `issue`: answer with what `refuse_too_large` or
 `refuse_incomplete_body` returns, and `on_rejected` sees the refusal.
@@ -45,6 +43,19 @@ only, with the same answers and limits. The token address is served the same way
 Register `webhooks::WebhookSettings` with `Client::save_webhook` once both endpoints
 are running. The bank calls the token service immediately. Registering again
 replaces the previous settings.
+
+### Replace the token secret
+
+1. Add the new pair beside the old one in every instance
+   (`TokenEndpoint::builder(..).add_credentials(new)`).
+2. Call `save_webhook` with the new pair when no delivery is waiting to be repeated.
+3. Remove the old pair 30 minutes later or more. The bank's support says a failed delivery
+   is tried up to 5 times, and tries are 4 to 5 minutes apart, so one that failed before the
+   switch can come back up to about 20 minutes later. If it then brings a token of a pair
+   you have removed, it gets 401 and is not sent again.
+4. Compare the statement with the payments you received. Support also says that changing the
+   receiver's token stops sending. It is not clear which token they mean and this has not
+   been checked, so deliveries that were waiting to be repeated may never come.
 
 ## Handle a delivery
 
