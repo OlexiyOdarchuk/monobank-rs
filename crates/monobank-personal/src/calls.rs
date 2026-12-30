@@ -35,6 +35,7 @@ use monobank_core::{ApiRequest, Result};
 
 use crate::client_info::AccountId;
 use crate::pages::{ROUTE, check_window};
+use crate::prelude::*;
 use crate::statement::StatementItem;
 
 /// The limiter key of every statement call: the bank counts the limit per token

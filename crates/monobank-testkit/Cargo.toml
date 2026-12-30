@@ -16,7 +16,7 @@ getrandom.workspace = true
 hmac.workspace = true
 http.workspace = true
 jiff = { workspace = true, features = ["std", "serde"] }
-k256.workspace = true
+k256 = { workspace = true, features = ["std"] }
 monobank-core = { workspace = true, features = ["tokio"] }
 p256 = { workspace = true, features = ["std"] }
 percent-encoding.workspace = true
@@ -30,7 +30,7 @@ wiremock.workspace = true
 # crates.io yet when they are packaged). Cargo drops path-only dev-dependencies from the
 # published manifest, so the testkit stays publishable.
 [dev-dependencies]
-monobank-personal = { path = "../monobank-personal", default-features = false }
+monobank-personal = { path = "../monobank-personal", default-features = false, features = ["tokio"] }
 monobank-acquiring = { path = "../monobank-acquiring", default-features = false, features = ["tokio"] }
 monobank-installment = { path = "../monobank-installment", default-features = false }
 tokio = { workspace = true, features = ["macros", "rt"] }
