@@ -534,7 +534,7 @@ fn short_id_call(id: &ShortJarId) -> Result<Call<JarPage>> {
                 "the page has nothing of a jar; the link may lead to a person",
             ))
         }
-    );
+    });
     // The 200 is the page (or an error, which is not compared): the report of
     // undocumented behaviour names what `JarPage` does not read.
     Ok(call
