@@ -1,13 +1,22 @@
 //! Whether a phone belongs to a monobank client, before you offer installments.
 
-use std::fmt;
+use core::fmt;
 
-use monobank_core::{ApiRequest, Result};
+use monobank_core::{ApiRequest, Call};
 use serde::{Deserialize, Serialize};
 
-use crate::Client;
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+// Doc links name `Client::x`; without the async client they go to the blocking client
+// or the pure call.
+#[cfg(not(feature = "tokio"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use crate::LinkClient as Client;
 use crate::common::{Phone, initial_opt, redact_opt};
 use crate::order::read_only;
+use crate::prelude::*;
 
 const VALIDATE_V1: &str = "/api/client/validate";
 const VALIDATE_V2: &str = "/api/v2/client/validate";
@@ -67,7 +76,12 @@ pub struct ClientValidation {
     pub client: Option<ClientDetails>,
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod validate_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// Whether `phone` belongs to a monobank client, who could pay in installments.
     ///
     /// `POST /api/v2/client/validate`.
@@ -88,40 +102,42 @@ impl Client {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// use monobank_installment::{Client, Phone};
+    /// ```
+    /// use monobank_installment::{Phone, calls};
     ///
-    /// # async fn run(client: Client) -> monobank_installment::Result<()> {
-    /// if client.validate_client(&Phone::new("+380501234567")).await? {
-    ///     println!("offer installments");
-    /// }
+    /// # fn main() -> monobank_installment::Result<()> {
+    /// // With the async client:
+    /// // `if client.validate_client(&Phone::new("+380501234567")).await? { ... }`
+    /// let call = calls::validate_client(&Phone::new("+380501234567"))?;
+    /// assert_eq!(call.request().route(), "/api/v2/client/validate");
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/api/v2/client/validate")]
     #[doc(alias = "validateClientV2")]
-    pub async fn validate_client(&self, phone: &Phone) -> Result<bool> {
+    pub fn validate_client(&self, phone: &Phone) -> bool {
         phone.check("the phone must be + and up to 15 digits")?;
         let api = read_only(ApiRequest::post(VALIDATE_V2).json(&PhoneBody { phone })?);
-        Ok(self.send::<Found>(api).await?.found)
+        Call::json(api).map(|answer: Found| answer.found)
     }
 
     /// Whether `phone` belongs to a monobank client, with the client's name and tax
-    /// number: the older form of [`validate_client`](Self::validate_client).
+    /// number: the older form of [`validate_client`](crate::LinkClient::validate_client).
     ///
     /// `POST /api/client/validate`, deprecated by the bank.
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/validatsiia-kliientiv/post--api--client--validate).
     ///
     /// # Errors
     ///
-    /// As [`validate_client`](Self::validate_client).
-    #[deprecated(note = "the bank deprecated /api/client/validate; use `validate_client`")]
+    /// As [`validate_client`](crate::LinkClient::validate_client).
     #[doc(alias = "/api/client/validate")]
+    #[deprecated(note = "the bank deprecated /api/client/validate; use `validate_client`")]
+    // The async and blocking forms run the deprecated pure call.
+    #[allow(deprecated)]
     #[doc(alias = "validateClient")]
-    pub async fn validate_client_v1(&self, phone: &Phone) -> Result<ClientValidation> {
+    pub fn validate_client_v1(&self, phone: &Phone) -> ClientValidation {
         phone.check("the phone must be + and up to 15 digits")?;
-        let api = read_only(ApiRequest::post(VALIDATE_V1).json(&PhoneBody { phone })?);
-        self.send(api).await
+        read_only(ApiRequest::post(VALIDATE_V1).json(&PhoneBody { phone })?)
     }
 }
 
