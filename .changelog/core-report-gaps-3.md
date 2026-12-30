@@ -6,3 +6,6 @@
 - Reports of undocumented behaviour: an unexpected status is now noticed on the acquiring
   endpoints only the docs portal documents (subscriptions, the split receivers, POS
   cancel, T2P, monopay keys).
+- Reports of undocumented behaviour: an empty enum value is no longer reported, one
+  answer or delivery reports at most 4 unknown values not reported before, and the
+  warning with `autoreport` says the report may be sent, within its limits.

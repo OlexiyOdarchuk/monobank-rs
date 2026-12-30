@@ -1050,6 +1050,11 @@ a known error format) and `new-field` (a key the model does not have).
   error format on a route whose list has no 4xx at all (the same rule in Go, #457): the
   spec says nothing there about mistakes in a request, and that is the ordinary answer
   to one.
+  An empty string in an enum field (or in a statement event's `type`) is not reported:
+  the bank documents empty fields; a blank one is reported. One answer or delivery
+  reports at most 4 unknown values, not counting those the process has already reported.
+  A value that comes in a header (`ASPSP-SCA-Approach`) has no path and is left out, as
+  in Go.
   Webhook receivers (statement, acquiring, installment, business) report a signed body
   they cannot read; the statement receiver also an event of an unknown type.
 - The report holds names and JSON types only: where (an endpoint template from the spec,

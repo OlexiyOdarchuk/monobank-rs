@@ -119,8 +119,14 @@ pub(crate) fn note_enum() {
 }
 
 /// Called by `string_enum!` when it made `Unknown(value)`; `shown` is false for an enum
-/// whose values a report leaves out.
+/// whose values a report leaves out. An empty string is not noted: the bank documents
+/// empty fields.
 pub(crate) fn note_unknown(value: &str, shown: bool) {
+    if value.is_empty() {
+        // The mark of a made-up leaf goes, as with any other value.
+        let _ = with(|state| state.made_up &= state.synthetic > 0);
+        return;
+    }
     note_unknown_as(value, shown, JsonType::STRING);
 }
 
@@ -883,6 +889,15 @@ mod tests {
             let _: AccountType = serde_json::from_str(r#""black""#).unwrap();
             assert!(!watch.saw_unknown());
             let _: AccountType = serde_json::from_str(r#""PRIVATE""#).unwrap();
+            assert!(watch.saw_unknown());
+        }
+        {
+            // An empty field is documented; a blank one is not.
+            let watch = Watch::start();
+            let empty: AccountType = serde_json::from_str(r#""""#).unwrap();
+            assert_eq!(empty, AccountType::Unknown(String::new()));
+            assert!(!watch.saw_unknown());
+            let _: AccountType = serde_json::from_str(r#"" ""#).unwrap();
             assert!(watch.saw_unknown());
         }
         // Not watched: nothing is kept.

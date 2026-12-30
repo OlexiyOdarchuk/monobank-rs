@@ -393,6 +393,9 @@ fn place_name(place: Place<'_>) -> String {
     }
 }
 
+/// How many unknown values not reported before one answer or delivery may report.
+const MAX_NEW_UNKNOWN: usize = 4;
+
 /// Looks at a body decoded (or not) into `T` and reports what does not match: the
 /// first field that does not fit, enum values kept as `Unknown` (with `unknown_action`)
 /// and, with `autoreport` and the first time for this place and model, keys the model
@@ -443,7 +446,13 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             report(What::Unparsed(found.mismatch), action);
             return;
         }
+        // Counted after the ones already reported, so that the rest of an answer that
+        // stays the same are heard of the next times.
+        let mut new = 0;
         for (path, value) in found.unknown {
+            if new == MAX_NEW_UNKNOWN {
+                break;
+            }
             let shown = !found.unshown.contains(&path);
             let got = found
                 .unknown_types
@@ -453,11 +462,12 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             if let Some(got) = got {
                 noticed = noticed.came_as(got);
             }
-            notice(if shown {
+            let report = if shown {
                 noticed
             } else {
                 noticed.without_value()
-            });
+            };
+            new += usize::from(state::notice(&report));
         }
         if new_fields {
             for (path, got) in found.new_fields {
@@ -590,6 +600,10 @@ pub fn webhook_unknown_type(
     path: &'static str,
     value: &str,
 ) {
+    // An empty field is no news, as in an enum field of a model.
+    if value.is_empty() {
+        return;
+    }
     state::guard(|| {
         let seen = webhook_seen(kind, via, headers, 200);
         let tree = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten();

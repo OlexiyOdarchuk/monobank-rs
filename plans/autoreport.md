@@ -41,6 +41,15 @@ has no `unexpected-status`.
 Nor a 400 with a known error format on a route whose list has no 4xx at all (2026-12-30,
 #457, the same in Go).
 
+Rules of `unknown-value` shared with Go (2026-12-30):
+
+- An empty string in an enum field is not reported (the bank documents empty fields, in
+  monoID for one); the value stays `Unknown("")`, and a string of spaces is reported.
+- At most 4 unknown values per answer or delivery, counted after leaving out those the
+  process has already reported. The limits of the process (1024 seen, 20 sent an hour)
+  stay.
+- Headers have no path, so a value that comes in one (`SCAApproach`) is left out.
+
 ## SDK side (`monobank_core::report`)
 
 The module becomes a directory. What exists (`Report`, `Undocumented`, the legacy link

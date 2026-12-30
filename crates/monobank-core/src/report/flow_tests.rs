@@ -415,10 +415,13 @@ async fn an_unreadable_value_is_reported_with_the_type_it_came_as() {
     let route = "/api/merchant/pubkey";
     let body = r#"{"date":[17,true,1.5,[41],{"id":"x41"}]}"#;
     let server = server(route, 200, body, "application/json").await;
-    transport(&server)
-        .execute::<Model>(ApiRequest::get(route), &NoAuth)
-        .await
-        .unwrap();
+    // Twice: one answer reports at most four new values.
+    for _ in 0..2 {
+        transport(&server)
+            .execute::<Model>(ApiRequest::get(route), &NoAuth)
+            .await
+            .unwrap();
+    }
     let reports = noticed("GET /api/merchant/pubkey", "unknown-value");
     let types: Vec<Value> = reports
         .iter()
@@ -560,6 +563,84 @@ fn an_unknown_webhook_type_stays_out_of_the_payload_and_may_show_in_the_link() {
     // (#127, 2026-12-18), for the developer to read before submitting.
     assert!(!reports[0].payload().contains("Petrenko"));
     assert!(reports[0].warn(Sending::Off).contains("PetrenkoTransfer"));
+}
+
+crate::string_enum! {
+    /// An enum with no value the tests below send.
+    pub enum Shade {
+        /// Black.
+        Black = "black",
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Shades {
+    #[serde(rename = "type")]
+    _kinds: Vec<Shade>,
+}
+
+/// The values the warns about `place` name, in the order they were reported.
+async fn shades(route: &'static str, body: &str, place: &str) -> Vec<String> {
+    let server = server(route, 200, body, "application/json").await;
+    transport(&server)
+        .execute::<Shades>(ApiRequest::get(route), &NoAuth)
+        .await
+        .unwrap();
+    noticed(place, "unknown-value")
+        .iter()
+        .map(|report| {
+            let link = url::Url::parse(&report.issue_url()).unwrap();
+            let shape = link
+                .query_pairs()
+                .find(|(name, _)| name == "shape")
+                .unwrap()
+                .1;
+            let value = shape.rsplit_once(r#""value":""#).unwrap().1;
+            value.split_once('"').unwrap().0.to_owned()
+        })
+        .collect()
+}
+
+/// The bank documents empty fields (monoID's, for one), so an empty string is no news;
+/// a blank one is.
+#[tokio::test]
+async fn an_empty_enum_value_is_not_reported() {
+    let route = "/api/merchant/submerchant/list";
+    let place = "GET /api/merchant/submerchant/list";
+    let seen = shades(route, r#"{"type":["",""]}"#, place).await;
+    assert!(seen.is_empty(), "{seen:?}");
+    let seen = shades(route, r#"{"type":[""," "]}"#, place).await;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+
+    super::webhook_unknown_type(
+        "webhook:business",
+        &super::Via::DIRECT,
+        &http::HeaderMap::new(),
+        br#"{"type":""}"#,
+        "type",
+        "",
+    );
+    let empty = noticed("webhook:business", "unknown-value")
+        .iter()
+        .filter(|report| payload(report)["got"]["length"] == 0)
+        .count();
+    assert_eq!(empty, 0);
+}
+
+/// At most four per answer, not counting those already reported: the rest of an answer
+/// that stays the same are heard of the next times.
+#[tokio::test]
+async fn at_most_four_new_unknown_values_are_reported_per_answer() {
+    let route = "/api/merchant/statement";
+    let place = "GET /api/merchant/statement";
+    let body = r#"{"type":["one","two","three","four","five","six","seven","eight","nine"]}"#;
+    let first = ["one", "two", "three", "four"];
+    assert_eq!(shades(route, body, place).await, first);
+    let second = shades(route, body, place).await;
+    assert_eq!(second[4..], ["five", "six", "seven", "eight"]);
+    let third = shades(route, body, place).await;
+    assert_eq!(third[8..], ["nine"]);
+    assert_eq!(shades(route, body, place).await.len(), 9);
 }
 
 /// `Call::map_with_headers` makes a value of the model and the answer's headers, so the
