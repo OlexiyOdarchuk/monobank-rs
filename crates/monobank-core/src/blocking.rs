@@ -9,6 +9,8 @@ use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use url::Url;
 
 use crate::auth::{Authorizer, SignableRequest};
@@ -23,7 +25,7 @@ use crate::limit::{BlockingRateLimiter, RateLimitContext};
 use crate::request::ApiRequest;
 use crate::retry::{Attempt, RetryPolicy, run_blocking};
 use crate::secret::Secret;
-use crate::transport_error::TransportError;
+use crate::transport_error::{LookupFailed, TransportError};
 use crate::wire::{HeaderValue, Headers, Method, StatusCode};
 
 /// Sends requests for an API crate's blocking client: base URL, retries, rate limit,
@@ -485,13 +487,44 @@ impl TransportBuilder {
         config = config.proxy(proxy);
         Transport {
             inner: Arc::new(Inner {
-                agent: config.build().new_agent(),
+                agent: ureq::Agent::with_parts(
+                    config.build(),
+                    DefaultConnector::default(),
+                    LookupErrors(DefaultResolver::default()),
+                ),
                 base_url,
                 retry: self.retry,
                 limiter: self.limiter,
                 user_agent,
             }),
         }
+    }
+}
+
+const SOCKS_PROXY: &str = "the environment names a SOCKS proxy (HTTPS_PROXY, HTTP_PROXY or \
+     ALL_PROXY), which the blocking client cannot use: set an http:// or https:// proxy with \
+     proxy(..) on the builder, add the host to NO_PROXY to connect directly, or use the async \
+     client";
+
+/// ureq's resolver, whose I/O errors say that they come from the lookup: ureq gives them
+/// as it gives those of a connection already in use, after which a payment must not be
+/// repeated.
+#[derive(Debug)]
+struct LookupErrors(DefaultResolver);
+
+impl Resolver for LookupErrors {
+    fn resolve(
+        &self,
+        uri: &http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
+        self.0
+            .resolve(uri, config, timeout)
+            .map_err(|error| match error {
+                ureq::Error::Io(e) => ureq::Error::Io(LookupFailed::wrap(e)),
+                other => other,
+            })
     }
 }
 

@@ -608,6 +608,32 @@ fn a_refused_connection_is_a_connect_error_without_the_url() {
     }
 }
 
+// RFC 6761, 6.4: names under `.invalid` do not resolve. Nothing was sent, so a POST too is
+// tried again, and `is_connect` says so to the caller (`TransportError`'s docs).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_does_not_resolve_is_a_connect_error() {
+    for request in [ApiRequest::get("/x"), ApiRequest::post("/pay")] {
+        let (async_client, blocking_client) = both_on(
+            "https://no-such-host.invalid",
+            fast_retries(),
+            Duration::from_secs(20),
+        );
+        let in_async = async_client
+            .execute_call(json_call(request.clone()), &NoAuth)
+            .await;
+        let call = json_call(request);
+        let in_blocking = off_runtime(move || blocking_client.execute_call(call, &NoAuth)).await;
+        for result in [in_async, in_blocking] {
+            let err = result.unwrap_err();
+            let Error::Transport(e) = &err else {
+                panic!("{err:?}");
+            };
+            assert!(e.is_connect() && e.is_request(), "{e:?}");
+            assert!(!e.is_timeout() && !e.is_body(), "{e:?}");
+            assert!(std::error::Error::source(e).is_some(), "{e:?}");
+        }
+    }
+}
 #[test]
 fn a_base_url_without_two_slashes_is_refused_unquoted() {
     for url in [

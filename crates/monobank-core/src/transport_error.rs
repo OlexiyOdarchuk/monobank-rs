@@ -246,7 +246,7 @@ impl TransportError {
             E::ConnectProxyFailed(_) => (Self::connect_kind(), false),
             // Not `InvalidData`: rustls reports a failed handshake so, but also a TLS
             // error in the middle of an answer, after which a POST must not be repeated.
-            E::Io(e) if connect_kind(e) => (Self::connect_kind(), true),
+            E::Io(e) if LookupFailed::is(e) || connect_kind(e) => (Self::connect_kind(), true),
             E::Io(_) | E::Protocol(_) => (
                 Kind {
                     request: true,
@@ -424,6 +424,37 @@ impl core::error::Error for TransportError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         let source: &(dyn core::error::Error + 'static) = self.source.as_deref()?;
         Some(source)
+    }
+}
+
+/// The error of looking up a host name, inside the `io::Error` ureq carries it in, so
+/// [`TransportError::from_ureq`] knows that nothing was sent.
+#[cfg(feature = "blocking")]
+#[derive(Debug)]
+pub(crate) struct LookupFailed(std::io::Error);
+
+#[cfg(feature = "blocking")]
+impl LookupFailed {
+    pub(crate) fn wrap(error: std::io::Error) -> std::io::Error {
+        std::io::Error::new(error.kind(), Self(error))
+    }
+
+    fn is(error: &std::io::Error) -> bool {
+        error.get_ref().is_some_and(|inner| inner.is::<Self>())
+    }
+}
+
+#[cfg(feature = "blocking")]
+impl fmt::Display for LookupFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("could not look up the host name")
+    }
+}
+
+#[cfg(feature = "blocking")]
+impl std::error::Error for LookupFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
     }
 }
 
