@@ -94,12 +94,24 @@ async fn rejections_are_logged_by_variant_and_status_only() {
         .handle(&HeaderMap::new(), paid.as_bytes(), ok)
         .await;
     assert_eq!(error.unwrap_err().status().as_u16(), 401);
-    // 400: signed, not an invoice.
+    // Not an invoice. Forged: 401, and nothing says what is wrong with the body.
     let bad = r#"{"invoiceId":"","note":"BODY-SECRET QUERY-SECRET"}"#;
+    let before = capture.lines.lock().unwrap().len();
     let error = receiver
-        .handle(&signer.sign(bad).unwrap().headers, bad.as_bytes(), ok)
+        .handle(&signer.sign("{}").unwrap().headers, bad.as_bytes(), ok)
         .await;
-    assert_eq!(error.unwrap_err().status().as_u16(), 400);
+    assert_eq!(error.unwrap_err().status().as_u16(), 401);
+    let about = |line: &&String| line.contains("could not read") || line.contains("invoiceId");
+    let forged = capture.lines.lock().unwrap()[before..].to_vec();
+    assert_eq!(forged.iter().filter(about).count(), 0, "{forged:#?}");
+    // Signed: 200, with one line that names the field.
+    let before = capture.lines.lock().unwrap().len();
+    receiver
+        .handle(&signer.sign(bad).unwrap().headers, bad.as_bytes(), ok)
+        .await
+        .unwrap();
+    let signed = capture.lines.lock().unwrap()[before..].to_vec();
+    assert!(signed.iter().filter(about).count() >= 1, "{signed:#?}");
     // 500: the handler failed, with an error that quotes data.
     let error = receiver
         .handle(
@@ -145,7 +157,7 @@ async fn rejections_are_logged_by_variant_and_status_only() {
     let warn = Level::WARN.to_string();
     for (line, level, variant, status) in [
         (rejected[0], &debug, "Signature", 401),
-        (rejected[1], &warn, "InvalidBody", 400),
+        (rejected[1], &debug, "Signature", 401),
         (rejected[2], &warn, "Handler", 500),
         (rejected[3], &debug, "TooLarge", 413),
         (rejected[4], &debug, "KeyUnavailable", 503),

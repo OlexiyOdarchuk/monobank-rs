@@ -23,10 +23,11 @@
 //!    endpoint, then call [`Client::set_webhook`](crate::Client::set_webhook) again.
 //!
 //! A [client payment](crate::payment) created without a `callbackUrl` sends its final
-//! status to this webhook too. That body is no statement event, so the receiver hands
-//! it to your handler as [`WebhookEvent::Unparsed`], or answers 401 if it comes
-//! unsigned. Whether and how the bank signs it is unknown until a live check: give
-//! payments a callback URL of their own
+//! status to this webhook too, without a `type`: [`WebhookEvent::Payment`]. The spec does
+//! not say whether the bank signs it, and no live check has shown it: an unsigned one is
+//! answered 401 like any other, so do not rely on it for a payment's result. Ask
+//! [`Client::payment_status`](crate::Client::payment_status), or give the payment a
+//! callback URL of its own
 //! ([`PaymentRequest::callback_url`](crate::payment::PaymentRequest::callback_url)).
 //!
 //! Signatures: the personal spec (`v250818`) documents none (the corporate spec
@@ -353,6 +354,7 @@
 //! [`monobank_core::webhook`].
 
 pub(crate) mod event;
+mod payment;
 #[cfg(feature = "tokio")]
 pub(crate) mod receiver;
 #[cfg(feature = "tokio")]
@@ -362,6 +364,7 @@ mod unparsed;
 mod verify;
 
 pub use event::{StatementEvent, UnknownEvent, WebhookEvent, parse};
+pub use payment::PaymentEvent;
 #[cfg(feature = "tokio")]
 pub use receiver::{DEFAULT_KEY_TIMEOUT, Receiver, ReceiverBuilder};
 pub use unparsed::UnparsedEvent;
@@ -378,4 +381,5 @@ pub use monobank_core::webhook::InvalidBody;
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL,
     Deduper, Delivery, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
+    WebhookNotice,
 };

@@ -64,8 +64,8 @@
 //! let receiver = monobank_acquiring::webhook::Receiver::new(client);
 //! let post = signer.sign(body.to_string())?;
 //! receiver
-//!     .handle(&post.headers, &post.body, |invoice| async move {
-//!         assert_eq!(invoice.invoice_id, id);
+//!     .handle(&post.headers, &post.body, |event| async move {
+//!         assert_eq!(event.as_invoice().map(|invoice| &invoice.invoice_id), Some(&id));
 //!         Ok::<_, std::convert::Infallible>(())
 //!     })
 //!     .await?;

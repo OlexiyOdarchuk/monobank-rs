@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 
+use super::payment::{PaymentEvent, Unique, is_payment};
 use super::unparsed::UnparsedEvent;
 use crate::client_info::AccountId;
 use crate::prelude::*;
@@ -19,13 +20,15 @@ pub(super) const STATEMENT_ITEM: &str = "StatementItem";
 /// An event the bank sent to the webhook, from [`parse`] or a
 /// [`Receiver`](super::Receiver).
 ///
-/// The spec (`v250818`) documents one type, `StatementItem`: a new transaction on one
-/// of the client's accounts or jars. A transfer between two of the client's own
+/// The spec documents one type, `StatementItem`: a new transaction on one of the
+/// client's accounts or jars, and one body without a type, the final state of a
+/// [`Payment`](Self::Payment). A transfer between two of the client's own
 /// accounts gives two events, one per account (observed on 2026-12-16). Another type
 /// the bank may add later is [`Unknown`](Self::Unknown), not an error, so a new kind
 /// of event never makes the receiver answer 400. A signed body the SDK cannot parse
 /// reaches the handler as [`Unparsed`](Self::Unparsed): store it and alert, and send
-/// its [report](UnparsedEvent::report).
+/// its [report](UnparsedEvent::report). So does one that names a key twice, or has no
+/// transaction or payment id, status, amount or currency: it never looks like a payment.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 #[allow(
@@ -35,6 +38,9 @@ pub(super) const STATEMENT_ITEM: &str = "StatementItem";
 pub enum WebhookEvent {
     /// `type: "StatementItem"`: a transaction.
     StatementItem(StatementEvent),
+    /// The final state of a payment made through the API without a callback URL of its
+    /// own, on a personal webhook. It has no `type`.
+    Payment(PaymentEvent),
     /// A `type` the SDK does not know yet, with its `data` as JSON.
     Unknown(UnknownEvent),
     /// A signed body the SDK cannot parse (a value of another JSON type, a field
@@ -45,13 +51,14 @@ pub enum WebhookEvent {
 
 impl WebhookEvent {
     /// The `type` of the event as the bank sent it, such as `"StatementItem"`; empty
-    /// for [`Unparsed`](Self::Unparsed), whose type could not be read as such.
+    /// for a [`Payment`](Self::Payment), which has none, and for
+    /// [`Unparsed`](Self::Unparsed), whose type could not be read as such.
     #[must_use]
     pub fn event_type(&self) -> &str {
         match self {
             Self::StatementItem(_) => STATEMENT_ITEM,
             Self::Unknown(event) => event.event_type(),
-            Self::Unparsed(_) => "",
+            Self::Payment(_) | Self::Unparsed(_) => "",
         }
     }
 
@@ -60,7 +67,16 @@ impl WebhookEvent {
     pub fn as_statement_item(&self) -> Option<&StatementEvent> {
         match self {
             Self::StatementItem(event) => Some(event),
-            Self::Unknown(_) | Self::Unparsed(_) => None,
+            Self::Payment(_) | Self::Unknown(_) | Self::Unparsed(_) => None,
+        }
+    }
+
+    /// The final state of a payment, if the event is one.
+    #[must_use]
+    pub fn as_payment(&self) -> Option<&PaymentEvent> {
+        match self {
+            Self::Payment(event) => Some(event),
+            Self::StatementItem(_) | Self::Unknown(_) | Self::Unparsed(_) => None,
         }
     }
 }
@@ -71,14 +87,16 @@ impl WebhookEvent {
 ///   was made part of it because one transfer between the client's own accounts gives
 ///   two events, one per account, and nothing then said their ids differ. monobank's
 ///   support said on 2026-12-23 that transaction ids are unique, also across a client's
-///   accounts; the account stays in the key, since a new key would not match the
-///   events a persistent deduper already recorded. An event with an empty account or
-///   id has no key and is always new.
+///   accounts; the account stays in the key all the same.
+/// - a [`Payment`](WebhookEvent::Payment): `payment|<hex SHA-256 of the body>`.
 /// - an [`Unknown`](WebhookEvent::Unknown) event: `unknown|<type>|<hex SHA-256 of
 ///   its data as sent>`, so a replay of a type the SDK does not know yet is not
 ///   processed again. One without `data` has no key and is always new.
 /// - an [`Unparsed`](WebhookEvent::Unparsed) event: `body|<hex SHA-256 of the body>`,
 ///   as nothing in it can be read reliably.
+///
+/// In a store each begins with the API's name, `personal|` or `corporate|`, so receivers
+/// of several APIs can share one.
 ///
 /// Never use `X-Sign` as the key: one event has several valid signatures (raw or DER,
 /// either `s`).
@@ -94,6 +112,7 @@ impl DedupKey for WebhookEvent {
                     Some(Cow::Owned(format!("{account}|{id}")))
                 }
             }
+            Self::Payment(event) => Some(Cow::Owned(event.dedup_key())),
             Self::Unknown(event) => event.dedup_key.as_deref().map(Cow::Borrowed),
             Self::Unparsed(event) => Some(Cow::Owned(event.dedup_key())),
         }
@@ -101,7 +120,8 @@ impl DedupKey for WebhookEvent {
 }
 
 /// The bank's envelope for the types it sends, `{"type": ..., "data": ...}`, with an
-/// [`Unknown`](WebhookEvent::Unknown) event's `data` written as it was sent; and the SDK's
+/// [`Unknown`](WebhookEvent::Unknown) event's `data` written as it was sent; the body of a
+/// [`Payment`](WebhookEvent::Payment) as it was sent; and the SDK's
 /// own `{"unparsed": "<base64 of the body>"}` for an [`Unparsed`](WebhookEvent::Unparsed)
 /// one, whose body may not be JSON at all (maintainer, 2026-12-24, #102). So an event
 /// can go through a queue: `Deserialize` reads the envelope as [`parse`] does and
@@ -131,6 +151,7 @@ impl Serialize for WebhookEvent {
                 out.serialize_field("data", event)?;
                 out.end()
             }
+            Self::Payment(event) => event.raw().serialize(serializer),
             Self::Unknown(event) => {
                 let mut out = serializer
                     .serialize_struct("WebhookEvent", 1 + usize::from(event.raw.is_some()))?;
@@ -256,7 +277,8 @@ impl fmt::Debug for UnknownEvent {
 /// [`verify`](super::verify) accepted, or use [`Receiver`](super::Receiver), which
 /// does both. The body is `{"type": "StatementItem", "data": {"account": "...",
 /// "statementItem": {...}}}` (the spec, `POST /personal/webhook`); another `type` is
-/// kept as [`WebhookEvent::Unknown`].
+/// kept as [`WebhookEvent::Unknown`], and an object with a `paymentId` and no `type` is a
+/// [`WebhookEvent::Payment`].
 ///
 /// ```
 /// use monobank_personal::webhook::{WebhookEvent, parse};
@@ -275,8 +297,8 @@ impl fmt::Debug for UnknownEvent {
 ///
 /// # Errors
 ///
-/// [`InvalidBody`] if the body is not JSON, has no `type`, or is a `StatementItem`
-/// event of another shape. Its `Display` and `Debug` never quote the body.
+/// [`InvalidBody`] if the body is not JSON, has neither a `type` nor a `paymentId`, names
+/// a key twice, or is a transaction or a payment of another shape or without its id. Its `Display` and `Debug` never quote the body.
 pub fn parse(body: &[u8]) -> Result<WebhookEvent, InvalidBody> {
     #[derive(Deserialize)]
     struct Head<'a> {
@@ -288,11 +310,19 @@ pub fn parse(body: &[u8]) -> Result<WebhookEvent, InvalidBody> {
         data: T,
     }
 
+    if is_payment(body) {
+        return PaymentEvent::read(body).map(WebhookEvent::Payment);
+    }
     // Two passes over a body of a few kilobytes: the first finds the type, so the
     // second reports errors at their place in the body.
     let head: Head<'_> = serde_json::from_slice(body).map_err(InvalidBody::json)?;
     if head.event_type == STATEMENT_ITEM {
         let body: Body<StatementEvent> = serde_json::from_slice(body).map_err(InvalidBody::json)?;
+        if blank_id(&body.data).is_some() {
+            return Err(InvalidBody::new(
+                "the account or the transaction's id is empty",
+            ));
+        }
         Ok(WebhookEvent::StatementItem(body.data))
     } else {
         #[derive(Deserialize)]
@@ -304,6 +334,7 @@ pub fn parse(body: &[u8]) -> Result<WebhookEvent, InvalidBody> {
         let (data, dedup_key) = match raw.data {
             None => (serde_json::Value::Null, None),
             Some(raw) => {
+                serde_json::from_str::<Unique>(raw.get()).map_err(InvalidBody::json)?;
                 let data = serde_json::from_str(raw.get()).map_err(InvalidBody::json)?;
                 // The bytes as sent, not the parsed value: the key must not depend on
                 // how this version of the SDK would write the JSON.
@@ -318,6 +349,18 @@ pub fn parse(body: &[u8]) -> Result<WebhookEvent, InvalidBody> {
             raw: raw.data.map(RawValue::to_owned),
             dedup_key,
         }))
+    }
+}
+
+/// The id of a transaction event that is there and names nothing, by its path. Without
+/// both, a redelivery could not be told from another transaction.
+pub(super) fn blank_id(event: &StatementEvent) -> Option<&'static str> {
+    if event.account.as_str().trim().is_empty() {
+        Some("data.account")
+    } else if event.statement_item.id.as_str().trim().is_empty() {
+        Some("data.statementItem.id")
+    } else {
+        None
     }
 }
 
@@ -336,6 +379,8 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 mod tests {
     use monobank_types::Currency;
 
+    use crate::Money;
+    use crate::payment::PaymentState;
     use crate::webhook::UnparsedEvent;
 
     use super::*;
@@ -402,6 +447,126 @@ mod tests {
         // The type is matched exactly.
         let event = parse(br#"{"type":"statementitem","data":{}}"#).unwrap();
         assert!(matches!(event, WebhookEvent::Unknown(_)));
+    }
+
+    /// The body of `/personal/payment/status` (the spec's `ClientPaymentStatus`).
+    const PAYMENT: &str = r#"{"paymentId":"p-1","externalId":"order-7","status":"success","amount":15000,"ccy":980,"purpose":"Taras Shevchenko","modified":"2026-12-18T10:00:00Z"}"#;
+
+    #[test]
+    fn the_final_state_of_a_payment_is_an_event_of_its_own() {
+        let event = parse(PAYMENT.as_bytes()).unwrap();
+        assert_eq!(event.event_type(), "");
+        assert!(event.as_statement_item().is_none());
+        let payment = event.as_payment().unwrap();
+        assert_eq!(payment.status().payment_id.as_str(), "p-1");
+        assert_eq!(payment.status().status, PaymentState::Success);
+        assert_eq!(payment.amount(), Money::new(15_000, Currency::UAH));
+        // The digest is `sha256sum`'s.
+        assert_eq!(
+            event.dedup_key().as_deref(),
+            Some("payment|b7e94c966a38f6d21ca948bf0fa02074f9810b2a8485a9b646f5663ee20ffd62")
+        );
+        let shown = format!("{event:?}");
+        assert!(
+            !shown.contains("Taras") && !shown.contains("15000"),
+            "{shown}"
+        );
+        // Through a queue, as sent.
+        let form = serde_json::to_string(&event).unwrap();
+        assert_eq!(form, PAYMENT);
+        assert_eq!(serde_json::from_str::<WebhookEvent>(&form).unwrap(), event);
+        // The four it cannot do without are enough.
+        let least = r#"{"paymentId":"p-1","status":"failed","amount":1,"ccy":980}"#;
+        assert!(parse(least.as_bytes()).unwrap().as_payment().is_some());
+        // With a `type` it is an event of that type.
+        let typed =
+            r#"{"type":"Payment","paymentId":"p-1","status":"success","amount":1,"ccy":980}"#;
+        assert!(matches!(
+            parse(typed.as_bytes()),
+            Ok(WebhookEvent::Unknown(_))
+        ));
+    }
+
+    #[test]
+    fn a_payment_without_its_id_status_amount_or_currency_is_none() {
+        for (from, to, reason) in [
+            (r#""p-1""#, r#"" ""#, "paymentId: empty"),
+            (r#""p-1""#, "null", "paymentId: expected a string, got null"),
+            (r#""success""#, r#""""#, "status: empty"),
+            (r#""status":"success","#, "", "status: missing"),
+            (r#""amount":15000,"#, "", "amount: missing"),
+            ("15000", "null", "amount: expected an integer, got null"),
+            (
+                "15000",
+                r#""15000""#,
+                "amount: expected an integer, got a string",
+            ),
+            (r#""ccy":980,"#, "", "ccy: missing"),
+            (
+                r#""amount":15000"#,
+                r#""amount":15000,"amount":1"#,
+                "amount: repeated",
+            ),
+            (
+                r#""paymentId":"p-1""#,
+                r#""paymentId":"p-1","paymentId":"p-2""#,
+                "paymentId: repeated",
+            ),
+        ] {
+            assert!(PAYMENT.contains(from));
+            let body = PAYMENT.replacen(from, to, 1);
+            assert!(parse(body.as_bytes()).is_err(), "{body}");
+            let event = UnparsedEvent::from_body(body.as_bytes());
+            assert_eq!(event.reason(), reason, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_transaction_without_an_id_is_no_event() {
+        for (from, reason) in [
+            ("ZuHWzqkKGVo=", "data.statementItem.id: empty"),
+            ("kKGVoZuHWzqVoZuH", "data.account: empty"),
+        ] {
+            let body = SPEC_EVENT.replacen(from, " ", 1);
+            assert!(parse(body.as_bytes()).is_err());
+            assert_eq!(UnparsedEvent::from_body(body.as_bytes()).reason(), reason);
+        }
+    }
+
+    #[test]
+    fn a_key_that_came_twice_is_no_event_however_deep() {
+        for (body, reason) in [
+            (
+                SPEC_EVENT.replacen(r#""amount":-95000"#, r#""amount":-95000,"amount":95000"#, 1),
+                "data.statementItem.amount: repeated",
+            ),
+            (
+                SPEC_EVENT.replacen(r#""data":{"#, r#""data":null,"data":{"#, 1),
+                "data: repeated",
+            ),
+            (
+                r#"{"type":"Other","data":{"id":1,"id":2}}"#.to_owned(),
+                "data.?: repeated",
+            ),
+            (
+                r#"{"type":"Other","data":[{"name":{"id":1,"id":2}}]}"#.to_owned(),
+                "data[0]: repeated",
+            ),
+            (
+                r#"{"type":"Other","data":1,"data":2}"#.to_owned(),
+                "data: repeated",
+            ),
+        ] {
+            assert!(parse(body.as_bytes()).is_err(), "{body}");
+            assert_eq!(
+                UnparsedEvent::from_body(body.as_bytes()).reason(),
+                reason,
+                "{body}"
+            );
+        }
+        // One name in two objects is no repeat.
+        let body = r#"{"type":"Other","data":[{"id":1},{"id":1,"in":{"id":1}}]}"#;
+        assert!(parse(body.as_bytes()).is_ok());
     }
 
     #[test]
@@ -568,16 +733,6 @@ mod tests {
             let error = serde_json::from_str::<WebhookEvent>(text).unwrap_err();
             let shown = format!("{error} {error:?}");
             assert!(!shown.contains("Taras"), "{text}: {shown}");
-        }
-    }
-
-    #[test]
-    fn an_empty_account_or_id_gives_no_key() {
-        for (account, id) in [("", "i"), ("a", "")] {
-            let body = format!(
-                r#"{{"type":"StatementItem","data":{{"account":"{account}","statementItem":{{"id":"{id}","time":1,"mcc":1,"originalMcc":1,"hold":false,"amount":1,"operationAmount":1,"currencyCode":980,"commissionRate":0,"cashbackAmount":0,"balance":1}}}}}}"#
-            );
-            assert_eq!(parse(body.as_bytes()).unwrap().dedup_key(), None);
         }
     }
 

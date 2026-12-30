@@ -82,6 +82,13 @@ fn sha256_hex(body: &[u8]) -> String {
         .collect()
 }
 
+/// The signing secret comes from the application, whatever way it is given.
+#[test]
+fn reports_of_deliveries_are_held() {
+    let via = format!("{:?}", report_via());
+    assert!(via.contains("comes from the application"), "{via}");
+}
+
 #[test]
 fn spec_vector_only_tests_the_mac() {
     verify_signature(
@@ -830,10 +837,11 @@ fn tokens_that_cannot_be_read_or_are_none_answer_503() {
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
-// 2. A valid MAC with a timestamp outside ±300 s is 503; the MAC comes first, so a bad
-// one stays 401 whatever the time.
+// 2. A timestamp outside ±300 s is 503. It is checked with the headers, before the body
+// is read (#456), so before the MAC: a delivery with one of the app's tokens and an old
+// time is 503 whoever signed it.
 #[test]
-fn a_valid_mac_outside_the_window_answers_503() {
+fn a_time_outside_the_window_answers_503() {
     let r = receiver();
     let h = signed(BODY, 1000, EVENT, "payment.incoming");
     for (now, behind) in [(1301, 301), (699, -301), (i64::MAX, i64::MAX - 1000)] {
@@ -848,8 +856,14 @@ fn a_valid_mac_outside_the_window_answers_503() {
     }
     let mut forged = h;
     forged.insert("x-bank-signature", "0".repeat(64).parse().unwrap());
-    for now in [699, 1000, 1301] {
-        assert_eq!(status(&r, &forged, BODY, now), 401);
+    for (now, expected) in [
+        (699, 503),
+        (700, 401),
+        (1000, 401),
+        (1300, 401),
+        (1301, 503),
+    ] {
+        assert_eq!(status(&r, &forged, BODY, now), expected, "{now}");
     }
     // A time the signature covers but no `i64` holds is malformed: 401.
     let h = sign(
@@ -2119,5 +2133,260 @@ fn json_numbers_by_the_grammar() {
         "--1", "e5",
     ] {
         assert!(!is_json_number(not), "{not:?}");
+    }
+}
+
+/// The checks that need no body come before it is read, on both frameworks (#456).
+#[cfg(all(feature = "axum", feature = "actix-web"))]
+mod before_the_body {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Framework {
+        Axum,
+        Actix,
+    }
+    const BOTH: [Framework; 2] = [Framework::Axum, Framework::Actix];
+
+    /// What the sender sees, and whether its body was read.
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        status: u16,
+        content_type: String,
+        text: String,
+        read: bool,
+    }
+
+    fn json(status: u16, text: &str, read: bool) -> Seen {
+        Seen {
+            status,
+            content_type: "application/json".to_owned(),
+            text: format!("{{\"error\":\"{text}\"}}\n"),
+            read,
+        }
+    }
+
+    /// Posts `BODY` as a stream that notes whether it was asked for.
+    async fn post(
+        on: Framework,
+        receiver: Receiver,
+        method: http::Method,
+        headers: &HeaderMap,
+    ) -> Seen {
+        let read = Arc::new(AtomicBool::new(false));
+        let note = Arc::clone(&read);
+        let chunk = async move {
+            note.store(true, Ordering::SeqCst);
+            bytes(BODY)
+        };
+        let handler = |_| async { Ok::<_, String>(()) };
+        let (status, content_type, text) = match on {
+            Framework::Axum => {
+                use futures_util::{FutureExt as _, StreamExt as _};
+                use tower::ServiceExt as _;
+                let stream = chunk.into_stream().map(Ok::<_, std::io::Error>);
+                let body = axum::body::Body::from_stream(stream);
+                let mut request = http::Request::builder().method(method).body(body).unwrap();
+                *request.headers_mut() = headers.clone();
+                let answer = receiver
+                    .into_router(handler)
+                    .oneshot(request)
+                    .await
+                    .unwrap();
+                let (parts, body) = answer.into_parts();
+                let kind = parts.headers.get("content-type").cloned();
+                let text = axum::body::to_bytes(body, 1000).await.unwrap();
+                let kind = kind.map(|kind| kind.to_str().unwrap().to_owned());
+                (parts.status.as_u16(), kind, text)
+            }
+            Framework::Actix => {
+                use actix_web::dev::Payload;
+                use actix_web::test::{TestRequest, call_service, init_service, read_body};
+                use futures_util::{FutureExt as _, StreamExt as _};
+                let resource = receiver.into_actix_resource("/", handler);
+                let app = init_service(actix_web::App::new().service(resource)).await;
+                let method = actix_web::http::Method::from_bytes(method.as_str().as_bytes());
+                let mut request = TestRequest::default().method(method.unwrap()).uri("/");
+                for (name, value) in headers {
+                    request = request.append_header((name.as_str(), value.as_bytes()));
+                }
+                let stream = chunk
+                    .into_stream()
+                    .map(Ok::<_, actix_web::error::PayloadError>);
+                let payload: Payload = Payload::Stream {
+                    payload: Box::pin(stream),
+                };
+                let request = request.to_request().replace_payload(payload).0;
+                let answer = call_service(&app, request).await;
+                let kind = answer.headers().get("content-type").cloned();
+                let kind = kind.map(|kind| kind.to_str().unwrap().to_owned());
+                (answer.status().as_u16(), kind, read_body(answer).await)
+            }
+        };
+        Seen {
+            status,
+            content_type: content_type.unwrap_or_default(),
+            text: String::from_utf8(text.to_vec()).unwrap(),
+            read: read.load(Ordering::SeqCst),
+        }
+    }
+
+    fn bytes(text: &'static str) -> axum::body::Bytes {
+        axum::body::Bytes::from_static(text.as_bytes())
+    }
+
+    fn now() -> i64 {
+        Timestamp::now().as_second()
+    }
+
+    /// A token that is not the app's, no token, a header missing, malformed or twice, an
+    /// old time, an unknown version: refused unread, in JSON.
+    #[tokio::test]
+    async fn a_delivery_refused_by_its_headers_is_not_read() {
+        let good = signed(BODY, now(), EVENT, "payment.incoming");
+        let but = |name: &'static str, value: &str| {
+            let mut headers = good.clone();
+            headers.insert(name, value.parse().unwrap());
+            headers
+        };
+        let without = |name: &'static str| {
+            let mut headers = good.clone();
+            headers.remove(name);
+            headers
+        };
+        let mut twice = good.clone();
+        twice.append("x-bank-event-id", EVENT.parse().unwrap());
+        let refused = json(401, "invalid signature", false);
+        for on in BOTH {
+            for headers in [
+                without("authorization"),
+                but("authorization", "Bearer another"),
+                without("x-bank-signature-version"),
+                without("x-bank-event-id"),
+                but("x-bank-delivery-id", "not-a-uuid"),
+                but("x-bank-event-type", "payment"),
+                but("x-bank-timestamp", "yesterday"),
+                without("x-bank-signature"),
+                but("x-bank-signature", "not hex"),
+                twice.clone(),
+            ] {
+                let seen = post(on, receiver(), http::Method::POST, &headers).await;
+                assert_eq!(seen, refused, "{on:?}");
+            }
+            let old = signed(BODY, now() - 400, EVENT, "payment.incoming");
+            assert_eq!(
+                post(on, receiver(), http::Method::POST, &old).await,
+                json(503, "timestamp outside the allowed window", false)
+            );
+            let version = but("x-bank-signature-version", "2");
+            assert_eq!(
+                post(on, receiver(), http::Method::POST, &version).await,
+                json(503, "signature version not supported", false)
+            );
+            assert_eq!(
+                post(on, receiver(), http::Method::GET, &good).await,
+                json(405, "method not allowed", false)
+            );
+            // The headers are right: the body is read, and then the signature decides.
+            let forged = but("x-bank-signature", &"0".repeat(64));
+            assert_eq!(
+                post(on, receiver(), http::Method::POST, &forged).await,
+                json(401, "invalid signature", true)
+            );
+            let accepted = post(on, receiver(), http::Method::POST, &good).await;
+            assert_eq!((accepted.status, accepted.read), (200, true));
+            assert_eq!(accepted.text, "");
+        }
+    }
+
+    type Rejections = Arc<Mutex<Vec<(&'static str, u16)>>>;
+
+    fn reporting(builder: ReceiverBuilder) -> (Receiver, Rejections) {
+        let seen = Rejections::default();
+        let hook = Arc::clone(&seen);
+        let receiver = builder
+            .on_rejected(move |error| {
+                let mut seen = hook.lock().unwrap();
+                seen.push((error.log_name(), error.status().as_u16()));
+            })
+            .build()
+            .unwrap();
+        (receiver, seen)
+    }
+
+    /// The tokens may come from a store: asked once a delivery, given 3 s, and a failure
+    /// is the bank's 503 to retry. The body waits for none of it.
+    #[tokio::test(start_paused = true)]
+    async fn the_tokens_may_be_looked_up_asynchronously() {
+        let good = signed(BODY, now(), EVENT, "payment.incoming");
+        for on in BOTH {
+            for (takes, tokens, status) in [
+                (2, Ok(vec![Secret::new("older"), Secret::new(TOKEN)]), 200),
+                (2, Ok(vec![Secret::new("older")]), 401),
+                (0, Ok(Vec::new()), 503),
+                (0, Err("the store is down"), 503),
+                (4, Ok(vec![Secret::new(TOKEN)]), 503),
+            ] {
+                let asked = Arc::new(AtomicUsize::new(0));
+                let count = Arc::clone(&asked);
+                let builder = Receiver::builder_async(Secret::new(KEY), move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let tokens = tokens.clone();
+                    async move {
+                        tokio::time::sleep(Duration::from_secs(takes)).await;
+                        tokens
+                    }
+                });
+                let (receiver, seen) = reporting(builder);
+                let start = tokio::time::Instant::now();
+                let answer = post(on, receiver, http::Method::POST, &good).await;
+                assert_eq!((answer.status, answer.read), (status, status == 200));
+                assert_eq!(start.elapsed().as_secs(), takes.min(3));
+                assert_eq!(asked.load(Ordering::SeqCst), 1);
+                let expected = match status {
+                    200 => vec![],
+                    401 => vec![("Signature", 401)],
+                    _ => vec![("TokensUnavailable", 503)],
+                };
+                assert_eq!(*seen.lock().unwrap(), expected);
+            }
+        }
+    }
+
+    /// A panic in the token lookup is answered 500 and reported, as one in a deduper.
+    #[tokio::test]
+    async fn a_panic_in_the_token_lookup_answers_500() {
+        let good = signed(BODY, now(), EVENT, "payment.incoming");
+        for on in BOTH {
+            let builder = Receiver::builder(Secret::new(KEY), || -> Option<Secret> {
+                panic!("the token store is broken")
+            });
+            let (receiver, seen) = reporting(builder);
+            let answer = post(on, receiver, http::Method::POST, &good).await;
+            assert_eq!(answer, json(500, "handler failed", false));
+            assert_eq!(*seen.lock().unwrap(), [("Handler", 500)]);
+        }
+    }
+
+    /// `handle`, for a host that read the body: its size first, then the same checks.
+    #[tokio::test]
+    async fn handle_looks_at_the_size_first() {
+        let receiver = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
+            .max_body_bytes(10)
+            .build()
+            .unwrap();
+        let handled = receiver
+            .handle(&HeaderMap::new(), BODY.as_bytes(), |_| async {
+                Ok::<_, String>(())
+            })
+            .await;
+        assert_eq!(handled.unwrap_err().status(), 413);
+        let received = receiver.receive(&HeaderMap::new(), BODY.as_bytes()).await;
+        assert_eq!(received.unwrap_err().status(), 413);
+        let received = receiver.receive(&HeaderMap::new(), b"{}").await;
+        assert_eq!(received.unwrap_err().status(), 401);
     }
 }

@@ -7,8 +7,7 @@ use monobank_core::webhook::__actix::{
     BodyError, accepted, malformed_headers, not_allowed, read_body, request_headers,
 };
 
-use super::Receiver;
-use crate::invoice::Invoice;
+use super::{Receiver, WebhookEvent};
 
 impl Receiver {
     /// A ready [`actix_web::Resource`] for the webhook URL at `path`: POST runs
@@ -50,11 +49,14 @@ impl Receiver {
     /// ```no_run
     /// use actix_web::{App, HttpServer};
     /// use monobank_acquiring::Client;
-    /// use monobank_acquiring::invoice::Invoice;
-    /// use monobank_acquiring::webhook::Receiver;
+    /// use monobank_acquiring::webhook::{Receiver, WebhookEvent};
     ///
-    /// async fn on_invoice(invoice: Invoice) -> Result<(), std::convert::Infallible> {
-    ///     println!("{} is {}", invoice.invoice_id, invoice.status);
+    /// async fn on_event(event: WebhookEvent) -> Result<(), std::convert::Infallible> {
+    ///     match event {
+    ///         WebhookEvent::Invoice(i) => println!("{} is {}", i.invoice_id, i.status),
+    ///         WebhookEvent::Unparsed(event) => eprintln!("{}", event.report()),
+    ///         _ => {}
+    ///     }
     ///     Ok(())
     /// }
     ///
@@ -65,7 +67,7 @@ impl Receiver {
     /// let secret = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET")?;
     /// let path = format!("/webhooks/monobank/acquiring/{secret}");
     /// HttpServer::new(move || {
-    ///     App::new().service(receiver.clone().into_actix_resource(&path, on_invoice))
+    ///     App::new().service(receiver.clone().into_actix_resource(&path, on_event))
     /// })
     /// .bind(("0.0.0.0", 8080))?
     /// .run()
@@ -75,7 +77,7 @@ impl Receiver {
     /// ```
     pub fn into_actix_resource<F, Fut, E>(self, path: &str, handler: F) -> actix_web::Resource
     where
-        F: Fn(Invoice) -> Fut + Clone + Send + Sync + 'static,
+        F: Fn(WebhookEvent) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Result<(), E>> + Send + 'static,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
     {

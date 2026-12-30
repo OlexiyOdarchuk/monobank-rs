@@ -156,8 +156,8 @@
 //! | Status | When |
 //! |---|---|
 //! | 200 | a new event the listeners handled, a repeat of one already handled, or (personal route) a POST with no body, the corporate bank's test of a new URL: the listeners do not run |
-//! | 200 | (personal and business routes) a signed body the SDK cannot parse, or (business) an event type it does not know: the listeners get it as `WebhookEvent::Unparsed` |
-//! | 400 | (acquiring, installment) a signed body that is not the API's event; (any route) a multipart body |
+//! | 200 | (personal, acquiring and business routes) a signed body the SDK cannot parse, or (business) an event type it does not know: the listeners get it as `WebhookEvent::Unparsed` |
+//! | 400 | (installment) a signed body that is not the API's event; (any route) a multipart body |
 //! | 401 | no signature, or not the bank's; (business) a token that is not among the app's |
 //! | 404 | (business route under [`webhooks`](crate::webhooks)) the app set up neither the signing secret nor the tokens: the route is off |
 //! | 405 | a method the route does not take, such as `GET` on the business route, off or on |
@@ -176,7 +176,9 @@
 //!
 //! A 4xx answer has a fixed text (`invalid signature`, `invalid body`, `body too
 //! large`, `the body did not arrive whole`): nothing from the request goes back to the
-//! sender.
+//! sender. The business route sends it, and a fixed text for a 5xx too, as
+//! `{"error":"..."}`, the body the corp-api spec suggests; it checks the token, the
+//! headers and the time before it reads the body.
 //!
 //! # What reaches the Laravel log
 //!
@@ -506,8 +508,11 @@ fn same_secret(expected: &[u8], given: &[u8]) -> bool {
 ))]
 pub struct RawDelivery {
     headers: HeaderMap,
-    // The failure is the handler's to answer: a route that is off says 404 first.
-    body: Result<Bytes, Unread>,
+    /// Whether the request says it is a form with files.
+    multipart: bool,
+    // Not read yet: a route that is off says 404 first, and the business route checks the
+    // token and the headers first.
+    request: laravel::axum::extract::Request,
 }
 
 /// Why there is no body.
@@ -531,30 +536,73 @@ enum Unread {
     feature = "business"
 ))]
 impl RawDelivery {
-    /// The headers and the body; a body Laravel stopped reading is refused through
-    /// `receiver`, so its log line and `on_rejected` hook see it (#334).
-    fn read(self, receiver: &impl Refuses) -> laravel::Result<(HeaderMap, Bytes)> {
-        match self.body {
-            Ok(body) => Ok((self.headers, body)),
-            Err(Unread::Multipart) => Err(laravel::abort(400)),
+    /// Laravel's bytes of the body, held to the route's limit and to `body_timeout`.
+    async fn body(self) -> Result<Bytes, Unread> {
+        if self.multipart {
+            return Err(Unread::Multipart);
+        }
+        let mut request = Request::from_http(self.request);
+        match request.load_input().await {
+            // `None` when a middleware of the app's already read a form with files.
+            Ok(()) => request.content().cloned().ok_or(Unread::Multipart),
+            Err(error) => Err(Unread::Failed(error)),
+        }
+    }
+
+    /// The body; one Laravel stopped reading is refused through `receiver`, so its log
+    /// line and `on_rejected` hook see it (#334).
+    async fn read(self, receiver: &(impl Refuses + Sync)) -> Result<Bytes, NotRead> {
+        self.body().await.map_err(|unread| match unread {
+            Unread::Multipart => NotRead::Multipart,
             // Over the route's limit with no `Content-Length` to refuse it by (Laravel
             // refuses a declared one before the handler runs).
-            Err(Unread::Failed(error)) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                Err(refusal(&receiver.refuse_too_large()))
+            Unread::Failed(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                NotRead::Refused(receiver.refuse_too_large())
             }
             // Read without a `Content-Type`, Laravel answers 400 only for a stream that
             // failed before its end, and 408 for one slower than `body_timeout`. corp-api
             // and acquiring deliver again after a 408 (their docs; personal and
             // installment do not say); corp-api never after a 400.
-            Err(Unread::Failed(error))
+            Unread::Failed(error)
                 if matches!(
                     error.status(),
                     StatusCode::BAD_REQUEST | StatusCode::REQUEST_TIMEOUT
                 ) =>
             {
-                Err(refusal(&receiver.refuse_incomplete_body()))
+                NotRead::Refused(receiver.refuse_incomplete_body())
             }
-            Err(Unread::Failed(error)) => Err(error),
+            Unread::Failed(error) => NotRead::Laravel(error),
+        })
+    }
+}
+
+/// Why a handler has no body, for its answer.
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+enum NotRead {
+    Multipart,
+    /// Reported by the receiver already.
+    Refused(monobank::webhook::WebhookError),
+    Laravel(laravel::Error),
+}
+
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+impl From<NotRead> for laravel::Error {
+    fn from(why: NotRead) -> Self {
+        match why {
+            NotRead::Multipart => laravel::abort(400),
+            // A client error with its fixed text, as `answer` gives one.
+            NotRead::Refused(error) => laravel::abort_with(error.status(), client_text(&error)),
+            NotRead::Laravel(error) => error,
         }
     }
 }
@@ -593,18 +641,6 @@ refuses!(
     "business" => monobank::business::webhook::Receiver,
 );
 
-/// The answer to a refusal made while the body was read: a client error with its fixed
-/// text, as [`answer`] gives one.
-#[cfg(any(
-    feature = "personal",
-    feature = "acquiring",
-    feature = "installment",
-    feature = "business"
-))]
-fn refusal(error: &monobank::webhook::WebhookError) -> laravel::Error {
-    laravel::abort_with(error.status(), client_text(error))
-}
-
 #[cfg(any(
     feature = "personal",
     feature = "acquiring",
@@ -627,17 +663,11 @@ impl<S: Send + Sync> FromRequest<S> for RawDelivery {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.split(';').next())
             .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("multipart/form-data"));
-        let body = if multipart {
-            Err(Unread::Multipart)
-        } else {
-            let mut request = Request::from_http(request);
-            match request.load_input().await {
-                // `None` when a middleware of the app's already read a form with files.
-                Ok(()) => request.content().cloned().ok_or(Unread::Multipart),
-                Err(error) => Err(Unread::Failed(error)),
-            }
-        };
-        Ok(Self { headers, body })
+        Ok(Self {
+            headers,
+            multipart,
+            request,
+        })
     }
 }
 
@@ -682,7 +712,8 @@ pub async fn personal(
 ) -> laravel::Result<StatusCode> {
     use monobank::personal::webhook::Receiver;
 
-    let (headers, body) = delivery.read(&*receiver)?;
+    let headers = delivery.headers.clone();
+    let body = delivery.read(&*receiver).await?;
     let receiver = Receiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
         receiver
@@ -710,12 +741,13 @@ pub async fn acquiring(
 ) -> laravel::Result<StatusCode> {
     use monobank::acquiring::webhook::Receiver;
 
-    let (headers, body) = delivery.read(&*receiver)?;
+    let headers = delivery.headers.clone();
+    let body = delivery.read(&*receiver).await?;
     let receiver = Receiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
         receiver
-            .handle(&headers, &body, |invoice| {
-                dispatch(crate::AcquiringWebhook::new(invoice))
+            .handle(&headers, &body, |event| {
+                dispatch(crate::AcquiringWebhook::new(event))
             })
             .await
     })
@@ -737,7 +769,8 @@ pub async fn installment(
     receiver: laravel::container::Inject<crate::InstallmentReceiver>,
     delivery: RawDelivery,
 ) -> laravel::Result<StatusCode> {
-    let (headers, body) = delivery.read(&*receiver)?;
+    let headers = delivery.headers.clone();
+    let body = delivery.read(&*receiver).await?;
     let receiver = crate::InstallmentReceiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
         receiver
@@ -772,9 +805,11 @@ pub fn business_routes(route: &mut Router) {
 pub(crate) async fn business_if_configured(
     off: laravel::container::Inject<crate::business::BusinessRouteOff>,
     delivery: RawDelivery,
-) -> laravel::Result<StatusCode> {
+) -> laravel::Result<laravel::axum::response::Response> {
+    use laravel::axum::response::IntoResponse as _;
+
     if off.get() {
-        return Ok(StatusCode::NOT_FOUND);
+        return Ok(StatusCode::NOT_FOUND.into_response());
     }
     let receiver = laravel::resolve::<monobank::business::webhook::Receiver>().await?;
     business(receiver, delivery).await
@@ -791,6 +826,9 @@ pub(crate) async fn business_if_configured(
 /// through `Receiver::into_router`, reported through the receiver's
 /// `refuse_incomplete_body`.
 ///
+/// The token, the headers and the time are checked before the body is read. A refusal has
+/// a JSON body, `{"error":"..."}`, whatever the request accepts.
+///
 /// # Errors
 ///
 /// The statuses in the [module docs](self).
@@ -798,21 +836,77 @@ pub(crate) async fn business_if_configured(
 pub async fn business(
     receiver: laravel::container::Inject<monobank::business::webhook::Receiver>,
     delivery: RawDelivery,
-) -> laravel::Result<StatusCode> {
-    use monobank::business::webhook::Receiver;
+) -> laravel::Result<laravel::axum::response::Response> {
+    use monobank::business::webhook::{Receiver, refusal};
+    use monobank::webhook::WebhookError;
 
-    let (headers, body) = delivery.read(&*receiver)?;
     let receiver = Receiver::clone(&receiver);
+    let headers = delivery.headers.clone();
+    // The token, the headers and the time, before the body is read; in a task, so a
+    // panic in the token lookup is reported as one in the receiver is.
+    let checked = {
+        let (receiver, headers) = (receiver.clone(), headers.clone());
+        laravel::task::spawn(async move { receiver.__check_head(&headers).await }).await
+    };
+    let head = match checked {
+        Ok(Ok(head)) => head,
+        Ok(Err(error)) => return Ok(business_answer(Ok(Err(error)))),
+        Err(error) => return Ok(business_answer(Err(TaskEnded::of(error.is_panic())))),
+    };
+    let body = match delivery.read(&receiver).await {
+        Ok(body) => body,
+        Err(NotRead::Multipart) => {
+            let error = WebhookError::from(monobank::webhook::InvalidBody::new("a form"));
+            return Ok(refusal(&error).map(laravel::axum::body::Body::from));
+        }
+        Err(NotRead::Refused(error)) => {
+            return Ok(refusal(&error).map(laravel::axum::body::Body::from));
+        }
+        Err(NotRead::Laravel(error)) => return Err(error),
+    };
     let outcome = laravel::task::spawn(async move {
         receiver
-            .handle(&headers, &body, |event| {
+            .__handle_checked(&head, &headers, &body, |event| {
                 dispatch(crate::BusinessWebhook::new(event))
             })
             .await
     })
     .await
     .map_err(|error| TaskEnded::of(error.is_panic()));
-    answer(outcome)
+    Ok(business_answer(outcome))
+}
+
+/// The answer of the business route: a refusal has the JSON body the spec suggests, as
+/// `Receiver::into_router` sends it, not Laravel's error page. A 5xx is reported to
+/// Laravel as [`answer`] reports one.
+#[cfg(feature = "business")]
+fn business_answer(
+    outcome: Result<Result<(), monobank::webhook::WebhookError>, TaskEnded>,
+) -> laravel::axum::response::Response {
+    use laravel::axum::response::IntoResponse as _;
+    use monobank::business::webhook::refusal;
+    use monobank::webhook::WebhookError;
+
+    let (answer, report) = match outcome {
+        Ok(Ok(())) => return StatusCode::OK.into_response(),
+        Ok(Err(error)) => {
+            let (status, answer) = (error.status(), refusal(&error));
+            let report = (!status.is_client_error())
+                .then(|| laravel::Error::new(status, without_source(error)));
+            (answer, report)
+        }
+        Err(ended) => (
+            refusal(&WebhookError::handler("the receiver failed")),
+            Some(laravel::Error::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ReceiverFailed(ended),
+            )),
+        ),
+    };
+    if let Some(error) = report {
+        laravel::report(error);
+    }
+    answer.map(laravel::axum::body::Body::from)
 }
 
 /// Where [`business_token_routes`] mounts the token endpoint of the corp-api payment
@@ -882,8 +976,8 @@ pub async fn business_token(
 ) -> laravel::Result<laravel::axum::response::Response> {
     use laravel::axum::response::IntoResponse as _;
 
-    let RawDelivery { headers, body } = delivery;
-    let body = match body {
+    let headers = delivery.headers.clone();
+    let body = match delivery.body().await {
         Ok(body) => body,
         // Not read, and no token request either: the endpoint refuses an empty body
         // as malformed, as it would the form's bytes.

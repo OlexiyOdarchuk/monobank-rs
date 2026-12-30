@@ -73,7 +73,9 @@ pub async fn transaction(event: Event<PersonalWebhook>) -> laravel::Result<()> {
 /// Slow work goes to the queue: the bank is answered as soon as the job is queued.
 #[listener(queued)]
 pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
-    if event.invoice.status == InvoiceStatus::Success {
+    if let Some(invoice) = event.event.as_invoice()
+        && invoice.status == InvoiceStatus::Success
+    {
         // Find the order by `invoice_id`, check the amount and currency, then mark it
         // paid. The same event can arrive again, so do nothing if it is already paid.
     }

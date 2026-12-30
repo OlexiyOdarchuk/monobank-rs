@@ -6,7 +6,7 @@ use actix_web::http::header::CONTENT_LENGTH;
 use actix_web::web::{Bytes, Payload};
 use actix_web::{HttpRequest, HttpResponse, ResponseError};
 
-use super::__body::{BodyError, within_timeout};
+use super::__body::{BodyError, declared_over, within_timeout};
 use super::WebhookError;
 
 impl ResponseError for WebhookError {
@@ -19,7 +19,7 @@ impl ResponseError for WebhookError {
         // the sender.
         HttpResponse::build(self.status_code())
             .content_type("text/plain; charset=utf-8")
-            .body(self.answer_text())
+            .body(self.public_text())
     }
 }
 
@@ -90,12 +90,8 @@ pub async fn read_body(
     limit: usize,
     timeout: std::time::Duration,
 ) -> Result<Bytes, BodyError> {
-    let declared = request
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
-    if declared.is_some_and(|length| length > u64::try_from(limit).unwrap_or(u64::MAX)) {
+    let declared = request.headers().get(CONTENT_LENGTH);
+    if declared_over(declared.and_then(|value| value.to_str().ok()), limit) {
         return Err(BodyError::TooLarge);
     }
     match within_timeout(timeout, payload.to_bytes_limited(limit)).await? {

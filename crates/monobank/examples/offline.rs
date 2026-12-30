@@ -91,7 +91,8 @@ async fn split_payment() -> Result {
     let post = signer.sign(paid.to_string())?;
     let receiver = acquiring::webhook::Receiver::new(client.clone());
     receiver
-        .handle(&post.headers, &post.body, |invoice| async move {
+        .handle(&post.headers, &post.body, |event| async move {
+            let invoice = event.as_invoice().expect("an invoice");
             assert_eq!(invoice.invoice_id.as_str(), "sale");
             Ok::<_, Infallible>(())
         })
@@ -140,7 +141,7 @@ async fn corporate_event() -> Result {
     let public = monobank::corporate::PublicClient::builder()
         .base_url(bank.base_url())
         .build()?;
-    let receiver = Receiver::builder().key_client(public).build()?;
+    let receiver = Receiver::builder().corporate().key_client(public).build()?;
 
     // The bank's test POST when the webhook is set has no body: answered 200 at once.
     let test = receiver.receive(&HeaderMap::new(), b"").await?;

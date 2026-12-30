@@ -21,7 +21,7 @@ use crate::client::Client;
 use crate::common::empty;
 use crate::common::{
     CardToken, Decimal, Email, InitiationKind, InvoiceId, MaskedPan, PaymentType, Rrn,
-    SaveCardData, SplitReceiverId, SubmerchantCode, WalletId, null_as_default,
+    SaveCardData, SplitReceiverId, SubmerchantCode, WalletId, lenient_date, null_as_default,
 };
 use crate::common::{require_id, require_no_verification, require_positive};
 use crate::prelude::*;
@@ -569,10 +569,20 @@ pub struct Invoice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_amount: Option<i64>,
     /// When the invoice was created (`createdDate`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `None` also when the bank writes a date that cannot be read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_date"
+    )]
     pub created_date: Option<Timestamp>,
     /// When it last changed (`modifiedDate`): of two webhooks, the later one is current.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `None` also when the bank writes a date that cannot be read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_date"
+    )]
     pub modified_date: Option<Timestamp>,
     /// Your reference (`reference`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -598,8 +608,7 @@ pub struct Invoice {
     )]
     pub tips_info: Option<TipsInfo>,
     /// The SHA-256 of the webhook body the invoice was read from, set by
-    /// [`webhook::parse`](crate::webhook::parse) only: the dedup key of a webhook
-    /// without `modifiedDate`. Not part of the invoice's value (never serialized,
+    /// [`webhook::parse`](crate::webhook::parse) only: the dedup key needs it. Not part of the invoice's value (never serialized,
     /// ignored by `==`).
     #[serde(skip)]
     pub(crate) body_digest: BodyDigest,

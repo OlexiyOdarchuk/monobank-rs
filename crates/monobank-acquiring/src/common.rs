@@ -440,6 +440,16 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// A date, or `None` if it is missing or cannot be read: an odd date must not lose an
+/// invoice.
+pub(crate) fn lenient_date<'de, D>(deserializer: D) -> Result<Option<jiff::Timestamp>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(|text| text.parse().ok()))
+}
+
 /// The `{"list": [...]}` wrapper of the bank's list answers; a missing or `null` list
 /// is an empty one.
 #[derive(Deserialize)]

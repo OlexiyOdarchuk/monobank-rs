@@ -33,6 +33,7 @@ mod send;
 mod shape;
 mod state;
 mod tree;
+mod unread;
 #[cfg(any(test, feature = "autoreport"))]
 mod validate;
 mod vocab;
@@ -46,6 +47,8 @@ use payload::{Behaviour, Env, What};
 pub(crate) use payload::{Place, Seen};
 pub(crate) use shape::Shape as BodyShape;
 use tree::Node;
+#[doc(hidden)]
+pub use unread::{unread_reason, unread_report};
 #[doc(hidden)]
 pub use vocab::Action;
 

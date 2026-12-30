@@ -562,6 +562,18 @@ fn reports_are_held_back_from_tests_and_builds_that_are_no_release() {
             report.via = Via::of(options, None);
             assert_eq!(held(&report, shipped), Some(why), "{kind} {options:?}");
         }
+        // A receiver whose secret the application gives: held for that, unless its
+        // client says more.
+        let app = "the receiver's secret comes from the application, so the event may not \
+                   be the bank's";
+        report.via = Via::DIRECT.with_key_of_the_app();
+        assert_eq!(held(&report, shipped), Some(app), "{kind}");
+        report.via = Via::of(&["base-url"], None).with_key_of_the_app();
+        assert_eq!(
+            held(&report, shipped),
+            Some("the client's base URL is overridden"),
+            "{kind}"
+        );
         report.via = Via::of(&["proxy", "retry", "timeout"], None);
         assert_eq!(held(&report, shipped), None, "{kind}");
         for version in ["monobank-rs 0.0.0", "monobank-rs 1.0.0-rc.1"] {

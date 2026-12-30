@@ -17,10 +17,11 @@ use monobank_core::webhook::{
     Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, WebhookError, check_body_size,
     check_lease,
 };
-use monobank_core::webhook::{Deliveries, Origin, within_limit};
+use monobank_core::webhook::{Deliveries, NoticeHook, Origin, WebhookNotice, within_limit};
 use monobank_core::{Error, InvalidRequest, Result, SignatureError};
 
 use super::event::{StatementEvent, WebhookEvent, parse};
+use super::payment::is_payment;
 use super::relay::{
     Accounts, DEFAULT_MAX_EVENT_AGE, Filter, OwnerAccounts, RawEvent, Relay, RelayApi, Rule,
     Sender, Source, SourceClient, Target, TargetUrl, event_time,
@@ -28,6 +29,7 @@ use super::relay::{
 use super::unparsed::UnparsedEvent;
 use super::verify::XSign;
 use crate::client_info::AccountId;
+use crate::payment::PaymentStatus;
 use crate::public::PublicClient;
 use crate::server_key::ServerKey;
 
@@ -221,6 +223,8 @@ struct Inner {
     accounts: Option<HashSet<AccountId>>,
     on_other_account: Option<OtherAccountHook>,
     on_rejected: Option<RejectedHook>,
+    /// Whether this is the providers' webhook: GET is not answered, keys say so.
+    corporate: bool,
 }
 
 /// What [`ReceiverBuilder::on_other_account`] keeps.
@@ -304,6 +308,8 @@ impl Receiver {
             accounts: None,
             on_other_account: None,
             on_rejected: None,
+            on_notice: None,
+            corporate: false,
         }
     }
 
@@ -337,11 +343,16 @@ impl Receiver {
         let dedup = builder
             .dedup
             .unwrap_or_else(|| Arc::new(MemoryDeduper::new()));
+        let api = if builder.corporate {
+            "corporate"
+        } else {
+            "personal"
+        };
         Self {
             inner: Arc::new(Inner {
                 keys,
                 key_client,
-                deliveries: Deliveries::new(dedup, builder.lease),
+                deliveries: Deliveries::new(dedup, builder.lease, api, builder.on_notice),
                 handler_timeout: builder.handler_timeout,
                 max_body: builder.max_body,
                 body_timeout: builder.body_timeout,
@@ -352,6 +363,7 @@ impl Receiver {
                 accounts: builder.accounts.map(|ids| ids.into_iter().collect()),
                 on_other_account: builder.on_other_account,
                 on_rejected: builder.on_rejected,
+                corporate: builder.corporate,
             }),
         }
     }
@@ -687,11 +699,12 @@ impl Receiver {
             return Ok(Accepted::Test);
         }
         let event = self.verified_event(headers, body, arrived).await?;
-        if self.is_too_old(&event) {
+        if let Some(age) = self.too_old(&event) {
             tracing::warn!(
                 "monobank: a webhook event older than max_event_age was ignored (a replay, \
                  or a delivery that took that long)"
             );
+            self.inner.deliveries.notify(&WebhookNotice::stale(age));
             return Ok(Accepted::Stale(event));
         }
         if self.is_other_account(&event) {
@@ -719,7 +732,7 @@ impl Receiver {
         };
         match event {
             WebhookEvent::StatementItem(event) => !accounts.contains(&event.account),
-            WebhookEvent::Unknown(_) => false,
+            WebhookEvent::Payment(_) | WebhookEvent::Unknown(_) => false,
             WebhookEvent::Unparsed(event) => {
                 let raw = RawEvent::from_body(event.unseen_body());
                 raw.account
@@ -768,30 +781,30 @@ impl Receiver {
         }
     }
 
-    /// Whether the event is older than `max_event_age`, by the time it carries: a
+    /// The event's age, if it is older than `max_event_age`, by the time it carries: a
     /// transaction's `statementItem.time`; for a type the SDK does not know yet, and
     /// for a body it cannot parse (read from the body as the relay reads it),
     /// `data.statementItem.time` or `data.time` in Unix seconds, if there is one. An
     /// event without a time cannot be checked; its dedup key still filters replays
     /// for as long as the deduper remembers it.
-    fn is_too_old(&self, event: &WebhookEvent) -> bool {
+    fn too_old(&self, event: &WebhookEvent) -> Option<Duration> {
         let time = match event {
             WebhookEvent::StatementItem(event) => Some(event.statement_item.time),
+            // Its `modified` is when the payment ended, however long the bank tried.
+            WebhookEvent::Payment(_) => None,
             WebhookEvent::Unknown(event) => time_in(event.data()),
             WebhookEvent::Unparsed(event) => event_time(event.unseen_body())
                 .and_then(|seconds| Timestamp::from_second(seconds).ok()),
         };
-        self.is_older_than_allowed(time)
+        self.age_past_the_limit(time)
     }
 
-    /// Whether an event at `time` is older than `max_event_age`; an event without a
-    /// time is not.
-    fn is_older_than_allowed(&self, time: Option<Timestamp>) -> bool {
-        let (Some(max_age), Some(time)) = (self.inner.max_event_age, time) else {
-            return false;
-        };
-        let age = Timestamp::now().duration_since(time);
-        SignedDuration::try_from(max_age).is_ok_and(|max_age| age > max_age)
+    /// How old an event at `time` is, if that is more than `max_event_age`; an event
+    /// without a time is not.
+    fn age_past_the_limit(&self, time: Option<Timestamp>) -> Option<Duration> {
+        let (max_age, time) = (self.inner.max_event_age?, time?);
+        let age = Duration::try_from(Timestamp::now().duration_since(time)).ok()?;
+        (age > max_age).then_some(age)
     }
 
     /// Queues a new event for the relay targets; on failure releases its claim, so the
@@ -974,6 +987,8 @@ pub struct ReceiverBuilder {
     accounts: Option<Vec<AccountId>>,
     on_other_account: Option<OtherAccountHook>,
     on_rejected: Option<RejectedHook>,
+    on_notice: Option<NoticeHook>,
+    corporate: bool,
 }
 
 impl fmt::Debug for ReceiverBuilder {
@@ -1211,6 +1226,32 @@ impl ReceiverBuilder {
         F: Fn(&WebhookError) + Send + Sync + 'static,
     {
         self.on_rejected = Some(Arc::new(hook));
+        self
+    }
+
+    /// Calls `hook` with what the receiver did not refuse a delivery for and that still
+    /// asks for a look: a handled event the deduper could not record
+    /// ([`WebhookNotice::NotRecorded`]), a claim it could not free
+    /// ([`WebhookNotice::NotReleased`]), an event
+    /// older than [`max_event_age`](Self::max_event_age) ([`WebhookNotice::Stale`]). Unset by default; they are logged either way.
+    ///
+    /// It runs inside the delivery, as [`on_rejected`](Self::on_rejected): keep it quick
+    /// and do not block in it. A panic in it is caught and logged.
+    pub fn on_notice(mut self, hook: impl Fn(&WebhookNotice) + Send + Sync + 'static) -> Self {
+        self.on_notice = Some(Arc::new(hook));
+        self
+    }
+
+    /// Receives the webhook of the providers API (`monobank_corporate`'s
+    /// `Client::set_webhook`) instead of the personal one: the same events, signed with
+    /// the same key.
+    ///
+    /// Two things differ. The spec describes a `GET` before the URL is accepted only for
+    /// the personal API, so the ready routes answer `GET` and `HEAD` 405 with
+    /// `Allow: POST`. And the deduper's keys begin with `corporate|`, not `personal|`: a
+    /// service that has both webhooks gets an event from each, also with one store.
+    pub fn corporate(mut self) -> Self {
+        self.corporate = true;
         self
     }
 
@@ -1482,7 +1523,12 @@ fn report_undocumented(
         } else {
             (500, report::Action::Answered500)
         };
-        report::webhook::<Delivered>(WHERE, via, headers, body, answer, Some(action), false);
+        if is_payment(body) {
+            let action = Some(action);
+            report::webhook::<PaymentStatus>(WHERE, via, headers, body, answer, action, false);
+        } else {
+            report::webhook::<Delivered>(WHERE, via, headers, body, answer, Some(action), false);
+        }
     } else if let Some(event_type) = unknown_type.filter(|_| handled) {
         report::webhook_unknown_type(WHERE, via, headers, body, "type", &event_type);
     }
@@ -1686,11 +1732,12 @@ mod with_axum {
             E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
         {
             let limit = self.inner.max_body;
+            let corporate = self.inner.corporate;
             let post = move |headers: HeaderMap, request: axum::extract::Request| {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
-                    let body = match read_axum(request, receiver.inner.body_timeout).await {
+                    let body = match read_axum(request, limit, receiver.inner.body_timeout).await {
                         Ok(body) => body,
                         // `DefaultBodyLimit` refuses it before `handle` sees it; it is
                         // reported here, so the hook sees every failure.
@@ -1708,8 +1755,13 @@ mod with_axum {
                     }
                 }
             };
+            let route = if corporate {
+                axum::routing::post(post)
+            } else {
+                get(async || StatusCode::OK).post(post)
+            };
             Router::new()
-                .route("/", get(async || StatusCode::OK).post(post))
+                .route("/", route)
                 .layer(DefaultBodyLimit::max(limit))
         }
 
@@ -1785,6 +1837,52 @@ mod with_axum {
             Router::new()
                 .fallback(api)
                 .layer(DefaultBodyLimit::disable())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::*;
+    use crate::PublicClient;
+
+    /// The receiver has one source of keys, `GET /bank/sync` through its key client: an
+    /// unchanged one gives the bank's key, whoever forwards the events. A client the app
+    /// redirected or adjusted may have fetched another, so its reports are held.
+    #[test]
+    fn reports_are_held_unless_the_key_is_the_banks() {
+        let via = |builder: ReceiverBuilder| {
+            let receiver = builder.build().unwrap();
+            format!("{:?}", receiver.inner.key_client.report_via())
+        };
+        let relay = Source::Relay {
+            api_url: "https://relay.example".to_owned(),
+            key: "relay key".into(),
+        };
+        for unchanged in [
+            Receiver::builder(),
+            Receiver::builder().corporate(),
+            Receiver::builder().key_client(PublicClient::new()),
+            Receiver::builder().source(relay),
+        ] {
+            assert!(via(unchanged).contains("held: None"));
+        }
+        let elsewhere = PublicClient::builder()
+            .base_url("http://127.0.0.1:9")
+            .build()
+            .unwrap();
+        let elsewhere = via(Receiver::builder().key_client(elsewhere));
+        assert!(elsewhere.contains("base URL is overridden"), "{elsewhere}");
+        #[cfg(feature = "reqwest-0_13")]
+        {
+            let adjusted = PublicClient::builder()
+                .configure_reqwest_0_13(|http| http)
+                .build()
+                .unwrap();
+            let adjusted = via(Receiver::builder().key_client(adjusted));
+            assert!(adjusted.contains("adjusted by the app"), "{adjusted}");
         }
     }
 }

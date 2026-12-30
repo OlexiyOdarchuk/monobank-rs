@@ -228,7 +228,15 @@ fn app(bank: &MockServer, runs: &Arc<Runs>) -> Application {
             });
             let acquiring = Arc::clone(&runs);
             events.listen(move |event: Event<AcquiringWebhook>| {
-                assert_eq!(event.invoice.invoice_id.as_str(), "p2_9ZgpZVsl3");
+                match &event.event {
+                    monobank::acquiring::webhook::WebhookEvent::Unparsed(unparsed) => {
+                        assert_eq!(unparsed.body(), NOT_JSON.as_bytes());
+                    }
+                    event => {
+                        let invoice = event.as_invoice().unwrap();
+                        assert_eq!(invoice.invoice_id.as_str(), "p2_9ZgpZVsl3");
+                    }
+                }
                 ready(acquiring.run())
             });
             let installment = Arc::clone(&runs);
@@ -684,8 +692,9 @@ static QUEUED_RUNS: AtomicUsize = AtomicUsize::new(0);
 /// tests runs the job at once).
 #[laravel::event::listener(queued)]
 pub async fn queued_invoice(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
-    assert_eq!(event.invoice.invoice_id.as_str(), "p2_9ZgpZVsl3");
-    assert_eq!(event.invoice.amount, 4200);
+    let invoice = event.event.as_invoice().unwrap();
+    assert_eq!(invoice.invoice_id.as_str(), "p2_9ZgpZVsl3");
+    assert_eq!(invoice.amount, 4200);
     QUEUED_RUNS.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
@@ -1162,7 +1171,7 @@ async fn a_signed_personal_body_that_is_not_json_reaches_the_listener() {
 }
 
 /// The acquiring receiver judges a body that is not JSON: 401 unless the bank signed it,
-/// then its own 400.
+/// then the listeners get it as `Unparsed`, once.
 #[laravel::test]
 async fn an_acquiring_body_that_is_not_json_reaches_the_receiver() {
     let bank = bank().await;
@@ -1180,11 +1189,13 @@ async fn an_acquiring_body_that_is_not_json_reaches_the_receiver() {
     post(acquiring_sign(&acquiring_key(), ACQUIRING_BODY))
         .await
         .assert_status(401);
-    post(acquiring_sign(&acquiring_key(), NOT_JSON))
-        .await
-        .assert_status(400)
-        .assert_json_path("message", "invalid body");
-    assert_eq!(runs.count(), 0);
+    assert_eq!(runs.count(), 0, "not signed by the bank");
+    for _ in 0..2 {
+        post(acquiring_sign(&acquiring_key(), NOT_JSON))
+            .await
+            .assert_status(200);
+    }
+    assert_eq!(runs.count(), 1);
 }
 
 /// As the acquiring one, for the installment callback.

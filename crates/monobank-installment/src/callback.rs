@@ -27,6 +27,12 @@ pub fn parse_callback(body: &[u8]) -> std::result::Result<OrderStateInfo, Webhoo
 }
 
 impl Client {
+    /// How the reports of callbacks leave: the client's way, held back, since the
+    /// store's secret is the application's and not a key of the bank's.
+    fn callback_report_via(&self) -> report::Via {
+        self.report_via().clone().with_key_of_the_app()
+    }
+
     /// Checks that `signature` (the callback's `signature` header) is
     /// `base64(HMAC-SHA256(secret, body))` of this client's store secret over the
     /// exact `body` received.
@@ -163,7 +169,7 @@ impl Client {
         };
         report::webhook::<OrderStateInfo>(
             "webhook:installment",
-            self.report_via(),
+            &self.callback_report_via(),
             headers,
             body,
             answer,
@@ -216,6 +222,25 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("signature", HeaderValue::from_str(signature).unwrap());
         headers
+    }
+
+    /// Reports of callbacks are held: the store's secret comes from the application. A
+    /// client set up for tests has a reason of its own, and the proxy is kept.
+    #[test]
+    fn reports_of_callbacks_are_held() {
+        let via = |client: &Client| format!("{:?}", client.callback_report_via());
+        let builder = || Client::builder("store", "secret");
+        let app = via(&client());
+        assert!(app.contains("comes from the application"), "{app}");
+        let proxied = builder().proxy("http://127.0.0.1:9").build().unwrap();
+        let proxied = via(&proxied);
+        assert!(proxied.contains("comes from the application"), "{proxied}");
+        assert!(proxied.contains("proxy: true"), "{proxied}");
+        let mock = builder().base_url("http://127.0.0.1:9").build().unwrap();
+        let mock = via(&mock);
+        assert!(mock.contains("base URL is overridden"), "{mock}");
+        // Its calls are the bank's answers, whatever the secret: not held.
+        assert!(format!("{:?}", client().report_via()).contains("held: None"));
     }
 
     #[test]

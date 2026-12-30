@@ -1157,7 +1157,7 @@ fn only_what_needs_a_look_is_logged_as_a_warning() {
 }
 
 fn deliveries(dedup: impl Deduper + 'static) -> Deliveries {
-    Deliveries::new(Arc::new(dedup), LEASE)
+    Deliveries::new(Arc::new(dedup), LEASE, "test", None)
 }
 
 /// An event that is a state of an object.

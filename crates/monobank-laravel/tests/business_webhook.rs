@@ -300,6 +300,60 @@ async fn a_forged_or_unsigned_delivery_is_401() {
     assert!(runs.seen().is_empty());
 }
 
+/// The token and the headers are checked before the body: a stranger's body is not read
+/// at all, and the refusal has the JSON body the corp-api spec suggests.
+#[laravel::test]
+async fn a_strangers_body_is_not_read_and_the_refusal_is_json() {
+    let runs = Runs::new(0);
+    for (token, read) in [("another-token", false), (TOKEN, true)] {
+        let app = configured(&runs).create();
+        app.boot().await.unwrap();
+        let polled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::clone(&polled);
+        let body = Body::from_stream(futures_util::stream::once(async move {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok::<_, std::io::Error>("{}")
+        }));
+        let mut request = Request::post(BUSINESS_PATH).header("sec-fetch-site", "cross-site");
+        for (name, value) in signed(BODY) {
+            let value = if name == "authorization" {
+                format!("Bearer {token}")
+            } else {
+                value
+            };
+            request = request.header(name, value);
+        }
+        let answer = app
+            .into_router()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        // Signed for another body, so a known token is refused too, after the read.
+        assert_eq!(answer.status().as_u16(), 401);
+        assert_eq!(answer.headers()["content-type"], "application/json");
+        let text = laravel::axum::body::to_bytes(answer.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&text[..], b"{\"error\":\"invalid signature\"}\n");
+        assert_eq!(polled.load(std::sync::atomic::Ordering::SeqCst), read);
+    }
+    assert!(runs.seen().is_empty());
+}
+
+/// A failed listener is the bank's 500 to retry, in the same JSON, without its text.
+#[laravel::test]
+async fn a_failed_listener_is_500_in_json_and_the_repeat_runs() {
+    let runs = Runs::new(1);
+    let app = configured(&runs).create();
+
+    post(&app, signed(BODY), BODY)
+        .await
+        .assert_status(500)
+        .assert_json_path("error", "handler failed");
+    post(&app, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment", "payment"]);
+}
+
 #[laravel::test]
 async fn a_body_over_the_limit_is_413() {
     let runs = Runs::new(0);

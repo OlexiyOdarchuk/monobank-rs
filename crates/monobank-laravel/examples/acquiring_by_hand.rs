@@ -28,7 +28,7 @@ use laravel::http::header::HeaderMap;
 use laravel::http::middleware::LimitBody;
 use laravel::prelude::*;
 use monobank::acquiring::invoice::InvoiceStatus;
-use monobank::acquiring::webhook::{Receiver, WebhookError};
+use monobank::acquiring::webhook::{Receiver, WebhookError, WebhookEvent};
 use monobank::webhook::DEFAULT_MAX_BODY_BYTES;
 
 pub fn routes(route: &mut Router) {
@@ -57,9 +57,16 @@ async fn monobank(
     // dropped.
     laravel::task::spawn(async move {
         receiver
-            .handle(&headers, &body, |invoice| async move {
-                if invoice.status == InvoiceStatus::Success {
-                    tracing::info!(amount = invoice.amount, "monobank: invoice paid");
+            .handle(&headers, &body, |event| async move {
+                match event {
+                    WebhookEvent::Invoice(invoice) if invoice.status == InvoiceStatus::Success => {
+                        tracing::info!(amount = invoice.amount, "monobank: invoice paid");
+                    }
+                    // Signed, and not readable by the SDK: never a payment.
+                    WebhookEvent::Unparsed(event) => {
+                        tracing::warn!("{}", event.report());
+                    }
+                    _ => {}
                 }
                 Ok::<_, std::convert::Infallible>(())
             })

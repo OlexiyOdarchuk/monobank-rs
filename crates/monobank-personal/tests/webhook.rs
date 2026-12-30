@@ -914,7 +914,10 @@ fn headers_der(body: &str) -> HeaderMap {
 #[tokio::test]
 async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body() {
     let server = bank(&key_one(), ID_ONE).await;
+    let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hook = Arc::clone(&notices);
     let receiver = Receiver::builder()
+        .on_notice(move |notice| hook.lock().unwrap().push(notice.to_string()))
         .key_client(key_client(&server))
         .accounts([monobank_personal::AccountId::new("kKGVoZuHWzqVoZuH")])
         .max_event_age(Duration::from_secs(3600))
@@ -987,7 +990,13 @@ async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body()
     assert_eq!(hooked.load(Ordering::SeqCst), 1);
     // Older than `max_event_age`, by the time in its body.
     let old = BODY.replace("\"mcc\":7997", "\"mcc\":null");
+    let unsigned = receiver.receive(&HeaderMap::new(), old.as_bytes()).await;
+    assert_eq!(unsigned.unwrap_err().status(), 401);
+    assert!(notices.lock().unwrap().is_empty(), "nothing old came yet");
     let delivery = receive(&old).await;
+    let seen = notices.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].starts_with("a webhook event ") && seen[0].ends_with(" s old was set aside"));
     assert!(
         matches!(&delivery, Delivery::Stale(WebhookEvent::Unparsed(_))),
         "{delivery:?}"

@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::{OwnedMutexGuard, oneshot, watch};
 
 use super::dedup::Deduper;
-use super::{Delivery, Pending, WebhookError, claim_held, key_of};
+use super::{Delivery, Pending, WebhookError, WebhookNotice, claim_held, key_of};
 use crate::webhook_body::DedupKey;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -26,6 +26,10 @@ type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// How many events that were handled but not recorded a process remembers. They come
 /// one per failed `confirm`, so this many is a store that has been down for long.
 const MAX_UNRECORDED: usize = 1024;
+
+/// What a receiver's `on_notice` keeps.
+#[doc(hidden)]
+pub type NoticeHook = Arc<dyn Fn(&WebhookNotice) + Send + Sync + 'static>;
 
 /// The deliveries of one receiver (its clones share it), with its deduper.
 #[doc(hidden)]
@@ -37,6 +41,9 @@ pub struct Deliveries {
 struct Shared {
     dedup: Arc<dyn Deduper>,
     lease: Duration,
+    /// The API's name, first in every key.
+    api: &'static str,
+    on_notice: Option<NoticeHook>,
     /// One delivery of an event at a time, by its dedup key.
     events: KeyLocks,
     /// One state of a payment, order or invoice at a time, by its serial key.
@@ -57,17 +64,45 @@ impl fmt::Debug for Deliveries {
 }
 
 impl Deliveries {
+    /// `api` begins the key of every event, `<api>|<the event's own key>`: receivers of
+    /// several APIs may share one store, and an id of one is not an id of another.
     #[must_use]
-    pub fn new(dedup: Arc<dyn Deduper>, lease: Duration) -> Self {
+    pub fn new(
+        dedup: Arc<dyn Deduper>,
+        lease: Duration,
+        api: &'static str,
+        on_notice: Option<NoticeHook>,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 dedup,
                 lease,
+                api,
+                on_notice,
                 events: KeyLocks::default(),
                 objects: KeyLocks::default(),
                 unrecorded: Mutex::default(),
                 running: watch::Sender::new(0),
             }),
+        }
+    }
+
+    /// Whether the app hears notices.
+    #[must_use]
+    pub fn hears_notices(&self) -> bool {
+        self.shared.on_notice.is_some()
+    }
+
+    /// Gives `notice` to the app's hook. A panic in it changes nothing.
+    pub fn notify(&self, notice: &WebhookNotice) {
+        let Some(hook) = &self.shared.on_notice else {
+            return;
+        };
+        // AssertUnwindSafe: the hook only borrows the notice, and nothing of ours is used
+        // after a panic in it.
+        let call = std::panic::AssertUnwindSafe(|| hook(notice));
+        if std::panic::catch_unwind(call).is_err() {
+            tracing::warn!("monobank: the on_notice hook panicked; the answer is unchanged");
         }
     }
 
@@ -127,7 +162,7 @@ impl Deliveries {
         event: T,
         origin: &mut Origin,
     ) -> Result<Delivery<Pending<T>>, WebhookError> {
-        let key = key_of(&event).map(Cow::into_owned);
+        let key = key_of(&event).map(|key| format!("{}|{key}", self.shared.api));
         let object = event
             .serial_key()
             .filter(|key| !key.is_empty())
@@ -296,6 +331,10 @@ pub(super) struct Held {
 }
 
 impl Held {
+    pub(super) fn notify(&self, notice: &WebhookNotice) {
+        self.deliveries.notify(notice);
+    }
+
     /// Remembers `key`, whose event was handled, unless told that it was recorded: also
     /// when the call that records it is dropped or panics halfway.
     pub(super) fn recording<'a>(&'a self, key: &'a str) -> Recording<'a> {

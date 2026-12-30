@@ -16,21 +16,12 @@ use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use monobank_installment::webhook::{HeaderMap, Receiver};
 use monobank_installment::{Client, OrderStateInfo};
-use once::{Event, Framework, PATH, Route, Setup, Subject};
+use once::{Event, Framework, Odd, PATH, Route, Setup, Signer, Subject};
 use sha2::Sha256;
 
 const SECRET: &str = "secret_98765432--123-123";
 
 struct Installment;
-
-fn body(event: Event) -> String {
-    let (order, state, sub_state) = match event {
-        Event::First => ("order-1", "IN_PROCESS", "WAITING_FOR_STORE_CONFIRM"),
-        Event::NextState => ("order-1", "FAIL", "CONFIRM_TIME_EXPIRED"),
-        Event::Other => ("order-2", "IN_PROCESS", "WAITING_FOR_STORE_CONFIRM"),
-    };
-    format!(r#"{{"order_id":"{order}","state":"{state}","order_sub_state":"{sub_state}"}}"#)
-}
 
 fn signature(secret: &str, body: &str) -> HeaderMap {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
@@ -42,17 +33,20 @@ fn signature(secret: &str, body: &str) -> HeaderMap {
 }
 
 impl Subject for Installment {
+    const API: &'static str = "installment";
     const IN_TURN: bool = true;
+    const ODD: Odd = Odd::Refused;
 
     async fn route(setup: Setup) -> Route {
         let receiver = Receiver::builder(Client::new("store", SECRET))
             .deduper(setup.store)
+            .on_notice(setup.notices.hook())
             .handler_timeout(setup.handler_timeout.unwrap_or_default())
             .build()
             .unwrap();
         tokio::time::pause();
         let script = setup.script;
-        let handler = move |_: OrderStateInfo| Arc::clone(&script).run();
+        let handler = move |_: OrderStateInfo| Arc::clone(&script).run(true);
         let waits = receiver.clone();
         let wait = move |limit| -> std::pin::Pin<Box<dyn Future<Output = usize>>> {
             let waits = waits.clone();
@@ -63,20 +57,52 @@ impl Subject for Installment {
             Framework::Actix => {
                 Route::actix(receiver.into_actix_resource(PATH, handler), wait, ()).await
             }
+            Framework::ActixSocket => {
+                let resource = move || receiver.clone().into_actix_resource(PATH, handler.clone());
+                Route::actix_socket(resource, wait, ())
+            }
         }
     }
 
-    fn signed(event: Event) -> (HeaderMap, String) {
-        let body = body(event);
-        (signature(SECRET, &body), body)
+    fn body(event: Event) -> String {
+        let (order, state, sub_state) = match event {
+            Event::First => ("order-1", "IN_PROCESS", "WAITING_FOR_STORE_CONFIRM"),
+            Event::NextState => ("order-1", "FAIL", "CONFIRM_TIME_EXPIRED"),
+            Event::Other => ("order-2", "IN_PROCESS", "WAITING_FOR_STORE_CONFIRM"),
+        };
+        format!(r#"{{"order_id":"{order}","state":"{state}","order_sub_state":"{sub_state}"}}"#)
     }
 
-    fn forged(event: Event) -> [(HeaderMap, String); 3] {
-        let body = body(event);
-        [
-            (HeaderMap::new(), body.clone()),
-            (signature(SECRET, "another body"), body.clone()),
-            (signature("another store's secret", &body), body),
+    fn sign(signer: Signer, body: &str) -> HeaderMap {
+        match signer {
+            Signer::Bank => signature(SECRET, body),
+            Signer::Stranger => signature("another store's secret", body),
+            Signer::Nobody => HeaderMap::new(),
+        }
+    }
+
+    fn odd_bodies() -> Vec<String> {
+        let whole = Self::body(Event::First);
+        let but = |from: &str, to: &str| {
+            assert!(whole.contains(from), "{from}");
+            whole.replacen(from, to, 1)
+        };
+        vec![
+            "not json".to_owned(),
+            "{}".to_owned(),
+            but(r#""order_id":"order-1","#, r#""#),
+            but(r#""order-1""#, r#"" ""#),
+            but(r#""order-1""#, r#"null"#),
+            but(r#""IN_PROCESS""#, r#""""#),
+            but(r#""IN_PROCESS""#, r#"7"#),
+            but(
+                r#""order_id":"order-1""#,
+                r#""order_id":"order-1","order_id":"order-2""#,
+            ),
+            but(
+                r#""state":"IN_PROCESS""#,
+                r#""state":"FAIL","state":"IN_PROCESS""#,
+            ),
         ]
     }
 }

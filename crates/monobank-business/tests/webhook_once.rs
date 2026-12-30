@@ -17,24 +17,13 @@ use hmac::{Hmac, KeyInit as _, Mac as _};
 use jiff::Timestamp;
 use monobank_business::Secret;
 use monobank_business::webhook::{HeaderMap, Receiver, WebhookEvent};
-use once::{Event, Framework, PATH, Route, Setup, Subject};
+use once::{Event, Framework, Odd, PATH, Route, Setup, Signer, Subject};
 use sha2::Sha256;
 
 const KEY: &str = "synthetic signing secret";
 const TOKEN: &str = "synthetic-token";
 
 struct Business;
-
-fn body(event: Event) -> String {
-    let (id, status) = match event {
-        Event::First => ("payment-1", "PENDING"),
-        Event::NextState => ("payment-1", "DONE"),
-        Event::Other => ("payment-2", "PENDING"),
-    };
-    format!(
-        r#"{{"version":1,"payment":{{"id":"{id}","time":1789043696,"amount":1500.00,"currencyCode":"UAH","reverse":false,"status":"{status}"}}}}"#
-    )
-}
 
 fn sign(token: &str, key: &str, body: &str) -> HeaderMap {
     let time = Timestamp::now().as_second().to_string();
@@ -65,17 +54,22 @@ fn sign(token: &str, key: &str, body: &str) -> HeaderMap {
 }
 
 impl Subject for Business {
+    const API: &'static str = "business";
     const IN_TURN: bool = true;
+    const ODD: Odd = Odd::Unparsed;
 
     async fn route(setup: Setup) -> Route {
         let receiver = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
             .deduper(setup.store)
+            .on_notice(setup.notices.hook())
             .handler_timeout(setup.handler_timeout.unwrap_or_default())
             .build()
             .unwrap();
         tokio::time::pause();
         let script = setup.script;
-        let handler = move |_: WebhookEvent| Arc::clone(&script).run();
+        let handler = move |event: WebhookEvent| {
+            Arc::clone(&script).run(matches!(event, WebhookEvent::Payment(_)))
+        };
         let waits = receiver.clone();
         let wait = move |limit| -> std::pin::Pin<Box<dyn Future<Output = usize>>> {
             let waits = waits.clone();
@@ -86,24 +80,63 @@ impl Subject for Business {
             Framework::Actix => {
                 Route::actix(receiver.into_actix_resource(PATH, handler), wait, ()).await
             }
+            Framework::ActixSocket => {
+                let resource = move || receiver.clone().into_actix_resource(PATH, handler.clone());
+                Route::actix_socket(resource, wait, ())
+            }
         }
     }
 
-    fn signed(event: Event) -> (HeaderMap, String) {
-        let body = body(event);
-        (sign(TOKEN, KEY, &body), body)
+    fn body(event: Event) -> String {
+        let (id, status) = match event {
+            Event::First => ("payment-1", "PENDING"),
+            Event::NextState => ("payment-1", "DONE"),
+            Event::Other => ("payment-2", "PENDING"),
+        };
+        format!(
+            r#"{{"version":1,"payment":{{"id":"{id}","time":1789043696,"amount":1500.00,"currencyCode":"UAH","reverse":false,"status":"{status}"}}}}"#
+        )
     }
 
-    fn forged(event: Event) -> [(HeaderMap, String); 3] {
-        let body = body(event);
-        // A genuine envelope of another body, and one made with a foreign secret; the
-        // token is right in both, so only the signature tells.
-        let mut unsigned = sign(TOKEN, KEY, &body);
-        unsigned.remove("x-bank-signature");
-        [
-            (unsigned, body.clone()),
-            (sign(TOKEN, KEY, "another body"), body.clone()),
-            (sign(TOKEN, "another secret", &body), body),
+    fn sign(signer: Signer, body: &str) -> HeaderMap {
+        // The token is right in all three, so only the signature tells.
+        match signer {
+            Signer::Bank => sign(TOKEN, KEY, body),
+            Signer::Stranger => sign(TOKEN, "another secret", body),
+            Signer::Nobody => {
+                let mut headers = sign(TOKEN, KEY, body);
+                headers.remove("x-bank-signature");
+                headers
+            }
+        }
+    }
+
+    fn odd_bodies() -> Vec<String> {
+        let whole = Self::body(Event::First);
+        let but = |from: &str, to: &str| {
+            assert!(whole.contains(from), "{from}");
+            whole.replacen(from, to, 1)
+        };
+        vec![
+            "not json".to_owned(),
+            "{}".to_owned(),
+            but(r#""id":"payment-1","#, r#""#),
+            but(r#""payment-1""#, r#""""#),
+            but(r#""amount":1500.00,"#, r#""#),
+            but(r#"1500.00"#, r#"null"#),
+            but(r#""currencyCode":"UAH","#, r#""#),
+            but(r#","status":"PENDING""#, r#""#),
+            but(r#""PENDING""#, r#"null"#),
+            but(r#""payment":{"#, r#""payment":{},"payment":{"#),
+            but(r#""amount":1500.00"#, r#""amount":1500.00,"amount":1.00"#),
+            but(
+                r#""id":"payment-1""#,
+                r#""id":"payment-1","id":"payment-2""#,
+            ),
+            but(
+                r#""status":"PENDING""#,
+                r#""status":"PENDING","status":"DONE""#,
+            ),
         ]
     }
 }
