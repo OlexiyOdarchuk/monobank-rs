@@ -42,7 +42,8 @@ In a Laravel for Rust app do not wire the clients by hand: add the
 API). `monobank_laravel::MonobankServiceProvider` builds the clients from `MONOBANK_*`
 variables, `monobank_laravel::webhooks` mounts the webhook routes outside the `web` group (its CSRF
 check would answer the bank 403), and each verified delivery is an event for a `#[listener]`
-(`#[listener(queued)]` for slow work, not for `BusinessWebhook`: the bank waits 5 s). The webhook address ends in a secret
+(the bank waits 5 s, so use `#[listener(queued)]` for slow work; `BusinessWebhook` cannot be queued,
+its listener queues a job of its own). The webhook address ends in a secret
 segment from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` or `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`:
 never print or log it. The corp-api route (`POST /webhooks/monobank/business`, event
 `BusinessWebhook`) needs `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` and the tokens of a token
