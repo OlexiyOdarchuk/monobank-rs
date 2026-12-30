@@ -171,8 +171,7 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
 CI is the full check: it runs on every pull request, with the tests on three systems and
-the feature sets. Do not repeat it locally. It does not run the live tests or
-`scripts/test_docs_inventory.py`: run that one if you changed its script. Read the result of every job; when one fails, run
+the feature sets. Do not repeat it locally. It does not run the live tests. Read the result of every job; when one fails, run
 only that job's command (`.github/workflows/ci.yml`), fix the cause and push once. After
 review fixes, check the crates you changed again, not the whole workspace. If CI does not
 run on your branch (the first pull request from a fork waits for approval; a pull request
