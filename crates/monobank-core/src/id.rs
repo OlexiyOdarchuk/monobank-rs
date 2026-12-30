@@ -94,20 +94,25 @@ const MAX_KEY_LEN: usize = 256;
 impl FromStr for IdempotencyKey {
     type Err = Error;
 
-    /// Reads a key: 3 to 256 visible ASCII characters (`!` to `~`, no spaces), the
-    /// length corp-api allows. Kept exactly as given.
+    /// Reads a key: any text of 3 to 256 characters, the length corp-api allows,
+    /// without whitespace at its ends (HTTP would drop it) or control characters. Kept
+    /// exactly as given and sent as its UTF-8 bytes, so a key stored with a space or
+    /// in Cyrillic still repeats the same request.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] for a shorter or longer key, or one with a space, a
-    /// control character or a non-ASCII character.
+    /// [`Error::InvalidRequest`] for a shorter or longer key, one with a control
+    /// character, or one that starts or ends with whitespace.
     fn from_str(s: &str) -> Result<Self> {
-        if (MIN_KEY_LEN..=MAX_KEY_LEN).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
+        if (MIN_KEY_LEN..=MAX_KEY_LEN).contains(&s.chars().count())
+            && s.trim() == s
+            && !s.chars().any(char::is_control)
         {
             Ok(Self(s.to_owned()))
         } else {
             Err(Error::invalid(
-                "an idempotency key must be 3 to 256 visible ASCII characters (no spaces)",
+                "an idempotency key must be 3 to 256 characters, with no control characters and no \
+                 whitespace at its ends",
             ))
         }
     }
@@ -211,26 +216,41 @@ mod tests {
     #[test]
     fn parse_accepts_what_corp_api_allows() {
         let max = "~".repeat(256);
+        // Counted in characters, not bytes: 256 Cyrillic letters are 512 bytes.
+        let cyrillic = "ж".repeat(256);
         for good in [
             "abc",
             "order-42/2026",
             "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+            "has space",
+            "замовлення 42 / №7",
+            "a\u{a0}b",
+            "жук",
             max.as_str(),
+            cyrillic.as_str(),
         ] {
             let key: IdempotencyKey = good.parse().unwrap();
             assert_eq!(key.as_str(), good);
         }
         let too_long = "a".repeat(257);
+        let too_long_cyrillic = "ж".repeat(257);
         for bad in [
             "",
             "ab",
+            "жі",
             too_long.as_str(),
-            "has space",
+            too_long_cyrillic.as_str(),
+            " abc",
+            "abc ",
+            "   ",
+            "\u{a0}abc",
+            "abc\u{2028}",
             "tab\there",
             "new\nline",
-            "del\u{7f}",
-            "ключ-123",
-            "abc\u{a0}",
+            "cr\rhere",
+            "nul\0here",
+            "del\u{7f}here",
+            "c1\u{85}here",
         ] {
             assert!(bad.parse::<IdempotencyKey>().is_err(), "{bad:?}");
         }

@@ -849,10 +849,8 @@ monobank_core::endpoints! {
     ///   letters, a redirect URI that is not an
     ///   absolute URI (see
     ///   [`CreateConsentRequest::redirect_uri`]), a header value that cannot be sent.
-    /// - [`Error::MissingData`](crate::Error::MissingData): the answer began and broke
-    ///   off or timed out, so the outcome is unknown: the consent may exist.
-    /// - [`Error::Transport`](crate::Error::Transport): no answer; the consent may
-    ///   exist. A certificate the bank refuses usually ends here too, as the bank drops
+    /// - [`Error::Transport`](crate::Error::Transport): no answer, or one that broke
+    ///   off or timed out; the consent may exist. A certificate the bank refuses usually ends here too, as the bank drops
     ///   the connection in the handshake.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): created, but the
@@ -899,7 +897,13 @@ monobank_core::endpoints! {
     #[doc(alias = "createConsent")]
     pub fn create_consent(&self, request: &CreateConsentRequest) -> CreatedConsent {
         request.check()?;
-        let call = ApiRequest::post(CONSENTS).json(request)?.expect(CREATED);
+        let call = ApiRequest::post(CONSENTS)
+            .json(request)?
+            .expect(CREATED)
+            .changes_state(
+                "the consent may have been created: no call lists consents, and a new request \
+                 may make a second one",
+            );
         let call = request.psu.apply(call)?;
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
         Call::<CreatedConsent>::json(call).map_with_headers(|mut created, headers| {
@@ -923,11 +927,8 @@ monobank_core::endpoints! {
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
     ///   nothing sent (the pure form refuses it when the path is built).
-    /// - [`Error::MissingData`](crate::Error::MissingData): the answer began and broke
-    ///   off or timed out, so the outcome is unknown: read the consent's
-    ///   status before trying again.
-    /// - [`Error::Transport`](crate::Error::Transport): no answer; read the consent's
-    ///   status before trying again.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer, or one that broke
+    ///   off or timed out; read the consent's status before trying again.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/consents/account-access/{consentId}/authorisations")]
@@ -935,7 +936,11 @@ monobank_core::endpoints! {
     pub fn start_consent_authorisation(&self, consent: &ConsentId) -> Authorisation {
         let call = ApiRequest::post(CONSENT_AUTHORISATIONS)
             .param("consentId", consent.as_str())
-            .expect(CREATED);
+            .expect(CREATED)
+            .changes_state(
+                "an authorisation may have been started: read the consent's status before \
+                 you try again",
+            );
         authorisation(call)
     }
 
@@ -1012,6 +1017,7 @@ monobank_core::endpoints! {
             // Revoking twice ends the same way; a 404 on a repeat means the first
             // attempt revoked it.
             .retry(RetryClass::Safe)
+            .changes_state("the consent may have been revoked: read its status")
             .gone_if_repeated();
         Call::<IgnoredAny>::json(call).map(drop)
     }

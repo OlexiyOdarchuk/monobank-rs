@@ -103,13 +103,12 @@
 //! idempotency key, so a repeat of a payment after a lost answer could make a second
 //! one.
 //!
-//! When the answer to a consent, payment or authorisation began and then broke off or
-//! timed out, the clients return [`Error::MissingData`], not [`Error::Transport`]: the
-//! bank has the request and whether it was done is unknown, so a retry of timeouts must
-//! not send it again. A front-end of your own on [`calls`] has to tell this apart
-//! itself. A lost or unreadable answer to a new consent or payment leaves no id to look
-//! it up by, and the API lists neither: for a payment what is left is the payer's
-//! statement, if you hold a consent of theirs.
+//! When the outcome of a create, a revoke or a cancel is left open (no answer, a lost
+//! or unreadable one, 408, 429, 5xx), the error's text says what to check. A timeout
+//! there can still be [`is_timeout`](TransportError::is_timeout): a general retry of
+//! timeouts must not send a create again. A lost or unreadable answer to a new consent
+//! or payment leaves no id to look it up by, and the API lists neither: for a payment
+//! what is left is the payer's statement, if you hold a consent of theirs.
 //!
 //! A consent's `frequencyPerDay` is your budget of account calls a day; the spec does
 //! not say how the bank enforces it, and the account calls give the consent id to the

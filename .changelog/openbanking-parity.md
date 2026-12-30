@@ -16,9 +16,8 @@
   cursor.
 - Open Banking: **breaking:** `Csr::from_pem` and `Csr::from_base64` return `Result`;
   only a certificate signing request is accepted.
-- Open Banking: when the answer to a new consent, payment or authorisation breaks off or
-  times out, the clients return `Error::MissingData` (the outcome is unknown) instead of
-  `Error::Transport`.
+- Open Banking: an error that leaves the outcome of a create, a revoke or a cancel open
+  says what to check.
 - Open Banking: a consent without accounts, and a consent's or payer's account without an
   IBAN (`AccountReference::without_iban`), are sent, as the spec allows.
 - **Breaking:** the Open Banking builders' `root_certificate` is now

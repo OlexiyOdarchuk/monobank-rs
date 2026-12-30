@@ -315,6 +315,11 @@ impl DecodeError {
         }))
     }
 
+    /// Whether a note was added.
+    pub(crate) fn has_note(&self) -> bool {
+        self.0.note.is_some()
+    }
+
     /// Adds `note` to the error's text: what the caller should know although the
     /// answer was not read. Never a value from the body.
     #[doc(hidden)]
@@ -439,9 +444,16 @@ struct ResponseTooLargeInner {
     route: &'static str,
     status: StatusCode,
     limit: usize,
+    note: Option<&'static str>,
 }
 
 impl ResponseTooLarge {
+    /// Adds `note` to the error's text, as [`DecodeError::with_note`].
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
+        self
+    }
+
     /// An answer to `method route` with `status` that went past `limit` bytes.
     #[doc(hidden)]
     #[must_use]
@@ -451,6 +463,7 @@ impl ResponseTooLarge {
             route,
             status,
             limit,
+            note: None,
         }))
     }
 
@@ -487,7 +500,11 @@ impl fmt::Display for ResponseTooLarge {
             "the answer to {} {} (HTTP {}) is larger than the limit of {} bytes; \
              the SDK stopped reading it",
             e.method, e.route, e.status, e.limit
-        )
+        )?;
+        if let Some(note) = e.note {
+            write!(f, "; {note}")?;
+        }
+        Ok(())
     }
 }
 
@@ -564,6 +581,7 @@ struct ApiErrorInner {
 }
 
 impl ApiError {
+    /// Adds `note` to the error's text.
     /// Reads an error answer to `method route`; `path` is the route filled in, without
     /// the query string. `now` reads a `Retry-After` given as a date; without it only
     /// one in seconds counts.

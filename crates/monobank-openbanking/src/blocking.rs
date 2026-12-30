@@ -41,13 +41,13 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use monobank_core::blocking::{Transport, TransportBuilder};
-use monobank_core::{Call, InvalidRequest, Method, NoAuth, Result, Secret};
+use monobank_core::{Call, InvalidRequest, NoAuth, Result, Secret};
 
 use crate::account::{AccountDetails, Balances, Transaction, TransactionsPage, TransactionsQuery};
 use crate::calls::{self, TransactionsPager};
 use crate::certificate::CERTIFICATE_DESK_URL;
 use crate::common::{AccountId, ConsentId, Environment, RequestId};
-use crate::front::{RequestIdHeader, unknown_outcome};
+use crate::front::RequestIdHeader;
 use crate::identity::{Fingerprint, PemIdentity, fingerprint};
 
 /// A blocking client of monobank's Open Banking API: the methods of the async client,
@@ -124,15 +124,7 @@ impl Client {
     /// the same for the repeats of the call.
     pub(crate) fn send<T>(&self, call: Call<T>) -> Result<T> {
         let header = RequestIdHeader::for_call(self.request_id.as_ref())?;
-        let creates = *call.request().method() == Method::POST;
-        let answer = self.inner.transport.execute_call(call, &header);
-        answer.map_err(|error| {
-            if creates {
-                unknown_outcome(error)
-            } else {
-                error
-            }
-        })
+        self.inner.transport.execute_call(call, &header)
     }
 
     /// The accounts `consent` covers.

@@ -555,11 +555,8 @@ monobank_core::endpoints! {
     ///   URI (see
     ///   [`CreateConsentRequest::redirect_uri`](crate::consent::CreateConsentRequest::redirect_uri)),
     ///   a header value that cannot be sent.
-    /// - [`Error::MissingData`](crate::Error::MissingData): the answer began and broke
-    ///   off or timed out, so the outcome is unknown: the payment may be
-    ///   registered.
-    /// - [`Error::Transport`](crate::Error::Transport): no answer; the payment may be
-    ///   registered.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer, or one that broke
+    ///   off or timed out; the payment may be registered.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): registered, but
     ///   the answer (its id) cannot be read.
@@ -611,7 +608,11 @@ monobank_core::endpoints! {
         let call = ApiRequest::post(PAYMENTS)
             .param("paymentProduct", product.as_str())
             .json(&body)?
-            .expect(CREATED);
+            .expect(CREATED)
+            .changes_state(
+                "the payment may have been registered: do not send it again without checking; \
+                 no call lists payments, so look at the payer's statement",
+            );
         let call = request.psu.apply(call)?;
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
         Call::<CreatedPayment>::json(call).map_with_headers(|mut created, headers| {
@@ -698,6 +699,7 @@ monobank_core::endpoints! {
             // Cancelling twice ends the same way; a 404 on a repeat means the first
             // attempt cancelled it.
             .retry(RetryClass::Safe)
+            .changes_state("the payment may have been cancelled: read its status")
             .gone_if_repeated();
         Call::<IgnoredAny>::json(call).map(drop)
     }
@@ -722,12 +724,10 @@ monobank_core::endpoints! {
     ///   `payment` is blank (the pure form refuses it when the path is built), or
     ///   `preference` is neither [`ScaApproach::Redirect`] nor
     ///   [`ScaApproach::Decoupled`] (the only values the spec allows).
-    /// - [`Error::MissingData`](crate::Error::MissingData): the answer began and broke
-    ///   off or timed out, so the outcome is unknown: list the payment's
-    ///   authorisations before starting another.
-    /// - [`Error::Transport`](crate::Error::Transport): no answer; list the payment's
-    ///   authorisations ([`payment_authorisations`](Self::payment_authorisations))
-    ///   before starting another.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer, or one that broke
+    ///   off or timed out; list the payment's authorisations
+    ///   ([`payment_authorisations`](Self::payment_authorisations)) before starting
+    ///   another.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/authorisations")]
@@ -741,7 +741,11 @@ monobank_core::endpoints! {
         let call = ApiRequest::post(AUTHORISATIONS)
             .param("paymentProduct", product.as_str())
             .param("paymentId", payment.as_str())
-            .expect(CREATED);
+            .expect(CREATED)
+            .changes_state(
+                "an authorisation may have been started: list the payment's authorisations \
+                 before you try again",
+            );
         let call = match &preference {
             Some(approach @ (ScaApproach::Redirect | ScaApproach::Decoupled)) => {
                 call.try_header("TPP-SCA-Approach-Preference", approach.as_str())?

@@ -551,3 +551,39 @@ fn an_amount_is_read_inside_flatten_a_tagged_enum_and_from_a_value() {
         assert_eq!(read.transaction_amount.amount, text);
     }
 }
+
+/// An answer to a change that leaves its outcome open says what to check, in words of
+/// the call's own; a refusal says nothing of the kind.
+#[test]
+fn an_unknown_outcome_says_what_to_check() {
+    fn check<T: std::fmt::Debug>(
+        call: impl Fn() -> monobank_openbanking::Result<Call<T>>,
+        note: &str,
+    ) {
+        for (status, body) in [(201, "{}"), (500, ""), (429, "")] {
+            // A `DELETE` expects 204, so its 201 is an `Api` error too.
+            let told = finish(call(), status, body).unwrap_err().to_string();
+            assert!(told.contains(note), "{status}: {told}");
+        }
+        let refused = finish(call(), 400, "").unwrap_err().to_string();
+        assert!(!refused.contains("may have"), "{refused}");
+    }
+    check(create_consent, "no call lists consents");
+    check(create_payment, "no call lists payments");
+    check(
+        || calls::start_consent_authorisation(&consent()),
+        "read the consent's status",
+    );
+    check(
+        || calls::start_payment_authorisation(PRODUCT, &payment(), None),
+        "list the payment's authorisations",
+    );
+    check(
+        || calls::revoke_consent(&consent()),
+        "the consent may have been revoked",
+    );
+    check(
+        || calls::cancel_payment(PRODUCT, &payment()),
+        "the payment may have been cancelled",
+    );
+}

@@ -316,12 +316,9 @@ async fn a_contact_by_document() {
 
 #[tokio::test]
 async fn changes_without_a_key_are_sent_once() {
-    // A 502 after a delete that worked would make a repeat answer 404; a repeated
-    // create could add a contact twice.
+    // A repeated create could add a contact twice. The deletes are repeated
+    // (`deletes.rs`).
     let (server, client) = setup_with(|b| b.retry(quick_retries())).await;
-    let route = format!("/ext/v1/salary-contacts/{CONTACT_ID}");
-    mount(&server, "DELETE", &route, 502, "").await;
-    mount(&server, "DELETE", "/ext/v1/salary-contacts/batch", 502, "").await;
     mount(&server, "POST", "/ext/v1/salary-contacts", 502, "").await;
     mount(
         &server,
@@ -332,9 +329,6 @@ async fn changes_without_a_key_are_sent_once() {
     )
     .await;
 
-    let id = SalaryContactId::new(CONTACT_ID);
-    assert!(client.delete_salary_contact(&id).await.is_err());
-    assert!(client.delete_salary_contacts(&[id]).await.is_err());
     let contact = NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into());
     assert!(client.create_salary_contact(&contact).await.is_err());
     assert!(
@@ -343,7 +337,7 @@ async fn changes_without_a_key_are_sent_once() {
             .await
             .is_err()
     );
-    assert_eq!(requests(&server).await.len(), 4);
+    assert_eq!(requests(&server).await.len(), 2);
 }
 
 /// The two registry uploads are repeated after a 5xx, with the same key.
