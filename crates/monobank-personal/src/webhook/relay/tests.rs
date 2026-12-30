@@ -898,7 +898,6 @@ fn a_key_that_cannot_be_read_fails_only_the_filters_that_test_it() {
     // drop them for every target.
     for fields in [
         r#""amount":-95000.5,"currencyCode":980,"mcc":5411,"hold":false"#,
-        r#""amount":-95000,"currencyCode":980,"mcc":null,"hold":false"#,
         r#""amount":-95000,"currencyCode":980,"mcc":5411,"mcc":5411,"hold":false"#,
     ] {
         assert!(
@@ -1840,7 +1839,7 @@ fn reference_matches(filter: &serde_json::Value, e: &StatementEvent) -> bool {
                 .iter()
                 .any(|c| c.as_u64() == Some(u64::from(item.currency_code.numeric()))),
             "mcc" => value.as_array().unwrap().iter().any(|entry| {
-                let code = u64::from(item.mcc.code());
+                let code = u64::from(item.mcc.unwrap().code());
                 match entry {
                     serde_json::Value::Array(pair) => {
                         pair[0].as_u64().unwrap() <= code && code <= pair[1].as_u64().unwrap()
@@ -1852,8 +1851,8 @@ fn reference_matches(filter: &serde_json::Value, e: &StatementEvent) -> bool {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|c| c.as_str() == Some(item.mcc.category().as_str())),
-            "hold" => value.as_bool() == Some(item.hold),
+                .any(|c| c.as_str() == item.mcc.map(|mcc| mcc.category().as_str())),
+            "hold" => value.as_bool() == item.hold,
             other => panic!("{other}"),
         })
 }
