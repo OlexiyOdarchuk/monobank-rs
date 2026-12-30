@@ -142,7 +142,7 @@ impl Deduper for TableDeduper {
   factory). The acquiring, installment and business receivers have both too, and so does
   the business `TokenEndpoint` (`into_router`, `into_actix_resource(path)`). A whole app on
   either framework (a client in the state, the receiver, the relay's API, the business
-  token endpoint, the relay stopped before the server on Ctrl+C):
+  token endpoint, the relay stopped before the server on Ctrl+C or SIGTERM, within a time limit):
   `crates/monobank/examples/web_axum.rs` and `web_actix.rs`. Run
   the receiver in a task of its own, as its docs say. Read `cargo doc -p monobank --all-features`
   for the exact signatures. Other APIs (acquiring) and other frameworks: look for a `webhook`
