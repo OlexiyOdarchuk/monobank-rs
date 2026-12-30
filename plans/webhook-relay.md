@@ -197,7 +197,8 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
     (2026-12-30): the old URL gets events until the save commits, and goes on if it
     fails. Held, it would lose what comes during a save that succeeds: the old URL would
     drop it, and the new one gets only what comes after. What the old target still has
-    queued at the commit (a retry) is dropped with it, as before.
+    queued at the commit is dropped with it, as before: a retry, or also a first attempt
+    when four deliveries to a slow target are in flight.
   - A hold starts nothing new: an attempt already sending when it begins is not stopped,
     and a job taken just before it goes back to its place in the queue, ahead of what came
     later. The queue's bound counts it: if the queue got full meanwhile, the oldest is
@@ -558,6 +559,18 @@ the ones the first draft left open decided by recommendation while the owner was
   none).
 - Redirects are never followed. Environment proxies (`HTTP(S)_PROXY`) are never used.
 - A paused target gets nothing and queues nothing.
+- Who gets an event is decided where it is queued, in one step with the queueing: a change
+  of the targets or keys comes before all of it or after (Rust: under the lock of the
+  keys and targets). So an event that waits for the account check or the relay record
+  while a slot's URL is replaced is queued for exactly one of the two URLs. An earlier look
+  only spares an event nobody wants the account check and the record; one with no taker at
+  that moment is done, whatever is registered later. If nobody wants the event any more
+  when it is to be queued, its record is released, not confirmed, so the bank's redelivery
+  goes to whoever wants it then.
+- A removal of a target, or the revocation or expiry of its key, drops its queue with one
+  `warn`: the target's id and the number of deliveries, never the URL, the body or the
+  key. A pause says so in words of its own. An attempt in flight is finished; it is not
+  retried. After it the target's task ends.
 
 ### Hops and loops
 

@@ -327,8 +327,8 @@ async fn attempt(
 }
 
 /// The task of one target: starts due jobs, at most [`MAX_IN_FLIGHT`] at a time, and
-/// schedules retries. Ends when the relay is stopping and nothing is left that is due
-/// before `shutdown` stops waiting.
+/// schedules retries. Ends when the target was removed and nothing is in flight, or when
+/// the relay is stopping and nothing is left that is due before `shutdown` stops waiting.
 pub(crate) async fn run(
     target: Arc<Target>,
     sender: Sender,
@@ -356,7 +356,8 @@ pub(crate) async fn run(
                 ));
             }
             state.in_flight = in_flight.len();
-            if in_flight.is_empty() && stop.lets_end(&state.waiting) {
+            // A removed target queues nothing more, so no task is started for it again.
+            if in_flight.is_empty() && (state.removed || stop.lets_end(&state.waiting)) {
                 return;
             }
             if state.held == 0 && in_flight.len() < MAX_IN_FLIGHT {
@@ -620,6 +621,147 @@ mod tests {
             .collect();
         assert_eq!(waiting(&target), kept);
         assert_eq!(target.counters(), (MAX_QUEUED, 0, 0, 1));
+    }
+
+    /// Runs the task of `target` with a sender whose attempts wait for a permit of the
+    /// semaphore, then answer `outcome`.
+    fn spawn_run(
+        target: &Arc<Target>,
+        outcome: Outcome,
+    ) -> (tokio::task::JoinHandle<()>, Arc<tokio::sync::Semaphore>) {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let waits = Arc::clone(&gate);
+        let sender = Sender::Fake(Arc::new(move |_: &TargetUrl, _: &Forward| {
+            let waits = Arc::clone(&waits);
+            Box::pin(async move {
+                waits.acquire().await.unwrap().forget();
+                outcome
+            })
+        }));
+        let task = tokio::spawn(run(
+            Arc::clone(target),
+            sender,
+            Arc::new(Stop::default()),
+            None,
+        ));
+        (task, gate)
+    }
+
+    /// Lets the tasks run: on the paused clock time moves on once they all wait.
+    async fn settle() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_task_of_a_removed_target_ends_once_nothing_is_in_flight() {
+        for outcome in [Outcome::Delivered, Outcome::Retry(super::Failure::Timeout)] {
+            // Five: four in flight, one waiting.
+            let target = target_with((0..5).map(|n| n.to_string()));
+            let (task, gate) = spawn_run(&target, outcome);
+            settle().await;
+            assert_eq!(target.counters(), (1, 4, 0, 0));
+            target.close(true);
+            gate.add_permits(3);
+            settle().await;
+            assert!(!task.is_finished(), "one is in flight");
+            gate.add_permits(1);
+            settle().await;
+            assert!(task.is_finished(), "{outcome:?}");
+            let (waiting, in_flight, delivered, dropped) = target.counters();
+            assert_eq!((waiting, in_flight, delivered + dropped), (0, 0, 5));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_task_of_a_removed_target_ends_under_a_hold_and_with_a_retry_pending() {
+        let held = target_with(["1".to_owned()]);
+        held.hold();
+        let (task, _gate) = spawn_run(&held, Outcome::Delivered);
+        settle().await;
+        held.close(true);
+        settle().await;
+        assert!(task.is_finished(), "under a hold");
+
+        let retrying = target_with(["1".to_owned()]);
+        let (task, gate) = spawn_run(&retrying, Outcome::Retry(super::Failure::Timeout));
+        gate.add_permits(1);
+        settle().await;
+        assert_eq!(retrying.counters(), (1, 0, 0, 0), "a retry waits");
+        retrying.close(true);
+        settle().await;
+        assert!(task.is_finished(), "with a retry pending");
+        assert_eq!(retrying.counters(), (0, 0, 0, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_task_of_a_paused_target_goes_on() {
+        let target = target_with(["1".to_owned()]);
+        let (task, gate) = spawn_run(&target, Outcome::Delivered);
+        gate.add_permits(2);
+        settle().await;
+        target.close(false);
+        settle().await;
+        assert!(!task.is_finished());
+        target.reopen();
+        target.push(&mut target.lock(), job(b"2"));
+        target.wake.notify_one();
+        settle().await;
+        assert_eq!(target.counters(), (0, 0, 2, 0));
+        task.abort();
+    }
+
+    /// Collects events as lines of text.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<std::sync::Mutex<Vec<String>>>);
+
+    struct Line(String);
+
+    impl tracing::field::Visit for Line {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write as _;
+            write!(self.0, " {}={value:?}", field.name()).unwrap();
+        }
+    }
+
+    impl tracing::Subscriber for Lines {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut line = Line(event.metadata().level().to_string());
+            event.record(&mut line);
+            self.0.lock().unwrap().push(line.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn a_dropped_queue_is_one_warning_with_the_id_and_the_number() {
+        for (removed, says, not) in [(true, "removed", "paused"), (false, "paused", "removed")] {
+            let target = target_with((0..3).map(|n| format!("PRIVATE-{n}")));
+            let lines = Lines::default();
+            tracing::subscriber::with_default(lines.clone(), || {
+                target.close(removed);
+                // Nothing is left to drop, and nothing to say.
+                target.close(removed);
+            });
+            let lines = lines.0.lock().unwrap().clone();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            let line = &lines[0];
+            assert!(line.starts_with("WARN"), "{line}");
+            assert!(line.contains(target.id().as_str()), "{line}");
+            assert!(line.contains("lost=3"), "{line}");
+            assert!(line.contains(says) && !line.contains(not), "{line}");
+            for secret in ["PRIVATE", "hook.example", "https"] {
+                assert!(!line.contains(secret), "{line}");
+            }
+        }
     }
 
     #[tokio::test]

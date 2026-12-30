@@ -30,7 +30,7 @@ pub use self::adopt::{AdoptError, BankAnswer};
 pub use self::keys::{IssuedKey, KeyError, KeyId, KeyInfo, KeyRequest, KeyUpdate};
 use self::pull::{CURSOR_HEADER, PATH_EVENTS};
 pub use self::targets::{DEFAULT_FAILURE_TTL, DEFAULT_MAX_TARGETS};
-use super::mailbox::DEFAULT_MAILBOX_BYTES;
+use super::mailbox::{DEFAULT_MAILBOX_BYTES, Mailboxes};
 
 /// The keys and targets of a relay, for the delivery tasks.
 pub(crate) type Registry = Arc<KeyStore>;
@@ -461,20 +461,13 @@ impl Api {
         self.keys.registrations(live)
     }
 
-    pub(crate) fn matching(&self, raw: &RawEvent<'_>) -> Vec<Arc<Target>> {
-        self.keys.matching(raw)
-    }
-
-    /// The keys whose mailbox wants `raw`: held, not expired, and their scope lets it
-    /// through.
-    pub(crate) fn pull_keys(&self, raw: &RawEvent<'_>) -> Vec<KeyId> {
-        self.keys.pull_keys(raw)
-    }
-
-    pub(crate) fn push_pulled(&self, keys: &[KeyId], forward: &Arc<super::Forward>) {
-        if !keys.is_empty() {
-            self.keys.mailboxes().push(keys, forward, Instant::now());
-        }
+    /// See [`KeyStore::with_wanted`](keys::KeyStore::with_wanted).
+    pub(crate) fn with_wanted<T>(
+        &self,
+        raw: &RawEvent<'_>,
+        then: impl FnOnce(Vec<&Arc<Target>>, &Mailboxes, &[KeyId]) -> T,
+    ) -> T {
+        self.keys.with_wanted(raw, then)
     }
 
     pub(crate) fn stop_changes(&self) {

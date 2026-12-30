@@ -14,11 +14,12 @@ use tokio::time::Instant;
 use super::super::address::{UrlRefusal, check_target_url, same_url};
 use super::super::deliver::GetFailure;
 use super::super::filter::Filter;
+use super::super::mailbox::Mailboxes;
 use super::super::{Registration, Target, TargetId, TargetOwner, TargetUrl};
 use super::body::{TargetFields, read_target_fields};
 use super::checklimit::CheckTurn;
 use super::credentials::Credential;
-use super::keys::{KeyError, KeyMap, KeyStore};
+use super::keys::{KeyError, KeyId, KeyMap, KeyStore};
 use super::state::StoredTarget;
 use super::{Answer, Api, Refusal};
 
@@ -439,15 +440,23 @@ impl KeyStore {
             .is_none_or(|key| key.meta.scope.matches_raw(raw))
     }
 
-    /// The targets that get the event `raw` now.
-    pub(crate) fn matching(&self, raw: &super::super::RawEvent<'_>) -> Vec<Arc<Target>> {
+    /// Gives `then` the targets that get the event `raw` now, and the mailboxes with the
+    /// keys whose mailbox wants it. The keys and targets are locked until it returns: a
+    /// change is published before all of it or after.
+    pub(crate) fn with_wanted<T>(
+        &self,
+        raw: &super::super::RawEvent<'_>,
+        then: impl FnOnce(Vec<&Arc<Target>>, &Mailboxes, &[KeyId]) -> T,
+    ) -> T {
         let now = self.now();
         let map = self.read();
-        map.targets
+        let targets = map
+            .targets
             .iter()
             .filter(|registration| Self::passes(&map, registration, raw, now))
-            .map(|registration| Arc::clone(&registration.target))
-            .collect()
+            .map(|registration| &registration.target)
+            .collect();
+        then(targets, &map.mailboxes, &Self::pull_keys(&map, raw, now))
     }
 
     /// Whether `target` gets the event in `body` now: asked before each attempt, as a

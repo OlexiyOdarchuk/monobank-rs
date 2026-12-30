@@ -4827,6 +4827,10 @@ struct Held {
 }
 
 async fn held() -> Held {
+    held_with(Arc::new(crate::webhook::MemoryDeduper::new())).await
+}
+
+async fn held_with(record: Arc<dyn monobank_core::webhook::Deduper>) -> Held {
     let path = temp_file("held");
     let writer = SlowWriter::new();
     writer.free.store(true, Ordering::SeqCst);
@@ -4856,7 +4860,9 @@ async fn held() -> Held {
     let list = call(&api, Method::GET, "/relay/v1/targets", &key, "").await;
     let target = targets_of(&list)[0]["id"].as_str().unwrap().to_owned();
     let keys = Arc::clone(&api.keys);
-    let relay = Arc::new(relay_with(api));
+    let mut relay = relay_with(api);
+    relay.record = record;
+    let relay = Arc::new(relay);
     let start = pull(&relay, &key, "").await.cursor();
     Held {
         relay,
@@ -5248,7 +5254,9 @@ async fn a_held_target_keeps_its_queue_bound() {
 }
 
 /// A pull that waits `wait` seconds when the revocation of its key begins; the write is
-/// held, and an event came meanwhile (the bodies: the event's).
+/// held, and an event came meanwhile (the bodies: the event's). For a test on one thread:
+/// a pull takes its place and looks at the mailbox in one poll, so one that has the place
+/// has looked.
 async fn a_pull_waiting_during_a_revocation(
     wait: u8,
 ) -> (
@@ -5267,8 +5275,6 @@ async fn a_pull_waiting_during_a_revocation(
     while !held.keys.mailboxes().is_pulling(&held.id) {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    // Its first look at the empty mailbox follows at once.
-    tokio::time::sleep(Duration::from_millis(50)).await;
     let revoke = held.spawn_revoke();
     held.write_started().await;
     let one = bank_sends(&held.relay, "jar", "1").await;
@@ -5278,7 +5284,7 @@ async fn a_pull_waiting_during_a_revocation(
     (held, waiting, revoke, one)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn a_waiting_pull_is_refused_once_the_revocation_is_saved() {
     let (held, waiting, revoke, _) = a_pull_waiting_during_a_revocation(25).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -5291,7 +5297,7 @@ async fn a_waiting_pull_is_refused_once_the_revocation_is_saved() {
     held.remove_dir();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn a_waiting_pull_gets_the_event_that_came_during_a_revocation_not_saved() {
     let (held, waiting, revoke, one) = a_pull_waiting_during_a_revocation(25).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -5304,7 +5310,7 @@ async fn a_waiting_pull_gets_the_event_that_came_during_a_revocation_not_saved()
     held.remove_dir();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn a_pull_whose_wait_ends_during_a_revocation_ends_with_204_before_the_event() {
     let (held, waiting, revoke, one) = a_pull_waiting_during_a_revocation(1).await;
     let answer = tokio::time::timeout(Duration::from_secs(5), waiting).await;
@@ -5321,6 +5327,212 @@ async fn a_pull_whose_wait_ends_during_a_revocation_ends_with_204_before_the_eve
     )
     .await;
     assert_eq!((next.status, next.body), (200, one.into_bytes()));
+    held.remove_dir();
+}
+
+#[tokio::test]
+async fn a_pull_waiting_during_a_revocation_ends_with_503_at_shutdown() {
+    let (held, waiting, revoke, _) = a_pull_waiting_during_a_revocation(25).await;
+    // Shutdown waits for the change being saved, so it runs beside it.
+    let shutdown = tokio::spawn({
+        let relay = Arc::clone(&held.relay);
+        async move { relay.shutdown(Duration::ZERO).await }
+    });
+    let answer = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+    let answer = answer.expect("woken by the shutdown").unwrap();
+    assert_eq!(
+        (answer.status, answer.code()),
+        (503, "SHUTTING_DOWN".into())
+    );
+    held.finish_write(false);
+    revoke.await.unwrap().unwrap();
+    shutdown.await.unwrap();
+    held.remove_dir();
+}
+
+// ------------------------------------------- the targets change under an event (#434)
+
+/// A relay record whose claims wait for the test: what an event waits for between its
+/// first look at the targets and the queues.
+struct GatedRecord {
+    inner: crate::webhook::MemoryDeduper,
+    entered: tokio::sync::Notify,
+    open: tokio::sync::Semaphore,
+}
+
+impl GatedRecord {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: crate::webhook::MemoryDeduper::new(),
+            entered: tokio::sync::Notify::new(),
+            open: tokio::sync::Semaphore::new(0),
+        })
+    }
+}
+
+impl monobank_core::webhook::Deduper for GatedRecord {
+    fn claim<'a>(
+        &'a self,
+        key: &'a str,
+        lease: Duration,
+    ) -> monobank_core::BoxFuture<'a, monobank_core::Result<monobank_core::webhook::Claim>> {
+        Box::pin(async move {
+            self.entered.notify_one();
+            self.open.acquire().await.unwrap().forget();
+            self.inner.claim(key, lease).await
+        })
+    }
+
+    fn confirm<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> monobank_core::BoxFuture<'a, monobank_core::Result<()>> {
+        self.inner.confirm(key)
+    }
+
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a monobank_core::webhook::ClaimToken,
+    ) -> monobank_core::BoxFuture<'a, monobank_core::Result<()>> {
+        self.inner.release(key, token)
+    }
+}
+
+const NEW_URL: &str = "https://tickets.example/new";
+
+impl Held {
+    /// `POST /personal/webhook` with `url` as the key.
+    async fn set_webhook(&self, url: &str) {
+        let body = format!(r#"{{"webHookUrl":"{url}"}}"#);
+        let set = self.spawn_call(Method::POST, "/personal/webhook", &body);
+        assert_eq!(set.await.unwrap(), 200);
+    }
+
+    /// The bank sends the event `id`, in a task.
+    fn spawn_event(&self, id: &'static str) -> tokio::task::JoinHandle<String> {
+        let relay = Arc::clone(&self.relay);
+        tokio::spawn(async move { bank_sends(&relay, "jar", id).await })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_waiting_for_its_record_while_a_url_is_replaced_goes_to_the_new_one() {
+    let record = GatedRecord::new();
+    let held = held_with(Arc::<GatedRecord>::clone(&record)).await;
+    let event = held.spawn_event("1");
+    record.entered.notified().await;
+    held.set_webhook(NEW_URL).await;
+    record.open.add_permits(1);
+    let one = event.await.unwrap().into_bytes();
+    assert_eq!(held.wait_for_posts(1).await, [one]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(*held.urls.lock().unwrap(), [NEW_URL], "to one address only");
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_only_a_mailbox_wanted_goes_to_a_target_added_before_it_is_queued() {
+    let record = GatedRecord::new();
+    let held = held_with(Arc::<GatedRecord>::clone(&record)).await;
+    held.set_webhook("").await;
+    assert!(held.relay.targets().is_empty());
+    let event = held.spawn_event("1");
+    record.entered.notified().await;
+    held.set_webhook(NEW_URL).await;
+    record.open.add_permits(1);
+    let one = event.await.unwrap().into_bytes();
+    assert_eq!(held.wait_for_posts(1).await, std::slice::from_ref(&one));
+    let pulled = pull(&held.relay, &held.key, &format!("after={}", held.start)).await;
+    assert_eq!((pulled.status, pulled.body), (200, one));
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_nobody_wants_any_more_is_relayed_when_it_is_delivered_again() {
+    let record = GatedRecord::new();
+    let held = held_with(Arc::<GatedRecord>::clone(&record)).await;
+    let event = held.spawn_event("1");
+    record.entered.notified().await;
+    held.keys.revoke(held.id.clone()).await.unwrap();
+    record.open.add_permits(1);
+    event.await.unwrap();
+    assert!(held.posted().is_empty());
+    // The bank delivers it again (the app's handler failed), and now a target wants it.
+    let api = held.relay.api.as_ref().unwrap();
+    let key = issue_for_target(api, 1).await;
+    let set = call(api, Method::POST, "/personal/webhook", &key, HOOK_BODY).await;
+    assert_eq!(set.status, 200);
+    record.open.add_permits(1);
+    let one = bank_sends(&held.relay, "jar", "1").await.into_bytes();
+    assert_eq!(held.wait_for_posts(1).await, [one]);
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_racing_replaced_urls_are_each_queued_for_one_address() {
+    const EVENTS: usize = 400;
+    let held = held().await;
+    let mut targets = vec![held.target()];
+    let sending = tokio::spawn({
+        let relay = Arc::clone(&held.relay);
+        async move {
+            for n in 0..EVENTS {
+                bank_sends(&relay, "jar", &format!("e{n}")).await;
+            }
+        }
+    });
+    let mut n = 0;
+    while !sending.is_finished() {
+        n += 1;
+        // The change `POST /personal/webhook` makes, without its limit of checks.
+        let sender = held.target().sender.clone().unwrap();
+        let url = Url::parse(&format!("https://tickets.example/{n}"), false).unwrap();
+        let id = super::super::TargetId::random().unwrap();
+        let target = Arc::new(super::super::Target::registered(id, url, sender));
+        targets.push(Arc::clone(&target));
+        held.keys
+            .change_targets(move |_, _, mut list| {
+                list[0].target = target;
+                Ok((list, ()))
+            })
+            .await
+            .unwrap();
+    }
+    sending.await.unwrap();
+    // Each was sent, or dropped with the queue of the target it was replaced under.
+    let settled = || {
+        targets.iter().fold(0, |sum, target| {
+            let (_, _, delivered, dropped) = target.counters();
+            sum + delivered + dropped
+        })
+    };
+    for _ in 0..200 {
+        if settled() >= EVENTS as u64 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(settled(), EVENTS as u64, "over {n} replacements");
+    held.remove_dir();
+}
+
+// ------------------------------------------- the task of a removed target (#427)
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_target_is_dropped_with_its_task() {
+    let held = held().await;
+    bank_sends(&held.relay, "jar", "1").await;
+    assert_eq!(held.wait_for_posts(1).await.len(), 1);
+    let target = Arc::downgrade(&held.target());
+    held.set_webhook("").await;
+    for _ in 0..200 {
+        if target.strong_count() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(target.strong_count(), 0, "nothing keeps it");
     held.remove_dir();
 }
 
