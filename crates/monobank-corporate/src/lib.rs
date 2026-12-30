@@ -19,7 +19,7 @@
 //! | Apply for access to the API | [`register`](LinkClient::register), [`registration_status`](LinkClient::registration_status), [`cancel_registration`](LinkClient::cancel_registration) |
 //! | The company | [`grants`](LinkClient::grants), [`settings`](LinkClient::settings), [`update`](LinkClient::update), [`rename`](LinkClient::rename), [`cancel_rename`](LinkClient::cancel_rename) |
 //! | Ask a client for access | [`request_access`](LinkClient::request_access), [`access_status`](LinkClient::access_status), [`revoke_grant`](LinkClient::revoke_grant) |
-//! | A client's data | [`mono_id`](LinkClient::mono_id), [`client_info`](LinkClient::client_info), [`statement`](LinkClient::statement), [`statement_stream`] |
+//! | A client's data | [`client_info`](LinkClient::client_info), [`mono_id`](LinkClient::mono_id), [`statement`](LinkClient::statement), [`statement_stream`] (blocking: `statement_iter`) |
 //! | New transactions of all clients | [`set_webhook`](LinkClient::set_webhook), [`delete_webhook`](LinkClient::delete_webhook), [`webhook::Receiver`] |
 //! | Documents signed with monoКЕП | [`create_signature`](LinkClient::create_signature), [`signature_status`](LinkClient::signature_status), [`cancel_signature`](LinkClient::cancel_signature), [`signature::parse_callback`] (unauthenticated: ask `signature_status`) |
 //! | Exchange rates, the bank's key (no signature) | [`PublicClient`] (`GET /bank/currency`, `GET /bank/sync`) |
@@ -51,7 +51,8 @@
 //!
 //! # Getting access to a client
 //!
-//! ```no_run
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! use monobank_corporate::{
 //!     AccessDenied, AccessRequest, AuthStatus, Client, CorporateKey, Permission,
 //! };
@@ -99,7 +100,8 @@
 //! it, and the receiver answers that 200 by itself. A new URL replaces the old one.
 //! [`Client::settings`](LinkClient::settings) returns the current URL (`webhook`), the only way to read it.
 //!
-//! ```no_run
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! # async fn run(client: monobank_corporate::Client) -> monobank_corporate::Result<()> {
 //! # let secret = "kV2x9Qm4Tz7Lp0Rs8Wn3Yb6Hc1Jd5Fg-";
 //! let url = format!("https://example.com/webhooks/monobank/corporate/{secret}");
@@ -147,15 +149,20 @@
 //! - `std` (default): the standard library. Without it the crate is `no_std` +
 //!   `alloc`: the models, the key ([`CorporateKey::from_pem`]), request signing at a
 //!   time the caller gives ([`calls::signature_headers`]), the pure calls and the
-//!   statement walk ([`calls::StatementPager`]). Without `std` the URL checks run on
-//!   the text, and `Debug` hides a whole URL rather than show its origin.
+//!   statement walk ([`calls::StatementPager`]). Without `std` the URL checks (of
+//!   the webhook and the callbacks) run on the text, and `Debug` hides a whole URL
+//!   rather than show its origin. The text check is stricter than the URL parser and
+//!   refuses some hosts the bank would take: punycode (a label starting `xn--`), a
+//!   trailing dot, `_` and other symbols, IPv4 numbers in hexadecimal or octal, and a
+//!   last label starting `0x`.
 //! - `tokio` (default): the async [`Client`] on tokio and reqwest, its statement
 //!   stream and [`webhook::Receiver`].
 //! - `blocking`: [`blocking::Client`], the same calls on the calling thread, on ureq.
 //!   With defaults off, the blocking client needs neither tokio nor reqwest.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
-//!   drop rustls.
+//!   drop rustls, and then turn on `tokio` or `blocking` too: without one there is no
+//!   client.
 //! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` implements
 //!   `axum::response::IntoResponse`.
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
@@ -189,11 +196,11 @@
     )
 )]
 #![cfg_attr(
-    any(feature = "tokio", feature = "blocking"),
-    doc = "[`statement_stream`]: crate::LinkClient::statement_stream"
+    feature = "tokio",
+    doc = "[`statement_stream`]: crate::Client::statement_stream"
 )]
 #![cfg_attr(
-    not(any(feature = "tokio", feature = "blocking")),
+    not(feature = "tokio"),
     doc = concat!(
         "[`statement_stream`]: https://docs.rs/monobank-corporate/",
         env!("CARGO_PKG_VERSION"),

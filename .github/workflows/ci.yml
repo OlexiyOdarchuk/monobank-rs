@@ -101,6 +101,15 @@ jobs:
       # Open Banking's client certificate over real TLS with the default features
       # (rustls), as most users build it.
       - run: cargo test -p monobank-openbanking --locked
+      # Corporate's tests and doc tests in its reduced builds: `std` alone (the URL parser
+      # without a front-end), no features (the text URL check, the masking of `Debug`
+      # without `std`) and the blocking client without tokio.
+      - run: cargo test -p monobank-corporate --no-default-features --features std --locked
+        if: runner.os == 'Linux'
+      - run: cargo test -p monobank-corporate --no-default-features --locked
+        if: runner.os == 'Linux'
+      - run: cargo test -p monobank-corporate --no-default-features --features blocking,rustls --locked
+        if: runner.os == 'Linux'
       # cargo test only builds the examples. This one needs no network and proves every
       # claim it makes with an assert (the guide on money shows its code); the others call
       # the bank, so they are only compiled.
@@ -244,7 +253,7 @@ jobs:
       # dependencies). A crate joins by its name in the list.
       - name: no_std build on riscv32imc
         run: |
-          for crate in monobank-acquiring monobank-personal; do
+          for crate in monobank-acquiring monobank-corporate monobank-personal; do
             cargo build -p "$crate" --no-default-features --target riscv32imc-unknown-none-elf --locked
           done
         env:

@@ -207,7 +207,9 @@ impl Client {
     /// No rate limit is documented. Repeated after a temporary failure.
     /// A per-key limiter shares one bucket across all windows of the same
     /// access and account. Different accesses have independent buckets even
-    /// for the default account (`"0"`). Treat the key as opaque.
+    /// for the default account (`"0"`). `"0"` and the real id of the default account
+    /// are two buckets: the SDK cannot tell that they are one account. Treat the key
+    /// as opaque.
     ///
     /// # Errors
     ///
