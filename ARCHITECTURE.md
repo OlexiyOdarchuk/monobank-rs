@@ -1232,7 +1232,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `row` and `end_answer` for one row at a time, so a device never holds an answer);
   `statement_stream` and corporate's are a small async loop around it that paces and
   fetches, and the property test checks that the machine, fed either way, gives the
-  stream's rows and calls. Its seen ids are a `BTreeSet`. Features (#164): `std`
+  stream's rows and calls. Features (#164): `std`
   (default), `tokio` (default: the async clients, `statement_stream`, the webhook
   receiver and the relay), `blocking` (`blocking::{Client, PublicClient, JarClient}` on
   core's ureq transport, each endpoint's blocking form written by `endpoints!`, and
@@ -1539,7 +1539,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   their SHA-256 is kept, in memory or in the state file (`state_file(path)` as in Go, no
   store trait: maintainer, 2026-12-23; `state.rs`, `0600`, temp file,
   fsync, rename, fsync of the directory; loading tidies temps, refuses unknown fields
-  and drops expired keys); changes are one at a time behind a tokio mutex held over
+  and drops expired keys; a stored target whose URL the relay cannot use, or that the
+  options no longer allow, is held back with a `warn` and stays in the file, #450);
+  changes are one at a time behind a tokio mutex held over
   the file write, run in a spawned task on the blocking pool so a dropped request
   cannot stop between the write and the change in memory; issue and update write
   first, revoke takes effect at once and comes back if the write fails (`500
