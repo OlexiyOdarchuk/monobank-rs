@@ -3198,6 +3198,7 @@ dependencies = [
  "jiff",
  "k256",
  "monobank-core",
+ "monobank-personal",
  "monobank-types",
  "proptest",
  "reqwest",
