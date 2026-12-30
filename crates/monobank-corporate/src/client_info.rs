@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::permission::Permissions;
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, redact_opt};
-use crate::wire::{null_as_default, without_nulls};
+use crate::wire::{null_as_default, tin_from_string_or_number, without_nulls};
 
 monobank_core::string_enum! {
     #[no_report_value]
@@ -321,24 +321,6 @@ impl fmt::Debug for ManagedClient {
             .field("accounts", &self.accounts.len())
             .finish()
     }
-}
-
-/// The same reading as `monobank-personal`'s for its `ManagedClient`.
-fn tin_from_string_or_number<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Tin>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Wire {
-        Text(String),
-        Number(u64),
-    }
-    Ok(
-        Option::<Wire>::deserialize(deserializer)?.map(|wire| match wire {
-            Wire::Text(text) => Tin::new(text),
-            Wire::Number(number) => Tin::new(number.to_string()),
-        }),
-    )
 }
 
 /// An id that may come empty (`sendId` when topping up is not available).

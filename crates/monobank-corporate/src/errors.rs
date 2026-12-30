@@ -32,8 +32,8 @@ use monobank_core::StatusCode;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AccessDenied {
-    /// HTTP 401 `X-Request-Id unauthorized`: the client has not confirmed the request
-    /// yet (it lives 24 hours). [`Client::access_status`](crate::LinkClient::access_status)
+    /// HTTP 401 `X-Request-Id unauthorized`, read whatever its case and spaces: the
+    /// client has not confirmed the request yet (it lives 24 hours). [`Client::access_status`](crate::LinkClient::access_status)
     /// returns this as [`AuthStatus::Pending`](crate::AuthStatus::Pending), not as an
     /// error.
     NotYetGranted,
@@ -60,6 +60,15 @@ pub enum AccessDenied {
 /// earlier spec; both mean "not confirmed yet".
 const PENDING: [&str; 2] = ["X-Request-Id unauthorized", "Request is unauthorized yet"];
 
+/// Whether `description` is a pending answer, the whole of it: whatever its case and
+/// its outer or repeated spaces.
+fn is_pending_text(description: &str) -> bool {
+    let words = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    PENDING
+        .iter()
+        .any(|pending| words.eq_ignore_ascii_case(pending))
+}
+
 impl AccessDenied {
     /// The reason in `error`, if it is the bank's 401 or its 404 `Request not found`.
     #[must_use]
@@ -68,7 +77,7 @@ impl AccessDenied {
         let description = api.description().unwrap_or_default();
         match api.status() {
             StatusCode::UNAUTHORIZED => Some(match description {
-                d if PENDING.contains(&d) => Self::NotYetGranted,
+                d if is_pending_text(d) => Self::NotYetGranted,
                 "X-Request-Id rejected" => Self::Rejected,
                 "X-Request-Id expired" => Self::Expired,
                 "X-Request-Id access period expired" => Self::AccessPeriodExpired,
@@ -87,7 +96,7 @@ pub(crate) fn is_pending(error: &monobank_core::ApiError) -> bool {
     error.status() == StatusCode::UNAUTHORIZED
         && error
             .description()
-            .is_some_and(|description| PENDING.contains(&description))
+            .is_some_and(is_pending_text)
 }
 
 /// Why the bank refused the company's key (HTTP 403), read from any call's [`Error`].

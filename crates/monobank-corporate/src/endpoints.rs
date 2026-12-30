@@ -324,9 +324,11 @@ monobank_core::endpoints! {
     /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1auth~1request/get).
     ///
     /// HTTP 401 `X-Request-Id unauthorized` (and `Request is unauthorized yet`, the
-    /// text go-monobank-sdk documents from an earlier spec) is
-    /// [`AuthStatus::Pending`], not an error; every other 401 is an error, read with
-    /// [`AccessDenied`](crate::AccessDenied). The bank sends no notice when the client
+    /// text go-monobank-sdk documents from an earlier spec), whatever its case and its
+    /// outer or repeated spaces, is [`AuthStatus::Pending`], not an error; every other
+    /// 401 is an error, read with [`AccessDenied`](crate::AccessDenied). A 200 is an
+    /// object, `{}` for an access without an end; any other body is
+    /// [`Error::Decode`]. The bank sends no notice when the client
     /// declines: polling this is how you learn it. Repeated after a temporary failure.
     ///
     /// # Errors
@@ -482,6 +484,9 @@ fn webhook(url: &str) -> Result<Call<()>> {
 /// texts are [`AuthStatus::Pending`], any other 401 is the error it is.
 fn read_access_status(answer: &Answer<'_>, now: Option<Timestamp>) -> Result<AuthStatus> {
     if answer.status() == StatusCode::OK {
+        // A struct also reads from a list, field by field, and every field of a grant
+        // may be missing: `[]` would be an access without an end.
+        decode::<serde_json::Map<String, serde_json::Value>>(Method::GET, AUTH_REQUEST, answer)?;
         let grant: Grant = decode(Method::GET, AUTH_REQUEST, answer)?;
         return Ok(AuthStatus::Granted(grant));
     }

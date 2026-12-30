@@ -1,3 +1,9 @@
 - monobank-corporate: `null` in a list or a text of an answer (the logo, documents,
   signers, accounts, jars and the like) reads as a missing field instead of failing the
   whole answer. Ids and amounts stay errors.
+- monobank-corporate: `SignatureStatus::is_finished` is false while a document has a
+  status the SDK does not know, so polling goes on; a numeric signer `tin` is read as text.
+- monobank-corporate: the pending 401 is recognised whatever its case and its outer or
+  repeated spaces (`access_status`, `AccessDenied::of`).
+- monobank-corporate: an access status that is not an object (such as `[]`) is a decode
+  error; it was read as an access without an end.

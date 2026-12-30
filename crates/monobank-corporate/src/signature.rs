@@ -41,7 +41,7 @@ use crate::access::lenient_time;
 use crate::check::{self, invalid};
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, UrlOrigin, redact_opt};
-use crate::wire::null_as_default;
+use crate::wire::{null_as_default, tin};
 
 monobank_core::id_type! {
     #[no_debug]
@@ -316,15 +316,23 @@ impl SignatureStatus {
                 .all(|d| d.status == DocumentStatus::Signed)
     }
 
-    /// Whether no document waits for a signature any more (signed, cancelled or
-    /// expired): stop polling then. False when there are no documents.
+    /// Whether every document is signed, cancelled or expired: stop polling then. False
+    /// when there are no documents, and while a status is one the SDK does not know
+    /// ([`DocumentStatus::Unknown`]), which may still change.
     #[must_use]
     pub fn is_finished(&self) -> bool {
         !self.documents.is_empty()
             && self
                 .documents
                 .iter()
-                .all(|d| d.status != DocumentStatus::Pending)
+                .all(|d| {
+                    matches!(
+                        d.status,
+                        DocumentStatus::Signed
+                            | DocumentStatus::Canceled
+                            | DocumentStatus::Expired
+                    )
+                })
     }
 }
 
@@ -383,7 +391,9 @@ impl fmt::Debug for SignedDocument {
 pub struct Signer {
     /// The signer's name (`name`).
     pub name: String,
-    /// The signer's taxpayer number (`tin`, РНОКПП).
+    /// The signer's taxpayer number (`tin`, РНОКПП). The spec types it as a string; a
+    /// number is read too.
+    #[serde(deserialize_with = "tin")]
     pub tin: Tin,
     /// The certificate's serial number (`certSerial`).
     pub cert_serial: String,

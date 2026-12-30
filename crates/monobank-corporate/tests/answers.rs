@@ -2,9 +2,14 @@
 
 #![allow(clippy::indexing_slicing, reason = "test code")]
 
+mod support;
+
 use monobank_corporate::signature::SignatureStatus;
-use monobank_corporate::{ClientInfo, GrantsPage, Settings};
+use monobank_corporate::{
+    AccessDenied, AuthStatus, ClientInfo, Error, GrantsPage, RequestId, Settings,
+};
 use serde_json::{Value, json};
+use support::{mount, mount_error, setup};
 
 fn read<T: serde::de::DeserializeOwned>(body: &Value) -> T {
     serde_json::from_value(body.clone()).unwrap_or_else(|e| panic!("{e}: {body}"))
@@ -105,4 +110,102 @@ fn a_null_send_id_of_a_grant_is_left_out() {
     assert_eq!(page.grants[0].send_ids.len(), 1);
     let page: GrantsPage = read(&json!({"grants": [{"sendIds": null}]}));
     assert!(page.grants[0].send_ids.is_empty());
+}
+
+fn signing(statuses: &[&str]) -> SignatureStatus {
+    let documents: Vec<Value> = statuses
+        .iter()
+        .map(|status| json!({"name": "n", "hash": "h", "type": "pdf", "status": status}))
+        .collect();
+    read(&json!({"requestId": "r", "documents": documents}))
+}
+
+/// Only signed, canceled and expired end a document: with any other status, polling
+/// goes on.
+#[test]
+fn a_status_the_sdk_does_not_know_does_not_finish_the_signing() {
+    for ended in ["signed", "canceled", "expired"] {
+        assert!(signing(&["signed", ended]).is_finished(), "{ended}");
+    }
+    for going in ["pending", "signing", "", "Signed"] {
+        assert!(!signing(&["signed", going]).is_finished(), "{going}");
+    }
+}
+
+#[test]
+fn a_numeric_tin_of_a_signer_is_read_as_text() {
+    let status = |tin: Value| {
+        json!({"requestId": "r", "documents": [{"name": "n", "hash": "h", "type": "pdf",
+            "status": "signed", "signers": [{"name": "n", "certSerial": "c",
+            "signature": "s", "tin": tin}]}]})
+    };
+    for tin in [json!("1234567890"), json!(1_234_567_890)] {
+        let read: SignatureStatus = read(&status(tin));
+        assert_eq!(read.documents[0].signers[0].tin.as_str(), "1234567890");
+    }
+    for bad in [Value::Null, json!(-1), json!(1.5), json!([])] {
+        assert!(fails::<SignatureStatus>(&status(bad.clone())), "{bad}");
+    }
+}
+
+async fn access_status(status: u16, text: &str) -> Result<AuthStatus, Error> {
+    let (server, client) = setup().await;
+    mount_error(&server, status, text).await;
+    client.access_status(&RequestId::new("request")).await
+}
+
+/// The two pending texts, whole, whatever the case and the outer or repeated spaces.
+#[tokio::test]
+async fn the_pending_answer_is_read_whatever_its_case_and_spaces() {
+    for text in [
+        "X-Request-Id unauthorized",
+        "x-request-id unauthorized",
+        "  X-Request-Id   Unauthorized \n",
+        "request is UNAUTHORIZED yet",
+        " Request  is unauthorized\tyet ",
+    ] {
+        let result = access_status(401, text).await;
+        assert!(matches!(result, Ok(AuthStatus::Pending)), "{text:?}: {result:?}");
+        let (server, client) = setup().await;
+        mount_error(&server, 401, text).await;
+        let error = client.client_info(&RequestId::new("request")).await.unwrap_err();
+        assert_eq!(AccessDenied::of(&error), Some(AccessDenied::NotYetGranted), "{text:?}");
+    }
+}
+
+#[tokio::test]
+async fn any_other_401_stays_an_error() {
+    for text in [
+        "X-Request-Id unauthorized.",
+        "X-Request-Idunauthorized",
+        "X-Request-Id un authorized",
+        "unauthorized",
+        "X-Request-Id rejected",
+        "x-request-id rejected",
+        "",
+    ] {
+        let error = access_status(401, text).await.unwrap_err();
+        assert!(matches!(error, Error::Api(_)), "{text:?}: {error:?}");
+        assert_ne!(AccessDenied::of(&error), Some(AccessDenied::NotYetGranted));
+    }
+    let error = access_status(403, "X-Request-Id unauthorized").await.unwrap_err();
+    assert!(matches!(error, Error::Api(_)));
+    // Only the pending text is matched loosely.
+    let error = access_status(401, "x-request-id rejected").await.unwrap_err();
+    assert_eq!(AccessDenied::of(&error), Some(AccessDenied::Other));
+}
+
+/// `{}` is how the spec writes an access without an end; no other body means that.
+#[tokio::test]
+async fn an_access_status_that_is_not_an_object_is_a_decode_error() {
+    for body in ["[]", "[\"2027-01-31T10:00:00Z\"]", "null", "\"\"", "1", ""] {
+        let (server, client) = setup().await;
+        mount(&server, "GET", "/personal/auth/request", 200, body).await;
+        let result = client.access_status(&RequestId::new("request")).await;
+        assert!(matches!(result, Err(Error::Decode(_))), "{body:?}: {result:?}");
+    }
+    let (server, client) = setup().await;
+    mount(&server, "GET", "/personal/auth/request", 200, " {} ").await;
+    let result = client.access_status(&RequestId::new("request")).await;
+    assert!(matches!(result, Ok(AuthStatus::Granted(_))), "{result:?}");
 }
