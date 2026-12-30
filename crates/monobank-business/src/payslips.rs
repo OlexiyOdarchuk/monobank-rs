@@ -14,7 +14,9 @@ use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::empty;
-use crate::common::{invalid, lenient_date, lenient_time, null_as_default, require_text};
+use crate::common::{
+    invalid, invalid_row, lenient_date, lenient_time, null_as_default, require_text,
+};
 use crate::prelude::*;
 use crate::redact::Redacted;
 
@@ -264,23 +266,25 @@ impl PayslipBatch {
         if !(1..=MAX_BATCH_EMPLOYEES).contains(&self.employees.len()) {
             return Err(invalid("a payslip upload has 1 to 1000 employees"));
         }
-        for employee in &self.employees {
+        for (index, employee) in self.employees.iter().enumerate() {
+            let bad = |rule| Err(invalid_row("employee", index, rule));
             let identification = employee.identification.as_str();
-            require_text(identification, "an employee's identification is empty")?;
+            if monobank_core::is_blank(identification) {
+                return bad("the identification is empty");
+            }
             if identification.chars().count() > MAX_IDENTIFICATION_CHARS {
-                return Err(invalid(
-                    "an employee's identification is longer than 50 characters",
-                ));
+                return bad("the identification is longer than 50 characters");
             }
             if employee.attributes.is_empty() {
-                return Err(invalid("a payslip needs at least one line"));
+                return bad("a payslip needs at least one line");
             }
-            if employee
+            if let Some(line) = employee
                 .attributes
                 .iter()
-                .any(|line| line.attribute_name.is_empty())
+                .position(|line| line.attribute_name.is_empty())
             {
-                return Err(invalid("a payslip line has an empty name"));
+                let row = format!("employee {}, line", index + 1);
+                return Err(invalid_row(&row, line, "the name is empty"));
             }
         }
         Ok(())
@@ -551,8 +555,15 @@ endpoints! {
         if identifications.is_empty() {
             return Err(invalid("no employees to delete payslips of"));
         }
-        for id in identifications {
-            require_text(id.as_str(), "an employee's identification is empty")?;
+        if let Some(index) = identifications
+            .iter()
+            .position(|id| monobank_core::is_blank(id.as_str()))
+        {
+            return Err(invalid_row(
+                "identification",
+                index,
+                "the identification is empty",
+            ));
         }
         #[derive(Serialize)]
         struct Body<'a> {

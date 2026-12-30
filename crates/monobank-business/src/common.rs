@@ -196,13 +196,13 @@ pub enum PersonId {
 impl PersonId {
     /// Refuses an empty tax number or document number: the bank reads an empty string
     /// as "not given" and answers with a vague 400.
-    pub(crate) fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> core::result::Result<(), &'static str> {
         let value = match self {
             Self::Inn(inn) => inn.as_str(),
             Self::Document(document) => &document.number,
         };
         if value.trim().is_empty() {
-            return Err(invalid("a person's tax number or document number is empty"));
+            return Err("a person's tax number or document number is empty");
         }
         Ok(())
     }
@@ -562,6 +562,12 @@ pub(crate) fn is_uuid(s: &str) -> bool {
 /// A request rejected before sending.
 pub(crate) fn invalid(message: &'static str) -> Error {
     Error::InvalidRequest(InvalidRequest::new(message))
+}
+
+/// A row of a list rejected before sending, named by its position (from 1), never by a
+/// value: a list may have a thousand rows, and their values are personal data.
+pub(crate) fn invalid_row(row: &str, index: usize, rule: &str) -> Error {
+    Error::InvalidRequest(InvalidRequest::new(format!("{row} {}: {rule}", index + 1)))
 }
 
 /// Refuses an id or a text that is empty or blank: in a path or a query the bank would

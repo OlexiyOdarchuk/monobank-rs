@@ -16,13 +16,13 @@ use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{
-    CardNumber, DocumentType, Iban, Inn, MaskedPan, Page, PersonId, invalid, is_uuid, lenient_time,
-    not_blank, null_as_default, require_text,
+    CardNumber, DocumentType, Iban, Inn, MaskedPan, Page, PersonId, invalid, invalid_row, is_uuid,
+    lenient_time, not_blank, null_as_default, require_text,
 };
 use crate::common::{empty, require_uuid_key};
 #[cfg(feature = "tokio")]
 use crate::pages;
-use crate::payments::check_amount;
+use crate::payments::{AMOUNT_RULE, is_amount};
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, initial_opt, redact_opt};
 
@@ -333,15 +333,19 @@ impl SalaryRecipient {
         self
     }
 
-    fn check(&self) -> Result<()> {
+    /// What is wrong with this row, if anything, as fixed text.
+    fn check(&self) -> core::result::Result<(), &'static str> {
         self.person.check()?;
-        require_text(self.iban.as_str(), "a recipient's IBAN is empty")?;
-        if self.amount.currency() != Currency::UAH {
-            return Err(invalid(
-                "salary amounts are in hryvnias (kopiyky on the wire): use Currency::UAH",
-            ));
+        if monobank_core::is_blank(self.iban.as_str()) {
+            return Err("the IBAN is empty");
         }
-        check_amount(self.amount.minor())
+        if self.amount.currency() != Currency::UAH {
+            return Err("salary amounts are in hryvnias (kopiyky on the wire): use Currency::UAH");
+        }
+        if !is_amount(self.amount.minor()) {
+            return Err(AMOUNT_RULE);
+        }
+        Ok(())
     }
 }
 
@@ -1036,7 +1040,7 @@ endpoints! {
     #[doc(alias = "/ext/v1/salary-contacts")]
     #[doc(alias = "create-salary-contact")]
     pub fn create_salary_contact(&self, contact: &NewSalaryContact) -> () {
-        contact.person.check()?;
+        contact.person.check().map_err(invalid)?;
         empty(ApiRequest::post(CONTACTS).json(contact)?)
     }
 
@@ -1082,8 +1086,8 @@ endpoints! {
         if ids.is_empty() {
             return Err(invalid("no salary contact ids to delete"));
         }
-        for id in ids {
-            require_uuid(id.as_str(), "a salary contact id is a UUID")?;
+        if let Some(index) = ids.iter().position(|id| !is_uuid(id.as_str())) {
+            return Err(invalid_row("id", index, "a salary contact id is a UUID"));
         }
         #[derive(Serialize)]
         struct Body<'a> {
@@ -1181,14 +1185,18 @@ endpoints! {
         if registry.recipients.is_empty() {
             return Err(invalid("a salary registry needs at least one recipient"));
         }
-        for recipient in &registry.recipients {
-            recipient.check()?;
+        for (index, recipient) in registry.recipients.iter().enumerate() {
+            recipient
+                .check()
+                .map_err(|rule| invalid_row("recipient", index, rule))?;
             if recipient
                 .full_name
                 .as_deref()
-                .is_none_or(|name| name.trim().is_empty())
+                .is_none_or(monobank_core::is_blank)
             {
-                return Err(invalid(
+                return Err(invalid_row(
+                    "recipient",
+                    index,
                     "every recipient of a salary registry made in one call needs a full name",
                 ));
             }
@@ -1305,8 +1313,10 @@ endpoints! {
         if !(1..=MAX_BATCH_RECIPIENTS).contains(&batch.recipients.len()) {
             return Err(invalid("a salary batch has 1 to 1000 recipients"));
         }
-        for recipient in &batch.recipients {
-            recipient.check()?;
+        for (index, recipient) in batch.recipients.iter().enumerate() {
+            recipient
+                .check()
+                .map_err(|rule| invalid_row("recipient", index, rule))?;
         }
         let request = ApiRequest::post(BATCH)
             .json(batch)?
@@ -1412,7 +1422,7 @@ endpoints! {
                 require_text(reference.as_str(), "the registry reference is empty")?;
             }
         }
-        search.person.check()?;
+        search.person.check().map_err(invalid)?;
         // It only reads: a repeat finds the same rows.
         ApiRequest::post(RECIPIENTS_SEARCH)
             .json(search)?
