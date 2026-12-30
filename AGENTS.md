@@ -186,7 +186,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --lock
 
 These are not all of CI. Without it, also run `facade-features.py` (below) if you changed the
 facade or `monobank-laravel`, and list in your report the jobs that did not run (native-tls,
-public-deps, package, msrv, features, endpoints).
+public-deps, package, msrv, features, endpoints, semver).
 
 The facade's modules exist only with their features, so a doc test or link that needs one
 fails for users who build with it off. The same holds for `monobank-laravel`. CI's

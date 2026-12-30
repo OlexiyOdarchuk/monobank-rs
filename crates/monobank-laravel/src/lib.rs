@@ -41,6 +41,8 @@
 //! MONOBANK_OPENBANKING_KEY_FILE=storage/monobank/qwac.key
 //! MONOBANK_OPENBANKING_ENVIRONMENT=production   # or stage; optional
 //! MONOBANK_OPENBANKING_ROOT_CERT_FILE=...       # a private CA of a test host; optional
+//! # Your app's name in the User-Agent of every client; the bank sees it; optional
+//! MONOBANK_USER_AGENT=shop/2.0
 //! ```
 //!
 //! The corporate key and the Open Banking certificate are files: the variables hold
