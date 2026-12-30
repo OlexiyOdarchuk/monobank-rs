@@ -282,7 +282,8 @@ fn a_blank_consent_status_of_a_new_consent_is_none() {
 fn a_blank_status_of_a_certificate_application_is_none() {
     let csr = Csr::from_pem(
         "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
-    );
+    )
+    .unwrap();
     let request = CertificateRequest::new("a", "b", "c", "d@example.com", "e", "12345678", &csr);
     for body in [r#"{"status":""}"#, r#"{"status":" "}"#, "{}"] {
         let status = created(calls::request_certificate(&request), body).unwrap();

@@ -39,7 +39,8 @@ fn check<T: fmt::Debug>(value: &T, hidden: &[&str], shown: &[&str]) {
 fn certificate_applications_hide_the_applicant() {
     let csr = Csr::from_pem(
         "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
-    );
+    )
+    .unwrap();
     let request = CertificateRequest::new(
         format!("ФОП {NAME}"),
         NAME,

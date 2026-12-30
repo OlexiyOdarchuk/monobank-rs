@@ -92,7 +92,7 @@ fn application() -> CertificateRequest {
 }
 
 fn csr() -> Csr {
-    Csr::from_base64("LS0tLS1CRUdJTi...")
+    Csr::from_base64("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0KTUlJQgotLS0tLUVORCBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0K").unwrap()
 }
 
 /// A builder of a client of `server`, with the default retries.
