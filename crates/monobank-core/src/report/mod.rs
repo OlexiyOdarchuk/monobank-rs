@@ -304,7 +304,14 @@ pub fn __note_enum() {
 /// Called by `string_enum!` when it kept a value as `Unknown`. Not part of the API.
 #[doc(hidden)]
 pub fn __note_unknown(value: &str) {
-    probe::note_unknown(value);
+    probe::note_unknown(value, true);
+}
+
+/// As [`__note_unknown`], for an enum whose values a report leaves out. Not part of the
+/// API.
+#[doc(hidden)]
+pub fn __note_unknown_unshown(value: &str) {
+    probe::note_unknown(value, false);
 }
 
 /// The shape of a request body the SDK sends: struct field names and JSON types only.
@@ -401,23 +408,23 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         };
         let found = probe::probe::<T>(&tree);
         let (body_shape, cut) = shape::of_tree(&tree, &found.schema);
-        let report = |what: What, action: Action| {
+        let behaviour = |what: What, action: Action| {
             let shape = Some(body_shape.clone());
-            notice(Behaviour::new(
-                Env::current(),
-                what,
-                action,
-                seen,
-                shape,
-                cut,
-            ));
+            Behaviour::new(Env::current(), what, action, seen, shape, cut)
         };
+        let report = |what: What, action: Action| notice(behaviour(what, action));
         if let Outcome::Failed(action) = outcome {
             report(What::Unparsed(found.mismatch), action);
             return;
         }
         for (path, value) in found.unknown {
-            report(What::UnknownValue { path, value }, unknown_action);
+            let shown = !found.unshown.contains(&path);
+            let noticed = behaviour(What::UnknownValue { path, value }, unknown_action);
+            notice(if shown {
+                noticed
+            } else {
+                noticed.without_value()
+            });
         }
         if new_fields {
             for (path, got) in found.new_fields {
@@ -430,17 +437,36 @@ pub(crate) fn check_body<T: DeserializeOwned>(
 /// [`check_body`] for the model a [`Call`](crate::Call) decodes into, kept without its
 /// type: the call's parse step may map the model to another type.
 #[derive(Clone, Copy)]
-pub(crate) struct ModelCheck(fn(&Seen<'_>, &[u8], Outcome, Action));
+pub(crate) struct ModelCheck {
+    check: fn(&Seen<'_>, &[u8], Outcome, Action),
+    /// The one status whose answers are the model; `None` for every expected status.
+    only: Option<u16>,
+}
 
 impl ModelCheck {
-    /// The check of `T`.
+    /// The check of `T`, for every expected status.
     pub(crate) fn of<T: DeserializeOwned>() -> Self {
-        Self(check_body::<T>)
+        Self {
+            check: check_body::<T>,
+            only: None,
+        }
+    }
+
+    /// The check of `T`, only for answers with `status`: a call that also expects
+    /// another status (an error the parse step reads) has another body there.
+    pub(crate) fn on<T: DeserializeOwned>(status: u16) -> Self {
+        Self {
+            check: check_body::<T>,
+            only: Some(status),
+        }
     }
 
     /// Runs it.
     pub(crate) fn check(self, seen: &Seen<'_>, body: &[u8], outcome: Outcome, action: Action) {
-        (self.0)(seen, body, outcome, action);
+        if self.only.is_some_and(|status| status != seen.status) {
+            return;
+        }
+        (self.check)(seen, body, outcome, action);
     }
 }
 

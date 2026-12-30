@@ -2,6 +2,7 @@
 //! client, and the axum router and the actix-web resource over a real socket. The receiver's key and dedup logic,
 //! with paused time, is tested in `src/webhook/receiver.rs`.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

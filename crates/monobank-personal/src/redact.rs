@@ -1,8 +1,8 @@
 //! `Debug` output without personal data.
 
-use std::fmt;
+use core::fmt;
 
-use url::Url;
+use crate::prelude::*;
 
 /// Stands in for a value with personal data (a name, an avatar URL) in `Debug`, so
 /// `tracing::debug!(?jar)` does not write it to a log.
@@ -48,16 +48,22 @@ impl fmt::Debug for Ends<'_> {
 }
 
 /// A URL as its origin and `/***`: the path of a webhook URL is often its only secret.
+/// Without `std`, `***`.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match Url::parse(self.0) {
-            Ok(url) if url.has_host() => {
-                write!(f, "{}/***", url.origin().ascii_serialization())
-            }
-            _ if self.0.is_empty() => f.write_str("\"\""),
-            _ => f.write_str("***"),
+        #[cfg(feature = "std")]
+        if let Ok(url) = url::Url::parse(self.0)
+            && url.has_host()
+        {
+            return write!(f, "{}/***", url.origin().ascii_serialization());
+        }
+        // Without `std` there is no URL parser here, so the whole URL is hidden.
+        if self.0.is_empty() {
+            f.write_str("\"\"")
+        } else {
+            f.write_str("***")
         }
     }
 }

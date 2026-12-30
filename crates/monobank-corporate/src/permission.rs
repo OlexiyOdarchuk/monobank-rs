@@ -1,7 +1,8 @@
 //! What a company may read of a client: one letter per permission.
 
-use std::fmt;
+use core::fmt;
 
+use crate::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// One permission, a letter on the wire (`X-Permissions`, `permission`,
@@ -31,8 +32,7 @@ pub enum Permission {
     /// `A`: whether the client is an adult ([`ClientInfo::is_adult`](crate::ClientInfo::is_adult)).
     IsAdult,
     /// `d`: identification of the client (monoID). Given only after a separate review,
-    /// usually to state bodies; its answer has another format, not described by the
-    /// spec.
+    /// usually to state bodies. See [`MonoIdInfo`](crate::MonoIdInfo).
     Identification,
     /// `m`: the clients whose sole proprietor accounts this client keeps as an
     /// accountant ([`ClientInfo::managed_clients`](crate::ClientInfo::managed_clients)).

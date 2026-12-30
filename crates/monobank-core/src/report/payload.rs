@@ -311,6 +311,15 @@ impl Behaviour {
         report
     }
 
+    /// The same report with the unknown value left out of the link and the warn too
+    /// (the payload never has it).
+    pub(crate) fn without_value(mut self) -> Self {
+        if !self.value.is_empty() {
+            "?".clone_into(&mut self.value);
+        }
+        self
+    }
+
     #[cfg_attr(
         not(feature = "autoreport"),
         allow(dead_code, reason = "for the sender's check")
