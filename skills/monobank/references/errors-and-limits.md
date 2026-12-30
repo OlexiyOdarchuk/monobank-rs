@@ -135,6 +135,15 @@ let client = PublicClient::builder()
     .build()?;
 ```
 
+## Naming your application
+
+`user_agent("myshop/2.1")` on any client builder makes the header
+`myshop/2.1 monobank-rs/<version>`, so the bank's support can tell your calls apart. Visible
+ASCII and spaces only: `build()` refuses anything else, or an empty value, with
+`InvalidRequest`. It goes to the bank: no secrets or personal data. The personal webhook
+receiver fetches the bank's key with its own client: to name the application there too, give
+`Receiver::builder().key_client(..)` a `PublicClient` built with `user_agent`.
+
 ## Bank limits
 
 | Call | Limit | Source |
@@ -155,9 +164,10 @@ An unlisted limit is unknown, not absent.
 ## The limiter
 
 `IntervalLimiter::new(interval)` spaces all calls of a client; `IntervalLimiter::per_key(interval)`
-spaces each key separately (statements: the account id; jars: the jar id; calls without a key share
-one interval). It is asked once per call, not per retry. Make one client per token and share it:
-clones share the limiter. To share a limit between different clients, wrap the limiter in an `Arc`.
+spaces each key separately (personal statements: one key for all accounts; jars: the jar id; calls without
+a key share one interval). It is asked once per call, not per retry. Make one client per token and share it:
+clones share the limiter. To share a limit between different clients of one token, wrap the limiter in an `Arc`; never share
+a `per_key` limiter between tokens, or their statements wait for each other.
 For several processes implement `RateLimiter` over Redis or a database.
 
 <!-- example: monobank/rates#limiter -->
