@@ -375,7 +375,7 @@ pub(crate) use self::deliver::Sender;
 use self::mailbox::Mailboxes;
 use self::notice::{Notice, Notices};
 pub(crate) use self::raw::RawEvent;
-pub(crate) use self::raw::{body_text, event_time};
+pub(crate) use self::raw::event_time;
 pub(crate) use self::registry::Registration;
 use super::{StatementEvent, WebhookEvent};
 use crate::client::Client;

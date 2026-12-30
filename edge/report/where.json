@@ -45,6 +45,7 @@
   "GET /ext/v1/statement/{account}/{from}/{to}",
   "GET /personal/auth/request",
   "GET /personal/client-info",
+  "GET /personal/corp/grants",
   "GET /personal/corp/settings",
   "GET /personal/signature/status",
   "GET /personal/statement/{account}/{from}/{to}",

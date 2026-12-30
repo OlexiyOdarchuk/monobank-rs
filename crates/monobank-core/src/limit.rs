@@ -37,7 +37,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// A client calls [`acquire`](Self::acquire) once per call (not per retry) and sends
 /// the request when the future completes with `Ok`. The [`RateLimitContext`] says what
 /// the call is: its method, its path template and, when the API crate knows one, the
-/// key it is limited by (for example the account of a statement request). Calls without
+/// key it is limited by (for example the jar id for a jar request). Calls without
 /// a key share one limit.
 ///
 /// The SDK has [`IntervalLimiter`]; implement this trait for anything else: a token
@@ -92,7 +92,7 @@ impl<T: RateLimiter + ?Sized> RateLimiter for Arc<T> {
 }
 
 /// Decides when a request of a blocking client may go out: the blocking twin of
-/// [`RateLimiter`](crate::RateLimiter) (`blocking` feature).
+/// [`RateLimiter`][rate-limiter] (`blocking` feature).
 ///
 /// A blocking client calls [`acquire_blocking`](Self::acquire_blocking) once per call
 /// (not per retry), on the calling thread, and sends the request when it returns `Ok`.
@@ -120,6 +120,9 @@ impl<T: RateLimiter + ?Sized> RateLimiter for Arc<T> {
 ///     }
 /// }
 /// ```
+///
+#[cfg_attr(feature = "tokio", doc = "[rate-limiter]: crate::RateLimiter")]
+#[cfg_attr(not(feature = "tokio"), doc = docs_rs_link!("rate-limiter", "trait.RateLimiter.html"))]
 #[cfg(feature = "blocking")]
 pub trait BlockingRateLimiter: Send + Sync {
     /// Blocks until the call described by `call` may be sent.
@@ -337,9 +340,15 @@ impl RateLimiter for IntervalLimiter {
 
 #[cfg(feature = "blocking")]
 impl BlockingRateLimiter for IntervalLimiter {
-    /// Never fails. The slot is the one [`RateLimiter::acquire`](crate::RateLimiter)
+    /// Never fails. The slot is the one [`RateLimiter::acquire`][rate-limiter]
     /// would give (the same reservation, the same clock), so an async and a blocking
     /// client that share the limiter queue together.
+    ///
+    #[cfg_attr(feature = "tokio", doc = "[rate-limiter]: crate::RateLimiter::acquire")]
+    #[cfg_attr(
+        not(feature = "tokio"),
+        doc = docs_rs_link!("rate-limiter", "trait.RateLimiter.html#tymethod.acquire")
+    )]
     fn acquire_blocking(&self, call: RateLimitContext<'_>) -> Result<()> {
         let slot = self.reserve(call.key());
         let wait = slot.saturating_duration_since(Instant::now());
