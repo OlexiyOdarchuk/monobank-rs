@@ -1075,9 +1075,10 @@ a known error format) and `new-field` (a key the model does not have).
   and `https:\x` are `InvalidRequest`, unquoted. The parser would read `x` as the host,
   so the token would go there and errors would name it. Base and proxy URLs, webhook and
   callback URLs, relay targets and Laravel's `monobank:webhook` all go through it.
-- A webhook URL of corp-api is sent to the bank as written, so it must also have nothing
-  the parser would correct or drop (`ensure_url_as_written`): no user name or password,
-  fragment, backslash, space, line break or other control character.
+- A webhook URL of corp-api and of the personal API, and a payment's callback URL, are sent
+  to the bank as written, so they must also have nothing the parser would correct or drop
+  (`ensure_url_as_written`): no user name or password, fragment, backslash, space, line
+  break or other control character, and no `%` without two hex digits after it.
 - The SDK's own HTTP client does not follow redirects: a redirect would carry `X-Token`
   and signatures to wherever it points. A 3xx comes back as `ApiError`.
 - Signature checks are mandatory in receivers; HMAC compared in constant time; ECDSA
@@ -1277,7 +1278,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Client payments require separate activation for the token. `create_payment` never loses the
   `paymentId` of a payment that was made (#450): it is the only field of the answer that must
   be readable, the others are `None` when missing or odd (`status` too), and an answer
-  without a usable id is `Error::Decode` whose text says that the payment may have been made.
+  without a usable id is `Error::Decode` whose text says that the action may have been done.
   `Debug` of payments hides card masks and the amounts of `legs`. Creation, status
   and cancellation are POSTs; creation and cancellation are not replayed once sent,
   status is retried as a read (#262). An empty `PaymentId` is refused before
@@ -2059,7 +2060,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | An old signed event replayed to a relaying receiver | Older than `max_event_age` (24 h): 200, not processed, not relayed. |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |
 | 500 or more rows in one second | `Error::PageOverflow` ends the stream (some rows of that second may be missing); no endless loop. |
-| A payment was created, but the answer has no readable `paymentId` | `Error::Decode` whose text says that the payment may have been made; not sent again. |
+| A payment was created, but the answer has no readable `paymentId` | `Error::Decode` whose text says that the action may have been done; not sent again. |
 | A readable answer without the data the call is for (`mono_id` on an access without permission `d`, `by_short_id` on a person's page) | `Error::MissingData`, not retried and not reported as undocumented behaviour. |
 | Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's (in `monobank-laravel`, `CacheDeduper` on a shared cache store), and its unfinished claims run out with their leases. |
 

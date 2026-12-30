@@ -95,7 +95,7 @@ fn a_created_payment_keeps_its_id_whatever_the_other_fields_are() {
 }
 
 #[test]
-fn a_created_payment_without_a_usable_id_says_it_may_have_been_made() {
+fn a_created_payment_without_a_usable_id_says_it_may_have_been_done() {
     let mut bodies: Vec<String> = [
         json!(null),
         json!(""),
@@ -121,7 +121,7 @@ fn a_created_payment_without_a_usable_id_says_it_may_have_been_made() {
         };
         assert_eq!(decode.route(), "/personal/payment/create");
         let text = error.to_string();
-        assert!(text.contains("the payment may have been made"), "{text}");
+        assert!(text.contains("may have been done"), "{text}");
         assert!(!text.contains("Іван"), "{text}");
     }
 }
@@ -361,6 +361,44 @@ fn a_page_that_is_not_a_jar_is_refused() {
 fn a_blank_short_id_is_refused() {
     for id in ["", " ", "\u{a0}\t"] {
         refused(calls::by_short_id(&ShortJarId::new(id)));
+    }
+}
+
+// Webhook and callback URLs: sent as written, so what a parser would correct or drop is
+// refused.
+
+#[test]
+fn a_url_a_parser_would_correct_is_refused() {
+    for url in [
+        " https://example.com/hook",
+        "https://example.com/hook ",
+        "https://example.com/hook\n",
+        "https://example.com/ho ok",
+        "https://example.com/ho\tok",
+        "https://example.com/ho\r\nok",
+        "https://exam\nple.com/hook",
+        "https://example.com/hook?a=b c",
+        "https://example.com/\u{a0}hook",
+        "https://example.com/ho\\ok",
+        "https://@example.com/hook",
+        "https://example.com/%zz",
+        "https://example.com/100%",
+        "https://example.com/hook?a=%2",
+        "https://example.com/%2é",
+    ] {
+        refused(calls::set_webhook(url));
+        refused(calls::create_payment(&order("Оплата").callback_url(url)));
+        let text = calls::set_webhook(url).unwrap_err().to_string();
+        assert!(!text.contains("example"), "{text}");
+    }
+    for url in [
+        "https://example.com/a%20b?c=%D0%B0",
+        "https://example.com/hook?key=s3cret&x=1",
+    ] {
+        let call = calls::set_webhook(url).unwrap();
+        let body: Value = serde_json::from_slice(call.request().body_bytes().unwrap()).unwrap();
+        assert_eq!(body["webHookUrl"], url);
+        assert!(calls::create_payment(&order("Оплата").callback_url(url)).is_ok());
     }
 }
 

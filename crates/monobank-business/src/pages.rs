@@ -45,7 +45,7 @@ use monobank_core::{Method, StatusCode};
 use crate::calls::{self, Call};
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 use crate::common::Page;
-use crate::common::{Iban, PaymentId, invalid, require_text, second};
+use crate::common::{Iban, invalid, require_text, second};
 use crate::prelude::*;
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 use crate::salary::{SalaryContact, SalaryContactId, SalaryContactPage};
@@ -826,6 +826,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::common::PaymentId;
 
     fn row(id: usize, time: i64) -> StatementItem {
         serde_json::from_value(serde_json::json!({

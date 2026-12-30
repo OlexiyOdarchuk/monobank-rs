@@ -123,7 +123,7 @@ monobank_core::endpoints! {
     /// (405), throttling (429) or an internal or confirmation service error (500).
     /// After a 500, [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`],
     /// the payment may exist: see above. [`Error::Decode`] here means only that the answer
-    /// has no usable `paymentId` (its text says that the payment may have been made); any
+    /// has no usable `paymentId` (its text says that the action may have been done); any
     /// other field that cannot be read is `None`.
     ///
     /// # Examples
@@ -148,9 +148,7 @@ monobank_core::endpoints! {
     #[doc(alias = "/personal/payment/create")]
     pub fn create_payment(&self, payment: &PaymentRequest) -> CreatedPayment {
         let request = create_payment_request(payment)?.limiter_key("/personal/payment/create");
-        Call::json(request).note_on_decode_error(
-            "the payment may have been made: do not send it again under another externalId",
-        )
+        Call::json(request).may_have_applied()
     }
 
     /// Reads a payment of the token owner, including debits from individual cards.
@@ -252,7 +250,9 @@ monobank_core::endpoints! {
     /// `url` must be `https`: every transaction of the client travels to it. It is
     /// checked like a base URL: absolute, with a host, no user name or password, no
     /// fragment, and plain `http` only to this machine (for local tests). A query is
-    /// allowed. The SDK sends it as you wrote it. Serve the webhook at a path with a
+    /// allowed. The SDK sends it as you wrote it, so a URL with something a parser would
+    /// correct or drop is refused: a space, a line break, a backslash, a `%` without two
+    /// hex digits after it. Serve the webhook at a path with a
     /// secret segment, such as `/webhooks/monobank/personal/<secret>` (see
     /// [`webhook`](crate::webhook#the-url)); to change the secret, call this again with
     /// the new URL. To turn the webhook off, use [`delete_webhook`](Self::delete_webhook):
@@ -265,8 +265,7 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`]: `url` is not an absolute `https` URL as above
     ///   (nothing is sent); the token is empty or not a valid header. Without the
     ///   `std` feature the URL is checked as text, more strictly: the host must be
-    ///   lower-case ASCII (no punycode `xn--` label), an IP address in its usual form,
-    ///   and the URL must have no spaces or backslashes.
+    ///   lower-case ASCII (no punycode `xn--` label) or an IP address in its usual form.
     /// - [`Error::InsecureUrl`]: `url` is plain `http` to another machine (nothing is
     ///   sent).
     /// - [`Error::Transport`]: no answer. The webhook may or may not be set: read

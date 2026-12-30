@@ -3,11 +3,16 @@
 //! one. A webhook URL's path holds its secret (the docs advise the path, not the query),
 //! so messages never quote the URL.
 //!
+//! The URL goes out as written, so one with anything the parser would correct or drop
+//! (spaces, line breaks, a backslash, a broken `%` escape) is refused first
+//! (`ensure_url_as_written`), with `std` or without; it also refuses a fragment and a user
+//! name or password.
+//!
 //! With `std` the URL is parsed by the `url` crate (WHATWG). Without it there is no URL
 //! parser here (`url` needs atomic read-modify-write, which riscv32imc lacks), so a
 //! stricter check of the text stands in: it accepts only URLs the parsed check accepts
 //! too (a test holds the two to that), and refuses some that check would accept (an
-//! upper-case or non-ASCII host, `http://127.1`, a backslash, spaces around the URL).
+//! upper-case or non-ASCII host, `http://127.1`).
 
 use monobank_core::{Error, InvalidRequest, Result};
 
@@ -29,24 +34,18 @@ fn invalid(message: &'static str) -> Error {
 
 const NOT_ABSOLUTE: &str = "the webhook URL is not a valid absolute URL";
 const NOT_HTTPS: &str = "the webhook URL must be https, with a host";
-const USER_INFO: &str = "the webhook URL must not contain a user name or password";
-const FRAGMENT: &str = "the webhook URL must not have a fragment";
+/// What messages call the URL.
+const WHAT: &str = "the webhook URL";
 
 #[cfg(feature = "std")]
 fn check_parsed(url: &str) -> Result<()> {
     use url::{Host, Url};
 
     // Before parsing, which would make a host of the path in `https:/path`.
-    monobank_core::ensure_explicit_host(url, "the webhook URL")?;
+    monobank_core::ensure_url_as_written(url, WHAT)?;
     let parsed = Url::parse(url).map_err(|_| invalid(NOT_ABSOLUTE))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
         return Err(invalid(NOT_HTTPS));
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(invalid(USER_INFO));
-    }
-    if parsed.fragment().is_some() {
-        return Err(invalid(FRAGMENT));
     }
     // The rule of core's `ensure_secure_url`, which only a front-end builds.
     let loopback = match parsed.host() {
@@ -65,11 +64,7 @@ fn check_parsed(url: &str) -> Result<()> {
 /// The check without a URL parser: `scheme://host[:port][/path][?query]`, read as text.
 #[cfg(any(not(feature = "std"), test))]
 fn check_text(url: &str) -> Result<()> {
-    // Spaces, controls and backslashes: the parser trims, drops or rewrites them; here
-    // they are refused rather than guessed at.
-    if url.bytes().any(|b| b <= b' ' || b == 0x7f || b == b'\\') {
-        return Err(invalid(NOT_ABSOLUTE));
-    }
+    monobank_core::ensure_url_as_written(url, WHAT)?;
     let Some((scheme, rest)) = url.split_once("://") else {
         return Err(invalid(NOT_ABSOLUTE));
     };
@@ -87,14 +82,8 @@ fn check_text(url: &str) -> Result<()> {
     } else {
         return Err(invalid(NOT_ABSOLUTE));
     };
-    if url.contains('#') {
-        return Err(invalid(FRAGMENT));
-    }
     let end = rest.find(['/', '?']).unwrap_or(rest.len());
     let authority = rest.get(..end).unwrap_or_default();
-    if authority.contains('@') {
-        return Err(invalid(USER_INFO));
-    }
     let (host, port) = split_port(authority).ok_or_else(|| invalid(NOT_ABSOLUTE))?;
     let host = Host::read(host).ok_or_else(|| invalid(NOT_ABSOLUTE))?;
     let loopback = host.is_loopback();
@@ -300,6 +289,11 @@ mod tests {
         ("https://user:pw@example.com/hook", "invalid"),
         ("https://user@example.com/hook", "invalid"),
         ("https://example.com/hook#top", "invalid"),
+        (" https://example.com/hook", "invalid"),
+        ("https://example.com/hook ", "invalid"),
+        ("https://example.com/ho\tok", "invalid"),
+        ("https://example.com/ho\\ok", "invalid"),
+        ("https://example.com/%zz", "invalid"),
         ("https://example.com:99999/hook", "invalid"),
         ("https://example.com:80a/hook", "invalid"),
         ("https://example.com.123/hook", "invalid"),
@@ -345,9 +339,6 @@ mod tests {
     #[test]
     fn the_text_check_is_stricter_where_it_cannot_parse() {
         for url in [
-            " https://example.com/hook",
-            "https://example.com/hook ",
-            "https://example.com/ho\tok",
             "https://Example.com/hook",
             "https://приклад.укр/hook",
             // Valid punycode, but the text check cannot tell it from invalid.
