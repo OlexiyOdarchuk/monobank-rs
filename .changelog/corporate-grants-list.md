@@ -1,0 +1,3 @@
+- Corporate clients can list active grants with `grants` and read identity data separately with `mono_id`. Debug output hides the new personal data.
+- `mono_id` for an access without the monoID permission returns the new `Error::MissingData`.
+- `Grant::valid_until` is now an `AccessEnd` (`Never`, `At`, `Unknown`) instead of `Option<Timestamp>`: an end the SDK cannot read no longer looks like an access without an end.

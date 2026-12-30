@@ -66,7 +66,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Features: `rustls` (типово) або `native-tls` для TLS. `tokio` (типово) дає асинхронні клієнти й
 приймач вебхуків; `blocking` дає блокувальні клієнти на ureq (`blocking::Client`,
 `blocking::PublicClient`, `blocking::JarClient`) без tokio і reqwest:
-`default-features = false, features = ["blocking", "rustls"]`. Без `std` (типово увімкнений)
+`default-features = false, features = ["blocking", "rustls"]`. Щоб прибрати rustls, типові
+features треба вимкнути, а разом із rustls зникають `std` і `tokio`, тож із `native-tls`
+увімкніть також `tokio` або `blocking`:
+`default-features = false, features = ["native-tls", "tokio"]`. Без `std` (типово увімкнений)
 крейт збирається як `no_std` + `alloc` для пристроїв: моделі, чисті виклики `calls`, перевірка
 підпису й розбір вебхука.
 

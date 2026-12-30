@@ -82,14 +82,15 @@ async fn create_order_sends_the_bytes_and_signature_of_go_monobank_sdk() {
 
     let sent = only_request(&server).await;
     assert_call(&sent, "/api/order/create");
-    // json.Marshal of the same request in go-monobank-sdk, and its `Client.Sign`.
+    // json.Marshal of the same request in go-monobank-sdk (with `Program.Type` set, which
+    // is optional there), and its `Client.Sign`.
     assert_eq!(
         std::str::from_utf8(&sent.body).unwrap(),
-        r#"{"store_order_id":"ORD-2024-001234","client_phone":"+380501234567","total_sum":2499.99,"invoice":{"number":"INV-2024-001234","date":"2024-01-15","source":"INTERNET","point_id":"STORE-001"},"available_programs":[{"available_parts_count":[3,6,10]}],"products":[{"name":"Телевізор Samsung 55\"","count":2,"sum":9999.99}],"result_callback":"https://shop.example.com/api/order/callback","additional_params":{"seller_phone":"+380501234568","nds":416.67}}"#
+        r#"{"store_order_id":"ORD-2024-001234","client_phone":"+380501234567","total_sum":2499.99,"invoice":{"number":"INV-2024-001234","date":"2024-01-15","source":"INTERNET","point_id":"STORE-001"},"available_programs":[{"type":"payment_installments","available_parts_count":[3,6,10]}],"products":[{"name":"Телевізор Samsung 55\"","count":2,"sum":9999.99}],"result_callback":"https://shop.example.com/api/order/callback","additional_params":{"seller_phone":"+380501234568","nds":416.67}}"#
     );
     assert_eq!(
         sent.headers.get("signature").unwrap(),
-        "+iDMwE9xQfoEUwBYx3DyEE8zdsnTisYGCmJfEDXz6jU="
+        "gU22MrXAmhMUWEh3hyZCCyz4h9fzxliaMkhZxJdunEA="
     );
 }
 
@@ -458,6 +459,41 @@ async fn the_banks_message_and_trace_id_are_kept() {
     assert_eq!(api.trace_id(), Some("abc-123"));
     // The order id is in the body, never in what an error prints.
     assert!(!err.to_string().contains(ORDER), "{err}");
+}
+
+#[tokio::test]
+async fn a_qr_cart_nobody_scanned_can_be_a_400_with_the_banks_message() {
+    // The stage's answer on 2026-12-24, where the docs say 404.
+    let (server, client) = setup().await;
+    let message = format!("Order [{ORDER}] not found");
+    let body = json!({ "message": message }).to_string();
+    mount(&server, "/api/order/state", 400, &body).await;
+    let err = client.order_state(&order_id()).await.unwrap_err();
+    let api = err.api_error().unwrap();
+    assert_eq!(api.status().as_u16(), 400);
+    assert!(!api.is_not_found());
+    assert_eq!(api.description(), Some(message.as_str()));
+}
+
+#[tokio::test]
+async fn a_400_with_an_empty_body_is_an_api_error() {
+    // The sandbox's answer for a confirmed test order on 2026-12-24.
+    let (server, client) = setup().await;
+    for route in ["/api/order/check/paid", "/api/order/data"] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+    }
+    for err in [
+        client.check_paid(&order_id()).await.unwrap_err(),
+        client.order_data(&order_id()).await.unwrap_err(),
+    ] {
+        let api = err.api_error().unwrap();
+        assert_eq!(api.status().as_u16(), 400);
+        assert_eq!(api.description(), None);
+    }
 }
 
 #[tokio::test]

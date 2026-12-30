@@ -13,9 +13,10 @@ pub(crate) const API_BASE_URL: &str = "https://corp-api.monobank.ua";
 ///
 /// Every call sends the company's token as `X-Token`. Get it in the business cabinet,
 /// <https://web.monobank.ua/?modal=tokens>, for the chosen company; it is neither a
-/// personal token nor an acquiring one. The bank limits requests per company and
-/// answers more with HTTP 429 and `X-Rate-Limit-Retry-After-Seconds`, which the
-/// client's retries honour.
+/// personal token nor an acquiring one. The bank limits requests per company (per
+/// bank support, 2026-12-24: 5000 read and 100 write requests an hour) and answers
+/// more with HTTP 429 and `X-Rate-Limit-Retry-After-Seconds`, which the client's
+/// retries honour.
 ///
 /// `new` never fails and does no I/O; `builder` changes the defaults (see
 /// [`ClientBuilder`]). Cheap to clone: clones share the connection pool and the rate
@@ -53,6 +54,41 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
+    /// Execute a [business call](crate::calls) and keep the successful
+    /// answer's `X-Rate-Limit-Remaining` alongside the decoded value.
+    ///
+    /// Only a successful answer gives a count: an error does not carry one, even when
+    /// the bank sent it. After a 429, [`ApiError::retry_after`](crate::ApiError::retry_after)
+    /// says how long to wait.
+    ///
+    /// The statement and contact streams give no counts. To see them, ask the pages
+    /// yourself: run each call of [`calls::StatementPager`](crate::calls::StatementPager),
+    /// or [`calls::salary_contacts`](crate::calls::salary_contacts) page by page, with
+    /// this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same transport, API and decoding errors as the ordinary call.
+    ///
+    /// ```
+    /// use monobank_business::calls;
+    ///
+    /// # async fn run(client: &monobank_business::Client) -> monobank_business::Result<()> {
+    /// let response = client.execute_with_metadata(calls::accounts()?).await?;
+    /// if let Some(left) = response.rate_limit_remaining {
+    ///     println!("{left} requests remaining");
+    /// }
+    /// let accounts = response.value;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn execute_with_metadata<T: 'static>(
+        &self,
+        call: Call<T>,
+    ) -> Result<crate::calls::Response<T>> {
+        self.send(crate::calls::with_metadata(call)).await
+    }
+
     /// A client with the defaults: `https://corp-api.monobank.ua`, the SDK's own HTTP
     /// client (built on the first call),
     /// [`RetryPolicy::default`](crate::RetryPolicy::default), no rate limiter.
@@ -80,6 +116,8 @@ impl Client {
     ///
     /// # fn run() -> monobank_business::Result<()> {
     /// let client = Client::builder("token")
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .rate_limiter(IntervalLimiter::new(Duration::from_millis(200)))
     ///     .build()?;
     /// # let _ = client;
@@ -125,6 +163,9 @@ impl ClientBuilder {
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
+    ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
+    ///   ASCII and spaces.
     pub fn build(self) -> Result<Client> {
         Ok(Client {
             inner: Arc::new(Inner {

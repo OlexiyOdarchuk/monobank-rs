@@ -181,6 +181,34 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
   `createdAt`, `lastUsedAt`.
 - Issued, changed and revoked by the owner or admin, in code or over `/relay/v1/keys`.
   Revoking or expiring a key removes its targets and drops their queued deliveries.
+- **Hold, then release** (#352; agreed with go-monobank-sdk #475, decided by
+  recommendation while the owner was away, 2026-12-24): while a revocation or a target
+  removal is being saved to the state file, the key's targets and mailbox (or the
+  removed target) keep queueing as before, with every bound in force, but nothing is
+  sent or handed out. If the save commits, what they queued is dropped and counted as
+  before; if it fails (an error or a panic), the key or target is back and its queue is
+  delivered as if nothing had happened, so a failed save loses no event and needs no gap.
+  - The key is refused at once, a new pull included. A pull that was already waiting goes
+    on waiting and gets no event (2026-12-30, agreed with the Go side): once the
+    revocation is saved it wakes with `403 FORBIDDEN`; if the save fails it is served as
+    if nothing had happened; if its own `wait` ends during the save, it ends with the
+    usual `204`, whose cursor covers no event that came during the save.
+  - A target whose slot gets another URL is replaced, not removed, and is not held
+    (2026-12-30): the old URL gets events until the save commits, and goes on if it
+    fails. Held, it would lose what comes during a save that succeeds: the old URL would
+    drop it, and the new one gets only what comes after. What the old target still has
+    queued at the commit is dropped with it, as before: a retry, or any first attempt that
+    has not started. So an event is queued for exactly one URL, which does not mean it
+    reaches it. #436 is about moving what was not yet attempted to the new URL.
+  - A hold starts nothing new: an attempt already sending when it begins is not stopped,
+    and a job taken just before it goes back to its place in the queue, ahead of what came
+    later. The queue's bound counts it: if the queue got full meanwhile, the oldest is
+    dropped and counted.
+  - A target the key adds while its revocation waits is held too.
+  - Where holding is impossible on some path, the fallback is a visible gap (the sequence
+    advances for each skipped event). No path in the Rust relay needs it: whether an event
+    is queued is decided by the same two checks for targets and mailboxes
+    (`KeyMap::queues`, `held_or_revoking`), and both hold a key being revoked.
 - Rotation: issue a new key, switch the program, revoke the old one.
 
 ### Admin secret
@@ -458,10 +486,11 @@ the ones the first draft left open decided by recommendation while the owner was
   `max_event_age`, the relay's record), then the key's scope (scope only in 1.0). At most
   1024 events; past that the oldest is dropped and counted. An event is checked against
   the scope as it is when pulled; one that no longer passes is skipped and counted. The
-  mailbox is removed at once when its key is revoked; when the key expires, at the next
-  `drop_expired` or the 24 h tidy, and nothing reaches it meanwhile; and when it has not
-  pulled for 24 h (checked on the next event or pull, no timer). In memory only. It is not a
-  target: not in `/relay/v1/targets`, not counted in `max_targets`.
+  mailbox is removed once its key's revocation is saved (until then it keeps queueing and
+  hands out nothing, and after a failed save it is kept); when the key expires, at the next
+  change, the first delivery due to a target of an expired key, or the 24 h tidy, and
+  nothing reaches it meanwhile; and when it has not pulled for 24 h (checked on the next
+  event or pull, no timer). In memory only. It is not a target: not in `/relay/v1/targets`, not counted in `max_targets`.
 - **Memory.** 256 keys × 1024 events bound the count; a byte cap bounds the memory: 64
   MiB in total over every mailbox by default (`max_pull_bytes`, at least the
   receiver's body limit), each distinct body counted once (bodies
@@ -497,8 +526,10 @@ the ones the first draft left open decided by recommendation while the owner was
 - **`409 PULL_IN_PROGRESS`** ("the key already has a pull waiting"), `Retry-After: 1`:
   the key has a pull waiting; the first one wins. A pull whose client goes away frees
   the place (Rust: the request's future is dropped; Go: its context ends).
-- A waiting pull wakes with `200` on a new event. A revocation wakes it at once, after
-  the state file is written: `403 FORBIDDEN` ("the credential is not accepted"). A key
+- A waiting pull wakes with `200` on a new event. A revocation wakes it once the state
+  file is written: `403 FORBIDDEN` ("the credential is not accepted"). While it is being
+  written the pull waits on and gets no event, and after a failed write it goes on as
+  before (see "Hold, then release"). A key
   that expires during the wait gets the same `403` when the wait ends (at most `wait`
   seconds, or sooner when expired keys are dropped, a revocation or shutdown wakes it).
   Shutdown answers `503 SHUTTING_DOWN`; after it every pull is `503`, and what the
@@ -529,6 +560,35 @@ the ones the first draft left open decided by recommendation while the owner was
   none).
 - Redirects are never followed. Environment proxies (`HTTP(S)_PROXY`) are never used.
 - A paused target gets nothing and queues nothing.
+- Who gets an event is decided where it is queued, in one step with the queueing: a change
+  of the targets or keys comes before all of it or after (Rust: under the lock of the
+  keys and targets). So an event that waits for the account check or the relay record
+  while a slot's URL is replaced is queued for exactly one of the two URLs (if that is the
+  old one, it may still be dropped before its first attempt, see "Hold, then release" and
+  #436). An earlier look
+  only spares an event nobody wants the account check and the record; one with no taker at
+  that moment is done, whatever is registered later. If nobody wants the event any more
+  when it is to be queued, its record is released, not confirmed, so the bank's redelivery
+  goes to whoever wants it then.
+- A removal of a target, or the revocation or expiry of its key, drops its queue with one
+  `warn`: the target's id and the number of deliveries, never the URL, the body or the
+  key. A pause says so in words of its own. An attempt in flight is finished; it is not
+  retried. After it the target's task ends. A delivery taken from the queue just before,
+  whose attempt had not started, and one whose attempt fails after it get a `warn` of the
+  same kind, one for all that end together: deliveries that succeeded, those in these
+  warnings and those dropped by the schedule add up to what was queued.
+- No warning about dropped events is written while the relay holds a lock that deliveries
+  or `Relay::targets` need (Rust: they are collected and written once it is free), so a
+  slow log does not hold up deliveries and a `tracing` subscriber may read the relay. A
+  change's warnings are written before the next change starts: a subscriber must not start
+  a change or `shutdown` and wait for it.
+- Nothing runs at the moment a key expires. The first delivery due after it removes the
+  key's targets and mailbox, as the next change would, so the whole queue goes at once
+  (Rust: in a task of its own, which waits for the change being saved; the target is held
+  meanwhile). A new expiry being saved at that moment wins: the queue is then delivered.
+  Nothing is written for it: a load, or the next change, drops the key from the file.
+- A delivery whose event its target no longer gets when it is due (the filter or the
+  key's scope changed) is dropped and counted, with a `debug` event: the target's id.
 
 ### Hops and loops
 
@@ -752,6 +812,7 @@ bodies, tokens, keys, key names or client addresses.
 | Many bad credentials from one address | `429 RATE_LIMITED`; the bank is not called |
 | An old event replayed to the ingress | `200`, not processed, not relayed |
 | `adopt_existing` cannot reach the old URL | Error, the bank's webhook unchanged |
+| A revocation or target removal cannot be saved | `500`, the change undone; events that came meanwhile are delivered then |
 | Hop limit reached | Processed locally, not relayed |
 | Shutting down | `503 SHUTTING_DOWN`; queued deliveries drained up to the timeout |
 
@@ -833,9 +894,12 @@ receiver.relay().shutdown(Duration::from_secs(10)).await;
      same in `BAD_REQUEST` and `BAD_FILTER`, and the part `unknown field "<name>"` is
      go-monobank-sdk's (#421): the name cut to 64 characters, then escaped as a JSON
      string, U+2028 and U+2029 included as Go's encoder does (so `{"a\"b\u0001":1}` gives
-     `unknown field "a\"b\u0001"`) (#288). DEL and the C1 controls (U+0080 to U+009F)
-     are escaped too, as `\u007f` to `\u009f`, so a terminal or log viewer cannot act on
-     them (#340 review, 2026-12-24); Go does the same since go-monobank-sdk #498. Go's `errText` puts `relay: bad request body: `
+     `unknown field "a\"b\u0001"`) (#288). Every other character that the bank-error
+     text escapes is escaped too (#368, agreed with Go 2026-12-24, its #500): DEL and the
+     C1 controls (#340 review; Go #498), Unicode's `Default_Ignorable_Code_Point`
+     (invisible and direction marks such as U+200B, U+202E, U+FEFF) and U+FFF9 to U+FFFB.
+     The form is `\uXXXX` with lowercase hex, a surrogate pair beyond the BMP
+     (`\udb40\udc01`). Go's `errText` puts `relay: bad request body: `
      or `relay: bad filter: ` before it and Rust's does not; clients go by `errCode`.
    - Done in #180: targets over `/relay/v1/targets` with the address rules, the
      bank-compatible endpoints, `adopt_existing`, with the wire of go-monobank-sdk

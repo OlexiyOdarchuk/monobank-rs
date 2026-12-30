@@ -80,6 +80,8 @@ impl Client {
     ///
     /// # fn run(key: CorporateKey) -> monobank_corporate::Result<()> {
     /// let client = Client::builder(key)
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .retry(RetryPolicy::default().max_attempts(2))
     ///     .build()?;
     /// # let _ = client;
@@ -204,12 +206,12 @@ impl Client {
     ///   which the bank reads as now.
     ///
     /// At most 500 rows, no pagination. Needs `s`, `f` or `j` for the kind of account.
-    /// No rate limit is documented. The account id is the limiter key. Repeated after
-    /// a temporary failure.
-    ///
-    /// The client's rate limiter sees only the account as the key of this call, so
-    /// `"0"` (the default account) of different accesses shares one `per_key` bucket.
-    /// To space accesses apart, give each its own [`Client`] with its own limiter.
+    /// No rate limit is documented. Repeated after a temporary failure.
+    /// A per-key limiter shares one bucket across all windows of the same
+    /// access and account. Different accesses have independent buckets even
+    /// for the default account (`"0"`). `"0"` and the real id of the default account
+    /// are two buckets: the SDK cannot tell that they are one account. Treat the key
+    /// as opaque.
     ///
     /// # Errors
     ///
@@ -253,7 +255,7 @@ impl Client {
     ///
     /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1statement~1{account}~1{from}~1{to}/get).
     ///
-    /// No rate limit is documented for this API, so the calls are not spaced unless the
+    /// No rate limit is documented for statements, so the calls are not spaced unless the
     /// client was built with [`statement_pacing`](ClientBuilder::statement_pacing); the
     /// client's rate limiter applies. `to = None` means the moment the stream is first
     /// polled. A `to` more than an hour after that moment is cut to that hour: the walk
@@ -331,7 +333,7 @@ impl ClientBuilder {
     monobank_core::transport_builder_methods!(transport);
 
     /// How long [`Client::statement_stream`] waits between its own calls (default
-    /// none: this API documents no rate limit).
+    /// none: the bank documents no limit for statements).
     pub fn statement_pacing(mut self, pacing: Duration) -> Self {
         self.statement_pacing = pacing;
         self
@@ -349,6 +351,9 @@ impl ClientBuilder {
     /// - [`Error::InsecureUrl`] if the base URL is plain `http` to a host other than
     ///   this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`] if the application name given to
+    ///   [`user_agent`](Self::user_agent) is empty or has anything but visible ASCII and
+    ///   spaces.
     pub fn build(self) -> Result<Client> {
         let transport = self.transport.build()?;
         crate::check::base_url_path(transport.base_url().map(url::Url::path))?;

@@ -13,8 +13,8 @@
 //!    ([`InvoiceRequest::webhook_url`](crate::invoice::InvoiceRequest::webhook_url)).
 //! 3. At each change of the invoice's status the bank POSTs the invoice, in the form of
 //!    [`Client::invoice_status`](crate::Client::invoice_status), signed with `X-Sign`
-//!    ([`verify`]). Answer 200; anything else makes it try again (up to 3 times, no
-//!    timing given).
+//!    ([`verify`]). Answer 200; anything else makes it try again (up to 3 attempts in
+//!    all, no timing given).
 //!
 //! What to rely on:
 //!

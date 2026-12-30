@@ -40,10 +40,10 @@ Rules, whichever framework you use:
 
 | API | Bank waits | Delivers again |
 |---|---|---|
-| Personal | 5 s | after 60 and 600 s, then turns the webhook off |
+| Personal | 5 s | The bank retries after 60 and 600 s, then disables the webhook after the third failure. Bank support confirmed on 2026-12-24 that sending stops after these failures, and said on 2026-12-30 that the webhook has to be registered again for later transactions. Once the endpoint is working, call `Client::set_webhook` again. |
 | Corporate | 5 s | at most 3 tries (at once, 60 s, 600 s); stays on |
 | Acquiring | not documented | up to 3 attempts in all, until it gets 200 (the spec is not consistent on this) |
-| corp-api | 15 s, no redirects | after timeout, connection error, 3xx, 408, 429, 5xx; never after another 4xx |
+| corp-api | 15 s, no redirects | after timeout, connection error, 3xx, 408, 429, 5xx; never after another 4xx. Per bank support (2026-12-24): 5 attempts, one every 4 minutes (the spec says about every five minutes, and not to rely on the interval or a fixed number of attempts); `Retry-After` is ignored; `X-Bank-Delivery-Id` is new on every attempt (use the dedup key); changing the receiver's token stops sending; same-company transfers arrive as two events |
 
 Dedup keys: personal and corporate `account|id`; acquiring the whole invoice state
 (`invoiceId|modifiedDate|status|...`); corp-api `payment.id|status|reverse|X-Bank-Event-Type`;
@@ -139,13 +139,10 @@ impl Deduper for TableDeduper {
   `Receiver::into_router` is a ready `axum::Router`, with the `actix-web` feature
   `Receiver::into_actix_resource(path, handler)` a ready `actix_web::Resource` with the same
   answers (set the URL without a trailing slash; clone the receiver into the `HttpServer::new`
-  factory). The acquiring, installment and business receivers have both too; the
-  business `TokenEndpoint` has only `into_router` so far, so on actix-web read the body
-  up to `MAX_TOKEN_REQUEST_BYTES`, call `TokenEndpoint::issue` and answer
-  `IssuedToken::body` or `TokenError::status` with `TokenError::body`
-  (`TokenEndpoint::refuse_too_large` and `refuse_incomplete_body` for a body not read
-  whole). A whole app on either framework (a client in the state, the
-  receiver, the relay's API, the relay stopped before the server on Ctrl+C):
+  factory). The acquiring, installment and business receivers have both too, and so does
+  the business `TokenEndpoint` (`into_router`, `into_actix_resource(path)`). A whole app on
+  either framework (a client in the state, the receiver, the relay's API, the business
+  token endpoint, the relay stopped before the server on Ctrl+C or SIGTERM, within a time limit):
   `crates/monobank/examples/web_axum.rs` and `web_actix.rs`. Run
   the receiver in a task of its own, as its docs say. Read `cargo doc -p monobank --all-features`
   for the exact signatures. Other APIs (acquiring) and other frameworks: look for a `webhook`

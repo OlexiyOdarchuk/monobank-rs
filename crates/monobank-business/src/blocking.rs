@@ -1,11 +1,17 @@
 //! The blocking client (`blocking` feature): the calls of corp-api made on the calling
-//! thread, on ureq. No tokio and no reqwest.
+//! thread, on ureq. No tokio and no reqwest, once the default features are off:
+//! `features = ["blocking", "rustls"]` (or `native-tls`; `https` needs one of them).
 //!
 //! Each method is the async client's method of the same name, without `.await`: the
 //! same checks before sending, the same request, retries, rate limiting and errors.
 //! Both clients run the pure calls of [`calls`], so they cannot drift
 //! apart. The streams of the async client are iterators here, run on the same machines
 //! ([`calls::StatementPager`] for the statement).
+//!
+//! Undocumented behaviour of the API (an unknown value, an answer the SDK cannot read) is
+//! not logged at `warn` here and `autoreport` sends nothing: only the async client
+//! reports it. An answer the SDK cannot read is still an
+//! [`Error::Decode`](crate::Error::Decode).
 //!
 //! Not for async code: a call holds its thread until the answer (and its retries) are
 //! in. From an async task, use the async client, or run this one in
@@ -67,6 +73,38 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
+    /// Execute a [business call](crate::calls) and keep the successful
+    /// answer's `X-Rate-Limit-Remaining` alongside the decoded value.
+    ///
+    /// Only a successful answer gives a count: an error does not carry one, even when
+    /// the bank sent it. After a 429, [`ApiError::retry_after`](crate::ApiError::retry_after)
+    /// says how long to wait.
+    ///
+    /// The statement and contact streams give no counts. To see them, ask the pages
+    /// yourself: run each call of [`calls::StatementPager`],
+    /// or [`calls::salary_contacts`] page by page, with
+    /// this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same transport, API and decoding errors as the ordinary call.
+    ///
+    /// ```
+    /// use monobank_business::calls;
+    ///
+    /// # fn run(client: &monobank_business::blocking::Client) -> monobank_business::Result<()> {
+    /// let response = client.execute_with_metadata(calls::accounts()?)?;
+    /// if let Some(left) = response.rate_limit_remaining {
+    ///     println!("{left} requests remaining");
+    /// }
+    /// let accounts = response.value;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn execute_with_metadata<T: 'static>(&self, call: Call<T>) -> Result<calls::Response<T>> {
+        self.send(calls::with_metadata(call))
+    }
+
     /// A client with the defaults: `https://corp-api.monobank.ua`,
     /// [`RetryPolicy::default`](crate::RetryPolicy::default), no rate limiter.
     ///

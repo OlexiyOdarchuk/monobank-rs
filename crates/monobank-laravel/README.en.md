@@ -34,6 +34,11 @@ In `.env`, one variable per credential, only for the APIs you use:
 | corporate (providers) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 
+`MONOBANK_USER_AGENT=shop/2.0` (optional) names your app in the `User-Agent` of every
+client: `shop/2.0 monobank-rs/<version>`. It may hold only printable ASCII and spaces. The
+bank gets it with every request, so no secrets or personal data. Unset or empty, the header
+is the SDK's name only; `APP_NAME` is never used for it.
+
 No variable falls back to another. The acquiring test token from
 <https://api.monobank.ua/> is your personal token, and it has its own variable,
 `MONOBANK_ACQUIRING_TEST_TOKEN`: the client it gives is built with `Mode::Test`, so it
@@ -99,7 +104,8 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
   `with_errors`.
 - A variable set without its API's feature does not stop the start: the boot logs a
   warning that names the variable and the feature.
-- The app does not start when a variable is set but blank (only spaces), only one of the
+- The app does not start when `MONOBANK_USER_AGENT` holds anything but printable ASCII and
+  spaces, a variable is set but blank (only spaces), only one of the
   installment pair or of the Open Banking certificate and key is set, both acquiring
   tokens are set, the Open Banking environment is neither `production` nor `stage`, or
   `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`. The message names the

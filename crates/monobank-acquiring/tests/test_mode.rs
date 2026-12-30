@@ -2,6 +2,7 @@
 //! the opt-out, and that nothing else changes. Every refusal is checked against a mock
 //! server that must have received nothing.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"

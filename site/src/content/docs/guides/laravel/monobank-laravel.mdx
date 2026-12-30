@@ -91,12 +91,16 @@ middleware вашого API, і перевірка авторизації там
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, за потреби `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 | вебхук corp-api | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | підпис подій, див. [Вебхук corp-api](#вебхук-corp-api) |
 | token endpoint corp-api | `MONOBANK_BUSINESS_WEBHOOK_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, необов'язкові `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET` | `monobank::business::webhook::TokenEndpoint`, див. [Вебхук corp-api](#вебхук-corp-api) |
+| назва застосунку | `MONOBANK_USER_AGENT`, необов'язкова | ваш застосунок у `User-Agent` кожного клієнта вище: `shop/2.0 monobank-rs/<version>` |
 | адреси вебхуків | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | секретний останній сегмент маршрутів, див. [Вебхуки](#вебхуки) |
 
 - Жодна змінна не підміняє іншу. `MONOBANK_PERSONAL_TOKEN` ніколи не береться для еквайрингу.
 - Клієнт існує, лише коли задано всі його змінні. Обробник, що просить відсутній клієнт,
   отримує 500 від Laravel. Щоб користуватися власним клієнтом, зареєструйте його через
   `app.singleton` у `with_services`.
+- `MONOBANK_USER_AGENT` іде до банку з кожним запитом, тож без секретів і персональних даних.
+  Якщо змінної немає або вона порожня, у заголовку лише назва SDK; `APP_NAME` для цього не
+  береться. Клієнту, який ви реєструєте самі, задайте `user_agent` окремо.
 - Маршрут особистого вебхука отримує ключ банку через `monobank::personal::PublicClient`,
   тож ваш власний клієнт (з проксі, з іншою базовою адресою), зареєстрований у
   `with_services` або в провайдері, доданому після цього, обслуговує й маршрут.
@@ -183,8 +187,12 @@ routing.routes(monobank_laravel::webhook::business_token_routes);
 екземпляр із тими самими змінними видає й приймає ті самі токени, зокрема після перезапуску.
 
 - **Заміна секрету:** стару пару запишіть у `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` і
-  `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, нову — у дві змінні вище, викличте
-  `save_webhook` з новою парою, а стару приберіть щонайменше за 12 хвилин.
+  `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, нову — у дві змінні вище, у кожному
+  екземплярі, а далі йдіть за [кроками гайду з вебхука
+  business](/rust/guides/business/webhook/#замініть-секрет-токенів): коли викликати
+  `save_webhook` і коли прибрати стару пару. Змінні вміщують один секрет підпису, тож
+  передайте в `save_webhook` той самий; щоб замінити і його, додайте у `with_services` власний
+  `monobank::business::webhook::Receiver` з обома секретами (`add_signing_secret`).
 - Token secret коротший за 32 байти чи пара без однієї половини зупиняють старт.
 - Власний `monobank::business::webhook::TokenEndpoint` у `with_services` (хук `on_rejected`,
   більше пар) замінює пакетний для обох маршрутів. Хук бачить усі відмови, крім двох, на які
@@ -379,6 +387,7 @@ panicked`), але не текст паніки: це довільний тек�
 
 - змінну задано, але вона порожня (самі пробіли), або задано лише одну змінну з пари (ідентифікатор
   і секрет магазину Покупки частинами, сертифікат і ключ Open Banking);
+- у `MONOBANK_USER_AGENT` є щось, крім друкованих символів ASCII та пробілів;
 - задано обидва токени еквайрингу або `MONOBANK_ACQUIRING_TOKEN` дорівнює `MONOBANK_PERSONAL_TOKEN`;
 - секрет адреси вебхука заданий, але це не 32 чи більше символів з `A-Z a-z 0-9 - _`, або маршрут,
   якому він потрібен, додано без нього;

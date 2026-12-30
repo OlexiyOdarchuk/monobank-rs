@@ -12,7 +12,8 @@ use monobank_core::StatusCode;
 /// can still change by itself; for the others, create a new access request
 /// ([`Client::request_access`](crate::LinkClient::request_access)).
 ///
-/// ```no_run
+#[cfg_attr(feature = "tokio", doc = "```no_run")]
+#[cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 /// use monobank_corporate::{AccessDenied, Client, RequestId};
 ///
 /// # async fn run(client: Client, id: RequestId) -> monobank_corporate::Result<()> {

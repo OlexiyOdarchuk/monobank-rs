@@ -242,13 +242,14 @@ pub(crate) const CONTENT_TYPES: [&str; 8] = [
 
 pub(crate) const OTHER_CONTENT_TYPE: &str = "other";
 
-/// The query parameters the SDKs' clients set: Go's list and the two only Rust sets
-/// (`requestId`, `withBalance`). A report names a parameter only when it is here.
-pub(crate) const QUERY_NAMES: [&str; 28] = [
+/// The query parameters the SDKs' clients set: Go's list and the ones only Rust sets
+/// (`cursor`, `requestId`, `withBalance`). A report names a parameter only when it is here.
+pub(crate) const QUERY_NAMES: [&str; 29] = [
     "bookingStatus",
     "cancelRef",
     "cardToken",
     "code",
+    "cursor",
     "dateFrom",
     "dateTo",
     "direction",

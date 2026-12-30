@@ -1184,8 +1184,8 @@ mod builder_macro {
     }
 }
 
-#[test]
-fn builder_macro_forwards_settings() {
+#[tokio::test]
+async fn builder_macro_forwards_settings() {
     use builder_macro::ClientBuilder;
     let t = ClientBuilder::new()
         .base_url("http://example.com/prefix")
@@ -1206,6 +1206,44 @@ fn builder_macro_forwards_settings() {
         .proxy("http://127.0.0.1:3128")
         .build();
     assert!(own.is_ok(), "{own:?}");
+
+    // The header a server sees: a method that drops the name would still build.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"ok"}"#))
+        .mount(&server)
+        .await;
+    let named = ClientBuilder::new()
+        .base_url(server.uri())
+        .user_agent("myshop/2.1")
+        .build()
+        .unwrap();
+    named
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(user_agents(&server).await, [named_user_agent()]);
+}
+
+/// The `User-Agent` of a client whose application is `myshop/2.1`.
+fn named_user_agent() -> String {
+    format!("myshop/2.1 {}", monobank_core::USER_AGENT)
+}
+
+/// The `User-Agent` of each request `server` got, in order.
+async fn user_agents(server: &MockServer) -> Vec<String> {
+    let requests = server.received_requests().await.unwrap();
+    requests
+        .iter()
+        .map(|r| {
+            r.headers
+                .get("user-agent")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
 }
 
 #[test]
@@ -1475,6 +1513,7 @@ async fn a_copy_without_the_rate_limiter_skips_only_the_limiter() {
     let t = Transport::builder("https://api.monobank.ua")
         .base_url(server.uri())
         .rate_limiter(Arc::clone(&limiter))
+        .user_agent("myshop/2.1")
         .build()
         .unwrap();
     let free = t.without_rate_limiter();
@@ -1495,6 +1534,10 @@ async fn a_copy_without_the_rate_limiter_skips_only_the_limiter() {
         1,
         "the original still does"
     );
-    assert_eq!(requests(&server).await, 2);
+    // Both name the application, the copy too.
+    assert_eq!(
+        user_agents(&server).await,
+        [named_user_agent(), named_user_agent()]
+    );
     assert!(format!("{free:?}").contains("rate_limiter: false"));
 }
