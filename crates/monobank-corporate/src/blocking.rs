@@ -26,6 +26,7 @@
 //! # }
 //! ```
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,7 +44,7 @@ use crate::auth::CorporateAuth;
 use crate::client_info::ClientInfo;
 use crate::company::{Registration, RegistrationState, RegistrationStatus};
 use crate::key::CorporateKey;
-use crate::{Timestamp, calls, endpoints};
+use crate::{GrantInfo, Timestamp, calls, endpoints};
 
 /// The API's address (the spec's only server).
 const API_BASE_URL: &str = "https://api.monobank.ua";
@@ -210,6 +211,42 @@ impl Client {
         self.send(calls::cancel_registration(self.key())?)
     }
 
+    // ---- All grants: the walk over the pages --------------------------------------
+
+    /// Every active grant of the company, newest first, page after page: the async
+    /// client's `grants_stream` as an iterator, with the same walk, errors and limit of
+    /// 10 requests a minute per key.
+    ///
+    /// `GET /personal/corp/grants`.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1grants/get).
+    ///
+    /// # Errors
+    ///
+    /// An error is the iterator's last item; the grants before it are correct.
+    ///
+    /// - [`Error::InvalidRequest`] for a limit outside 1..=100; nothing is sent.
+    /// - [`Error::Api`], [`Error::Transport`], [`Error::ResponseTooLarge`]: as
+    ///   [`grants`](Self::grants).
+    /// - [`Error::Decode`]: an unreadable page; or, after that page's grants, a
+    ///   `nextCursor` the bank has given before, or a walk of 100 000 pages.
+    #[doc(alias = "/personal/corp/grants")]
+    #[doc(alias = "grants_stream")]
+    pub fn grants_iter(
+        &self,
+        limit: Option<u8>,
+    ) -> impl Iterator<Item = Result<GrantInfo>> + Send + 'static {
+        let (pager, failure) = match calls::GrantsPager::new(limit) {
+            Ok(pager) => (Some(pager), None),
+            Err(error) => (None, Some(error)),
+        };
+        GrantRows {
+            client: self.clone(),
+            pager,
+            failure,
+            grants: VecDeque::new(),
+        }
+    }
+
     // ---- A client's statement: the pure forms take the time ------------------------
 
     /// A client's transactions on an account or jar from `from` to `to`, at most 31 days
@@ -326,6 +363,38 @@ impl Client {
                 )?)
             },
         )
+    }
+}
+
+/// The iterator of [`Client::grants_iter`].
+struct GrantRows {
+    client: Client,
+    /// `None` once the walk has given its error.
+    pager: Option<calls::GrantsPager>,
+    failure: Option<monobank_core::Error>,
+    grants: VecDeque<GrantInfo>,
+}
+
+impl Iterator for GrantRows {
+    type Item = Result<GrantInfo>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(grant) = self.grants.pop_front() {
+                return Some(Ok(grant));
+            }
+            if let Some(error) = self.failure.take() {
+                return Some(Err(error));
+            }
+            let pager = self.pager.as_mut()?;
+            match pager.next_call()?.and_then(|call| self.client.send(call)) {
+                Ok(page) => self.grants.extend(pager.take(page)),
+                Err(error) => {
+                    self.pager = None;
+                    return Some(Err(error));
+                }
+            }
+        }
     }
 }
 

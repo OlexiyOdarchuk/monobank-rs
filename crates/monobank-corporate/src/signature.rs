@@ -324,17 +324,12 @@ impl SignatureStatus {
     #[must_use]
     pub fn is_finished(&self) -> bool {
         !self.documents.is_empty()
-            && self
-                .documents
-                .iter()
-                .all(|d| {
-                    matches!(
-                        d.status,
-                        DocumentStatus::Signed
-                            | DocumentStatus::Canceled
-                            | DocumentStatus::Expired
-                    )
-                })
+            && self.documents.iter().all(|d| {
+                matches!(
+                    d.status,
+                    DocumentStatus::Signed | DocumentStatus::Canceled | DocumentStatus::Expired
+                )
+            })
     }
 }
 

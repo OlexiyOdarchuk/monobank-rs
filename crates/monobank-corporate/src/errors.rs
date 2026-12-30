@@ -93,10 +93,7 @@ impl AccessDenied {
 /// Whether a 401 is "not confirmed yet": the one answer of `GET /personal/auth/request`
 /// that is a state, not an error.
 pub(crate) fn is_pending(error: &monobank_core::ApiError) -> bool {
-    error.status() == StatusCode::UNAUTHORIZED
-        && error
-            .description()
-            .is_some_and(is_pending_text)
+    error.status() == StatusCode::UNAUTHORIZED && error.description().is_some_and(is_pending_text)
 }
 
 /// Why the bank refused the company's key (HTTP 403), read from any call's [`Error`].

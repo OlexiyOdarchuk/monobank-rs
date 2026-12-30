@@ -83,8 +83,10 @@ monobank_core::endpoints! {
     ///
     /// `GET /personal/corp/grants`.
     /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1grants/get).
-    /// Omit the cursor on the first call, then pass the previous page's
-    /// `next_cursor` until it is `None`. The default limit is 100.
+    /// One page. For all of them use the clients' `grants_stream` (blocking:
+    /// `grants_iter`), which also stops if the bank repeats a cursor; by hand, omit the
+    /// cursor on the first call, then pass the previous page's `next_cursor` until it
+    /// is `None`. The default limit is 100.
     ///
     /// The bank allows 10 requests a minute per key (`X-Key-Id`) and counts invalid
     /// ones too. Repeated after a temporary failure; each repeat counts towards the 10.

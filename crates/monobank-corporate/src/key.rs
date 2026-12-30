@@ -229,7 +229,8 @@ fn without_trailing_spaces(block: &str) -> Zeroizing<String> {
 /// carry the field type `prime-field` (1.2.840.10045.1.1). `sec1` does not read them.
 fn has_explicit_curve(der: &[u8]) -> bool {
     const PRIME_FIELD: [u8; 9] = [0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x01, 0x01];
-    der.windows(PRIME_FIELD.len()).any(|part| part == PRIME_FIELD)
+    der.windows(PRIME_FIELD.len())
+        .any(|part| part == PRIME_FIELD)
 }
 
 /// The bytes of one PEM block, its base64 wrapped at any width: RFC 7468's 64, the 76 of
@@ -608,7 +609,10 @@ X8PuFBKpQKK5pYKOy/V0tMyzFT7e
         for pem in [EXPLICIT_SEC1, EXPLICIT_PKCS8] {
             let error = CorporateKey::from_pem(pem).unwrap_err();
             assert!(matches!(error, KeyError::ExplicitParameters), "{error:?}");
-            assert!(error.to_string().contains("-param_enc named_curve"), "{error}");
+            assert!(
+                error.to_string().contains("-param_enc named_curve"),
+                "{error}"
+            );
         }
     }
 

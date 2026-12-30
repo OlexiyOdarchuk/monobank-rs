@@ -1,6 +1,11 @@
 //! How answers are read where the bank may send something other than the spec's form.
 
-#![allow(clippy::indexing_slicing, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    reason = "helpers outside #[test] functions: clippy.toml allows these only inside them"
+)]
 
 mod support;
 
@@ -100,7 +105,7 @@ fn null_lists_of_a_signing_status_read_as_missing() {
         null_reads_as_missing::<SignatureStatus>(&status, path);
     }
     // A missing document is not a signed one.
-    let mut body = status.clone();
+    let mut body = status;
     body["documents"] = json!([null]);
     assert!(fails::<SignatureStatus>(&body));
 }
@@ -166,11 +171,21 @@ async fn the_pending_answer_is_read_whatever_its_case_and_spaces() {
         " Request  is unauthorized\tyet ",
     ] {
         let result = access_status(401, text).await;
-        assert!(matches!(result, Ok(AuthStatus::Pending)), "{text:?}: {result:?}");
+        assert!(
+            matches!(result, Ok(AuthStatus::Pending)),
+            "{text:?}: {result:?}"
+        );
         let (server, client) = setup().await;
         mount_error(&server, 401, text).await;
-        let error = client.client_info(&RequestId::new("request")).await.unwrap_err();
-        assert_eq!(AccessDenied::of(&error), Some(AccessDenied::NotYetGranted), "{text:?}");
+        let error = client
+            .client_info(&RequestId::new("request"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            AccessDenied::of(&error),
+            Some(AccessDenied::NotYetGranted),
+            "{text:?}"
+        );
     }
 }
 
@@ -189,10 +204,14 @@ async fn any_other_401_stays_an_error() {
         assert!(matches!(error, Error::Api(_)), "{text:?}: {error:?}");
         assert_ne!(AccessDenied::of(&error), Some(AccessDenied::NotYetGranted));
     }
-    let error = access_status(403, "X-Request-Id unauthorized").await.unwrap_err();
+    let error = access_status(403, "X-Request-Id unauthorized")
+        .await
+        .unwrap_err();
     assert!(matches!(error, Error::Api(_)));
     // Only the pending text is matched loosely.
-    let error = access_status(401, "x-request-id rejected").await.unwrap_err();
+    let error = access_status(401, "x-request-id rejected")
+        .await
+        .unwrap_err();
     assert_eq!(AccessDenied::of(&error), Some(AccessDenied::Other));
 }
 
@@ -203,7 +222,10 @@ async fn an_access_status_that_is_not_an_object_is_a_decode_error() {
         let (server, client) = setup().await;
         mount(&server, "GET", "/personal/auth/request", 200, body).await;
         let result = client.access_status(&RequestId::new("request")).await;
-        assert!(matches!(result, Err(Error::Decode(_))), "{body:?}: {result:?}");
+        assert!(
+            matches!(result, Err(Error::Decode(_))),
+            "{body:?}: {result:?}"
+        );
     }
     let (server, client) = setup().await;
     mount(&server, "GET", "/personal/auth/request", 200, " {} ").await;
@@ -224,19 +246,39 @@ async fn a_blank_id_or_link_of_a_create_is_a_decode_error() {
         let mut body = json!({"tokenRequestId": "t", "acceptUrl": "https://mbnk.app/a"});
         body[field] = json!(blank);
         let (server, client) = setup().await;
-        mount(&server, "POST", "/personal/auth/request", 200, &body.to_string()).await;
+        mount(
+            &server,
+            "POST",
+            "/personal/auth/request",
+            200,
+            &body.to_string(),
+        )
+        .await;
         let result = client.request_access(&AccessRequest::new()).await;
-        assert!(matches!(result, Err(Error::Decode(_))), "{body}: {result:?}");
+        assert!(
+            matches!(result, Err(Error::Decode(_))),
+            "{body}: {result:?}"
+        );
     }
     let document = Document::new("n", "a".repeat(64), DocumentType::Pdf);
     for (field, blank) in [("requestId", ""), ("requestId", " "), ("deeplink", "")] {
         let mut body = json!({"requestId": "r", "deeplink": "https://mbnk.app/s"});
         body[field] = json!(blank);
         let (server, client) = setup().await;
-        mount(&server, "POST", "/personal/signature/create", 200, &body.to_string()).await;
+        mount(
+            &server,
+            "POST",
+            "/personal/signature/create",
+            200,
+            &body.to_string(),
+        )
+        .await;
         let request = SignatureRequest::new([document.clone()]);
         let result = client.create_signature(&request).await;
-        assert!(matches!(result, Err(Error::Decode(_))), "{body}: {result:?}");
+        assert!(
+            matches!(result, Err(Error::Decode(_))),
+            "{body}: {result:?}"
+        );
     }
     let registration = Registration::new(
         "name",
@@ -251,13 +293,23 @@ async fn a_blank_id_or_link_of_a_create_is_a_decode_error() {
         let body = json!({"status": blank}).to_string();
         mount(&server, "POST", "/personal/auth/registration", 200, &body).await;
         let result = client.register(&registration).await;
-        assert!(matches!(result, Err(Error::Decode(_))), "{body}: {result:?}");
+        assert!(
+            matches!(result, Err(Error::Decode(_))),
+            "{body}: {result:?}"
+        );
     }
 }
 
 async fn client_info_of(body: &Value) -> Result<ClientInfo, Error> {
     let (server, client) = setup().await;
-    mount(&server, "GET", "/personal/client-info", 200, &body.to_string()).await;
+    mount(
+        &server,
+        "GET",
+        "/personal/client-info",
+        200,
+        &body.to_string(),
+    )
+    .await;
     client.client_info(&RequestId::new("request")).await
 }
 
@@ -272,7 +324,10 @@ async fn client_info_of_a_mono_id_access_says_so() {
         json!({"addressOfBirth": "", "documentType": "", "email": ""}),
     ] {
         let result = client_info_of(&body).await;
-        assert!(matches!(result, Err(Error::MissingData(_))), "{body}: {result:?}");
+        assert!(
+            matches!(result, Err(Error::MissingData(_))),
+            "{body}: {result:?}"
+        );
         let message = result.unwrap_err().to_string();
         assert!(message.contains("mono_id"), "{message}");
         assert!(!message.contains("Мазепа"), "{message}");
@@ -301,7 +356,10 @@ async fn a_send_id_of_only_spaces_is_refused() {
             .permissions([Permission::Jars])
             .send_ids([SendId::new(bad)]);
         let result = client.request_access(&access).await;
-        assert!(matches!(result, Err(Error::InvalidRequest(_))), "{bad:?}: {result:?}");
+        assert!(
+            matches!(result, Err(Error::InvalidRequest(_))),
+            "{bad:?}: {result:?}"
+        );
     }
     assert_eq!(support::request_count(&server).await, 0);
 }

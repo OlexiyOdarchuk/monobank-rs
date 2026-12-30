@@ -1,5 +1,6 @@
 //! The client of the providers API: every call, signed with the company's key.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,7 +17,7 @@ use crate::auth::CorporateAuth;
 use crate::client_info::ClientInfo;
 use crate::company::{Registration, RegistrationState, RegistrationStatus};
 use crate::key::CorporateKey;
-use crate::{Timestamp, calls, endpoints};
+use crate::{GrantInfo, Timestamp, calls, endpoints};
 
 /// The API's address (the spec's only server).
 pub(crate) const API_BASE_URL: &str = "https://api.monobank.ua";
@@ -189,6 +190,78 @@ impl Client {
     #[doc(alias = "/personal/auth/registration/cancel")]
     pub async fn cancel_registration(&self) -> Result<RegistrationStatus> {
         self.send(calls::cancel_registration(&self.key)?).await
+    }
+
+    // ---- All grants: the walk over the pages --------------------------------------
+
+    /// Every active grant of the company, newest first: the pages of
+    /// [`grants`](Self::grants) one after another, `limit` grants a page (1 to 100;
+    /// `None` for the bank's 100).
+    ///
+    /// `GET /personal/corp/grants`.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1grants/get).
+    /// Lazy: a page is asked for when its grants are needed; dropping the stream stops
+    /// it. The bank allows 10 requests a minute per key and the SDK does not pace them:
+    /// for more than ten pages, give the client a
+    /// [`RateLimiter`](monobank_core::RateLimiter). Each page is repeated after a
+    /// temporary failure, as [`grants`](Self::grants) is. The pages are not a snapshot:
+    /// a grant given or revoked during the walk can change what it sees.
+    ///
+    /// # Errors
+    ///
+    /// An error is the stream's last item; the grants before it are correct.
+    ///
+    /// - [`Error::InvalidRequest`] for a limit outside 1..=100; nothing is sent.
+    /// - [`Error::Api`], [`Error::Transport`], [`Error::ResponseTooLarge`]: as
+    ///   [`grants`](Self::grants).
+    /// - [`Error::Decode`]: an unreadable page; or, after that page's grants, a
+    ///   `nextCursor` the bank has given before, or a walk of 100 000 pages.
+    ///
+    /// ```no_run
+    /// use futures_util::TryStreamExt as _;
+    /// use monobank_corporate::Client;
+    ///
+    /// # async fn run(client: Client) -> monobank_corporate::Result<()> {
+    /// let grants: Vec<_> = client.grants_stream(None).try_collect().await?;
+    /// println!("{} active grants", grants.len());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/personal/corp/grants")]
+    pub fn grants_stream(
+        &self,
+        limit: Option<u8>,
+    ) -> impl Stream<Item = Result<GrantInfo>> + Send + 'static {
+        // The pager of a bad limit is its error, given once.
+        let (pager, failure) = match calls::GrantsPager::new(limit) {
+            Ok(pager) => (Some(pager), None),
+            Err(error) => (None, Some(error)),
+        };
+        let state = (self.clone(), pager, failure, VecDeque::<GrantInfo>::new());
+        futures_util::stream::unfold(
+            state,
+            |(client, mut pager, mut failure, mut grants)| async move {
+                loop {
+                    if let Some(grant) = grants.pop_front() {
+                        return Some((Ok(grant), (client, pager, failure, grants)));
+                    }
+                    if let Some(error) = failure.take() {
+                        return Some((Err(error), (client, None, None, grants)));
+                    }
+                    let page = match pager.as_mut()?.next_call()? {
+                        Ok(call) => client.send(call).await,
+                        Err(error) => Err(error),
+                    };
+                    match (page, pager.as_mut()) {
+                        (Ok(page), Some(walk)) => grants.extend(walk.take(page)),
+                        (Err(error), _) => {
+                            return Some((Err(error), (client, None, None, grants)));
+                        }
+                        (Ok(_), None) => return None,
+                    }
+                }
+            },
+        )
     }
 
     // ---- A client's statement: the pure forms take the time ------------------------

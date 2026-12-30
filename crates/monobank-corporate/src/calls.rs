@@ -20,7 +20,8 @@
 //! What needs the company's key takes it as an argument ([`register`],
 //! [`registration_status`], [`cancel_registration`]), and what needs a clock takes the
 //! time ([`statement`] takes `now`, [`signature_headers`] the signing time), so the same
-//! input always gives the same call. The statement walk is [`StatementPager`].
+//! input always gives the same call. The statement walk is [`StatementPager`], the walk
+//! over the pages of grants [`GrantsPager`].
 //!
 //! A provider's signing key on a device carries the same risk as a personal token, or
 //! worse: it reads the data of every client who gave access, and asks clients to sign
@@ -34,6 +35,7 @@ pub use crate::endpoints::endpoint_calls::*;
 pub use crate::endpoints::{
     StatementPager, cancel_registration, register, registration_status, statement,
 };
+pub use crate::grants::GrantsPager;
 
 use monobank_core::{ApiRequest, Headers, Result};
 

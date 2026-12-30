@@ -15,3 +15,6 @@
 - monobank-corporate: a key file with spaces at the ends of lines or extra line breaks
   loads. Explicit curve parameters are the new `KeyError::ExplicitParameters`, and both
   it and `KeyError::InvalidScalar` say how to convert the key with `openssl`.
+- monobank-corporate: `grants_stream` (blocking: `grants_iter`, pure:
+  `calls::GrantsPager`) walks all pages of grants and stops with an error when the bank
+  repeats a cursor.
