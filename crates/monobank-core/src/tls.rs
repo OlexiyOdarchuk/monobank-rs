@@ -19,7 +19,47 @@ const PKCS8: &str = "PRIVATE KEY";
 #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 pub(crate) fn identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
     check_identity_pem(cert_pem, key_pem)?;
-    backend_identity(cert_pem, key_pem)
+    let identity = backend_identity(cert_pem, key_pem)?;
+    // reqwest builds its rustls settings on the first request, so without this a key
+    // that does not belong to the certificate would fail there.
+    #[cfg(feature = "rustls")]
+    check_key_matches(
+        cert_pem,
+        key_pem,
+        std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+    )?;
+    Ok(identity)
+}
+
+/// Whether the key of `key_pem` belongs to the first certificate of `cert_pem`, by
+/// rustls with `provider`. native-tls offers no such check.
+#[cfg(all(any(feature = "tokio", feature = "blocking"), feature = "rustls"))]
+fn check_key_matches(
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    provider: std::sync::Arc<rustls::crypto::CryptoProvider>,
+) -> Result<()> {
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    let unreadable =
+        || Error::invalid("the client certificate or its private key could not be read");
+    let chain = CertificateDer::pem_slice_iter(cert_pem)
+        .collect::<core::result::Result<Vec<_>, _>>()
+        .map_err(|_| unreadable())?;
+    let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|_| unreadable())?;
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .map_err(|_| unreadable())?
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_client_auth_cert(chain, key)
+        .map(drop)
+        .map_err(|_| {
+            Error::invalid(
+                "the private key does not belong to the client certificate, \
+                 or one of them could not be read",
+            )
+        })
 }
 
 /// Without a TLS backend reqwest has no identity type: the checks run, so the message
@@ -242,33 +282,15 @@ pub(crate) type UreqIdentity = core::convert::Infallible;
 /// runs here first, with the same provider, and fails with an error instead.
 #[cfg(all(feature = "blocking", feature = "rustls"))]
 pub(crate) fn ureq_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<UreqIdentity> {
-    use rustls::pki_types::pem::PemObject as _;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-
     check_identity_pem(cert_pem, key_pem)?;
     let unreadable =
         || Error::invalid("the client certificate or its private key could not be read");
     let chain = ureq_certificates(cert_pem).ok_or_else(unreadable)?;
     // ureq and rustls read the first private key of the PEM alike (both through
-    // `rustls-pki-types`); ureq does not name the key's kind, so rustls reads it here.
+    // `rustls-pki-types`).
     let key = ureq::tls::PrivateKey::from_pem(key_pem).map_err(|_| unreadable())?;
-    let key_der = PrivateKeyDer::from_pem_slice(key_pem).map_err(|_| unreadable())?;
     let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let der_chain = chain
-        .iter()
-        .map(|cert| CertificateDer::from(cert.der().to_vec()))
-        .collect();
-    rustls::ClientConfig::builder_with_provider(std::sync::Arc::clone(&provider))
-        .with_protocol_versions(rustls::ALL_VERSIONS)
-        .map_err(|_| unreadable())?
-        .with_root_certificates(rustls::RootCertStore::empty())
-        .with_client_auth_cert(der_chain, key_der)
-        .map_err(|_| {
-            Error::invalid(
-                "the private key does not belong to the client certificate, \
-                 or one of them could not be read",
-            )
-        })?;
+    check_key_matches(cert_pem, key_pem, std::sync::Arc::clone(&provider))?;
     Ok(UreqIdentity {
         cert: ureq::tls::ClientCert::new_with_certs(&chain, key),
         provider,

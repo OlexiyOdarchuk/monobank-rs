@@ -462,6 +462,22 @@ async fn blocking_presents_the_leaf_over_tls() {
     assert_eq!(*seen.lock().unwrap(), [leaf.der]);
 }
 
+/// The error of the blocking client, below, from the async one (#448, item 4).
+#[cfg(all(feature = "tokio", feature = "rustls"))]
+#[test]
+fn a_mismatched_key_is_refused_when_the_client_is_built() {
+    let ca = Ca::new("Test CA");
+    let leaf = ca.issue(params("Test TPP"), ExtendedKeyUsagePurpose::ClientAuth);
+    let other = KeyPair::generate_for(algorithm()).unwrap();
+    let err = Client::builder(Environment::Stage)
+        .identity(leaf.pem, other.serialize_pem())
+        .build()
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+    assert!(err.to_string().contains("does not belong"), "{err}");
+    assert!(!format!("{err:?}").contains("PRIVATE KEY"));
+}
+
 #[cfg(all(feature = "blocking", feature = "rustls"))]
 #[test]
 fn blocking_refuses_a_mismatched_key_before_ureq() {

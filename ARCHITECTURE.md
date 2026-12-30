@@ -1942,8 +1942,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   methods through a private `LinkClient` alias, as in business.
 - **openbanking**: the pure `calls` and `TransactionsPager` use `no_std` + `alloc`.
   A device must supply its own mTLS connector. The blocking client uses ureq with
-  a QWAC. With rustls it checks the key against the certificate before handing it
-  to ureq, which would panic on a mismatch. The async client uses mTLS via `reqwest::Identity` (QWAC PEM, given to
+  a QWAC. With rustls both clients check in `build` that the key belongs to the
+  certificate, with one function in core (ureq would panic on a mismatch, reqwest
+  would fail the first request); with native-tls alone it cannot be checked and the
+  first request fails. The async client uses mTLS via `reqwest::Identity` (QWAC PEM, given to
   `ClientBuilder::identity`); there is no `Client::new`: `build` needs a certificate or
   the user's own `reqwest::Client`. `Debug` shows the certificate's SHA-256
   fingerprint. Base URLs include `/ext` (the spec's servers), routes are the spec's

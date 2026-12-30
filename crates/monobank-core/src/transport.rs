@@ -621,8 +621,9 @@ impl TransportBuilder {
     /// [`Error::InvalidRequest`] if a PEM block is missing, the key is encrypted or of a
     /// kind the backend does not read, the PEM does not parse, the backend cannot
     /// present it (native-tls alone on Windows), or no TLS feature is on. The message
-    /// never quotes the key. A key that does not match the certificate is found only by
-    /// the TLS library, when the client is built on the first request.
+    /// never quotes the key. With `rustls`, a key that does not belong to the
+    /// certificate is refused here too. With `native-tls` alone it cannot be checked:
+    /// the TLS library finds it when the client is built on the first request.
     #[cfg(any(feature = "rustls", feature = "native-tls"))]
     pub fn client_identity(self, cert_pem: &[u8], key_pem: &[u8]) -> Result<Self> {
         let identity = crate::tls::identity(cert_pem, key_pem)?;

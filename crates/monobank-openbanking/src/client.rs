@@ -232,8 +232,10 @@ impl ClientBuilder {
     }
 
     /// Makes the client. Its HTTP client is built on the first call, with the
-    /// certificate; a key that does not belong to the certificate shows up there, as
-    /// [`Error::Transport`](crate::Error::Transport). With `configure_reqwest_0_13`
+    /// certificate. With `rustls`, a key that does not belong to the certificate is
+    /// refused here; with `native-tls` alone it cannot be checked and shows up on the
+    /// first call, as [`Error::Transport`](crate::Error::Transport). With
+    /// `configure_reqwest_0_13`
     /// (`reqwest-0_13` feature) it is built here instead.
     ///
     /// # Errors
@@ -241,8 +243,9 @@ impl ClientBuilder {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): no
     ///   [`identity`](Self::identity) and no `configure_reqwest_0_13` (the bank would
     ///   only drop the connection); a certificate or key that is missing, encrypted, of
-    ///   a kind the TLS feature does not read, or does not parse; no TLS feature on.
-    ///   The message never quotes the key.
+    ///   a kind the TLS feature does not read, or does not parse; a key that does not
+    ///   belong to the certificate (`rustls`); no TLS feature on. The message never
+    ///   quotes the key.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if a
     ///   [`root_certificate`](Self::root_certificate) does not parse, or the
     ///   [`proxy`](Self::proxy) URL is not `http` or `https`.
