@@ -778,8 +778,8 @@ pub(crate) async fn business_if_configured(
 /// `monobank::business::webhook::Receiver` singleton and dispatches
 /// [`BusinessWebhook`](crate::BusinessWebhook).
 ///
-/// The bank retries only a 408, a 429, a 5xx or no answer: an event answered 400, 401 or
-/// 413 never comes again. So the token endpoint's tokens have to be known here. No token,
+/// The bank retries only a 3xx, a 408, a 429, a 5xx or no answer: an event answered 400,
+/// 401 or 413 never comes again. So the token endpoint's tokens have to be known here. No token,
 /// a failing token lookup, a clock more than 300 s off and an unknown signature version
 /// are answered 503, which the bank retries. A body that does not arrive whole is 408, as
 /// through `Receiver::into_router`, reported through the receiver's
