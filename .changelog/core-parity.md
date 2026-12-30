@@ -23,6 +23,9 @@
   RFC 850 and asctime forms of a date are read.
 - Blocking client: a host name that does not resolve and a refused or unreachable host are
   `TransportError::is_connect()`, and are retried for every method, as in the async client.
+- The `blocking` feature takes ureq 3.6 only (`~3.6`): the SDK uses parts of ureq that any
+  minor may change, so a new one comes with a release of the SDK. A program that needs a
+  newer ureq 3 in the same tree waits for that release.
 - **Changed behaviour:** `build` refuses a token that is blank or has whitespace at an end
   (acquiring, business, personal); a client made with `new` reports it from the first call.
   The bank answers 403 with no hint.
