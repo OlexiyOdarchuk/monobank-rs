@@ -453,6 +453,14 @@ impl ApiRequest {
     }
 }
 
+/// Whether `value` is empty or only whitespace (a no-break space too): the rule for path
+/// parameters here, and for the ids the API crates send in a body or a query.
+#[doc(hidden)]
+#[must_use]
+pub fn is_blank(value: &str) -> bool {
+    value.trim().is_empty()
+}
+
 /// Replaces each `{name}` of `route` with its encoded value.
 fn fill_route(route: &'static str, params: &[(&'static str, String)]) -> Result<String> {
     if !route.starts_with('/') {
@@ -477,7 +485,7 @@ fn fill_route(route: &'static str, params: &[(&'static str, String)]) -> Result<
                 "route {route} needs the parameter {name}"
             )));
         };
-        if value.trim().is_empty() || value == "." || value == ".." {
+        if is_blank(value) || value == "." || value == ".." {
             return Err(Error::invalid(alloc::format!(
                 "the parameter {name} of {route} is blank or a dot segment"
             )));

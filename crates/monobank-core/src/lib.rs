@@ -216,7 +216,7 @@ pub use limit::IntervalLimiter;
 #[cfg(feature = "tokio")]
 pub use limit::RateLimiter;
 pub use limit::{BoxFuture, RateLimitContext};
-pub use request::{ApiRequest, RetryClass};
+pub use request::{ApiRequest, RetryClass, is_blank};
 pub use retry::RetryPolicy;
 pub use secret::Secret;
 pub use transport_error::TransportError;

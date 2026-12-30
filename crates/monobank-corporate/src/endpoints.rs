@@ -101,7 +101,7 @@ monobank_core::endpoints! {
             return Err(invalid("grant limit must be between 1 and 100"));
         }
         if let Some(value) = cursor {
-            non_empty(value.as_str().trim(), "grant cursor")?;
+            non_empty(value.as_str(), "grant cursor")?;
         }
         ApiRequest::get(GRANTS)
             .query_opt("limit", limit.map(|n| n.to_string()))
@@ -254,7 +254,7 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `request_id` is empty; nothing is sent.
+    /// - [`Error::InvalidRequest`]: `request_id` is empty or blank; nothing is sent.
     /// - [`Error::Api`]: 400 `grant not found` or `grant is not active`; 403
     ///   ([`KeyRefused`](crate::KeyRefused)); 429.
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
@@ -433,7 +433,7 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `request_id` is empty; nothing is sent.
+    /// - [`Error::InvalidRequest`]: `request_id` is empty or blank; nothing is sent.
     /// - [`Error::Api`]: 404 for an unknown request; 400; 403
     ///   ([`KeyRefused`](crate::KeyRefused)).
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
@@ -454,7 +454,7 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `request_id` is empty; nothing is sent.
+    /// - [`Error::InvalidRequest`]: `request_id` is empty or blank; nothing is sent.
     /// - [`Error::Api`]: 400 `requestId not filled`; 403
     ///   ([`KeyRefused`](crate::KeyRefused)).
     /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
@@ -815,8 +815,8 @@ fn check_request_id(request_id: &RequestId) -> Result<()> {
 }
 
 fn non_empty(value: &str, what: &'static str) -> Result<()> {
-    if value.is_empty() {
-        return Err(invalid(format!("{what} is empty")));
+    if monobank_core::is_blank(value) {
+        return Err(invalid(format!("{what} is empty or blank")));
     }
     Ok(())
 }
