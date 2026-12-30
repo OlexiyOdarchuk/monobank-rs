@@ -352,6 +352,10 @@ impl StatementPager {
     /// and a `to` more than an hour after `now` is cut to that hour (the bank refuses a
     /// window that starts in the future). `now` is the caller's clock.
     ///
+    /// To go on later, start the next walk at the second where this one ended (`to`, or
+    /// `now`), not at the one after it, and skip the rows you already have: a row may
+    /// still come in that second.
+    ///
     /// # Errors
     ///
     /// [`Error::InvalidRequest`] when `to` is before `from`; when `to = None` and
@@ -1027,6 +1031,11 @@ mod tests {
         let got = collect_at(&bank, NOW - 3 * DAY, None).await;
         assert_eq!(ids(&got), ["x"]);
         assert_eq!(bank.calls()[0].1, NOW);
+        // Nor does a single second, the current one, ask for a second yet to come.
+        let bank = Bank::at(vec![row("x", NOW)], NOW);
+        let got = collect_at(&bank, NOW, None).await;
+        assert_eq!(ids(&got), ["x"]);
+        assert_eq!(bank.calls(), [(NOW - 1, NOW)]);
     }
 
     #[tokio::test]

@@ -624,7 +624,9 @@ with a range ending a second before it. `to = None` is resolved when the stream 
 first polled. The walk starts at `to` (or now), cut to now + 1 h (#233, as
 go-monobank-sdk): a window that starts in the future gets the corporate spec's 400
 `Value 'from' must be before current time`, and the hour covers a client clock that is
-behind. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
+behind. With `to = None` no second yet to come is asked for. A row may still come in the
+second where a walk ended, so the docs of every stream say to go on from that second, not
+from the next one. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
 `statement_walk_end` since #276, shared with `monobank-business`). At most one answer
 and what tells apart the rows of one second are held. A property test against a fake bank
 (any answer order, another one in each answer, bursts of rows at window edges, ids shared
@@ -1730,8 +1732,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   no 400 for a future window, but oldest first a far `to` cost one empty call per 31
   days. Whether `{from}` and `{to}` are included is
   not documented (the spec's example suggests `{to}` is), so the stream sends
-  `from - 1` (0 stays 0) and `to + 1` and drops rows outside the period, which is
-  right either way; a row at
+  `from - 1` (0 stays 0) and `to + 1` and drops rows outside the period; `to + 1` is left
+  out when it is yet to come (`to` is now or later), unless a single second is asked for,
+  so a bank that leaves `{to}` out gives the rows of the current second only to a later
+  walk (#450, as go-monobank-sdk); a row at
   such a second shows the bank includes that bound, and from then on it is sent
   exactly (a full answer with such rows is asked again). It never sends `from == to`
   (go-monobank-sdk's B8: the bank answers 400; `statement` refuses it before sending,

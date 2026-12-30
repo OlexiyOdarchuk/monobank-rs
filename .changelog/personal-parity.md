@@ -8,3 +8,4 @@
 - Fixed (`monobank-personal`): the relay starts with a state file that holds a target whose URL it can no longer use: that target is paused with a warning and stays in the file.
 - Fixed (`monobank-personal`): `ShortJarId::from_link` takes an older link without `/jar/` whose id has 9 characters, not only 10.
 - Changed (`monobank-types`): the text `ANG` reads as 532, which prints as `XCG`: the number passed from one to the other 1:1.
+- Changed (`monobank-business`): `statement_stream` no longer asks for the second after the current one, unless a single second is read. The docs of all statement streams say from which second to go on later.

@@ -185,6 +185,10 @@ impl Client {
     /// first `next`, at most one answer (500 rows) is held in memory, and dropping the
     /// iterator stops it.
     ///
+    /// To go on later, start the next walk at the second where this one ended (`to`, or
+    /// for `to = None` the time just before the first `next`), not at the one after it,
+    /// and skip the rows you already have: a row may still come in that second.
+    ///
     /// # Errors
     ///
     /// An error is the iterator's last item; the rows before it are correct, so a new

@@ -264,6 +264,10 @@ impl Client {
     /// by more than the hour, newer rows are left out without an error. Nothing is
     /// fetched until it is polled, and dropping it stops it.
     ///
+    /// To go on later, start the next stream at the second where this one ended (`to`, or
+    /// for `to = None` the time just before the first poll), not at the one after it, and
+    /// skip the rows you already have: a row may still come in that second.
+    ///
     /// # Errors
     ///
     /// An error is the stream's last item; the rows before it are correct.

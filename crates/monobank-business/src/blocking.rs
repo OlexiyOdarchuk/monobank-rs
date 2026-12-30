@@ -165,6 +165,10 @@ impl Client {
     /// `to = None` means the moment of the first call to `next`. A `to` more than an
     /// hour after it is cut to that hour.
     ///
+    /// To go on later, start the next walk at the second where this one ended (`to`, or
+    /// for `to = None` the time just before the first `next`), not at the one after it,
+    /// and skip the operations you already have: one may still come in that second.
+    ///
     /// # Errors
     ///
     /// An error is the iterator's last item; the operations before it are correct.

@@ -8,7 +8,9 @@
 //!   The pager sends one second more on each side and drops the rows there, which is
 //!   right either way. A row in such a second shows the bank includes that bound;
 //!   from then on the exact bound goes out, so that a neighbouring second cannot take
-//!   room in a full answer. Equal bounds never go out (go-monobank-sdk's B8: the bank
+//!   room in a full answer. The second after the period is left out when it is yet to
+//!   come, unless one second is asked for: if the bank leaves `{to}` out, the rows of the
+//!   walk's last second come only to a later walk that starts there. Equal bounds never go out (go-monobank-sdk's B8: the bank
 //!   answers 400): one second goes out with a neighbour, whose rows are dropped.
 //! - which end of the period a full answer keeps. The spec says the default
 //!   (`direction=DOWN`, deprecated) is oldest first; go-monobank-sdk could not confirm
@@ -249,6 +251,10 @@ impl StatementPager {
     /// (`to = None`: until `now`). `now` stands for the current time; the walk ends at
     /// most an hour after it.
     ///
+    /// To go on later, start the next walk at the second where this one ended (`to`, or
+    /// `now`), not at the one after it, and skip the operations you already have: one may
+    /// still come in that second.
+    ///
     /// # Errors
     ///
     /// [`Error::InvalidRequest`]: `account` is empty; `from` is before 1970; `to` is
@@ -312,6 +318,8 @@ pub(crate) struct Walk {
     page_rows: usize,
     /// The longest span of one call.
     max_call: i64,
+    /// The current second: the ones after it are yet to come.
+    now: i64,
     /// The windows still to read; the last one is read next.
     windows: Vec<Window>,
     /// The call handed out by `next_call` and not answered yet: its window and the
@@ -391,6 +399,7 @@ impl Walk {
         Ok(Self {
             page_rows,
             max_call,
+            now,
             windows: vec![Window::new(from, to)],
             asked: None,
             given: Vec::new(),
@@ -473,7 +482,7 @@ impl Walk {
     }
 
     /// The bounds to send for `window`. One more second on a side whose inclusion is
-    /// not known (none before second 0); for one second whose both bounds are known
+    /// not known (none before second 0, and none yet to come); for one second whose both bounds are known
     /// to be included, a neighbour: the one the bank's order puts after it, the
     /// second after while the order is unknown, then the second before.
     fn wire(&self, window: Window) -> (i64, i64) {
@@ -482,7 +491,8 @@ impl Walk {
         } else {
             window.from - 1
         };
-        let hi = if self.includes_to {
+        let yet_to_come = window.to >= self.now && window.from < window.to;
+        let hi = if self.includes_to || yet_to_come {
             window.to
         } else {
             window.to + 1
@@ -1081,14 +1091,12 @@ mod tests {
         // Second 0 has no second before it.
         let mut w = walk(0, Some(200), 500, MAX_CALL_SECONDS);
         assert_eq!(w.next_call().unwrap().unwrap(), (0, 201));
-        // `to = None` is now; a far `to` is cut at an hour after now.
+        // `to = None` is now; a far `to` is cut at an hour after now. The second after
+        // the end is yet to come, so it is not asked for.
         let mut w = walk(NOW - DAY, None, 500, MAX_CALL_SECONDS);
-        assert_eq!(w.next_call().unwrap().unwrap(), (NOW - DAY - 1, NOW + 1));
+        assert_eq!(w.next_call().unwrap().unwrap(), (NOW - DAY - 1, NOW));
         let mut w = walk(NOW - DAY, Some(NOW + 400 * DAY), 500, MAX_CALL_SECONDS);
-        assert_eq!(
-            w.next_call().unwrap().unwrap(),
-            (NOW - DAY - 1, NOW + HOUR + 1)
-        );
+        assert_eq!(w.next_call().unwrap().unwrap(), (NOW - DAY - 1, NOW + HOUR));
     }
 
     #[test]
@@ -1575,8 +1583,7 @@ mod tests {
         }
 
         /// #276: oldest first, a `to` ten years ahead would walk about 118 empty 31-day
-        /// windows into the future. The walk ends an hour after now instead (the
-        /// neighbouring second the pager sends past `to` may add one).
+        /// windows into the future. The walk ends an hour after now instead.
         #[tokio::test]
         async fn a_far_future_to_makes_no_call_past_an_hour_after_now() {
             let rows = vec![(NOW - 35 * DAY, 0), (NOW - HOUR, 1), (NOW, 2)];
@@ -1589,7 +1596,7 @@ mod tests {
                 // 40 days and an hour: two calls of at most 31 days.
                 assert_eq!(calls.len(), 2, "{calls:?}");
                 for (from, to) in calls {
-                    assert!(from < to && to <= NOW + HOUR + 1, "{from} {to}");
+                    assert!(from < to && to <= NOW + HOUR, "{from} {to}");
                 }
             }
         }
@@ -1600,7 +1607,38 @@ mod tests {
             let (got, error, calls) = collect_at_now(&b, NOW - DAY, None).await;
             assert!(error.is_none(), "{error:?}");
             assert_eq!(got.len(), 2);
-            assert!(calls.iter().all(|&(_, to)| to <= NOW + 1), "{calls:?}");
+            assert_eq!(calls, [(NOW - DAY - 1, NOW)]);
+        }
+
+        /// The neighbour of the walk's end is a second yet to come, so it is not asked
+        /// for; but one second must go out with a neighbour, and only the one after it
+        /// shows it if the bank leaves `{to}` out.
+        #[tokio::test]
+        async fn a_second_yet_to_come_is_asked_for_only_with_a_single_second() {
+            for to in [None, Some(NOW)] {
+                for b in banks(&[(NOW - 1, 0), (NOW, 1)], true, 500) {
+                    let (got, error, calls) = collect_at_now(&b, NOW - 1, to).await;
+                    assert!(error.is_none(), "{error:?}");
+                    assert_eq!(calls, [(NOW - 2, NOW)]);
+                    // A bank that leaves `{to}` out gives the last second to a later walk.
+                    assert_eq!(got.len(), if b.includes_to { 2 } else { 1 });
+
+                    let b = Bank {
+                        calls: Arc::default(),
+                        ..b
+                    };
+                    let (got, error, calls) = collect_at_now(&b, NOW, to).await;
+                    assert!(error.is_none(), "{error:?}");
+                    assert_eq!(calls, [(NOW - 1, NOW + 1)]);
+                    assert_eq!(ids(&got), ["p1"]);
+                }
+            }
+            // The end is in the past: its neighbour is asked for, and nothing is lost.
+            for b in banks(&[(NOW - 2, 0), (NOW - 1, 1)], true, 500) {
+                let (got, _, calls) = collect_at_now(&b, NOW - 2, Some(NOW - 1)).await;
+                assert_eq!(calls, [(NOW - 3, NOW)]);
+                assert_eq!(got.len(), 2);
+            }
         }
 
         #[tokio::test]
@@ -1963,6 +2001,54 @@ mod tests {
                 let parts = usize::try_from(span / part_len + 1).unwrap();
                 let bound = 4 * rows.len() + 4 * parts + 8;
                 prop_assert!(calls(&b).len() <= bound, "{} calls", calls(&b).len());
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::default())]
+
+            /// A walk without `to`, and later another from the second where it ended: no
+            /// second yet to come is asked for but with a single second, and together
+            /// they give every row, also those that came in that second after the first
+            /// walk.
+            #[test]
+            fn a_walk_goes_on_from_the_second_where_one_ended(
+                times in proptest::collection::vec(1i64..41, 0..40),
+                late in 0usize..4,
+                oldest_first in any::<bool>(),
+                includes_from in any::<bool>(),
+                includes_to in any::<bool>(),
+                limit in 1usize..8,
+                from in 1i64..6,
+                span in 0i64..34,
+                later in 1i64..5,
+                max_call in 2i64..17,
+            ) {
+                let end = from + span;
+                let known: Vec<(i64, usize)> = times.iter().copied().zip(0..)
+                    .filter(|&(t, _)| t <= end).collect();
+                let mut all: Vec<(i64, usize)> = times.iter().copied().zip(0..)
+                    .filter(|&(t, _)| (from..=end + later - 1).contains(&t)).collect();
+                all.extend((0..late).map(|n| (end, 100 + n)));
+                // A second no call can split is another test's matter.
+                for second in 0..=45 {
+                    prop_assume!(all.iter().filter(|(t, _)| *t == second).count() < limit);
+                }
+                let mut got = BTreeSet::new();
+                for (rows, start, now) in [(known, from, end), (all.clone(), end, end + later)] {
+                    let mut b = bank(rows, oldest_first, limit);
+                    b.includes_from = includes_from;
+                    b.includes_to = includes_to;
+                    let walk = Walk::new(start, None, now, limit, max_call).unwrap();
+                    let (rows, error) = drive(&b, walk);
+                    prop_assert!(error.is_none(), "{:?}", error);
+                    for (f, t) in calls(&b) {
+                        prop_assert!(t <= now || (t == now + 1 && f >= now - 1), "{} {}", f, t);
+                    }
+                    got.extend(rows.iter().map(|r| r.id.to_string()));
+                }
+                let want: BTreeSet<String> = all.iter().map(|(_, n)| format!("p{n}")).collect();
+                prop_assert_eq!(got, want);
             }
         }
 
