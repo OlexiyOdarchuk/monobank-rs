@@ -285,6 +285,28 @@ impl<T> Call<T> {
         }
     }
 
+    /// The same call with `note` added to the text of its decode error: for a call
+    /// that changes something, whose caller must know that it may have been done
+    /// although the answer cannot be read.
+    #[doc(hidden)]
+    pub fn with_decode_note(self, note: &'static str) -> Self
+    where
+        T: 'static,
+    {
+        let parse = self.parse;
+        Call {
+            request: self.request,
+            parse: Box::new(move |answer: &Answer<'_>, now| {
+                parse(answer, now).map_err(|error| match error {
+                    Error::Decode(error) => Error::Decode(error.with_note(note)),
+                    other => other,
+                })
+            }),
+            #[cfg(feature = "tokio")]
+            model: self.model,
+        }
+    }
+
     /// Reads `answer`: an expected status goes through the call's parse step, any other
     /// becomes [`Error::Api`] (see [`ApiRequest::error`] for `now`).
     ///

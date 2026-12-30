@@ -1,4 +1,5 @@
-//! An installment callback: `parse_callback` on any body does not panic, and
+//! An installment callback: `parse_callback` on any body does not panic and never takes
+//! a blank order id or state, and
 //! `verify_callback` takes exactly the HMAC-SHA256 of the body under the store's secret
 //! (the target computes it itself), as standard padded base64, and nothing else: any
 //! signature that is taken decodes to those 32 bytes.
@@ -24,7 +25,13 @@ struct Input<'a> {
 }
 
 fuzz_target!(|input: Input<'_>| {
-    let _ = parse_callback(input.body);
+    if let Ok(state) = parse_callback(input.body) {
+        assert!(
+            !state.order_id.as_str().trim().is_empty(),
+            "a blank order id"
+        );
+        assert!(!state.state.as_str().trim().is_empty(), "a blank state");
+    }
     let client = Client::new("synthetic-store", SECRET);
     let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).expect("any key length");
     mac.update(input.body);

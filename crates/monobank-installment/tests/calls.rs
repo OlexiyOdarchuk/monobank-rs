@@ -283,11 +283,14 @@ fn guarantee_letters() {
         finish(call, 200, &Headers::new(), b"%PDF-1.4 a letter").unwrap(),
         b"%PDF-1.4 a letter"
     );
-    // Not starting with the magic, but labelled a PDF: taken.
+    // The magic decides, not the type.
     let mut pdf = Headers::new();
     pdf.insert("content-type", "Application/PDF");
     let call = calls::guarantee_letter_pdf(&request).unwrap();
-    assert_eq!(finish(call, 200, &pdf, b"\n%PDF").unwrap(), b"\n%PDF");
+    assert!(matches!(
+        finish(call, 200, &pdf, b"\n%PDF"),
+        Err(Error::Decode(_))
+    ));
     // A success answer that is no PDF, such as a proxy's page.
     let call = calls::guarantee_letter_pdf(&request).unwrap();
     assert!(matches!(
@@ -340,13 +343,12 @@ fn daily_report() {
     .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].transferred_sum, Some(uah(243_749)));
-    // `"orders": null` is no rows.
+    // `"orders": null` is not an empty day.
     let call = calls::daily_report(date(2024, 1, 15)).unwrap();
-    assert!(
-        finish_json(call, 200, r#"{"orders":null}"#)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(matches!(
+        finish_json(call, 200, r#"{"orders":null}"#),
+        Err(Error::Decode(_))
+    ));
 }
 
 #[test]

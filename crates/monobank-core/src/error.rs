@@ -294,6 +294,7 @@ struct DecodeErrorInner {
     after_write: bool,
     /// The list item that did not decode, counting from 1.
     item: Option<usize>,
+    note: Option<&'static str>,
 }
 
 impl DecodeError {
@@ -315,6 +316,7 @@ impl DecodeError {
             body: truncated_text(body),
             after_write: false,
             item: None,
+            note: None,
         }))
     }
 
@@ -324,6 +326,15 @@ impl DecodeError {
     #[must_use]
     pub fn with_item(mut self, number: usize) -> Self {
         self.0.item = Some(number);
+        self
+    }
+
+    /// Adds `note` to the error's text: what the caller should know although the
+    /// answer was not read. Never a value from the body.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
         self
     }
 
@@ -398,18 +409,21 @@ impl fmt::Display for DecodeError {
         };
         write!(
             f,
-            "the answer of monobank to {} {} (HTTP {}) {what}, at line {}, column {}",
-            e.method,
-            e.route,
-            e.status,
-            self.line(),
-            self.column()
+            "the answer of monobank to {} {} (HTTP {}) {what}",
+            e.method, e.route, e.status
         )?;
+        // A refusal by the SDK's own rules has no place in the body.
+        if self.line() > 0 {
+            write!(f, ", at line {}, column {}", self.line(), self.column())?;
+        }
         if let Some(number) = e.item {
             write!(f, "; item {number} of the list cannot be read")?;
         }
         if e.after_write {
             f.write_str("; the action may have been done: check before you repeat it")?;
+        }
+        if let Some(note) = e.note {
+            write!(f, "; {note}")?;
         }
         Ok(())
     }
@@ -427,6 +441,7 @@ impl fmt::Debug for DecodeError {
             .field("column", &self.column())
             .field("item", &e.item)
             .field("body", &Omitted(e.body.len()))
+            .field("note", &e.note)
             .finish()
     }
 }
@@ -569,6 +584,7 @@ struct ApiErrorInner {
     body: String,
     html: bool,
     edge_block: bool,
+    note: Option<&'static str>,
 }
 
 impl ApiError {
@@ -608,7 +624,14 @@ impl ApiError {
             body: truncated_text(body),
             html,
             edge_block,
+            note: None,
         }))
+    }
+
+    /// Adds `note` to the error's text, as [`DecodeError::with_note`].
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
+        self
     }
 
     /// [`from_answer`](Self::from_answer) for the async front-end and the API crates'
@@ -785,7 +808,11 @@ impl fmt::Display for ApiError {
             (Some(code), None) => write!(f, ": {code}"),
             (None, Some(text)) => write!(f, ": {text}"),
             (None, None) => Ok(()),
+        }?;
+        if let Some(note) = e.note {
+            write!(f, "; {note}")?;
         }
+        Ok(())
     }
 }
 
@@ -861,6 +888,7 @@ impl fmt::Debug for ApiError {
             .field("trace_id", &e.trace_id)
             .field("retry_after", &e.retry_after)
             .field("body", &Omitted(e.body.len()))
+            .field("note", &e.note)
             .finish()
     }
 }
