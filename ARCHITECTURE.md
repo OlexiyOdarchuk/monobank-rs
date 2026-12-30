@@ -730,6 +730,20 @@ unchanged against the actix-web resource on a real server (business: in process,
 axum tests). Each receiver keeps a private `deliver` the two share, so only the reading of
 the request differs between them.
 
+The ready axum and actix-web routes give the whole body 10 seconds from the first
+read (#389). Webhooks are small JSON messages sent at once and the personal API
+allows only 5 seconds for the exchange. Each `ReceiverBuilder` and the business
+`TokenEndpointBuilder` takes `body_timeout(Duration)`. `Duration::ZERO` turns it off.
+Core's `within_timeout` wraps the whole read, including axum's extractor, so each
+chunk spends the same budget. Expiry is an incomplete body (408), logged and
+reported to `on_rejected`. The personal relay API uses its receiver's limit and
+also refuses broken streams, so it never processes a partial request. Its 408 is a
+`relay/1` refusal (`BAD_REQUEST` as JSON, with `X-Mono-Relay`), not the webhook's text. The timer
+ends before verification, the handler or a relay long poll. Hosts reading the
+body themselves set their own limits. This includes `monobank-laravel`, which
+keeps the framework's `SERVER_BODY_TIMEOUT` (60 seconds per 16 KB on average by
+default).
+
 What a router, a resource or a host refuses while it reads the body, before `handle` sees
 it, goes through two public methods that every receiver has (#334), the shape #328 gave
 `TokenEndpoint`: `refuse_too_large()` (413, `TooLarge` with the receiver's `max_body`) and

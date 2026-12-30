@@ -194,6 +194,115 @@ enum Framework {
     Actix,
 }
 
+/// Sends the relay API a body made of `chunks` (`None`: the stream breaks there) that
+/// never ends, checks that the answer is the relay's own refusal of a body that did not
+/// arrive whole, and returns what `on_rejected` saw.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn refused_relay_body(
+    framework: Framework,
+    chunks: Vec<Option<&'static [u8]>>,
+) -> Vec<&'static str> {
+    use futures_util::StreamExt as _;
+    use std::sync::{Arc, Mutex};
+
+    let rejected = Arc::new(Mutex::new(Vec::new()));
+    let hook = Arc::clone(&rejected);
+    let receiver = Receiver::builder()
+        .relay_any_account()
+        .relay_api(RelayApi::new(INGRESS))
+        .body_timeout(Duration::from_secs(2))
+        .on_rejected(move |error| hook.lock().unwrap().push(error.log_name()))
+        .build()
+        .unwrap();
+    let path = "/relay/v1/targets";
+    let stream = futures_util::stream::iter(chunks).chain(futures_util::stream::pending());
+    let (status, headers, body) = match framework {
+        #[cfg(feature = "axum")]
+        Framework::Axum => {
+            use tower::ServiceExt as _;
+            let chunks = stream.map(|chunk| {
+                chunk
+                    .map(bytes::Bytes::from_static)
+                    .ok_or_else(|| std::io::Error::other("the connection broke"))
+            });
+            let request = http::Request::post(path)
+                .body(axum::body::Body::from_stream(chunks))
+                .unwrap();
+            let response = receiver.relay_api_router().oneshot(request).await.unwrap();
+            let (parts, body) = response.into_parts();
+            let body = axum::body::to_bytes(body, 1 << 10).await.unwrap();
+            let headers = ["x-mono-relay", "cache-control", "content-type"]
+                .map(|name| parts.headers[name].to_str().unwrap().to_owned());
+            (parts.status.as_u16(), headers, body)
+        }
+        #[cfg(feature = "actix-web")]
+        Framework::Actix => {
+            use actix_web::test::{TestRequest, call_service, init_service, read_body};
+            let app = init_service(
+                actix_web::App::new().default_service(receiver.relay_api_actix_service()),
+            )
+            .await;
+            let chunks = stream.map(|chunk| {
+                chunk
+                    .map(bytes::Bytes::from_static)
+                    .ok_or(actix_web::error::PayloadError::Incomplete(None))
+            });
+            let payload: actix_web::dev::Payload = actix_web::dev::Payload::Stream {
+                payload: Box::pin(chunks),
+            };
+            let request = TestRequest::post()
+                .uri(path)
+                .to_request()
+                .replace_payload(payload)
+                .0;
+            let response = call_service(&app, request).await;
+            let headers = ["x-mono-relay", "cache-control", "content-type"].map(|name| {
+                response
+                    .headers()
+                    .get(name)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+            });
+            (
+                response.status().as_u16(),
+                headers,
+                read_body(response).await,
+            )
+        }
+    };
+    assert_eq!(status, 408);
+    assert_eq!(headers, ["1", "no-store", "application/json"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        serde_json::json!({
+            "errCode": "BAD_REQUEST",
+            "errText": "the body did not arrive whole",
+        })
+    );
+    rejected.lock().unwrap().clone()
+}
+
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn relay_body_timeout_is_reported(framework: Framework) {
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let rejected = refused_relay_body(framework, vec![Some(b"{")]).await;
+    assert_eq!(rejected, ["IncompleteBody"]);
+    assert!(start.elapsed() >= Duration::from_secs(2));
+}
+
+/// A stream that breaks is refused at once, never processed as the part that came.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn a_broken_relay_body_is_refused_and_reported(framework: Framework) {
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let rejected = refused_relay_body(framework, vec![Some(b"{}"), None]).await;
+    assert_eq!(rejected, ["IncompleteBody"]);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
 /// Serves the receiver's relay API on a local port with `framework`; returns the
 /// address.
 #[cfg(any(feature = "axum", feature = "actix-web"))]
@@ -477,6 +586,8 @@ macro_rules! on_each_framework {
 }
 
 on_each_framework!(
+    relay_body_timeout_is_reported,
+    a_broken_relay_body_is_refused_and_reported,
     the_router_serves_the_api_with_the_client_address,
     a_space_around_the_token_over_http_1_and_http_2,
 );

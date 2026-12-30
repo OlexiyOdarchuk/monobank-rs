@@ -1143,6 +1143,19 @@ async fn serve(
 }
 
 impl Relay {
+    /// The API's answer to a request whose body did not arrive whole (too slow, or the
+    /// stream broke): the ready routes send it, since [`serve`](Self::serve) takes a
+    /// whole body.
+    #[cfg(any(feature = "axum", feature = "actix-web"))]
+    pub(crate) fn incomplete_body() -> Response<Bytes> {
+        Answer::Refused(Refusal::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "BAD_REQUEST",
+            "the body did not arrive whole",
+        ))
+        .into_response()
+    }
+
     /// Answers a request to the relay's HTTP API (protocol `relay/1`), for any HTTP
     /// server: `method`, the request target's path and query (`/relay/v1/keys?x=1`),
     /// its headers and body, and the client's address (the direct peer; `None` when

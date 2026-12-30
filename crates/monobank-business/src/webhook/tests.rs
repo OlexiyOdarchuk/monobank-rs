@@ -1164,6 +1164,25 @@ async fn a_panicking_hook_changes_no_refusal_made_before_handle() {
     assert_eq!(receiver.refuse_incomplete_body().status().as_u16(), 408);
 }
 
+/// The first chunk arrives immediately. Both gaps fit the default 10 s
+/// separately, but the deadline must cover the entire request.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+fn spaced_body<B: From<&'static [u8]>, E>(
+    gap: Duration,
+) -> impl futures_util::Stream<Item = Result<B, E>> {
+    use futures_util::StreamExt as _;
+    let (first, rest) = BODY.as_bytes().split_at(10);
+    let (second, last) = rest.split_at(10);
+    futures_util::stream::iter([(Duration::ZERO, first), (gap, second), (gap, last)]).then(
+        |(delay, bytes)| async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            Ok(B::from(bytes))
+        },
+    )
+}
+
 #[cfg(feature = "axum")]
 mod router {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1234,6 +1253,40 @@ mod router {
         assert_eq!(answer.status(), 200);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         assert_eq!(*seen.lock().unwrap(), vec![("Signature", 401)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn body_timeout_covers_both_gaps_but_excludes_the_handler() {
+        for (gap_secs, expected) in [(6, 408), (4, 200)] {
+            let gap = Duration::from_secs(gap_secs);
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let receiver = reporting(&seen).build().unwrap();
+            let h = signed(
+                BODY,
+                Timestamp::now().as_second(),
+                EVENT,
+                "payment.incoming",
+            );
+            let handler = |_| async {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                Ok::<_, String>(())
+            };
+            let start = tokio::time::Instant::now();
+            let body = Body::from_stream(spaced_body::<Bytes, std::io::Error>(gap));
+            let app = receiver.into_router(handler);
+            let status = app.oneshot(post(&h, body)).await.unwrap().status().as_u16();
+            assert_eq!(status, expected);
+            if expected == 408 {
+                assert!(
+                    (Duration::from_secs(10)..Duration::from_millis(10_005))
+                        .contains(&start.elapsed())
+                );
+                assert_eq!(*seen.lock().unwrap(), [("IncompleteBody", 408)]);
+            } else {
+                assert!(start.elapsed() >= Duration::from_secs(23));
+                assert!(seen.lock().unwrap().is_empty());
+            }
+        }
     }
 
     // 4. A body that does not arrive whole is 408 (the bank retries it), not axum's 400;
@@ -1431,6 +1484,42 @@ mod actix_resource {
         assert_eq!(status(resource(), request, None).await, 200);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         assert_eq!(*seen.lock().unwrap(), vec![("Signature", 401)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn body_timeout_covers_both_gaps_but_excludes_the_handler() {
+        for (gap_secs, expected) in [(6, 408), (4, 200)] {
+            let gap = Duration::from_secs(gap_secs);
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let receiver = reporting(&seen).build().unwrap();
+            let h = signed(
+                BODY,
+                Timestamp::now().as_second(),
+                EVENT,
+                "payment.incoming",
+            );
+            let handler = |_| async {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                Ok::<_, String>(())
+            };
+            let start = tokio::time::Instant::now();
+            let payload: Payload = Payload::Stream {
+                payload: Box::pin(spaced_body(gap)),
+            };
+            let resource = receiver.into_actix_resource(PATH, handler);
+            let status = status(resource, post(&h), Some(payload)).await;
+            assert_eq!(status, expected);
+            if expected == 408 {
+                assert!(
+                    (Duration::from_secs(10)..Duration::from_millis(10_005))
+                        .contains(&start.elapsed())
+                );
+                assert_eq!(*seen.lock().unwrap(), [("IncompleteBody", 408)]);
+            } else {
+                assert!(start.elapsed() >= Duration::from_secs(23));
+                assert!(seen.lock().unwrap().is_empty());
+            }
+        }
     }
 
     #[tokio::test]
