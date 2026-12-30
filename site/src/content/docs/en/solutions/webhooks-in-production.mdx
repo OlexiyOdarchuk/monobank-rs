@@ -124,7 +124,7 @@ and after the lease it would be processed twice.
 | 200 | The event was processed, or it is a redelivery, or the test POST without a body |
 | 400 | Signed, but not a webhook the SDK can read (acquiring, installment) |
 | 401 | The signature (or corp-api's token) is wrong |
-| 408 | A corp-api body did not arrive whole |
+| 408 | The body broke off or exceeded `body_timeout` (10 s by default in the ready axum and actix-web routes) |
 | 413 | The body is over the limit |
 | 503 | No bank key, the event is in progress, the deduper's store failed, the receiver is shutting down; for corp-api also no access token to check with, a signed time too far from the server's clock, an unknown signature version |
 | 500 | The handler returned an error |

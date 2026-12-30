@@ -23,10 +23,11 @@
 //!
 //! 1. The request is checked locally (ids in the path, header values); a bad one fails
 //!    with [`Error::InvalidRequest`] and nothing is sent.
-//! 2. The client's rate limiter, if any, is asked once.
+//! 2. The client's rate limiter, if any, is asked.
 //! 3. The request is sent with the credentials, and repeated after a temporary failure
-//!    if it is safe to repeat ([`RetryPolicy`] has the rules). Credentials are computed
-//!    again for each attempt, so signatures stay fresh.
+//!    if it is safe to repeat ([`RetryPolicy`] has the rules). Before each repeat the
+//!    limiter is asked again, and then the credentials are computed again, so signatures
+//!    stay fresh.
 //! 4. The answer is read up to a limit (8 MiB, 64 KiB for an error status; a call that
 //!    returns documents raises it): past it the SDK stops reading and discards the rest
 //!    (HTTP/1.1 closes the connection, HTTP/2 resets the stream), and returns
@@ -42,7 +43,8 @@
 //!
 //! Each call is one `tracing` span, `monobank.request`, with the method, the path
 //! template of the spec (`/personal/statement/{account}/{from}/{to}`: no ids), the
-//! status and the attempt number; retries add a `debug` event. The SDK logs no tokens,
+//! status and the attempt number; retries add a `debug` event with the pause before the
+//! retry (`wait_ms`, without the rate limiter's wait after it). The SDK logs no tokens,
 //! ids, query strings, bodies or personal data, and `Display`/`Debug` of [`Error`] and
 //! [`Secret`] leave them out too. The HTTP libraries have logs of their own: ureq (the
 //! blocking client) logs the request line, with the path and query, and `Location` at
@@ -216,7 +218,7 @@ pub use limit::IntervalLimiter;
 #[cfg(feature = "tokio")]
 pub use limit::RateLimiter;
 pub use limit::{BoxFuture, RateLimitContext};
-pub use request::{ApiRequest, RetryClass};
+pub use request::{ApiRequest, RetryClass, is_blank};
 pub use retry::RetryPolicy;
 pub use secret::Secret;
 pub use transport_error::TransportError;

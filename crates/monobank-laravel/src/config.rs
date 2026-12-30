@@ -1,6 +1,8 @@
 //! The credentials, read from `MONOBANK_*` environment variables.
 
-use laravel::config::Section;
+use std::ffi::OsString;
+
+use laravel::config::{Env, Section};
 use monobank::Secret;
 
 /// The monobank credentials of the app, one environment variable each.
@@ -41,6 +43,7 @@ use monobank::Secret;
 /// | Field | Variable | Route |
 /// |---|---|---|
 /// | [`business_webhook_signing_secret`](Self::business_webhook_signing_secret) | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | `/webhooks/monobank/business` |
+/// | [`business_webhook_previous_signing_secret`](Self::business_webhook_previous_signing_secret) | `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` | the same, while the secret is replaced |
 ///
 /// and the credentials the bank presents to the business webhook's token endpoint, the
 /// `login` and `token_secret` given to `save_webhook` (see
@@ -111,6 +114,14 @@ pub struct MonobankConfig {
     #[env("MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET")]
     pub business_webhook_signing_secret: Option<Secret>,
 
+    /// The previous `signingSecret`, while it is replaced: the business receiver accepts
+    /// a delivery signed with either. It needs
+    /// [`business_webhook_signing_secret`](Self::business_webhook_signing_secret) and
+    /// must differ from it. Remove it 30 minutes or more after `save_webhook` succeeded
+    /// with the new one; if the secret leaked, remove it right after that.
+    #[env("MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET")]
+    pub business_webhook_previous_signing_secret: Option<Secret>,
+
     /// The `login` of the corp-api payment webhook, as given to `save_webhook`: the bank
     /// presents it to the token endpoint as `client_id`. With
     /// [`business_webhook_token_secret`](Self::business_webhook_token_secret), the
@@ -125,8 +136,9 @@ pub struct MonobankConfig {
     pub business_webhook_token_secret: Option<Secret>,
 
     /// The previous `login`, while the credentials are replaced: the token endpoint takes
-    /// both pairs, and the receiver accepts the tokens of both. Remove the pair 12
-    /// minutes or more after `save_webhook` got the new one.
+    /// both pairs, and the receiver accepts the tokens of both. Remove the pair 30
+    /// minutes or more after `save_webhook` succeeded with the new one; if the secret
+    /// leaked, remove it right after that.
     #[env("MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN")]
     pub business_webhook_previous_login: Option<Secret>,
 
@@ -181,6 +193,9 @@ pub struct MonobankConfig {
     pub acquiring_webhook_path_secret: Option<Secret>,
 }
 
+/// What the name of every variable of the package starts with.
+const PREFIX: &str = "MONOBANK_";
+
 // The names again, for the messages of the startup checks: `#[env(..)]` takes only
 // literals. A test reads each one through `from_env`, so they cannot drift apart.
 pub(crate) const PERSONAL_TOKEN: &str = "MONOBANK_PERSONAL_TOKEN";
@@ -188,6 +203,8 @@ pub(crate) const ACQUIRING_TOKEN: &str = "MONOBANK_ACQUIRING_TOKEN";
 pub(crate) const ACQUIRING_TEST_TOKEN: &str = "MONOBANK_ACQUIRING_TEST_TOKEN";
 pub(crate) const BUSINESS_TOKEN: &str = "MONOBANK_BUSINESS_TOKEN";
 pub(crate) const BUSINESS_WEBHOOK_SIGNING_SECRET: &str = "MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET";
+pub(crate) const BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET: &str =
+    "MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET";
 pub(crate) const BUSINESS_WEBHOOK_LOGIN: &str = "MONOBANK_BUSINESS_WEBHOOK_LOGIN";
 pub(crate) const BUSINESS_WEBHOOK_TOKEN_SECRET: &str = "MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET";
 pub(crate) const BUSINESS_WEBHOOK_PREVIOUS_LOGIN: &str = "MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN";
@@ -229,6 +246,68 @@ pub(crate) fn usable(value: Option<&str>) -> bool {
 
 pub(crate) fn exposed(secret: Option<&Secret>) -> Option<&str> {
     secret.map(Secret::expose_secret)
+}
+
+/// What [`unreadable_variables`] found, kept from the time the config is read until the
+/// boot.
+pub(crate) struct Unreadable {
+    /// Sorted.
+    pub(crate) names: Vec<String>,
+    /// Whether the `Env` looks like the process's: the start is refused then, and only a
+    /// warning is logged otherwise.
+    pub(crate) reads_process: bool,
+}
+
+/// The `MONOBANK_*` variables of the process whose value is not valid UTF-8, and whether
+/// `env` is read from the process.
+///
+/// laravel-rust leaves such a variable out of its `Env` without a word, so it would read
+/// as unset, or be taken from `.env` instead.
+///
+/// `Env` does not say where it was read from, so it counts as the process's when it has
+/// every variable of the process that it can have. One made by hand (`replace_env` in a
+/// test) does not, and the machine's variables must not fail such an app. An app that
+/// reads the process and overrides one of its other variables with no value looks the
+/// same, so the names are kept either way, for a warning.
+pub(crate) fn unreadable_variables(env: &Env, process: &[(OsString, OsString)]) -> Unreadable {
+    let reads_process = process
+        .iter()
+        .filter_map(|(name, value)| Some((name.to_str()?, value.to_str()?)))
+        // The app may override these with `with_envs`, also with no value.
+        .filter(|(name, _)| !name.starts_with(PREFIX))
+        // Laravel reads some values, such as an empty one, as none: ask it.
+        .filter(|&(name, value)| {
+            Env::from_iter([(name, value)])
+                .get::<String>(name)
+                .is_some()
+        })
+        .all(|(name, _)| env.get::<String>(name).is_some());
+    let mut names: Vec<String> = process
+        .iter()
+        .filter(|(_, value)| value.to_str().is_none())
+        .filter_map(|(name, _)| name.to_str())
+        .filter(|name| name.starts_with(PREFIX))
+        .map(str::to_owned)
+        .collect();
+    names.sort_unstable();
+    Unreadable {
+        names,
+        reads_process,
+    }
+}
+
+/// Refuses the variables [`unreadable_variables`] found, by name.
+pub(crate) fn check_unreadable(names: &[String]) -> Result<(), String> {
+    let (verb, them) = match names {
+        [] => return Ok(()),
+        [_] => ("is", "it"),
+        _ => ("are", "they"),
+    };
+    Err(format!(
+        "{} {verb} not valid UTF-8, so {them} cannot be read: set text, or remove the \
+         variable",
+        names.join(", ")
+    ))
 }
 
 impl MonobankConfig {
@@ -278,6 +357,11 @@ impl MonobankConfig {
                 cfg!(feature = "business"),
                 BUSINESS_WEBHOOK_SIGNING_SECRET,
                 exposed(self.business_webhook_signing_secret.as_ref()),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET,
+                exposed(self.business_webhook_previous_signing_secret.as_ref()),
             ),
             (
                 cfg!(feature = "business"),
@@ -396,6 +480,7 @@ impl MonobankConfig {
         }
 
         if cfg!(feature = "business") {
+            self.check_previous_signing_secret()?;
             self.check_token_credentials()?;
         }
 
@@ -419,6 +504,28 @@ impl MonobankConfig {
     /// `APP_ENV`'s value (the default when it is unset).
     pub(crate) fn test_token_in_production(&self, production: bool) -> bool {
         production && cfg!(feature = "acquiring") && self.acquiring_test_token.is_some()
+    }
+
+    /// The previous signing secret serves only beside the current one, and differs from
+    /// it: an equal one means the new value went into neither or both variables, and the
+    /// deliveries signed with the other secret would be refused.
+    fn check_previous_signing_secret(&self) -> Result<(), String> {
+        let Some(previous) = exposed(self.business_webhook_previous_signing_secret.as_ref()) else {
+            return Ok(());
+        };
+        match exposed(self.business_webhook_signing_secret.as_ref()) {
+            None => Err(format!(
+                "{BUSINESS_WEBHOOK_SIGNING_SECRET} is not set: \
+                 {BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET} is, which serves only beside \
+                 the current one"
+            )),
+            Some(current) if current == previous => Err(format!(
+                "{BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET} equals \
+                 {BUSINESS_WEBHOOK_SIGNING_SECRET}: set the previous one to the secret \
+                 being replaced, or remove it"
+            )),
+            Some(_) => Ok(()),
+        }
     }
 
     /// The token endpoint's pairs: each whole, the previous one only beside the current
@@ -614,6 +721,12 @@ impl MonobankConfig {
             ),
             (
                 cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET,
+                "business",
+                self.business_webhook_previous_signing_secret.is_some(),
+            ),
+            (
+                cfg!(feature = "business"),
                 BUSINESS_WEBHOOK_LOGIN,
                 "business",
                 self.business_webhook_login.is_some(),
@@ -723,9 +836,117 @@ fn token_pair_refusal(
 
 #[cfg(test)]
 mod tests {
-    use laravel::config::Env;
-
     use super::*;
+
+    /// A value that starts with `private-` and is not valid UTF-8.
+    fn not_utf8() -> OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            OsString::from_vec(b"private-\xff".to_vec())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt as _;
+            let mut wide: Vec<u16> = "private-".encode_utf16().collect();
+            // Half of a surrogate pair.
+            wide.push(0xD800);
+            OsString::from_wide(&wide)
+        }
+    }
+
+    fn text(name: &str, value: &str) -> (OsString, OsString) {
+        (name.into(), value.into())
+    }
+
+    /// What `Env::from_process` reads of `process`, with `dotenv` under it.
+    fn env_of(process: &[(OsString, OsString)], dotenv: &[(&str, &str)]) -> Env {
+        let read = process
+            .iter()
+            .filter_map(|(name, value)| Some((name.to_str()?, value.to_str()?)));
+        dotenv.iter().copied().chain(read).collect()
+    }
+
+    #[test]
+    fn a_value_that_is_not_utf8_is_named_and_not_quoted() {
+        let process = [text("PATH", "/bin"), (PERSONAL_TOKEN.into(), not_utf8())];
+        let found = unreadable_variables(&env_of(&process, &[]), &process);
+        assert!(found.reads_process);
+        let names = found.names;
+        assert_eq!(names, [PERSONAL_TOKEN]);
+        let error = check_unreadable(&names).unwrap_err();
+        assert!(
+            error.starts_with("MONOBANK_PERSONAL_TOKEN is not valid UTF-8"),
+            "{error}"
+        );
+        assert!(!error.contains("private"), "{error}");
+    }
+
+    #[test]
+    fn every_such_variable_is_named() {
+        let process = [
+            (PERSONAL_TOKEN.into(), not_utf8()),
+            text("PATH", "/bin"),
+            // One the package does not read has the prefix all the same.
+            ("MONOBANK_MISTYPED".into(), not_utf8()),
+        ];
+        let names = unreadable_variables(&env_of(&process, &[]), &process).names;
+        assert_eq!(names, ["MONOBANK_MISTYPED", PERSONAL_TOKEN]);
+        let error = check_unreadable(&names).unwrap_err();
+        assert!(
+            error.starts_with("MONOBANK_MISTYPED, MONOBANK_PERSONAL_TOKEN are not valid UTF-8"),
+            "{error}"
+        );
+        assert!(!error.contains("private"), "{error}");
+    }
+
+    #[test]
+    fn other_variables_are_not_the_packages_business() {
+        let process = [
+            text("PATH", "/bin"),
+            text(PERSONAL_TOKEN, "token"),
+            ("APP_NAME".into(), not_utf8()),
+            ("OLD_MONOBANK_TOKEN".into(), not_utf8()),
+            // A name that is not text is none the package reads.
+            (not_utf8(), not_utf8()),
+        ];
+        let names = unreadable_variables(&env_of(&process, &[]), &process).names;
+        assert!(names.is_empty(), "{names:?}");
+        assert_eq!(check_unreadable(&names), Ok(()));
+    }
+
+    #[test]
+    fn the_same_name_in_dotenv_does_not_hide_it() {
+        let process = [
+            text("PATH", "/bin"),
+            // Laravel reads these two as no value, in the process's environment as here.
+            text("EMPTY", ""),
+            text("NOTHING", "null"),
+            (PERSONAL_TOKEN.into(), not_utf8()),
+        ];
+        let env = env_of(&process, &[(PERSONAL_TOKEN, "from-dotenv")]);
+        let found = unreadable_variables(&env, &process);
+        assert!(found.reads_process);
+        assert_eq!(found.names, [PERSONAL_TOKEN]);
+    }
+
+    /// `replace_env` in a test: the app does not read the process's variables, so the
+    /// machine's cannot stop it.
+    #[test]
+    fn an_environment_of_the_apps_own_is_not_refused_for_the_machines_variables() {
+        let process = [
+            text("PATH", "/bin"),
+            text("HOME", "/home/dev"),
+            (PERSONAL_TOKEN.into(), not_utf8()),
+        ];
+        for own in [vec![], vec![("APP_ENV", "local")], vec![("PATH", "/bin")]] {
+            let env = Env::from_iter(own.clone());
+            let found = unreadable_variables(&env, &process);
+            assert!(!found.reads_process, "{own:?}");
+            // Still named, for the warning.
+            assert_eq!(found.names, [PERSONAL_TOKEN], "{own:?}");
+        }
+    }
 
     #[test]
     fn user_agent_is_opt_in() {
@@ -818,8 +1039,18 @@ mod tests {
             (BUSINESS_WEBHOOK_TOKEN_SECRET, "bs"),
             (BUSINESS_WEBHOOK_PREVIOUS_LOGIN, "bpl"),
             (BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET, "bps"),
+            (BUSINESS_WEBHOOK_SIGNING_SECRET, "bw"),
+            (BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "bpw"),
         ]);
         let config = MonobankConfig::from_env(&env);
+        assert_eq!(
+            exposed(config.business_webhook_signing_secret.as_ref()),
+            Some("bw")
+        );
+        assert_eq!(
+            exposed(config.business_webhook_previous_signing_secret.as_ref()),
+            Some("bpw")
+        );
         assert_eq!(exposed(config.business_webhook_login.as_ref()), Some("bl"));
         assert_eq!(
             exposed(config.business_webhook_token_secret.as_ref()),
@@ -877,6 +1108,10 @@ mod tests {
             (INSTALLMENT_SECRET, "installment-secret"),
             (PERSONAL_WEBHOOK_PATH_SECRET, "personal-path-secret"),
             (ACQUIRING_WEBHOOK_PATH_SECRET, "acquiring-path-secret"),
+            (
+                BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET,
+                "business-previous-signing-secret",
+            ),
             (BUSINESS_WEBHOOK_LOGIN, "business-login-secret"),
             (BUSINESS_WEBHOOK_TOKEN_SECRET, "business-token-secret"),
             (
@@ -890,6 +1125,7 @@ mod tests {
         ]);
         let shown = format!("{:?}", MonobankConfig::from_env(&env));
         for value in [
+            "business-previous-signing-secret",
             "business-login-secret",
             "business-token-secret",
             "business-previous-login-secret",
@@ -1363,6 +1599,74 @@ mod tests {
     }
 
     #[test]
+    fn the_previous_signing_secret_needs_the_current_one() {
+        if !cfg!(feature = "business") {
+            return;
+        }
+        let error = token_config(&[(BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "old-signing")])
+            .check()
+            .unwrap_err();
+        assert!(
+            error.starts_with(&format!("{BUSINESS_WEBHOOK_SIGNING_SECRET} is not set")),
+            "{error}"
+        );
+        assert!(
+            error.contains(BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET),
+            "{error}"
+        );
+        assert!(!error.contains("old-signing"), "{error}");
+    }
+
+    #[test]
+    fn a_blank_previous_signing_secret_stops_the_start() {
+        if !cfg!(feature = "business") {
+            return;
+        }
+        let error = token_config(&[
+            (BUSINESS_WEBHOOK_SIGNING_SECRET, "new-signing"),
+            (BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "  "),
+        ])
+        .check()
+        .unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "{BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET} is set but blank"
+            )),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_previous_signing_secret_equal_to_the_current_one_stops_the_start() {
+        if !cfg!(feature = "business") {
+            return;
+        }
+        let error = token_config(&[
+            (BUSINESS_WEBHOOK_SIGNING_SECRET, "same-signing"),
+            (BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "same-signing"),
+        ])
+        .check()
+        .unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "{BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET} equals \
+                 {BUSINESS_WEBHOOK_SIGNING_SECRET}"
+            )),
+            "{error}"
+        );
+        assert!(!error.contains("same-signing"), "{error}");
+    }
+
+    #[test]
+    fn two_signing_secrets_need_no_previous_token_pair() {
+        let config = token_config(&[
+            (BUSINESS_WEBHOOK_SIGNING_SECRET, "new-signing"),
+            (BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "old-signing"),
+        ]);
+        assert_eq!(config.check(), Ok(()));
+    }
+
+    #[test]
     fn nothing_set_is_fine() {
         let config = MonobankConfig::from_env(&Env::default());
         assert!(config.check().is_ok());
@@ -1377,6 +1681,7 @@ mod tests {
             (ACQUIRING_TEST_TOKEN, "t"),
             (BUSINESS_TOKEN, "b"),
             (BUSINESS_WEBHOOK_SIGNING_SECRET, "bw"),
+            (BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "bpw"),
             (INSTALLMENT_STORE_ID, "s"),
             (INSTALLMENT_SECRET, "x"),
             (CORPORATE_KEY_FILE, "c"),
@@ -1402,6 +1707,7 @@ mod tests {
         if !cfg!(feature = "business") {
             expected.push((BUSINESS_TOKEN, "business"));
             expected.push((BUSINESS_WEBHOOK_SIGNING_SECRET, "business"));
+            expected.push((BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "business"));
             for name in [
                 BUSINESS_WEBHOOK_LOGIN,
                 BUSINESS_WEBHOOK_TOKEN_SECRET,

@@ -688,11 +688,25 @@ mod router {
     }
 
     /// A request body: whole, streamed with no `Content-Length` (in two chunks), or a
-    /// first chunk and then a broken connection.
+    /// first chunk followed by a broken connection or a delay.
     enum Sent {
         Whole(Vec<u8>),
         Chunked(Vec<u8>),
         BrokenAfter(&'static [u8]),
+        Delayed(Vec<u8>),
+    }
+
+    fn delayed<B: From<Vec<u8>>, E>(
+        mut body: Vec<u8>,
+    ) -> impl futures_util::Stream<Item = Result<B, E>> {
+        use futures_util::StreamExt as _;
+        let rest = body.split_off(body.len() / 2);
+        futures_util::stream::once(async move { Ok(B::from(body)) }).chain(
+            futures_util::stream::once(async move {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+                Ok(B::from(rest))
+            }),
+        )
     }
 
     impl From<&str> for Sent {
@@ -740,6 +754,9 @@ mod router {
                             Ok::<_, std::io::Error>(Bytes::from(body)),
                             Ok(Bytes::from(second)),
                         ]))
+                    }
+                    Sent::Delayed(body) => {
+                        Body::from_stream(delayed::<Bytes, std::io::Error>(body))
                     }
                     Sent::BrokenAfter(first) => Body::from_stream(futures_util::stream::iter([
                         Ok(Bytes::from_static(first)),
@@ -792,6 +809,13 @@ mod router {
                             vec![Ok(Bytes::from(body)), Ok(Bytes::from(second))],
                         )
                     }
+                    Sent::Delayed(body) => {
+                        let payload: Stream = Box::pin(delayed(body));
+                        request
+                            .to_request()
+                            .replace_payload(Payload::Stream { payload })
+                            .0
+                    }
                     Sent::BrokenAfter(first) => streamed(
                         request,
                         vec![
@@ -810,6 +834,36 @@ mod router {
                     );
                 }
                 (status, headers, read_body(answer).await.to_vec())
+            }
+        }
+    }
+
+    async fn body_timeout_can_be_shortened_or_disabled(framework: Framework) {
+        tokio::time::pause();
+        for (seconds, expected) in [(2, 408), (0, 200)] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let hook = Arc::clone(&seen);
+            let endpoint = TokenEndpoint::builder(pair(LOGIN, SECRET))
+                .body_timeout(Duration::from_secs(seconds))
+                .on_rejected(move |error| hook.lock().unwrap().push(error.log_name()))
+                .build()
+                .unwrap();
+            let start = tokio::time::Instant::now();
+            let body = Sent::Delayed(request(LOGIN, SECRET));
+            let (status, _, answer) = send(framework, endpoint, "POST", body).await;
+            assert_eq!(status, expected);
+            if expected == 408 {
+                assert!(
+                    (Duration::from_secs(2)..Duration::from_millis(2_005))
+                        .contains(&start.elapsed())
+                );
+                assert_eq!(
+                    answer,
+                    b"{\"error\":\"request body did not arrive whole\"}\n"
+                );
+                assert_eq!(*seen.lock().unwrap(), ["IncompleteBody"]);
+            } else {
+                assert!(seen.lock().unwrap().is_empty());
             }
         }
     }
@@ -926,6 +980,7 @@ mod router {
     }
 
     on_each_framework!(
+        body_timeout_can_be_shortened_or_disabled,
         issues_a_token,
         other_methods_get_405_and_are_not_reported,
         refusals_are_answered_and_reported,

@@ -101,7 +101,10 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   answer within the bank's 5 s; the guide recommends it for slow work.
 - **Errors in controllers.** `errors.status::<monobank::Error>(502)`: a bank failure is
   an upstream failure, not the app's own 500. The app overrides it in `with_errors`.
-- **Boot checks**, no network calls. The app does not start when a mounted route needs
+- **Boot checks**, no network calls. A `MONOBANK_*` variable of the process that is not
+  valid UTF-8 stops the start (#440; `vars_os`, since laravel-rust's `Env` leaves it out);
+  not under `APP_ENV=testing`, and only a warning when the app's `Env` does not look like the
+  process's. The app does not start when a mounted route needs
   a client whose variables are missing (the error names the variable, for example
   `MONOBANK_ACQUIRING_TOKEN is not set`), when no listener takes its event (the events would be confirmed and lost;
   `event::has_listeners` exists, whether it works inside `boot` is still to check), or
@@ -118,7 +121,9 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   refused naming `APP_URL`.
 - **The corp-api route** (#91, after the receiver of #65). `POST
   /webhooks/monobank/business`. The `signingSecret` is a variable
-  (`MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`); the access tokens come from a token
+  (`MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, and while it is replaced the old one in
+  `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`, which stops the start without the current
+  one or equal to it, #438); the access tokens come from a token
   endpoint, the package's (below) or the app's, whose tokens the app registers as
   `BusinessWebhookTokens`, and the provider builds the receiver. Decided by the maintainer,
   2026-12-23: these names and the provider building the receiver with the shared deduper;

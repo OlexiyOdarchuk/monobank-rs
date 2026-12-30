@@ -112,8 +112,9 @@ cap.
 
 :::caution[The personal API sends no Retry-After]
 A 429 from it is retried like a 5xx: after about 0.5 s, then 1 s. Its window is 60 seconds,
-so those retries usually get 429 again and the call fails with the last one. Retries do not
-keep you inside a limit; a [rate limiter](/rust/en/solutions/rate-limits/) does.
+so without a limiter those retries usually get 429 again and the call fails with the last
+one. Retries do not keep you inside a limit; a [rate limiter](/rust/en/solutions/rate-limits/)
+does, and the retries then wait for it too.
 :::
 
 ## Payments and calls that must not be repeated
@@ -131,7 +132,7 @@ For a payment or another call that changes something at the bank:
 ## Where errors come from, in order
 
 1. The request is checked locally: a bad one is `InvalidRequest` and nothing is sent.
-2. The client's rate limiter is asked once for the call, not once per attempt.
+2. The client's rate limiter is asked before the first attempt and before each repeat.
 3. The request is sent and, if safe, repeated; credentials are computed again for each
    attempt, so signatures stay fresh.
 4. The answer is read up to a limit.

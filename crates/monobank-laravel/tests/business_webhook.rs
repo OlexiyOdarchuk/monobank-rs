@@ -36,6 +36,8 @@ laravel::db::migrations!(fn migrations = "tests/migrations");
 
 const SIGNING_SECRET: &str = "synthetic signing secret";
 const SIGNING_VARIABLE: &str = "MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET";
+const PREVIOUS_SIGNING_SECRET: &str = "synthetic previous signing secret";
+const PREVIOUS_SIGNING_VARIABLE: &str = "MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET";
 const TOKEN: &str = "synthetic-token";
 const EVENT_ID: &str = "8e2dfb3c-b479-4623-a239-b0cc1b850d41";
 const DELIVERY_ID: &str = "c886ec90-a348-42ad-8340-f8fa25807ec9";
@@ -113,12 +115,16 @@ fn configured(runs: &Arc<Runs>) -> ApplicationBuilder {
 }
 
 fn signed(body: &str) -> Vec<(&'static str, String)> {
+    signed_with(SIGNING_SECRET, body)
+}
+
+fn signed_with(secret: &str, body: &str) -> Vec<(&'static str, String)> {
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
     let kind = "payment.incoming";
-    let mut mac = Hmac::<Sha256>::new_from_slice(SIGNING_SECRET.as_bytes()).unwrap();
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(format!("{time}.{EVENT_ID}.{DELIVERY_ID}.{kind}.").as_bytes());
     mac.update(body.as_bytes());
     let signature = mac
@@ -380,6 +386,36 @@ async fn a_mounted_route_needs_the_signing_secret() {
 
     let error = boot_error(app).await;
     assert!(error.contains(SIGNING_VARIABLE), "{error}");
+}
+
+/// While the signing secret is replaced, the route takes a delivery signed with either.
+#[laravel::test]
+async fn either_signing_secret_is_accepted_and_a_third_is_refused() {
+    for (secret, status, expected) in [
+        (SIGNING_SECRET, 200, vec!["payment"]),
+        (PREVIOUS_SIGNING_SECRET, 200, vec!["payment"]),
+        ("synthetic third signing secret", 401, vec![]),
+    ] {
+        let runs = Runs::new(0);
+        let app = configured(&runs)
+            .with_env(PREVIOUS_SIGNING_VARIABLE, PREVIOUS_SIGNING_SECRET)
+            .create();
+        app.boot().await.unwrap();
+
+        post(&app, signed_with(secret, BODY), BODY)
+            .await
+            .assert_status(status);
+        assert_eq!(runs.seen(), expected, "{secret}");
+    }
+}
+
+#[laravel::test]
+async fn a_previous_signing_secret_without_the_current_one_stops_the_start() {
+    let app = bare().with_env(PREVIOUS_SIGNING_VARIABLE, PREVIOUS_SIGNING_SECRET);
+    let error = boot_error(app).await;
+    assert!(error.contains(SIGNING_VARIABLE), "{error}");
+    assert!(error.contains(PREVIOUS_SIGNING_VARIABLE), "{error}");
+    assert!(!error.contains(PREVIOUS_SIGNING_SECRET), "{error}");
 }
 
 #[laravel::test]
