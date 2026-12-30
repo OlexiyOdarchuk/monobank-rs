@@ -85,7 +85,7 @@ fn create_payment()
             AccountReference::new(Iban::new(IBAN)),
             AccountReference::new(Iban::new("UA213223130000026007233566001")),
             Creditor::new("Отримувач", CreditorIdType::Usrc, "21133352"),
-            Money::new(100_02, Currency::UAH),
+            Money::new(10_002, Currency::UAH),
         ),
     )
 }
@@ -296,10 +296,8 @@ fn a_blank_status_of_a_certificate_application_is_none() {
 fn messages(count: usize) -> String {
     let list: Vec<String> = (0..count)
         .map(|i| {
-            format!(
-                r#"{{"category":"ERROR","code":"C{i}","text":"{}"}}"#,
-                format!("{}-text-{i}", "x".repeat(150))
-            )
+            let text = "x".repeat(150);
+            format!(r#"{{"category":"ERROR","code":"C{i}","text":"{text}-text-{i}"}}"#)
         })
         .collect();
     format!(r#"{{"apiClientMessages":[{}]}}"#, list.join(","))
