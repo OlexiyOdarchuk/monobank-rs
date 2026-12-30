@@ -1,0 +1,32 @@
+- **Changed behaviour:** once the bank's status is known, it is told although the body of the
+  answer broke off or timed out: an error status is `Error::Api` (it was `Error::Transport`),
+  and a call that returns nothing succeeds. New `Call::empty` makes such a call.
+- **Changed behaviour:** when a call that changes something was answered with success and the
+  body was lost, `TransportError::is_timeout()` is false, and the error's text names the
+  status and says that the operation may have been done.
+- **Changed behaviour:** a read (`GET`, `HEAD`) whose answer broke off is repeated by the
+  usual rule. A call that changes something never is.
+- New `max_response_size(bytes)` on the builder of every client: the largest successful
+  answer read, 8 MiB by default.
+- **Changed behaviour:** the blocking client does not connect directly any more when the
+  environment names a SOCKS proxy for the base URL, which it cannot use: `build` fails with
+  `Error::InvalidRequest`, and a client made with `new` fails its calls so. Set an `http` or
+  `https` proxy on the builder, or add the host to `NO_PROXY`.
+- **Changed behaviour:** a base URL on this machine is called directly, past the
+  environment's proxies, as in the Go SDK.
+- `IntervalLimiter`: a call dropped while it waits gives its place up, so the calls behind it
+  do not wait for it; the interval is counted from when a call really went; a call no longer
+  walks over all keys.
+- **Changed behaviour:** a `Retry-After` of 0 or in the past waits 50 ms; a number of any
+  length is a long wait, not a missing one; `ApiError::retry_after()` is at most 24 hours; the
+  RFC 850 and asctime forms of a date are read.
+- Blocking client: a host name that does not resolve is `TransportError::is_connect()`, and
+  is retried for every method, as in the async client.
+- **Changed behaviour:** `build` refuses a token that is blank or has whitespace at an end
+  (acquiring, business, personal); a client made with `new` reports it from the first call.
+  The bank answers 403 with no hint.
+- The text of `ApiError` ends with the `Trace-Id` when the bank sent one.
+- A byte sequence that is not UTF-8, or an unpaired surrogate escape, in a JSON answer is
+  read as U+FFFD instead of failing the whole answer.
+- Reports of undocumented behaviour name the `user-agent` and `max-response-size` settings
+  among the options set (never their values).
