@@ -224,6 +224,7 @@ impl KeyStore {
         {
             return Some(refusal);
         }
+        // A safeguard: `check_url` above refuses such a URL first.
         if !registration.target.url().is_usable() {
             return Some(Refusal::bad_request("the target's URL cannot be used"));
         }

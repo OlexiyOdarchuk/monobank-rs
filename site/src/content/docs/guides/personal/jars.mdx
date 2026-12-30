@@ -77,7 +77,7 @@ cargo run -p monobank --example jar_progress -- https://send.monobank.ua/jar/<id
   не треба.
 - **Посилання на людину**, а не на банку, має такий самий вигляд. Тоді `by_short_id` повертає
   `Error::MissingData`.
-- **Банка, яку власник закрив**: `Jar::closed` дорівнює `true`, а `JarPage::jar_status`
+- **Банка, яку власник закрив**: `Jar::closed` дорівнює `Some(true)`, а `JarPage::jar_status`
   дорівнює `JarStatus::Closed`. Поповнити її не можна.
 - Лімітер, якщо ви його задали, спільний для обох хостів, а кожен запит передає
   ідентифікатор банки як ключ, тож `IntervalLimiter::per_key` витримує паузу для кожної

@@ -198,6 +198,20 @@ fn an_account_and_a_jar_need_only_their_ids() {
     assert_eq!((jar.balance(), jar.goal()), (None, None));
 }
 
+#[test]
+fn an_unreadable_card_mask_does_not_hide_the_others() {
+    let account: Account = serde_json::from_value(json!({
+        "id": "a", "maskedPan": ["537541******1234", 5, null, {}, "444111******1111"]
+    }))
+    .unwrap();
+    let masks: Vec<&str> = account
+        .masked_pan
+        .iter()
+        .map(monobank_personal::MaskedPan::as_str)
+        .collect();
+    assert_eq!(masks, ["537541******1234", "444111******1111"]);
+}
+
 /// The lists are not among them: a list read as empty would hide accounts.
 #[test]
 fn client_info_keeps_its_other_fields() {
@@ -317,7 +331,8 @@ fn a_payment_status_needs_its_id_and_state() {
         )
     };
     let status = read(&full).unwrap();
-    assert_eq!((status.amount, status.legs.len()), (Some(15000), 1));
+    let legs = status.legs.map(|legs| legs.len());
+    assert_eq!((status.amount, legs), (Some(15000), Some(1)));
     for field in full.as_object().unwrap().keys() {
         let required = ["paymentId", "status"].contains(&field.as_str());
         for odd in [
@@ -335,12 +350,20 @@ fn a_payment_status_needs_its_id_and_state() {
         body.as_object_mut().unwrap().remove(field);
         assert_eq!(read(&body).is_err(), required, "no {field}");
     }
-    // One odd leg does not hide the others.
+    // An odd field of a leg is lost alone.
     let mut body = full;
     body["legs"][0]["amount"] = json!("x");
     let status = read(&body).unwrap();
-    assert_eq!(status.legs[0].amount, None);
-    assert!(status.legs[0].masked_pan.is_some());
+    let legs = status.legs.unwrap();
+    assert_eq!(legs[0].amount, None);
+    assert!(legs[0].masked_pan.is_some());
+    // A leg that cannot be read must show: no list, not a shorter one.
+    for odd in [json!(null), json!(5), json!("x")] {
+        body["legs"] = json!([{"amount": 15000, "status": "success"}, odd]);
+        assert!(read(&body).unwrap().legs.is_none(), "{odd}");
+    }
+    body["legs"] = json!([]);
+    assert!(read(&body).unwrap().legs.unwrap().is_empty());
 }
 
 // Create payment: the payment is made by then, so its id comes back whatever the rest of
@@ -506,7 +529,7 @@ fn null_legs_of_a_payment_read_as_none() {
     let body = json!({"paymentId": ID, "status": "cancelled", "legs": null}).to_string();
     let id = PaymentId::new(ID);
     for call in [calls::payment_status(&id), calls::cancel_payment(&id)] {
-        assert!(finish(call.unwrap(), &body).unwrap().legs.is_empty());
+        assert!(finish(call.unwrap(), &body).unwrap().legs.is_none());
     }
 }
 
@@ -594,7 +617,7 @@ fn null_in_a_public_jar_reads_as_missing() {
     };
     let bare = json!({"jarId": "5BZHrPrJwr", "amount": 50, "currency": 980});
     let read = jar(bare.clone()).unwrap();
-    assert!(read.title.is_empty() && read.owner_name.is_empty() && !read.closed);
+    assert!(read.title.is_empty() && read.owner_name.is_empty() && read.closed.is_none());
     assert_eq!(read.goal(), None);
     let mut nulls = bare.clone();
     for field in [

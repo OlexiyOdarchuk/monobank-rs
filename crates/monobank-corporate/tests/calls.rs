@@ -367,7 +367,12 @@ fn statement_calls() {
     assert!(!key.contains(account.as_str()));
     let mut pager = StatementPager::new(&id, &account, at(1_554_466_347), None, now).unwrap();
     assert_eq!(
-        pager.next_call().unwrap().request().limiter_key_str(),
+        pager
+            .next_call()
+            .unwrap()
+            .unwrap()
+            .request()
+            .limiter_key_str(),
         Some(key.as_str())
     );
     let call = calls::statement(&id, &account, at(1_554_466_347), None, now).unwrap();
@@ -563,6 +568,7 @@ fn the_statement_pager_walks_like_personals_with_the_request_id() {
             assert!(ours.next_call().is_none() && theirs.next_call().is_none());
             break;
         };
+        let (call, personal) = (call.unwrap(), personal.unwrap());
         calls_made += 1;
         assert_eq!(
             call.request().path().unwrap(),
@@ -575,12 +581,13 @@ fn the_statement_pager_walks_like_personals_with_the_request_id() {
         assert_eq!(header(&call, "x-request-id").as_deref(), Some(REQUEST_ID));
         assert!(call.request().is_replay_safe());
         let answer = answers.pop().unwrap_or("[]");
-        let got = ours.take(rows(answer)).unwrap();
-        let want = theirs.take(rows(answer)).unwrap();
+        let got = ours.take(rows(answer));
+        let want = theirs.take(rows(answer));
         assert_eq!(got, want);
     }
     // Three windows of at most 31 days over 70 days, one asked twice.
     assert_eq!(calls_made, 4);
+    assert_eq!((ours.resume_from(), theirs.resume_from()), (now, now));
 }
 
 #[test]

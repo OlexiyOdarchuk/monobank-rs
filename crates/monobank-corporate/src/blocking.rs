@@ -274,9 +274,9 @@ impl Client {
     /// `to = None` means the moment of the first call to `next`. A `to` more than an
     /// hour after it is cut to that hour.
     ///
-    /// To go on later, start the next walk at the second where this one ended (`to`, or
-    /// for `to = None` the time just before the first `next`), not at the one after it,
-    /// and skip the rows you already have: a row may still come in that second.
+    /// To go on later, start the next walk at `to`, or at the time just before the first
+    /// `next` if that is earlier or `to` is `None`; not at the second after it, as a row
+    /// may still come in that second. Skip the rows you already have.
     ///
     /// # Errors
     ///

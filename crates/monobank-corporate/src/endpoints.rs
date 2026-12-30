@@ -727,7 +727,8 @@ fn window_request(request_id: &RequestId, account: &AccountId, from: i64, to: i6
 /// `X-Request-Id` on every call; the clients' `statement_stream` runs it.
 ///
 /// 1. [`next_call`](Self::next_call) gives the [`Call`] to send (sign it like any
-///    other), or `None` at the end of the range.
+///    other), `None` at the end of the range; once, before that `None`,
+///    [`Error::PageOverflow`] when 500 rows or more share one second.
 /// 2. Its answer goes to [`take`](Self::take), which returns the new rows, newest first;
 ///    or, to hold one row at a time, each row goes to [`row`](Self::row) and then
 ///    [`end_answer`](Self::end_answer), which may return a few more new rows.
@@ -745,10 +746,11 @@ fn window_request(request_id: &RequestId, account: &AccountId, from: i64, to: i6
 /// let id = RequestId::new("uLkwh3NzFAfEkj7urj5C7AU_");
 /// let mut pager = StatementPager::new(&id, &AccountId::default_account(), from, None, now)?;
 /// while let Some(call) = pager.next_call() {
+///     let call = call?;
 ///     // Sign and send `call.request()`, read the answer with `call.finish(..)`.
 ///     # let _ = call;
 ///     let answer = Vec::new();
-///     for row in pager.take(answer)? {
+///     for row in pager.take(answer) {
 ///         println!("{} {}", row.time, row.amount);
 ///     }
 /// }
@@ -760,6 +762,7 @@ pub struct StatementPager {
     request_id: RequestId,
     account: AccountId,
     walk: StatementWalk,
+    resume_from: Timestamp,
 }
 
 impl StatementPager {
@@ -767,6 +770,9 @@ impl StatementPager {
     /// to `to`; `to = None` is `now`, and a `to` more than an hour after `now` is cut to
     /// that hour (the bank refuses a window that starts in the future). `now` is the
     /// caller's clock.
+    ///
+    /// To go on later, start the next walk at [`resume_from`](Self::resume_from) and skip
+    /// the rows you already have.
     ///
     /// # Errors
     ///
@@ -790,16 +796,31 @@ impl StatementPager {
                 to.map(Timestamp::as_second),
                 now.as_second(),
             )?,
+            resume_from: to.map_or(now, |to| to.min(now)),
         })
     }
 
-    /// The next call to send, or `None` when the range is read (or the walk ended with
-    /// an error). The same call until its answer is taken.
-    pub fn next_call(&mut self) -> Option<Call<Vec<StatementItem>>> {
-        let (from, to) = self.walk.next_call()?;
-        let request = window_request(&self.request_id, &self.account, from, to)
-            .header(X_REQUEST_ID, self.request_id.as_str().to_owned());
-        Some(Call::json(request))
+    /// Where a later walk goes on once this one is over: its `to`, or its `now` if that is
+    /// earlier (later rows were still to come) or `to` was `None`. The next walk reads
+    /// that second again, as a row may still come in it: skip the rows you already have.
+    #[must_use]
+    pub fn resume_from(&self) -> Timestamp {
+        self.resume_from
+    }
+
+    /// The next call to send, or `None` when the range is read. The same call until its
+    /// answer is taken.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PageOverflow`], once, as the end of the walk: 500 rows or more share one
+    /// second, so some rows of it may be missing.
+    pub fn next_call(&mut self) -> Option<Result<Call<Vec<StatementItem>>>> {
+        Some(self.walk.next_call()?.map(|(from, to)| {
+            let request = window_request(&self.request_id, &self.account, from, to)
+                .header(X_REQUEST_ID, self.request_id.as_str().to_owned());
+            Call::json(request)
+        }))
     }
 
     /// One row of the answer to the last call: `true` if it is new, so give it out.
@@ -812,21 +833,12 @@ impl StatementPager {
 
     /// The end of the answer whose rows went to [`row`](Self::row): the new rows among
     /// those it held back, to give out too. Almost always none.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::PageOverflow`]: 500 rows or more share one second, so some rows of it
-    /// may be missing; the walk is over.
-    pub fn end_answer(&mut self) -> Result<Vec<StatementItem>> {
+    pub fn end_answer(&mut self) -> Vec<StatementItem> {
         self.walk.end_answer()
     }
 
     /// The answer to the last call, whole: its new rows, newest first.
-    ///
-    /// # Errors
-    ///
-    /// As [`end_answer`](Self::end_answer).
-    pub fn take(&mut self, answer: Vec<StatementItem>) -> Result<Vec<StatementItem>> {
+    pub fn take(&mut self, answer: Vec<StatementItem>) -> Vec<StatementItem> {
         self.walk.take(answer)
     }
 }

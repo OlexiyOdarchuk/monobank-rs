@@ -183,8 +183,11 @@ async fn status_and_cancel_decode_the_same_shape() {
             assert!(!debug.contains(hidden));
         }
         if state == "success" {
-            assert_eq!(payment.legs[0].status, Some(LegState::Success));
-            assert_eq!(payment.legs[0].amount, Some(15000));
+            assert_eq!(
+                payment.legs.as_ref().unwrap()[0].status,
+                Some(LegState::Success)
+            );
+            assert_eq!(payment.legs.as_ref().unwrap()[0].amount, Some(15000));
             response["status"] = json!("new");
             response["receiver"]["type"] = json!("other");
             response["legs"][0]["status"] = json!("later");
@@ -195,11 +198,11 @@ async fn status_and_cancel_decode_the_same_shape() {
                 Some(ReceiverType::Unknown("other".into()))
             );
             assert_eq!(
-                future.legs[0].status,
+                future.legs.as_ref().unwrap()[0].status,
                 Some(LegState::Unknown("later".into()))
             );
         } else {
-            assert!(payment.legs.is_empty());
+            assert!(payment.legs.unwrap().is_empty());
         }
     }
 }
@@ -357,7 +360,7 @@ fn minimal_responses_decode() {
         serde_json::from_value(json!({"paymentId": ID, "status": "expired"})).unwrap();
     assert_eq!(status.status, PaymentState::Expired);
     assert!(status.external_id.is_none() && status.amount.is_none() && status.ccy.is_none());
-    assert!(status.legs.is_empty());
+    assert!(status.legs.is_none());
     assert!(status.purpose.is_none() && status.receiver.is_none());
     assert!(status.expires_at.is_none() && status.modified.is_none());
 
@@ -434,7 +437,7 @@ fn each_optional_payment_field_may_be_missing() {
         let status: PaymentStatus = serde_json::from_value(body).unwrap();
         assert_eq!(status.payment_id.as_str(), ID);
         assert_eq!(status.status, PaymentState::Success);
-        assert_eq!(status.legs.len(), 1);
+        assert_eq!(status.legs.map(|legs| legs.len()), Some(1));
         assert_eq!(status.external_id.is_none(), missing == "externalId");
         assert_eq!(status.amount.is_none(), missing == "amount");
         assert_eq!(status.ccy.is_none(), missing == "ccy");

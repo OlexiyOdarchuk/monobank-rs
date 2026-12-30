@@ -68,8 +68,8 @@ const MAX_DEPTH: usize = 128;
 const MAX_PATH: usize = 160;
 
 /// A signed webhook event this SDK could not parse: a value of another JSON type than
-/// the SDK expects (a fractional `amount`, `mcc: null`), a field missing, or a body
-/// that is not JSON. The bank signed it, so the receiver answers it 200 once your
+/// the SDK expects (a fractional `amount`, `currencyCode: null`), a field it needs
+/// missing, or a body that is not JSON. The bank signed it, so the receiver answers it 200 once your
 /// handler succeeds, as any event, rather than 400, which would bring it back twice
 /// and then switch the webhook off.
 ///

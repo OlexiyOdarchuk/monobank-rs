@@ -336,7 +336,7 @@ pub struct Account {
     /// have more than one.
     #[serde(
         default,
-        deserialize_with = "crate::wire::readable_or_default",
+        deserialize_with = "crate::wire::readable_items",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub masked_pan: Vec<MaskedPan>,

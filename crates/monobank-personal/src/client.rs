@@ -148,7 +148,7 @@ monobank_core::endpoints! {
     #[doc(alias = "/personal/payment/create")]
     pub fn create_payment(&self, payment: &PaymentRequest) -> CreatedPayment {
         let request = create_payment_request(payment)?.limiter_key("/personal/payment/create");
-        Call::json(request).may_have_applied()
+        Call::json(request)
     }
 
     /// Reads a payment of the token owner, including debits from individual cards.
@@ -718,10 +718,9 @@ mod with_tokio {
         /// is polled, at most one answer (500 rows) is held in memory, and dropping the
         /// stream stops it: no task keeps running.
         ///
-        /// To go on later, start the next stream at the second where this one ended
-        /// (`to`, or for `to = None` the time just before the first poll), not at the one
-        /// after it, and skip the rows you already have: a row may still come in that
-        /// second.
+        /// To go on later, start the next stream at `to`, or at the time just before the
+        /// first poll if that is earlier or `to` is `None`; not at the second after it,
+        /// as a row may still come in that second. Skip the rows you already have.
         ///
         /// # Errors
         ///

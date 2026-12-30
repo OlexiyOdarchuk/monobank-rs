@@ -58,7 +58,11 @@ MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-mone
 <Example example="monobank/personal_payment#follow" />
 
 `partially_completed` means only some debits succeeded: look at `legs`. Status fields other
-than the id and the state may be missing: do not read them as zero.
+than the id and the state may be missing: do not read them as zero. `legs` is `None` also
+when one of the debits cannot be read.
+
+`status` in the answer to `create_payment` may be `None`: the state is unknown, neither
+confirmed nor paid. Ask `payment_status`.
 
 Instead of polling you can give a `callback_url`: the bank sends the final status there.
 Without one the status goes to the token's webhook, if one is set, where the transaction receiver gets it as

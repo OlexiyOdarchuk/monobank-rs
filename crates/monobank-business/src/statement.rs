@@ -454,10 +454,10 @@ impl Client {
     /// The walk itself is [`calls::StatementPager`](crate::calls::StatementPager), which a
     /// front-end of your own runs the same way.
     ///
-    /// To go on later, start the next stream at the second where this one ended (`to`, or
-    /// for `to = None` the time just before the first poll), not at the one after it, and
-    /// skip the operations you already have: one may still come in that second. If the
-    /// bank leaves `{to}` out, the operations of that second come only then.
+    /// To go on later, start the next stream at `to`, or at the time just before the
+    /// first poll if that is earlier or `to` is `None`; not at the second after it, as an
+    /// operation may still come in that second. Skip the operations you already have. If
+    /// the bank leaves `{to}` out, the operations of that second come only then.
     ///
     /// What the stream cannot see: an answer with fewer than 500 operations is taken
     /// as all the bank has for the period asked, and a bank that left out `{from}`

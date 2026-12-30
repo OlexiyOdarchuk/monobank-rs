@@ -211,9 +211,14 @@ pub struct Jar {
         skip_serializing_if = "Option::is_none"
     )]
     pub currency: Option<Currency>,
-    /// Whether the owner closed the jar (`closed`; observed, missing is `false`).
-    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
-    pub closed: bool,
+    /// Whether the owner closed the jar (`closed`; observed). `None` when the answer does
+    /// not say, so do not take it for an open one.
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub closed: Option<bool>,
 }
 
 impl Jar {
@@ -936,7 +941,7 @@ mod tests {
         .unwrap();
         assert_eq!(jar.amount(), Some(Money::new(150, Currency::UAH)));
         assert_eq!(jar.goal(), None);
-        assert!(!jar.closed);
+        assert_eq!(jar.closed, None);
         let page: JarPage =
             serde_json::from_str(r#"{"jarAmount":150,"jarGoal":1000,"currency":"980"}"#).unwrap();
         assert_eq!(page.amount(), Some(Money::new(150, Currency::UAH)));

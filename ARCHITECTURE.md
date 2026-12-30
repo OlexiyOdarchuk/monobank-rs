@@ -633,14 +633,17 @@ relies on one observed behaviour: an answer with more matches than it holds keep
 answer; an answer that reaches below the window's `from` is complete whatever its
 length. The oldest row of a full answer is found by time, not by position. A full
 answer with nothing new (500 or more rows in one second, so some may be missing) ends
-the stream with `Error::PageOverflow`, instead of looping; older rows can be fetched
+the stream with `Error::PageOverflow`, instead of looping, after the rows that did come
+(the pagers of all APIs give it from `next_call`, not in place of an answer's rows); older rows can be fetched
 with a range ending a second before it. `to = None` is resolved when the stream is
 first polled. The walk starts at `to` (or now), cut to now + 1 h (#233, as
 go-monobank-sdk): a window that starts in the future gets the corporate spec's 400
 `Value 'from' must be before current time`, and the hour covers a client clock that is
 behind. With `to = None` no second yet to come is asked for. A row may still come in the
-second where a walk ended, so the docs of every stream say to go on from that second, not
-from the next one. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
+last second of a walk, and more rows before a `to` that was still ahead, so a later walk
+goes on from `to`, or from the time of the first poll if that is earlier, and not from the
+second after it: the docs of every stream say so, and `StatementPager::resume_from` gives
+the time in all three crates. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
 `statement_walk_end` since #276, shared with `monobank-business`). At most one answer
 and what tells apart the rows of one second are held. A property test against a fake bank
 (any answer order, another one in each answer, bursts of rows at window edges, ids shared
@@ -1315,11 +1318,17 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   a write its id and status, a statement row its `id`, `time`, `amount` and `currencyCode`,
   and in the other models the id (a rate's two currencies, the bank key's id and key). Any
   other field may be absent, `null` or of another form, and is then `None` (a text or a list of
-  cards empty, a flag of a public jar `false`): `crate::wire::readable`. The lists of accounts,
+  cards empty): `crate::wire::readable`. What cannot be read must not look like real data:
+  `closed` of a public jar is `None`, not `false`; a payment's `legs` are `None` when one
+  debit cannot be read, not a shorter list; a card mask that cannot be read is left out,
+  since the others are still right. The lists of accounts,
   jars and managed clients read `null` as empty, but fail on another form, which would hide
   accounts. `create_payment` goes further: a missing `status` does not lose the id. An
   unreadable field is not reported as undocumented behaviour: a report of kind `unparsed`
-  says that the answer failed, and the format has no action for one that did not. `Debug` masks client,
+  says that the answer failed, and the format has no action for one that did not. An unknown
+  value or a new field inside such a field (`payer`, `receiver`, `legs`) is reported with
+  its place: under the probe `readable` reads the value itself, not a copy
+  (`__private::leniently`). `Debug` masks client,
   account, jar and send ids, IBANs (country + last 4), card masks (last 4), names
   (first letter), the webhook URL's path, the TIN, a statement row's description,
   comment, receipt number, invoice id, balance and counterparty, and a jar's title
@@ -1730,7 +1739,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `ultimateDebit.name` 3–240; #193). An empty or
   `{}` 200 answer to a call that returns an id is a decode error, and so is a blank id,
   payment state or registry status; for a call that changes something the error's text
-  says it may have been done (`Call::may_have_applied` in core). Ids that the spec
+  says it may have been done (core does it for every call that is not a read). Ids that the spec
   types as UUIDs are checked, so a value like `search` cannot turn
   `/salary-contacts/{id}` into another endpoint. A statement row needs only `id`,
   `time` and `amount`; an unknown or missing `currencyCode` or `status` is `None`, so
@@ -1748,8 +1757,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   days. Whether `{from}` and `{to}` are included is
   not documented (the spec's example suggests `{to}` is), so the stream sends
   `from - 1` (0 stays 0) and `to + 1` and drops rows outside the period; `to + 1` is left
-  out when it is yet to come (`to` is now or later), unless a single second is asked for,
-  so a bank that leaves `{to}` out gives the rows of the current second only to a later
+  out when it is yet to come (`to` is now or later), unless a single second is asked for.
+  Only `to` itself is treated so: a window that a page or the 31 days cut before a `to`
+  ahead of a slow clock still goes out with its next second. So a bank that leaves `{to}` out gives the rows of the current second only to a later
   walk (#450, as go-monobank-sdk); a row at
   such a second shows the bank includes that bound, and from then on it is sent
   exactly (a full answer with such rows is asked again). It never sends `from == to`

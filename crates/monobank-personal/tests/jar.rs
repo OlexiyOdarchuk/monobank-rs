@@ -64,7 +64,7 @@ async fn by_long_id_sends_get_and_decodes_the_answer() {
     assert_eq!(jar.owner_name, "Тарас Ш.");
     assert_eq!(jar.amount(), Some(Money::new(50, Currency::UAH)));
     assert_eq!(jar.goal(), Some(Money::new(10_000_000, Currency::UAH)));
-    assert!(!jar.closed);
+    assert_eq!(jar.closed, Some(false));
 
     let debug = format!("{jar:?}");
     assert!(

@@ -5,14 +5,14 @@
 //!
 //! The URL goes out as written, so one with anything the parser would correct or drop
 //! (spaces, line breaks, a backslash, a broken `%` escape) is refused first
-//! (`ensure_url_as_written`), with `std` or without; it also refuses a fragment and a user
-//! name or password.
+//! (`ensure_url_as_written`; without `std` its part that needs no Unicode tables); it also
+//! refuses a fragment and a user name or password.
 //!
 //! With `std` the URL is parsed by the `url` crate (WHATWG). Without it there is no URL
 //! parser here (`url` needs atomic read-modify-write, which riscv32imc lacks), so a
 //! stricter check of the text stands in: it accepts only URLs the parsed check accepts
 //! too (a test holds the two to that), and refuses some that check would accept (an
-//! upper-case or non-ASCII host, `http://127.1`).
+//! upper-case or non-ASCII host).
 
 use monobank_core::{Error, InvalidRequest, Result};
 
@@ -64,7 +64,7 @@ fn check_parsed(url: &str) -> Result<()> {
 /// The check without a URL parser: `scheme://host[:port][/path][?query]`, read as text.
 #[cfg(any(not(feature = "std"), test))]
 fn check_text(url: &str) -> Result<()> {
-    monobank_core::ensure_url_as_written(url, WHAT)?;
+    monobank_core::ensure_url_text_as_written(url, WHAT)?;
     let Some((scheme, rest)) = url.split_once("://") else {
         return Err(invalid(NOT_ABSOLUTE));
     };
@@ -298,6 +298,9 @@ mod tests {
         ("https://example.com:80a/hook", "invalid"),
         ("https://example.com.123/hook", "invalid"),
         ("https://[:::]/hook", "invalid"),
+        ("http://127.1/hook", "invalid"),
+        ("https://example.com/a/../hook", "invalid"),
+        ("https://example.com/%2e/hook", "invalid"),
         ("http://example.com/hook", "insecure"),
         ("http://203.0.113.7:8080/hook", "insecure"),
         ("http://[2001:db8::1]/hook", "insecure"),
@@ -343,7 +346,6 @@ mod tests {
             "https://приклад.укр/hook",
             // Valid punycode, but the text check cannot tell it from invalid.
             "https://xn--80ak6aa92e.com/hook",
-            "http://127.1/hook",
             "http://LOCALHOST/hook",
             "https://example..com/hook",
         ] {

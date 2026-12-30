@@ -232,7 +232,9 @@ pub struct CreatedPayment {
     /// Bank id for subsequent calls. Never empty or blank.
     #[serde(deserialize_with = "usable_id")]
     pub payment_id: PaymentId,
-    /// Initially [`PaymentState::AwaitingConfirmation`]. The bank normally sends it.
+    /// Initially [`PaymentState::AwaitingConfirmation`]. The bank normally sends it. `None`
+    /// means unknown, neither confirmed nor paid: ask
+    /// [`payment_status`](crate::calls::payment_status).
     #[serde(default, deserialize_with = "crate::wire::readable")]
     pub status: Option<PaymentState>,
     /// Deadline for confirmation.
@@ -351,9 +353,10 @@ pub struct PaymentStatus {
     /// Destination.
     #[serde(default, deserialize_with = "crate::wire::readable")]
     pub receiver: Option<StatusReceiver>,
-    /// Per-card debits.
-    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
-    pub legs: Vec<PaymentLeg>,
+    /// Per-card debits. `None` when the answer has none or one of them cannot be read, so
+    /// that a list is never shorter than the bank's.
+    #[serde(default, deserialize_with = "crate::wire::readable")]
+    pub legs: Option<Vec<PaymentLeg>>,
     /// Confirmation deadline.
     #[serde(default, deserialize_with = "crate::wire::readable")]
     pub expires_at: Option<Timestamp>,
