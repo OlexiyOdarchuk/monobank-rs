@@ -340,7 +340,6 @@ impl<'de> Deserialize<'de> for AccessEnd {
         };
         if let Self::Unknown(text) = &end {
             // For the report of undocumented behaviour, without the value.
-            monobank_core::__private::note_enum();
             monobank_core::__private::note_unknown_unshown(text);
         }
         Ok(end)

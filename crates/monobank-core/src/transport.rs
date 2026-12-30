@@ -589,6 +589,18 @@ impl TransportBuilder {
         }
     }
 
+    /// Another default address, for a client's second host: the other settings stay, the
+    /// user's [`base_url`](Self::base_url) is for the first host and is dropped. Not a
+    /// setting of the user's, so reports of undocumented behaviour are not held back
+    /// for it.
+    #[doc(hidden)]
+    pub fn default_base_url(mut self, url: &'static str) -> Self {
+        self.default_base_url = url;
+        self.base_url = None;
+        self.options.retain(|option| *option != "base-url");
+        self
+    }
+
     /// Notes that the user changed a setting, for reports (names only, never values).
     fn set(mut self, option: &'static str) -> Self {
         if !self.options.contains(&option) {

@@ -28,7 +28,7 @@ const REAL: &str = r#"{"clientType":"x","Ps":"x","name":"Збір","avatar":"htt
     "currency":"980","isReplenishable":true,"description":"опис","jarGoal":100000,
     "jarAmount":4242,"extJarId":"extABC123","ownerName":"Власник","jarStatus":"ACTIVE",
     "jarType":"x","isTrusted":true,"caption":"","config":{"minAmount":1},
-    "googleApplePay":true,"rate":{"usd":{"buy":45.25}}}"#;
+    "googleApplePay":true,"rate":{"usd":{"buy":45.25}},"errCode":"","errText":""}"#;
 
 #[derive(Clone, Default)]
 struct Reports(Arc<Mutex<Vec<String>>>);

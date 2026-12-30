@@ -375,8 +375,8 @@ fn place_name(place: Place<'_>) -> String {
 /// Looks at a body decoded (or not) into `T` and reports what does not match: the
 /// first field that does not fit, enum values kept as `Unknown` (with `unknown_action`)
 /// and, with `autoreport` and the first time for this place and model, keys the model
-/// does not read, but for the top-level keys in `known`. The fast path costs nothing: the body is read again only when something
-/// happened.
+/// does not read, but for the top-level keys in `known`. The fast path costs nothing:
+/// the body is read again only when something happened.
 pub(crate) fn check_body<T: DeserializeOwned>(
     seen: &Seen<'_>,
     body: &[u8],

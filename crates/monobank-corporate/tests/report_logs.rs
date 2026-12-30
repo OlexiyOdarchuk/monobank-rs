@@ -17,7 +17,7 @@ mod support;
 use std::fmt::{self, Write as _};
 use std::sync::{Arc, Mutex};
 
-use monobank_corporate::{AccessEnd, AuthStatus, RequestId};
+use monobank_corporate::{AccessEnd, AuthStatus, Error, RequestId};
 use support::{mount, setup};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -133,4 +133,29 @@ async fn an_unreadable_access_end_is_reported_without_its_text() {
     assert!(seen[0].contains("GET /personal/auth/request"), "{seen:?}");
     assert!(seen[0].contains("validUntil"), "{seen:?}");
     assert!(!seen[0].contains("soonish"), "{seen:?}");
+}
+
+/// The unreadable end must not mark the field read after it as an enum: the report of
+/// that field would then have a second signature for the same change at the bank.
+#[tokio::test]
+async fn an_unreadable_access_end_leaves_the_next_field_as_it_is() {
+    let reports = Reports::default();
+    let _guard = tracing::subscriber::set_default(reports.clone());
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/personal/corp/grants",
+        200,
+        r#"{"grants":[{"expiresAt":"soonish","name":5}]}"#,
+    )
+    .await;
+
+    let err = client.grants(None, None).await.unwrap_err();
+
+    assert!(matches!(err, Error::Decode(_)), "{err:?}");
+    let seen = reports.0.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:#?}");
+    assert!(seen[0].contains("grants[].name"), "{seen:?}");
+    assert!(!seen[0].contains("enum"), "{seen:?}");
 }

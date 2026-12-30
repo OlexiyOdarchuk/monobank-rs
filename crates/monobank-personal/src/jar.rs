@@ -670,15 +670,50 @@ mod with_tokio {
         ///   [`user_agent`](Self::user_agent) is empty or has anything but visible ASCII and
         ///   spaces.
         pub fn build(self) -> Result<JarClient> {
-            let send_url = self
-                .send_base_url
-                .unwrap_or_else(|| SEND_BASE_URL.to_owned());
             // A clone shares the rate limiter. Each transport builds its own HTTP client
             // (on its first call, or here with `configure_reqwest_0_13`): two hosts, two
             // connection pools anyway.
-            let send = self.transport.clone().base_url(send_url).build()?;
+            let send = self.transport.clone().default_base_url(SEND_BASE_URL);
+            let send = match self.send_base_url {
+                Some(url) => send.base_url(url),
+                None => send,
+            }
+            .build()?;
             let api = self.transport.build()?;
             Ok(JarClient { api, send })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::JarClient;
+
+        /// A changed address holds reports of the host it replaces, and only of that
+        /// one; the bank's own addresses hold none.
+        #[test]
+        fn only_a_changed_address_holds_the_reports_of_its_host() {
+            let held = |transport: &monobank_core::Transport| {
+                !format!("{:?}", transport.report_via()).contains("held: None")
+            };
+            let local = "http://127.0.0.1:9";
+            for (builder, api, send) in [
+                (JarClient::builder(), false, false),
+                (JarClient::builder().base_url(local), true, false),
+                (JarClient::builder().send_base_url(local), false, true),
+                (
+                    JarClient::builder().base_url(local).send_base_url(local),
+                    true,
+                    true,
+                ),
+            ] {
+                let client = builder.build().unwrap();
+                assert_eq!((held(&client.api), held(&client.send)), (api, send));
+            }
+            let client = JarClient::builder().base_url(local).build().unwrap();
+            assert_eq!(
+                client.send.base_url().unwrap().as_str(),
+                "https://send.monobank.ua/"
+            );
         }
     }
 }
