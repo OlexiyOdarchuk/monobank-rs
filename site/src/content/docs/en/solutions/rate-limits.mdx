@@ -2,7 +2,7 @@
 title: "monobank API rate limits and how to respect them"
 description: "The known monobank API rate limits, with sources and dates, and how to share one client and one limiter so your Rust program waits instead of getting 429."
 sidebar:
-  order: 2
+  order: 3
   label: "Rate limits"
 counterpart: solutions/rate-limits
 ---
@@ -15,7 +15,7 @@ about its limit. This is a client for statements in which each account has its o
 
 <Example example="monobank/statements#client" />
 
-## Known limits
+## Known limits of the personal API
 
 | Call | Limit | Source |
 |---|---|---|
@@ -27,8 +27,19 @@ about its limit. This is a client for statements in which each account has its o
 | Too many calls from one address | The bank's edge (AWS) blocks the address for about a day with an HTML 403 | observed |
 | A webhook the bank sends you | You must answer `200` within 5 s; the bank tries again after 60 and 600 s, then turns the webhook off | spec of `POST /personal/webhook` |
 
-The other APIs get their limits in their own guides, as those are written. A limit
-that is not in this table is not known, not absent: do not read silence as permission.
+## Known limits of the other APIs
+
+| API | Limit | Source |
+|---|---|---|
+| Acquiring | Not published; too many calls get 429 with the code `TMR`. The status of a T2P payment (`GET /api/merchant/t2p/terminal/payment/external/status`): at most one call in 5 s per payment. The bank asks not to use the invoice status call as the main way to follow invoices; webhooks are | acquiring docs |
+| corp-api (business) | Per company; more calls get 429 with `X-Rate-Limit-Retry-After-Seconds`, which the SDK's retries honour | corp-api docs |
+| Corporate (providers) | No rate limit documented, only 429 for too many calls from one IP address | spec `v261113` |
+| Installment | Not published; 429 is among the answers of its calls | installment docs |
+| Open Banking | A consent's `frequencyPerDay` is your budget of account calls a day; the spec does not say how the bank enforces it | spec `2026.11.10` |
+
+A limit that is not in these tables is not known, not absent: do not read silence as
+permission. corp-api's header is a wait like `Retry-After`: the SDK waits it when it is at
+most `max_delay`, and otherwise returns the error with `retry_after()` set.
 
 ## One limiter for the client
 
@@ -49,6 +60,10 @@ What the key is depends on the call, and each call documents it:
 | Statement | The account id, so each account has its own minute. To keep one statement call a minute per token, use `IntervalLimiter::new` |
 | Jar calls | The jar's id |
 | Accounts, setting the webhook, rates | None: the calls of the same client share one interval |
+| Corporate statement | The account id. `"0"` (the default account) of different accesses shares one key: give each access its own `Client` to space them apart |
+| Acquiring: a T2P payment's status | The payment's id, so `IntervalLimiter::per_key(Duration::from_secs(5))` keeps each payment to one call in 5 s |
+| Open Banking account calls | The consent id, so `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` paces each consent of 4 calls a day |
+| Other calls of acquiring, corp-api, installment | None |
 
 How the limiter behaves:
 
