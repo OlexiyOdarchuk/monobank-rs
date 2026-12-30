@@ -30,7 +30,9 @@
 /// not equal `Success`.
 ///
 /// With `#[no_report_value]` as the first line inside the macro, a report of
-/// undocumented behaviour leaves out an unknown value of the enum.
+/// undocumented behaviour leaves out an unknown value of the enum. In a `gender` or
+/// `documentType` field, which describes a person, the report also leaves out the
+/// value's class and length, with or without the attribute.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! string_enum {
