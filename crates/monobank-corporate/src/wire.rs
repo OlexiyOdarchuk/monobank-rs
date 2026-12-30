@@ -1,7 +1,8 @@
 //! How the models read what the bank may send in another form than the spec's.
 
 use monobank_personal::Tin;
-use serde::{Deserialize, Deserializer, de};
+use serde::de::{self, DeserializeOwned};
+use serde::{Deserialize, Deserializer};
 
 use crate::prelude::*;
 
@@ -59,4 +60,29 @@ where
         return Err(de::Error::custom("a blank id, link or status"));
     }
     Ok(T::from(text))
+}
+
+/// A field nothing depends on: a value of another form reads as missing, and counts
+/// for the report of undocumented behaviour.
+pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| {
+        T::deserialize(value)
+            .map_err(|_| monobank_core::__private::note_unknown_unshown(""))
+            .ok()
+    }))
+}
+
+/// [`lenient`] for a list of texts; an item that is `null` is left out.
+pub(crate) fn lenient_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let items = lenient::<_, Vec<Option<T>>>(deserializer)?;
+    Ok(items.unwrap_or_default().into_iter().flatten().collect())
 }

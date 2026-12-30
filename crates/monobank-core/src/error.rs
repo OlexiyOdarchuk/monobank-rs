@@ -292,6 +292,8 @@ struct DecodeErrorInner {
     source: serde_json::Error,
     body: String,
     after_write: bool,
+    /// The list item that did not decode, counting from 1.
+    item: Option<usize>,
 }
 
 impl DecodeError {
@@ -312,7 +314,17 @@ impl DecodeError {
             source,
             body: truncated_text(body),
             after_write: false,
+            item: None,
         }))
+    }
+
+    /// Adds which item of the answer's list did not decode, counting from 1, to the
+    /// error's text. A position only: nothing from the body.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_item(mut self, number: usize) -> Self {
+        self.0.item = Some(number);
+        self
     }
 
     /// Marks the answer to a change, which [`Display`](fmt::Display) then says may have
@@ -393,6 +405,9 @@ impl fmt::Display for DecodeError {
             self.line(),
             self.column()
         )?;
+        if let Some(number) = e.item {
+            write!(f, "; item {number} of the list cannot be read")?;
+        }
         if e.after_write {
             f.write_str("; the action may have been done: check before you repeat it")?;
         }
@@ -410,6 +425,7 @@ impl fmt::Debug for DecodeError {
             .field("category", &self.category())
             .field("line", &self.line())
             .field("column", &self.column())
+            .field("item", &e.item)
             .field("body", &Omitted(e.body.len()))
             .finish()
     }

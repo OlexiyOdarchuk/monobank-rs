@@ -23,6 +23,7 @@ use crate::company::{
     RegistrationStatus, Settings, StatusOnly,
 };
 use crate::errors::is_pending;
+use crate::grants::{GrantsAnswer, GrantsShape};
 use crate::key::CorporateKey;
 use crate::prelude::*;
 use crate::signature::{SignatureCreated, SignatureRequest, SignatureRequestId, SignatureStatus};
@@ -125,18 +126,13 @@ monobank_core::endpoints! {
     ///
     /// - [`Error::InvalidRequest`] for a limit outside 1..=100 or a blank cursor.
     /// - [`Error::Api`] for 400, 403, 404 or 429.
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::Decode`]: an answer without `grants`, or with a row that cannot be
+    ///   read; the error names the row's number, and the walk gives the other rows.
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/corp/grants")]
     pub fn grants(&self, limit: Option<u8>, cursor: Option<&GrantCursor>) -> GrantsPage {
-        if limit.is_some_and(|n| !(1..=100).contains(&n)) {
-            return Err(invalid("grant limit must be between 1 and 100"));
-        }
-        if let Some(value) = cursor {
-            non_empty(value.as_str(), "grant cursor")?;
-        }
-        ApiRequest::get(GRANTS)
-            .query_opt("limit", limit.map(|n| n.to_string()))
-            .query_opt("cursor", cursor.map(GrantCursor::as_str))
+        let request = grants_request(limit, cursor)?;
+        Call::new(request, read_grants_page).with_model_on::<GrantsShape>(StatusCode::OK)
     }
 
     /// Sets the company's webhook: where the bank POSTs every new transaction of every
@@ -509,6 +505,50 @@ monobank_core::endpoints! {
         let request = ApiRequest::delete(SIGNATURE_CANCEL).query("requestId", request_id.as_str());
         Call::new(request, |_: &Answer<'_>| Ok(()))
     }
+}
+
+/// `GET /personal/corp/grants` with its query, checked.
+fn grants_request(limit: Option<u8>, cursor: Option<&GrantCursor>) -> Result<ApiRequest> {
+    if limit.is_some_and(|n| !(1..=100).contains(&n)) {
+        return Err(invalid("grant limit must be between 1 and 100"));
+    }
+    if let Some(value) = cursor {
+        non_empty(value.as_str(), "grant cursor")?;
+    }
+    Ok(ApiRequest::get(GRANTS)
+        .query_opt("limit", limit.map(|n| n.to_string()))
+        .query_opt("cursor", cursor.map(GrantCursor::as_str)))
+}
+
+/// The answer of `GET /personal/corp/grants` as one page: a row that is not a grant
+/// fails it, and the error names the row.
+fn read_grants_page(answer: &Answer<'_>) -> Result<GrantsPage> {
+    decode::<GrantsAnswer>(Method::GET, GRANTS, answer)?
+        .into_page()
+        .map_err(|number| {
+            DecodeError::new(
+                Method::GET,
+                GRANTS,
+                answer.status(),
+                serde::de::Error::custom("a row is not a grant"),
+                answer.body(),
+            )
+            .with_item(number)
+            .into()
+        })
+}
+
+/// The call of one page in a walk: the same request as `grants`, its rows left for the
+/// walk to read one by one.
+pub(crate) fn grants_walk_call(
+    limit: Option<u8>,
+    cursor: Option<&GrantCursor>,
+) -> Result<Call<GrantsAnswer>> {
+    let request = grants_request(limit, cursor)?;
+    Ok(Call::new(request, |answer: &Answer<'_>| {
+        decode::<GrantsAnswer>(Method::GET, GRANTS, answer)
+    })
+    .with_model_on::<GrantsShape>(StatusCode::OK))
 }
 
 /// `POST /personal/corp/webhook` with `{"webHookUrl": url}`; the answer's body is not

@@ -222,12 +222,14 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// An error is the iterator's last item; the grants before it are correct.
+    /// A row that cannot be read is an [`Error::Decode`] item naming its number on the
+    /// page, and the iterator goes on. Any other error is its last item. The grants
+    /// given are correct.
     ///
     /// - [`Error::InvalidRequest`] for a limit outside 1..=100; nothing is sent.
     /// - [`Error::Api`], [`Error::Transport`], [`Error::ResponseTooLarge`]: as
     ///   [`grants`](Self::grants).
-    /// - [`Error::Decode`]: an unreadable page; or, after that page's grants, a
+    /// - [`Error::Decode`]: an unreadable page or row; or, after that page's grants, a
     ///   `nextCursor` the bank has given before, or a walk of 100 000 pages.
     #[doc(alias = "/personal/corp/grants")]
     #[doc(alias = "grants_stream")]
@@ -372,7 +374,7 @@ struct GrantRows {
     /// `None` once the walk has given its error.
     pager: Option<calls::GrantsPager>,
     failure: Option<monobank_core::Error>,
-    grants: VecDeque<GrantInfo>,
+    grants: VecDeque<Result<GrantInfo>>,
 }
 
 impl Iterator for GrantRows {
@@ -381,7 +383,7 @@ impl Iterator for GrantRows {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some(grant) = self.grants.pop_front() {
-                return Some(Ok(grant));
+                return Some(grant);
             }
             if let Some(error) = self.failure.take() {
                 return Some(Err(error));

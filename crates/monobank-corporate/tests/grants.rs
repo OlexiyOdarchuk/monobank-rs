@@ -11,7 +11,7 @@
 mod support;
 
 use futures_util::{StreamExt as _, TryStreamExt as _};
-use monobank_corporate::{Client, Error, GrantInfo, RequestIdMask, Result};
+use monobank_corporate::{Client, Error, GrantInfo, Result};
 use serde_json::json;
 use support::{Signed, assert_call, request_count, setup};
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
@@ -42,8 +42,62 @@ async fn page(server: &MockServer, cursor: Option<&str>, masks: &[&str], next: O
 fn masks(rows: &[Result<GrantInfo>]) -> Vec<&str> {
     rows.iter()
         .filter_map(|row| row.as_ref().ok())
-        .filter_map(|grant| grant.request_id_mask.as_ref().map(RequestIdMask::as_str))
+        .map(|grant| grant.request_id_mask.as_str())
         .collect()
+}
+
+/// A row the walk cannot read gives its `Err` in its place; the other rows of the page
+/// and the next pages still come.
+#[tokio::test]
+async fn an_unreadable_row_does_not_hide_the_others() {
+    let (server, client) = setup().await;
+    let first = json!({
+        "grants": [{"requestIdMask": "a"}, null, {"requestIdMask": "b"}, {}],
+        "nextCursor": "c1",
+    });
+    Mock::given(query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(first))
+        .mount(&server)
+        .await;
+    page(&server, Some("c1"), &["c"], None).await;
+    let rows = walk(&client, None).await;
+    assert_eq!(masks(&rows), ["a", "b", "c"]);
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    for (index, number) in [(1, "item 2 "), (3, "item 4 ")] {
+        let Err(error @ Error::Decode(_)) = &rows[index] else {
+            panic!("{:?}", rows[index]);
+        };
+        assert!(error.to_string().contains(number), "{error}");
+    }
+    #[cfg(feature = "blocking")]
+    {
+        let url = server.uri();
+        let blocking = tokio::task::spawn_blocking(move || {
+            let client = monobank_corporate::blocking::Client::builder(support::key())
+                .base_url(url)
+                .retry(monobank_corporate::RetryPolicy::none())
+                .build()
+                .unwrap();
+            client.grants_iter(None).take(50).collect::<Vec<_>>()
+        })
+        .await
+        .unwrap();
+        assert_eq!(masks(&blocking), ["a", "b", "c"]);
+        assert_eq!(blocking.len(), 5);
+        assert!(blocking[1].is_err() && blocking[3].is_err(), "{blocking:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_without_grants_ends_the_walk_with_an_error() {
+    let (server, client) = setup().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let rows = walk(&client, None).await;
+    assert_eq!(rows.len(), 1);
+    assert!(matches!(rows[0], Err(Error::Decode(_))), "{rows:?}");
 }
 
 async fn walk(client: &Client, limit: Option<u8>) -> Vec<Result<GrantInfo>> {

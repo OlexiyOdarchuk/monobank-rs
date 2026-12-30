@@ -11,7 +11,7 @@ mod support;
 
 use monobank_corporate::signature::{Document, DocumentType, SignatureRequest, SignatureStatus};
 use monobank_corporate::{
-    AccessDenied, AccessRequest, AuthStatus, ClientInfo, Error, GrantsPage, Permission,
+    AccessDenied, AccessEnd, AccessRequest, AuthStatus, ClientInfo, Error, GrantsPage, Permission,
     Registration, RequestId, SendId, Settings,
 };
 use serde_json::{Value, json};
@@ -112,9 +112,11 @@ fn null_lists_of_a_signing_status_read_as_missing() {
 
 #[test]
 fn a_null_send_id_of_a_grant_is_left_out() {
-    let page: GrantsPage = read(&json!({"grants": [{"sendIds": ["jar/a", null]}]}));
+    let page: GrantsPage = read(&json!({"grants": [
+        {"requestIdMask": "m", "sendIds": ["jar/a", null]},
+    ]}));
     assert_eq!(page.grants[0].send_ids.len(), 1);
-    let page: GrantsPage = read(&json!({"grants": [{"sendIds": null}]}));
+    let page: GrantsPage = read(&json!({"grants": [{"requestIdMask": "m", "sendIds": null}]}));
     assert!(page.grants[0].send_ids.is_empty());
 }
 
@@ -399,4 +401,61 @@ async fn only_the_redirect_url_takes_an_applications_scheme() {
         );
     }
     assert_eq!(support::request_count(&server).await, 0);
+}
+
+/// Rows that do not say which access they are about, or are no rows at all. None of
+/// them may read as a grant (and so as one without an end).
+fn unreadable_grants() -> [Value; 6] {
+    [
+        Value::Null,
+        json!({}),
+        json!({"name": "Шевченко Тарас", "expiresAt": "2026-11-01T09:00:00Z"}),
+        json!({"requestIdMask": " ", "name": "Шевченко Тарас"}),
+        json!({"requestIdMask": 5}),
+        json!("Шевченко Тарас"),
+    ]
+}
+
+#[tokio::test]
+async fn an_unreadable_grant_fails_the_page_and_is_named_by_its_number() {
+    for row in unreadable_grants() {
+        let (server, client) = setup().await;
+        let body = json!({"grants": [{"requestIdMask": "a"}, row]}).to_string();
+        mount(&server, "GET", "/personal/corp/grants", 200, &body).await;
+        let error = client.grants(None, None).await.unwrap_err();
+        let Error::Decode(_) = error else {
+            panic!("{body}: {error:?}");
+        };
+        let text = format!("{error} {error:?}");
+        assert!(text.contains("item 2 of the list"), "{text}");
+        assert!(!text.contains("Шевченко"), "{text}");
+    }
+}
+
+/// Only what identifies the access is required: any other odd field reads as missing.
+#[test]
+fn odd_fields_of_a_grant_do_not_fail_it() {
+    let page: GrantsPage = read(&json!({"grants": [{
+        "requestIdMask": "m", "name": 5, "permissions": [], "sendIds": "jar/a",
+        "grantedAt": {}, "expiresAt": 7,
+    }]}));
+    let grant = &page.grants[0];
+    assert_eq!(grant.name, None);
+    assert_eq!(grant.permissions, None);
+    assert!(grant.send_ids.is_empty());
+    assert_eq!(grant.granted_at, None);
+    assert!(matches!(grant.expires_at, AccessEnd::Unknown(_)));
+}
+
+#[tokio::test]
+async fn an_answer_without_grants_is_a_decode_error() {
+    for body in ["{}", "[]", "", r#"{"nextCursor":"c"}"#] {
+        let (server, client) = setup().await;
+        mount(&server, "GET", "/personal/corp/grants", 200, body).await;
+        let result = client.grants(None, None).await;
+        assert!(
+            matches!(result, Err(Error::Decode(_))),
+            "{body:?}: {result:?}"
+        );
+    }
 }

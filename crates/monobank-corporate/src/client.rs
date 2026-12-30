@@ -209,12 +209,15 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// An error is the stream's last item; the grants before it are correct.
+    /// A row that cannot be read is an [`Error::Decode`] item naming its number on the
+    /// page, and the stream goes on: the other grants and the next pages still come.
+    /// (`try_collect` and `?` stop there.) Any other error is the stream's last item.
+    /// The grants given are correct.
     ///
     /// - [`Error::InvalidRequest`] for a limit outside 1..=100; nothing is sent.
     /// - [`Error::Api`], [`Error::Transport`], [`Error::ResponseTooLarge`]: as
     ///   [`grants`](Self::grants).
-    /// - [`Error::Decode`]: an unreadable page; or, after that page's grants, a
+    /// - [`Error::Decode`]: an unreadable page or row; or, after that page's grants, a
     ///   `nextCursor` the bank has given before, or a walk of 100 000 pages.
     ///
     /// ```no_run
@@ -237,13 +240,18 @@ impl Client {
             Ok(pager) => (Some(pager), None),
             Err(error) => (None, Some(error)),
         };
-        let state = (self.clone(), pager, failure, VecDeque::<GrantInfo>::new());
+        let state = (
+            self.clone(),
+            pager,
+            failure,
+            VecDeque::<Result<GrantInfo>>::new(),
+        );
         futures_util::stream::unfold(
             state,
             |(client, mut pager, mut failure, mut grants)| async move {
                 loop {
                     if let Some(grant) = grants.pop_front() {
-                        return Some((Ok(grant), (client, pager, failure, grants)));
+                        return Some((grant, (client, pager, failure, grants)));
                     }
                     if let Some(error) = failure.take() {
                         return Some((Err(error), (client, None, None, grants)));
