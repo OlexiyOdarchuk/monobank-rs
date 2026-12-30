@@ -5,21 +5,27 @@
 //! [`SaveCardData`](crate::SaveCardData); its token then comes in
 //! [`WalletData`](crate::invoice::WalletData).
 
-use std::fmt;
+use core::fmt;
 
-use monobank_core::{ApiRequest, Result, Secret};
+use monobank_core::{ApiRequest, Call, Secret};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id, require_no_verification, require_positive};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::empty;
 use crate::common::{CardToken, InitiationKind, MaskedPan, PaymentType, WalletId};
+use crate::common::{require_id, require_no_verification, require_positive};
 use crate::invoice::PaymentResult;
 use crate::order::MerchantPaymInfo;
+use crate::prelude::*;
 use crate::redact::origin_opt;
 
 const WALLET: &str = "/api/merchant/wallet";
 const CARD: &str = "/api/merchant/wallet/card";
-const PAYMENT: &str = "/api/merchant/wallet/payment";
+pub(crate) const PAYMENT: &str = "/api/merchant/wallet/payment";
 
 /// A saved card in a wallet, from [`Client::wallet`].
 ///
@@ -190,7 +196,11 @@ struct WalletPaymentBody<'a> {
     payment_type: Option<&'a PaymentType>,
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// The saved cards in a buyer's wallet.
     ///
     /// `GET /api/merchant/wallet?walletId=...`.
@@ -209,10 +219,10 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/wallet")]
-    pub async fn wallet(&self, wallet: &WalletId) -> Result<Vec<WalletCard>> {
+    pub fn wallet(&self, wallet: &WalletId) -> Vec<WalletCard> {
         let id = wallet.as_str();
         let api = ApiRequest::get(WALLET).query_opt("walletId", (!id.is_empty()).then_some(id));
-        Ok(self.send::<WalletBody>(api).await?.wallet)
+        Call::json(api).map(|body: WalletBody| body.wallet)
     }
 
     /// Deletes a saved card.
@@ -221,7 +231,7 @@ impl Client {
     /// [Official docs](https://monobank.ua/api-docs/acquiring/extras/tokens/delete--api--merchant--wallet--card).
     ///
     /// Sent once; after [`Error::Transport`](crate::Error::Transport), list the wallet
-    /// ([`wallet`](Self::wallet)) to see whether the card is gone. The token goes in the
+    /// ([`wallet`](Client::wallet)) to see whether the card is gone. The token goes in the
     /// query string, which the SDK never writes to logs or errors.
     ///
     /// # Errors
@@ -233,10 +243,10 @@ impl Client {
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/wallet/card")]
-    pub async fn delete_card(&self, card: &CardToken) -> Result<()> {
+    pub fn delete_card(&self, card: &CardToken) -> () {
         require_id(card.expose_secret(), "the card token is empty")?;
         let api = ApiRequest::delete(CARD).query("cardToken", card.expose_secret());
-        self.send_empty(api).await
+        empty(api)
     }
 
     /// Charges a saved card, or an Apple Pay or Google Pay token.
@@ -270,9 +280,9 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
     ///   with a success status, so it accepted the request and the money may have
     ///   moved; do not repeat, read the status.
+    #[guard(guard_split_lines("wallet_payment", request.merchant_paym_info.as_ref()))]
     #[doc(alias = "/api/merchant/wallet/payment")]
-    pub async fn wallet_payment(&self, request: &WalletPaymentRequest) -> Result<PaymentResult> {
-        self.guard_split_lines("wallet_payment", request.merchant_paym_info.as_ref())?;
+    pub fn wallet_payment(&self, request: &WalletPaymentRequest) -> PaymentResult {
         // Before the amount: a verification has none, and the type is what is wrong.
         require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
@@ -306,7 +316,6 @@ impl Client {
             webhook_url: request.webhook_url.as_deref(),
             payment_type: request.payment_type.as_ref(),
         };
-        let api = self.with_cms(ApiRequest::post(PAYMENT).json(&body)?);
-        self.send(api).await
+        ApiRequest::post(PAYMENT).json(&body)?
     }
 }
