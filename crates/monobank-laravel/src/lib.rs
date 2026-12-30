@@ -98,7 +98,8 @@
 //! and the access tokens the bank got from a token endpoint: the package's own, from
 //! `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`
 //! (`POST /webhooks/monobank/business/token`), or the app's, registered as
-//! `BusinessWebhookTokens`. Without the secret and the tokens, [`webhooks`] leaves that
+//! `BusinessWebhookTokens`. While the signing secret is replaced, the old one goes into
+//! `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`. Without the secret and the tokens, [`webhooks`] leaves that
 //! route off; see [`webhook`](crate::webhook#the-token-endpoint).
 //!
 //! Each new, signed delivery becomes an event: `PersonalWebhook`, `AcquiringWebhook`,

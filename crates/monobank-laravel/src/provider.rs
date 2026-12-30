@@ -59,7 +59,7 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// | `acquiring` | `monobank::acquiring::Client` built with `Mode::Test` | `MONOBANK_ACQUIRING_TEST_TOKEN` is set |
 /// | `business` | `monobank::business::Client` | `MONOBANK_BUSINESS_TOKEN` is set |
 /// | `business` | `monobank::business::webhook::TokenEndpoint` | `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` are set (the `..._PREVIOUS_...` pair is optional) |
-/// | `business` | `monobank::business::webhook::Receiver` | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` is set, and the tokens come from that `TokenEndpoint` or from the app's `BusinessWebhookTokens` |
+/// | `business` | `monobank::business::webhook::Receiver` | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` is set (the `..._PREVIOUS_SIGNING_SECRET` is optional), and the tokens come from that `TokenEndpoint` or from the app's `BusinessWebhookTokens` |
 /// | `installment` | `monobank::installment::Client` (production) | `MONOBANK_INSTALLMENT_STORE_ID` and `MONOBANK_INSTALLMENT_SECRET` are set |
 /// | `corporate` | `monobank::corporate::Client` | `MONOBANK_CORPORATE_KEY_FILE` is set |
 /// | `openbanking` | `monobank::openbanking::Client` | `MONOBANK_OPENBANKING_CERT_FILE` and `MONOBANK_OPENBANKING_KEY_FILE` are set (`MONOBANK_OPENBANKING_ENVIRONMENT`, `production` or `stage`, and `MONOBANK_OPENBANKING_ROOT_CERT_FILE` are optional) |
@@ -105,8 +105,9 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, the Open Banking
 /// certificate or its key is set without the other, `MONOBANK_OPENBANKING_ENVIRONMENT` is
 /// neither `production` nor `stage`, a pair of the business token endpoint's credentials
-/// is half set (or the previous pair is set without the current one), a token secret is
-/// shorter than 32 bytes, or a webhook path secret is set but not at least 32
+/// is half set (or the previous pair is set without the current one), the previous signing
+/// secret of the business webhook is set without the current one or equals it, a token
+/// secret is shorter than 32 bytes, or a webhook path secret is set but not at least 32
 /// characters of `A-Z a-z 0-9 - _` (or is missing while its route is mounted; see
 /// [`webhook`](crate::webhook#the-path-secret)). The message names the variable and never
 /// its value. A variable set while its API's feature is off is not an error: the boot logs
@@ -435,10 +436,11 @@ fn register_business_token_endpoint(app: &mut Registrar) {
 fn register_business_receiver(app: &mut Registrar) {
     use monobank::business::webhook::TokenEndpoint;
 
-    let secret = app
-        .config()
-        .get::<MonobankConfig>()
-        .and_then(|config| usable_secret(config.business_webhook_signing_secret.as_ref()));
+    let config = app.config().get::<MonobankConfig>();
+    let secret =
+        config.and_then(|config| usable_secret(config.business_webhook_signing_secret.as_ref()));
+    let previous = config
+        .and_then(|config| usable_secret(config.business_webhook_previous_signing_secret.as_ref()));
     // The tokens of the package's token endpoint, or a placeholder when it has no
     // credentials. The app's own `BusinessWebhookTokens` replaces either.
     app.singleton(|app: Container| async move {
@@ -463,6 +465,7 @@ fn register_business_receiver(app: &mut Registrar) {
     app.instance(crate::business::BusinessRouteOff::default());
     app.singleton(move |app: Container| {
         let secret = secret.clone();
+        let previous = previous.clone();
         async move {
             let tokens = app.resolve::<crate::BusinessWebhookTokens>().await;
             let Some(secret) = secret else {
@@ -493,6 +496,9 @@ fn register_business_receiver(app: &mut Registrar) {
             }
             let mut receiver =
                 monobank::business::webhook::Receiver::builder(secret, move || tokens.active());
+            if let Some(previous) = previous {
+                receiver = receiver.add_signing_secret(previous);
+            }
             if let Some(deduper) = shared_deduper(&app).await? {
                 receiver = receiver.deduper(deduper);
             }

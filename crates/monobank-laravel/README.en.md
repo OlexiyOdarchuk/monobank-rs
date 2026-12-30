@@ -140,7 +140,10 @@ serves that endpoint: set the webhook's `login` and `token_secret` in
 32 bytes), mount `business_token_routes` (or `webhooks`), and give the bank
 `<origin>/webhooks/monobank/business/token` as `token_url`; the route's tokens are the ones
 the corp-api route accepts. While the secret is replaced, the old pair goes into
-`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`.
+`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`,
+and the old `signingSecret`, if it changes too, into
+`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`: the receiver accepts deliveries signed with
+either.
 With a token endpoint of your own, register a `BusinessWebhookTokens` in `with_services`
 instead. With neither the signing secret nor tokens, `monobank_laravel::webhooks` leaves
 this route off (404, one `info` line in the log); with only one of the two the app does not

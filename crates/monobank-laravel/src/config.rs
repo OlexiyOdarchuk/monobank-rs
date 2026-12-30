@@ -41,6 +41,7 @@ use monobank::Secret;
 /// | Field | Variable | Route |
 /// |---|---|---|
 /// | [`business_webhook_signing_secret`](Self::business_webhook_signing_secret) | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | `/webhooks/monobank/business` |
+/// | [`business_webhook_previous_signing_secret`](Self::business_webhook_previous_signing_secret) | `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` | the same, while the secret is replaced |
 ///
 /// and the credentials the bank presents to the business webhook's token endpoint, the
 /// `login` and `token_secret` given to `save_webhook` (see
@@ -110,6 +111,14 @@ pub struct MonobankConfig {
     /// app registers its own receiver.
     #[env("MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET")]
     pub business_webhook_signing_secret: Option<Secret>,
+
+    /// The previous `signingSecret`, while it is replaced: the business receiver accepts
+    /// a delivery signed with either. It needs
+    /// [`business_webhook_signing_secret`](Self::business_webhook_signing_secret) and
+    /// must differ from it. Remove it 30 minutes or more after `save_webhook` got the new
+    /// one.
+    #[env("MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET")]
+    pub business_webhook_previous_signing_secret: Option<Secret>,
 
     /// The `login` of the corp-api payment webhook, as given to `save_webhook`: the bank
     /// presents it to the token endpoint as `client_id`. With
@@ -188,6 +197,8 @@ pub(crate) const ACQUIRING_TOKEN: &str = "MONOBANK_ACQUIRING_TOKEN";
 pub(crate) const ACQUIRING_TEST_TOKEN: &str = "MONOBANK_ACQUIRING_TEST_TOKEN";
 pub(crate) const BUSINESS_TOKEN: &str = "MONOBANK_BUSINESS_TOKEN";
 pub(crate) const BUSINESS_WEBHOOK_SIGNING_SECRET: &str = "MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET";
+pub(crate) const BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET: &str =
+    "MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET";
 pub(crate) const BUSINESS_WEBHOOK_LOGIN: &str = "MONOBANK_BUSINESS_WEBHOOK_LOGIN";
 pub(crate) const BUSINESS_WEBHOOK_TOKEN_SECRET: &str = "MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET";
 pub(crate) const BUSINESS_WEBHOOK_PREVIOUS_LOGIN: &str = "MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN";
@@ -278,6 +289,11 @@ impl MonobankConfig {
                 cfg!(feature = "business"),
                 BUSINESS_WEBHOOK_SIGNING_SECRET,
                 exposed(self.business_webhook_signing_secret.as_ref()),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET,
+                exposed(self.business_webhook_previous_signing_secret.as_ref()),
             ),
             (
                 cfg!(feature = "business"),
@@ -396,6 +412,7 @@ impl MonobankConfig {
         }
 
         if cfg!(feature = "business") {
+            self.check_previous_signing_secret()?;
             self.check_token_credentials()?;
         }
 
@@ -419,6 +436,28 @@ impl MonobankConfig {
     /// `APP_ENV`'s value (the default when it is unset).
     pub(crate) fn test_token_in_production(&self, production: bool) -> bool {
         production && cfg!(feature = "acquiring") && self.acquiring_test_token.is_some()
+    }
+
+    /// The previous signing secret serves only beside the current one, and differs from
+    /// it: an equal one means the new value went into neither or both variables, and the
+    /// deliveries signed with the other secret would be refused.
+    fn check_previous_signing_secret(&self) -> Result<(), String> {
+        let Some(previous) = exposed(self.business_webhook_previous_signing_secret.as_ref()) else {
+            return Ok(());
+        };
+        match exposed(self.business_webhook_signing_secret.as_ref()) {
+            None => Err(format!(
+                "{BUSINESS_WEBHOOK_SIGNING_SECRET} is not set: \
+                 {BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET} is, which serves only beside \
+                 the current one"
+            )),
+            Some(current) if current == previous => Err(format!(
+                "{BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET} equals \
+                 {BUSINESS_WEBHOOK_SIGNING_SECRET}: set the previous one to the secret \
+                 being replaced, or remove it"
+            )),
+            Some(_) => Ok(()),
+        }
     }
 
     /// The token endpoint's pairs: each whole, the previous one only beside the current
@@ -611,6 +650,12 @@ impl MonobankConfig {
                 BUSINESS_WEBHOOK_SIGNING_SECRET,
                 "business",
                 self.business_webhook_signing_secret.is_some(),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET,
+                "business",
+                self.business_webhook_previous_signing_secret.is_some(),
             ),
             (
                 cfg!(feature = "business"),
@@ -818,8 +863,18 @@ mod tests {
             (BUSINESS_WEBHOOK_TOKEN_SECRET, "bs"),
             (BUSINESS_WEBHOOK_PREVIOUS_LOGIN, "bpl"),
             (BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET, "bps"),
+            (BUSINESS_WEBHOOK_SIGNING_SECRET, "bw"),
+            (BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "bpw"),
         ]);
         let config = MonobankConfig::from_env(&env);
+        assert_eq!(
+            exposed(config.business_webhook_signing_secret.as_ref()),
+            Some("bw")
+        );
+        assert_eq!(
+            exposed(config.business_webhook_previous_signing_secret.as_ref()),
+            Some("bpw")
+        );
         assert_eq!(exposed(config.business_webhook_login.as_ref()), Some("bl"));
         assert_eq!(
             exposed(config.business_webhook_token_secret.as_ref()),
@@ -877,6 +932,10 @@ mod tests {
             (INSTALLMENT_SECRET, "installment-secret"),
             (PERSONAL_WEBHOOK_PATH_SECRET, "personal-path-secret"),
             (ACQUIRING_WEBHOOK_PATH_SECRET, "acquiring-path-secret"),
+            (
+                BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET,
+                "business-previous-signing-secret",
+            ),
             (BUSINESS_WEBHOOK_LOGIN, "business-login-secret"),
             (BUSINESS_WEBHOOK_TOKEN_SECRET, "business-token-secret"),
             (
@@ -890,6 +949,7 @@ mod tests {
         ]);
         let shown = format!("{:?}", MonobankConfig::from_env(&env));
         for value in [
+            "business-previous-signing-secret",
             "business-login-secret",
             "business-token-secret",
             "business-previous-login-secret",
@@ -1363,6 +1423,74 @@ mod tests {
     }
 
     #[test]
+    fn the_previous_signing_secret_needs_the_current_one() {
+        if !cfg!(feature = "business") {
+            return;
+        }
+        let error = token_config(&[(BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "old-signing")])
+            .check()
+            .unwrap_err();
+        assert!(
+            error.starts_with(&format!("{BUSINESS_WEBHOOK_SIGNING_SECRET} is not set")),
+            "{error}"
+        );
+        assert!(
+            error.contains(BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET),
+            "{error}"
+        );
+        assert!(!error.contains("old-signing"), "{error}");
+    }
+
+    #[test]
+    fn a_blank_previous_signing_secret_stops_the_start() {
+        if !cfg!(feature = "business") {
+            return;
+        }
+        let error = token_config(&[
+            (BUSINESS_WEBHOOK_SIGNING_SECRET, "new-signing"),
+            (BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "  "),
+        ])
+        .check()
+        .unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "{BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET} is set but blank"
+            )),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_previous_signing_secret_equal_to_the_current_one_stops_the_start() {
+        if !cfg!(feature = "business") {
+            return;
+        }
+        let error = token_config(&[
+            (BUSINESS_WEBHOOK_SIGNING_SECRET, "same-signing"),
+            (BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "same-signing"),
+        ])
+        .check()
+        .unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "{BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET} equals \
+                 {BUSINESS_WEBHOOK_SIGNING_SECRET}"
+            )),
+            "{error}"
+        );
+        assert!(!error.contains("same-signing"), "{error}");
+    }
+
+    #[test]
+    fn two_signing_secrets_need_no_previous_token_pair() {
+        let config = token_config(&[
+            (BUSINESS_WEBHOOK_SIGNING_SECRET, "new-signing"),
+            (BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "old-signing"),
+        ]);
+        assert_eq!(config.check(), Ok(()));
+    }
+
+    #[test]
     fn nothing_set_is_fine() {
         let config = MonobankConfig::from_env(&Env::default());
         assert!(config.check().is_ok());
@@ -1377,6 +1505,7 @@ mod tests {
             (ACQUIRING_TEST_TOKEN, "t"),
             (BUSINESS_TOKEN, "b"),
             (BUSINESS_WEBHOOK_SIGNING_SECRET, "bw"),
+            (BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "bpw"),
             (INSTALLMENT_STORE_ID, "s"),
             (INSTALLMENT_SECRET, "x"),
             (CORPORATE_KEY_FILE, "c"),
@@ -1402,6 +1531,7 @@ mod tests {
         if !cfg!(feature = "business") {
             expected.push((BUSINESS_TOKEN, "business"));
             expected.push((BUSINESS_WEBHOOK_SIGNING_SECRET, "business"));
+            expected.push((BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET, "business"));
             for name in [
                 BUSINESS_WEBHOOK_LOGIN,
                 BUSINESS_WEBHOOK_TOKEN_SECRET,

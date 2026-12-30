@@ -143,7 +143,9 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 32 байти), додайте `business_token_routes` (або `webhooks`) і дайте банку
 `<домен>/webhooks/monobank/business/token` як `token_url`; токени цього маршруту приймає
 маршрут corp-api. Поки секрет замінюють, стара пара йде в
-`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` і `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`.
+`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` і `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`,
+а старий `signingSecret`, якщо він теж змінюється, в
+`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`: приймач пропускає доставки з будь-яким із двох.
 Якщо token endpoint у вас свій, зареєструйте натомість `BusinessWebhookTokens` у
 `with_services`. Якщо немає ні секрету підпису, ні токенів, `monobank_laravel::webhooks`
 лишає цей маршрут вимкненим (404, один рядок `info` у лозі); якщо є лише щось одне,

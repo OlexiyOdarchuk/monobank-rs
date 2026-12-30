@@ -118,7 +118,9 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   refused naming `APP_URL`.
 - **The corp-api route** (#91, after the receiver of #65). `POST
   /webhooks/monobank/business`. The `signingSecret` is a variable
-  (`MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`); the access tokens come from a token
+  (`MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, and while it is replaced the old one in
+  `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`, which stops the start without the current
+  one or equal to it, #438); the access tokens come from a token
   endpoint, the package's (below) or the app's, whose tokens the app registers as
   `BusinessWebhookTokens`, and the provider builds the receiver. Decided by the maintainer,
   2026-12-23: these names and the provider building the receiver with the shared deduper;
