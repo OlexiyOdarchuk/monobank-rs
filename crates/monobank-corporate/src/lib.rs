@@ -19,7 +19,7 @@
 //! | Apply for access to the API | [`register`](LinkClient::register), [`registration_status`](LinkClient::registration_status), [`cancel_registration`](LinkClient::cancel_registration) |
 //! | The company | [`settings`](LinkClient::settings), [`update`](LinkClient::update), [`rename`](LinkClient::rename), [`cancel_rename`](LinkClient::cancel_rename) |
 //! | Ask a client for access | [`request_access`](LinkClient::request_access), [`access_status`](LinkClient::access_status), [`revoke_grant`](LinkClient::revoke_grant) |
-//! | A client's data | [`client_info`](LinkClient::client_info), [`statement`](LinkClient::statement), [`statement_stream`] |
+//! | A client's data | [`client_info`](LinkClient::client_info), [`statement`](LinkClient::statement), [`statement_stream`] (blocking: `statement_iter`) |
 //! | New transactions of all clients | [`set_webhook`](LinkClient::set_webhook), [`delete_webhook`](LinkClient::delete_webhook), [`webhook::Receiver`] |
 //! | Documents signed with monoКЕП | [`create_signature`](LinkClient::create_signature), [`signature_status`](LinkClient::signature_status), [`cancel_signature`](LinkClient::cancel_signature), [`signature::parse_callback`] (unauthenticated: ask `signature_status`) |
 //! | Exchange rates, the bank's key (no signature) | [`PublicClient`] (`GET /bank/currency`, `GET /bank/sync`) |
@@ -196,11 +196,11 @@
     )
 )]
 #![cfg_attr(
-    any(feature = "tokio", feature = "blocking"),
-    doc = "[`statement_stream`]: crate::LinkClient::statement_stream"
+    feature = "tokio",
+    doc = "[`statement_stream`]: crate::Client::statement_stream"
 )]
 #![cfg_attr(
-    not(any(feature = "tokio", feature = "blocking")),
+    not(feature = "tokio"),
     doc = concat!(
         "[`statement_stream`]: https://docs.rs/monobank-corporate/",
         env!("CARGO_PKG_VERSION"),
