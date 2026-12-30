@@ -547,11 +547,28 @@ monobank_core::string_enum! {
 }
 
 impl RegistryStatus {
-    /// Whether the status will not change any more: [`Failed`](Self::Failed) or
-    /// [`Succeeded`](Self::Succeeded).
+    /// Whether the status will not change any more: [`is_failed`](Self::is_failed),
+    /// [`Succeeded`](Self::Succeeded), or `PAYMENTS_DONE`, an older spelling of it that
+    /// the spec no longer lists (read as [`Unknown`](Self::Unknown)).
     #[must_use]
     pub fn is_final(&self) -> bool {
-        matches!(self, Self::Failed | Self::Succeeded)
+        self.is_failed()
+            || match self {
+                Self::Succeeded => true,
+                Self::Unknown(status) => status == "PAYMENTS_DONE",
+                _ => false,
+            }
+    }
+
+    /// Whether the registry was declined: [`Failed`](Self::Failed), or `FAIL`, an older
+    /// spelling of it that the spec no longer lists.
+    #[must_use]
+    pub fn is_failed(&self) -> bool {
+        match self {
+            Self::Failed => true,
+            Self::Unknown(status) => status == "FAIL",
+            _ => false,
+        }
     }
 }
 
@@ -1548,6 +1565,5 @@ mod tests {
         assert!(RegistryStatus::Failed.is_final());
         assert!(RegistryStatus::Succeeded.is_final());
         assert!(!RegistryStatus::Saved.is_final());
-        assert!(!RegistryStatus::from("FAIL").is_final());
     }
 }
