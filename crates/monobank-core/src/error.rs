@@ -436,9 +436,16 @@ struct ResponseTooLargeInner {
     route: &'static str,
     status: StatusCode,
     limit: usize,
+    after_write: bool,
 }
 
 impl ResponseTooLarge {
+    /// Marks the answer to a change, as [`DecodeError::after_write`].
+    pub(crate) fn after_write(mut self) -> Self {
+        self.0.after_write = true;
+        self
+    }
+
     /// An answer to `method route` with `status` that went past `limit` bytes.
     #[doc(hidden)]
     #[must_use]
@@ -448,6 +455,7 @@ impl ResponseTooLarge {
             route,
             status,
             limit,
+            after_write: false,
         }))
     }
 
@@ -484,7 +492,11 @@ impl fmt::Display for ResponseTooLarge {
             "the answer to {} {} (HTTP {}) is larger than the limit of {} bytes; \
              the SDK stopped reading it",
             e.method, e.route, e.status, e.limit
-        )
+        )?;
+        if e.after_write {
+            f.write_str("; the action may have been done: check before you repeat it")?;
+        }
+        Ok(())
     }
 }
 

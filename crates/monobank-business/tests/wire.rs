@@ -73,9 +73,13 @@ async fn an_idempotency_key_reaches_the_bank_as_its_utf8_bytes() {
     }
 }
 
-/// A server that answers every request with a 200 whose body stops short of its
-/// announced length, and closes the connection.
-fn breaking_server() -> String {
+const SHORT: &str = "Content-Length: 500\r\nConnection: close\r\n\r\n{\"result\": {";
+/// Announces more than the 8 MiB a call reads.
+const TOO_LARGE: &str = "Content-Length: 100000000\r\nConnection: close\r\n\r\n";
+
+/// A server that answers every request with a 200 that goes on as `rest` says, and
+/// closes the connection.
+fn breaking_server(rest: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -100,11 +104,9 @@ fn breaking_server() -> String {
                     break;
                 }
             }
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
             stream
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                      Content-Length: 500\r\nConnection: close\r\n\r\n{\"result\": {",
-                )
+                .write_all(format!("{head}{rest}").as_bytes())
                 .unwrap();
         }
     });
@@ -112,7 +114,7 @@ fn breaking_server() -> String {
 }
 
 fn outcome_unknown<T: std::fmt::Debug>(result: Result<T, Error>, applied: bool) {
-    let Err(error @ Error::Transport(_)) = result else {
+    let Err(error @ (Error::Transport(_) | Error::ResponseTooLarge(_))) = result else {
         panic!("{result:?}");
     };
     let text = error.to_string();
@@ -121,7 +123,12 @@ fn outcome_unknown<T: std::fmt::Debug>(result: Result<T, Error>, applied: bool) 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broken_answer_to_a_change_says_the_outcome_is_unknown() {
-    let url = breaking_server();
+    for rest in [SHORT, TOO_LARGE] {
+        changes_and_reads(breaking_server(rest)).await;
+    }
+}
+
+async fn changes_and_reads(url: String) {
     let batch = || {
         PayslipBatch::new(
             Period::new(2026, 1).unwrap(),
@@ -136,11 +143,14 @@ async fn a_broken_answer_to_a_change_says_the_outcome_is_unknown() {
         .retry(RetryPolicy::none())
         .build()
         .unwrap();
+    let january = Period::new(2026, 1).unwrap();
     outcome_unknown(client.upload_payslips(&batch()).await, true);
+    outcome_unknown(client.send_payslips(january).await, true);
     outcome_unknown(client.accounts().await, false);
     tokio::task::spawn_blocking(move || {
         let client = blocking_on(url);
         outcome_unknown(client.upload_payslips(&batch()), true);
+        outcome_unknown(client.send_payslips(january), true);
         outcome_unknown(client.accounts(), false);
     })
     .await
