@@ -77,10 +77,9 @@
 //! the statement limit counts per token, monobank's support said on 2026-12-23 (a live
 //! check on 2026-12-24 found it not enforced at all: one observation, not a
 //! guarantee). Keep the [`ClientInfo`], and give the [`Client`] a rate limiter so it
-//! waits instead: [`IntervalLimiter::per_key`] of 60 s keys statements by account;
-//! [`IntervalLimiter::new`] of 60 s allows one call of any kind per 60 s, which keeps
-//! statements within a per-token limit (with one client or one shared limiter per
-//! token).
+//! waits instead: [`IntervalLimiter::per_key`] of 60 s allows one statement call per
+//! 60 s, whatever the account, and [`client_info`](Client::client_info) does not wait
+//! for it. Give each token a limiter of its own; clients of one token share one.
 //! [`statement_stream`](Client::statement_stream) waits 60 s between its own calls.
 //!
 //! The bank updates the rate table at most once in 5 minutes and answers frequent calls
@@ -185,6 +184,33 @@ pub use monobank_core::{
     RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
 };
 pub use monobank_types::{Category, Currency, Mcc, Money};
+
+/// Hooks for the fuzz targets (`fuzz/`, plans/fuzz.md), in no build but cargo-fuzz's.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod __fuzz {
+    /// See the relay's `fuzz_read_bodies`.
+    #[must_use]
+    pub fn relay_bodies(body: &[u8]) -> [Option<String>; 4] {
+        crate::webhook::relay::fuzz_read_bodies(body)
+    }
+
+    /// The query of `GET /relay/v1/events/next`: the cursor written back and the wait,
+    /// or the refusal's text.
+    ///
+    /// # Errors
+    ///
+    /// The refusal's text.
+    pub fn relay_pull_query(query: Option<&str>) -> Result<(Option<String>, u64), String> {
+        crate::webhook::relay::fuzz_read_pull_query(query)
+    }
+
+    /// A pull cursor read and written back, or `None` if it is not one.
+    #[must_use]
+    pub fn relay_cursor(text: &str) -> Option<String> {
+        crate::webhook::relay::fuzz_cursor(text)
+    }
+}
 
 /// What `monobank-corporate` shares with this crate; not part of the API.
 #[doc(hidden)]

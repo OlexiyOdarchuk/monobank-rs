@@ -109,7 +109,8 @@ test = true
 
 [[example]]
 name = "errors"
-required-features = ["personal"]
+required-features = ["personal", "acquiring", "business"]
+test = true
 
 [[example]]
 name = "webhook_relay"
@@ -154,7 +155,7 @@ required-features = ["personal", "actix-web"]
 
 [[example]]
 name = "offline"
-required-features = ["personal", "acquiring", "installment"]
+required-features = ["personal", "acquiring", "installment", "business", "corporate"]
 test = true
 
 # One runnable program per API that has no other (#15). Read-only unless the file says

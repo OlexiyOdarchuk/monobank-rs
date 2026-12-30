@@ -497,7 +497,7 @@ pub(crate) mod account_calls {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty, or
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank, or
     /// `psu_ip_address` is IPv6; the errors of the answer come from
     /// [`Call::finish`](monobank_core::Call::finish).
     #[doc(alias = "/v2/accounts")]
@@ -540,7 +540,7 @@ pub(crate) mod account_calls {
     /// # Errors
     ///
     /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
-    /// `account` is empty, or `psu_ip_address` is IPv6.
+    /// `account` is blank, or `psu_ip_address` is IPv6.
     #[doc(alias = "/v2/accounts/{accountId}/balances")]
     #[doc(alias = "getBalances")]
     pub fn balances(

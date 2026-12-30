@@ -410,6 +410,22 @@ async fn statement_reads_any_metadata_without_failing() {
     assert!(items[2].metadata.is_empty());
 }
 
+#[test]
+fn a_statement_item_with_an_inexact_number_in_its_metadata_round_trips() {
+    // A number that is not exactly an `f64` (here an integer past `u64`) must read to
+    // the same `f64` from the bank's text and from the text the SDK writes, so a cached
+    // statement is equal to the one read (found for personal's events by the fuzzer).
+    let sent = r#"{"invoiceId":"a","status":"success","date":"2023-01-01T12:00:00Z","amount":1,"ccy":980,
+        "metadata":{"n":[22222222222222222222222222222222222222222222222222222222222222225,0.1,5e-324]}}"#;
+    let item: monobank_acquiring::merchant::StatementItem = serde_json::from_str(sent).unwrap();
+    let text = serde_json::to_string(&item).unwrap();
+    let back: monobank_acquiring::merchant::StatementItem = serde_json::from_str(&text).unwrap();
+    assert!(back == item, "the metadata changed: {text}");
+    let back: monobank_acquiring::merchant::StatementItem =
+        serde_json::from_value(serde_json::to_value(&item).unwrap()).unwrap();
+    assert!(back == item, "the metadata changed through a value");
+}
+
 #[tokio::test]
 async fn statement_decodes_the_agent_fee_and_the_split_receivers() {
     let (server, client) = setup().await;

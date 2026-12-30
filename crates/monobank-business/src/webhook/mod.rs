@@ -23,6 +23,11 @@
 //! signature more than 300 s off this server's clock, a signature version this SDK
 //! does not know. It answers 401 or 413 only where it never can: a token that is not
 //! yours, a wrong signature, a body over the limit. [`Receiver`] has the full table.
+//!
+//! Per bank support (2026-12-24), the bank makes 5 delivery attempts, one every 4
+//! minutes, ignores `Retry-After`, and stops sending once the receiver's token is
+//! changed. The spec says the repeats come about every five minutes, and not to rely
+//! on the exact interval or a fixed number of attempts.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -70,6 +75,9 @@ monobank_core::id_type! {
 }
 monobank_core::id_type! {
     /// The bank's delivery attempt (`X-Bank-Delivery-Id`).
+    ///
+    /// Per bank support (2026-12-24), this id is new on every delivery attempt: tell
+    /// repeats apart by the [`DedupKey`], never by the delivery id.
     pub struct DeliveryId;
 }
 monobank_core::id_type! {
@@ -134,7 +142,8 @@ impl WebhookEvent {
 ///   `payment_123|DONE|false|payment.incoming`. A redelivery repeats all four (its
 ///   event and delivery UUIDs and its time may be new), while a reversal with the same
 ///   id and status, or the incoming and the outgoing leg of a transfer between the
-///   company's own accounts, is another event;
+///   company's own accounts (which arrives as two events, per bank support,
+///   2026-12-24), is another event;
 /// - an [`Unparsed`](WebhookEvent::Unparsed) event:
 ///   `body|<X-Bank-Event-Type>|<hex SHA-256 of the body>`, the type escaped the same way.
 impl DedupKey for WebhookEvent {
@@ -752,6 +761,23 @@ impl Receiver {
                 "monobank: the on_rejected hook panicked; the answer is unchanged"
             );
         }
+    }
+
+    /// [`verify`](Self::verify) for the fuzz targets (`fuzz/`, plans/fuzz.md): the
+    /// check of a delivery without I/O, `now` in unix seconds.
+    ///
+    /// # Errors
+    ///
+    /// As `verify`.
+    #[cfg(fuzzing)]
+    #[doc(hidden)]
+    pub fn __fuzz_verify(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        now: i64,
+    ) -> Result<WebhookEvent, WebhookError> {
+        self.verify(headers, body, now)
     }
 
     /// Everything but the deduper, in the order of [`Receiver`]'s table (that of

@@ -139,7 +139,7 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401 (the certificate, or a consent
     ///   that is not valid), 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
@@ -177,7 +177,7 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
-    ///   `account` is empty; nothing sent.
+    ///   `account` is blank; nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
@@ -340,6 +340,9 @@ impl ClientBuilder {
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
+    ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
+    ///   ASCII and spaces.
     pub fn build(self) -> Result<Client> {
         let Some(identity) = self.identity else {
             return Err(InvalidRequest::new(
@@ -419,6 +422,9 @@ impl CertificateDeskBuilder {
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
+    ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
+    ///   ASCII and spaces.
     pub fn build(self) -> Result<CertificateDesk> {
         Ok(CertificateDesk {
             transport: self.transport.build()?,

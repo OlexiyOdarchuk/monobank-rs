@@ -1,13 +1,13 @@
 [package]
 name = "monobank-laravel"
 description = "Laravel for Rust package for the monobank SDK: clients from .env, error statuses, startup checks."
-# Its own version line, not the workspace's: the minor follows laravel-rust's, so
-# monobank-laravel 0.5.x works with laravel-rust 0.5 (plans/laravel.md, "Packaging").
+# Its own version line, not the workspace's: the minor follows laravel-rust's
+# (plans/laravel.md, "Packaging").
 # Each new laravel-rust 0.x minor may break the traits our types implement, so it is a
 # new minor here too.
-version = "0.5.0"
+version = "0.7.0"
 edition.workspace = true
-# The exact number laravel-rust 0.5.0 declares. The workspace's `msrv` job leaves this
+# The exact number laravel-rust declares. The workspace's `msrv` job leaves this
 # crate out (`--exclude monobank-laravel`).
 rust-version = "1.99"
 license.workspace = true
@@ -25,7 +25,7 @@ default = ["rustls"]
 personal = ["monobank/personal", "dep:url", "dep:sha2"]
 acquiring = ["monobank/acquiring", "dep:sha2"]
 installment = ["monobank/installment", "dep:sha2"]
-# `monobank/axum` for `TokenError`'s answer: laravel-rust 0.5 is on the same axum 0.8.
+# `monobank/axum` for `TokenError`'s answer: laravel-rust is on the same axum 0.8.
 business = ["monobank/business", "monobank/axum", "dep:sha2"]
 corporate = ["monobank/corporate", "dep:zeroize"]
 openbanking = ["monobank/openbanking", "dep:zeroize"]
@@ -39,7 +39,7 @@ native-tls = ["monobank/native-tls"]
 monobank = { workspace = true }
 # No default features: they would force Inertia and MiniJinja on every app that adds
 # this package (laravel-rust's docs/packages.md).
-laravel-rust = { version = "0.5", default-features = false }
+laravel-rust = { version = "0.7", default-features = false }
 tracing = { workspace = true }
 # Wipes the buffers the key and certificate files are read into (the corporate and Open
 # Banking features); already in the tree through monobank-core and monobank-corporate.
@@ -66,7 +66,7 @@ hmac = { workspace = true }
 sha2 = { workspace = true }
 # The shared deduper's tests run it on the database cache store, on SQLite: the store that
 # several instances of an app share.
-laravel-rust = { version = "0.5", default-features = false, features = ["database-sqlite"] }
+laravel-rust = { version = "0.7", default-features = false, features = ["database-sqlite"] }
 # The webhook tests: a fake bank that serves the keys, and the keys that sign the
 # deliveries (personal secp256k1, acquiring P-256).
 wiremock = { workspace = true }

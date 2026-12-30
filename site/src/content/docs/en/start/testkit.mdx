@@ -1,6 +1,6 @@
 ---
 title: "Offline tests with the monobank Rust SDK"
-description: "Test personal, acquiring and installment handlers with local JSON responses and signed webhooks from monobank-testkit."
+description: "Test personal, corporate, acquiring, installment and corp-api handlers with local JSON responses and signed webhooks from monobank-testkit."
 sidebar:
   order: 4
   label: "Offline tests"
@@ -10,11 +10,22 @@ counterpart: start/testkit
 import Example from '~/components/Example.astro';
 
 Add `monobank-testkit` to your dev-dependencies. Use made-up tokens and data.
-From the SDK checkout, run all three examples in one command.
+From the SDK checkout, run all the examples in one command.
 
 ```sh
-cargo test -p monobank --features personal,acquiring,installment --example offline
+cargo test -p monobank --features personal,acquiring,installment,business,corporate --example offline
 ```
+
+| What | Signer | Local answers |
+|---|---|---|
+| Personal and corporate webhooks | `PersonalWebhookSigner`, its key at `/bank/sync` (`mount_server_key`) | `mount_client_info`, `mount_rates`, `mount_statements` |
+| Acquiring webhooks | `AcquiringWebhookSigner`, its key at `/api/merchant/pubkey` (`mount_pubkey`) | `mount_invoice_status` |
+| Installment callbacks | `InstallmentSigner` with the store's secret | none needed |
+| corp-api | none yet | `mount_json` for any call |
+
+`mount_json(method, path, body)` answers any call with fixed JSON. The `fixtures` module
+has minimal bodies (`client_info`, `statement_item`, `statement_event`, `invoice`,
+`callback`); change their fields with `serde_json::Value` before you mount or sign them.
 
 <Example example="monobank/offline#imports" />
 
@@ -43,3 +54,20 @@ The mock never advances the invoice or posts callbacks on its own.
 The receiver already has the shared secret. It can check the signature without a server.
 
 <Example example="monobank/offline#installment" />
+
+## Corporate
+
+The company's webhook is signed like the personal one, with the bank's key of
+`/bank/sync`, and its receiver is the same type: the personal signer signs it. The bank's
+test POST when the webhook is set has no body, and the receiver answers it 200 without
+the handler.
+
+<Example example="monobank/offline#corporate" />
+
+## corp-api
+
+The testkit has no signer for corp-api webhooks yet. What runs offline today: calls
+against `mount_json`, the token endpoint that answers the bank's login, and the receiver
+refusing a delivery without a signature.
+
+<Example example="monobank/offline#business" />

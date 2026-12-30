@@ -208,6 +208,10 @@
 //! targets are listed too and can be paused or deleted until the process restarts.
 //! With a [`state_file`](RelayApi::state_file) the targets are saved with the keys; a
 //! saved target the options no longer allow is held back (listed as paused) and kept.
+//! While a revocation or a target removal is being saved, the key's targets (or the
+//! removed target) keep queueing but send nothing; the queue is dropped once the save
+//! commits, and delivered if it fails, so a failed save loses no event. A target whose
+//! slot gets another URL is not held: it gets events until the save commits.
 //!
 //! Credentials come in `X-Token`:
 //!
@@ -285,8 +289,10 @@
 //!   lets through. Every drop, and every removed mailbox that still held events, is
 //!   logged as a `warn` with the key id and the count.
 //! - One pull per key at a time (`409 PULL_IN_PROGRESS`); a pull whose client goes
-//!   away frees its place. A waiting pull answers `403` at once when its key is
-//!   revoked, `403` at the end of its wait when the key expired meanwhile, and `503`
+//!   away frees its place. While the revocation of its key is being saved, a waiting
+//!   pull goes on waiting and gets no event (a new pull is refused at once): it answers
+//!   `403` once the revocation is saved, and goes on as before if the save fails. It
+//!   answers `403` at the end of its wait when the key expired meanwhile, and `503`
 //!   at [`Relay::shutdown`]; the events in the mailboxes are lost then.
 //! - The server must let a request take 26 s: a read or write timeout under that cuts
 //!   a pull that waits 25 s. `axum::serve` and hyper have none unless you add one;
@@ -317,6 +323,14 @@
 mod accounts;
 mod address;
 mod api;
+#[cfg(fuzzing)]
+pub(crate) use api::{fuzz_read_bodies, fuzz_read_pull_query};
+
+/// A pull cursor read and written back, for the fuzz targets.
+#[cfg(fuzzing)]
+pub(crate) fn fuzz_cursor(text: &str) -> Option<String> {
+    mailbox::Cursor::parse(text).map(|cursor| cursor.to_string())
+}
 mod deliver;
 mod filter;
 mod mailbox;
@@ -549,11 +563,16 @@ pub(crate) struct Job {
     /// Attempts made so far.
     attempts: u8,
     not_before: Instant,
+    /// Its place in the target's queue, given when it is queued.
+    place: u64,
 }
 
 #[derive(Default)]
 struct TargetState {
+    /// By `place`, ascending.
     waiting: VecDeque<Job>,
+    /// The place of the next job queued.
+    next_place: u64,
     in_flight: usize,
     delivered: u64,
     dropped: u64,
@@ -563,6 +582,9 @@ struct TargetState {
     removed: bool,
     /// Paused (by its owner, or held back): it queues nothing until reopened.
     paused: bool,
+    /// Removals of it, or revocations of its key, being saved: it queues as usual but sends
+    /// nothing until each is released (the save failed) or it is closed (it committed).
+    held: u32,
     /// When a delivery last succeeded, and when the first one after it failed, in unix
     /// seconds; `None` for never.
     last_success: Option<i64>,
@@ -636,16 +658,27 @@ impl Target {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queues a job, dropping the oldest waiting one when the queue is full.
-    fn push(&self, state: &mut TargetState, job: Job) {
-        if state.waiting.len() >= MAX_QUEUED && state.waiting.pop_front().is_some() {
+    /// Queues a job at the end, dropping the oldest waiting one when the queue is full.
+    fn push(&self, state: &mut TargetState, mut job: Job) {
+        job.place = state.next_place;
+        state.next_place = state.next_place.saturating_add(1);
+        self.put_back(state, job);
+    }
+
+    /// Puts a job taken from the queue back in its place, dropping the oldest waiting one
+    /// (which may be this one) when the queue got full meanwhile.
+    fn put_back(&self, state: &mut TargetState, job: Job) {
+        let at = state
+            .waiting
+            .partition_point(|other| other.place < job.place);
+        state.waiting.insert(at, job);
+        if state.waiting.len() > MAX_QUEUED && state.waiting.pop_front().is_some() {
             state.dropped += 1;
             tracing::warn!(
                 host = self.url.host(),
                 "monobank relay: the queue of a target is full; its oldest delivery was dropped"
             );
         }
-        state.waiting.push_back(job);
     }
 
     /// Whether a static target's choice made in code wants `event` (the body as the SDK
@@ -677,6 +710,28 @@ impl Target {
 
     pub(crate) fn reopen(&self) {
         self.lock().paused = false;
+    }
+
+    /// Stops sending while its removal, or its key's revocation, is being saved; what
+    /// comes meanwhile is queued as usual (the queue's bound applies).
+    pub(crate) fn hold(&self) {
+        let mut state = self.lock();
+        state.held = state.held.saturating_add(1);
+    }
+
+    /// The save of a removal failed: sends again what it queued meanwhile.
+    pub(crate) fn release(&self) {
+        let mut state = self.lock();
+        if state.held == 0 {
+            // A release with no hold is a bug in the relay: say so, and send on.
+            tracing::warn!(
+                host = self.url.host(),
+                "monobank relay: a target was released that was not held"
+            );
+        }
+        state.held = state.held.saturating_sub(1);
+        drop(state);
+        self.wake.notify_one();
     }
 
     /// Forgets since when it has failed.
@@ -1147,6 +1202,7 @@ impl Relay {
             forward: Arc::clone(forward),
             attempts: 0,
             not_before: Instant::now(),
+            place: 0,
         };
         let mut state = target.lock();
         if state.removed || state.paused {

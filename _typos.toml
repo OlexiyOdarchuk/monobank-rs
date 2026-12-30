@@ -19,6 +19,11 @@ extend-ignore-re = [
     'caf\\xe9',
 ]
 
+[files]
+# Seed inputs of the fuzz targets: bodies as the bank or a client may send them, with
+# deliberately broken text.
+extend-exclude = ["fuzz/corpus/"]
+
 [default.extend-identifiers]
 # ISO 4217 code and the name of a currency (monobank-types).
 JOD = "JOD"

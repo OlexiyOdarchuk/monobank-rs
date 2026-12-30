@@ -86,8 +86,9 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 
 [workspace.lints.rust]
 # `docsrs` is set by docs.rs (`[package.metadata.docs.rs]` of each crate) to turn on the
-# feature labels; no other build sets it.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
+# feature labels; no other build sets it. `fuzzing` is set by cargo-fuzz (`fuzz/`): it
+# opens the hidden hooks the fuzz targets call (plans/fuzz.md).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)', 'cfg(fuzzing)'] }
 # An SDK for money has no reason for unsafe code; a crate that ever needs it argues
 # for it in a design note first.
 unsafe_code = "forbid"

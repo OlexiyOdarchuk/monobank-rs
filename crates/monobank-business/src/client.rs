@@ -18,9 +18,10 @@ pub(crate) const API_BASE_URL: &str = "https://corp-api.monobank.ua";
 ///
 /// Every call sends the company's token as `X-Token`. Get it in the business cabinet,
 /// <https://web.monobank.ua/?modal=tokens>, for the chosen company; it is neither a
-/// personal token nor an acquiring one. The bank limits requests per company and
-/// answers more with HTTP 429 and `X-Rate-Limit-Retry-After-Seconds`, which the
-/// client's retries honour.
+/// personal token nor an acquiring one. The bank limits requests per company (per
+/// bank support, 2026-12-24: 5000 read and 100 write requests an hour) and answers
+/// more with HTTP 429 and `X-Rate-Limit-Retry-After-Seconds`, which the client's
+/// retries honour.
 ///
 /// `new` never fails and does no I/O; `builder` changes the defaults (see
 /// [`ClientBuilder`]). Cheap to clone: clones share the connection pool and the rate
@@ -85,6 +86,8 @@ impl Client {
     ///
     /// # fn run() -> monobank_business::Result<()> {
     /// let client = Client::builder("token")
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .rate_limiter(IntervalLimiter::new(Duration::from_millis(200)))
     ///     .build()?;
     /// # let _ = client;
@@ -164,6 +167,9 @@ impl ClientBuilder {
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
+    ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
+    ///   ASCII and spaces.
     pub fn build(self) -> Result<Client> {
         Ok(Client {
             inner: Arc::new(Inner {

@@ -86,6 +86,8 @@ impl Client {
     ///
     /// # fn run(cert_pem: String, key_pem: String) -> monobank_openbanking::Result<()> {
     /// let client = Client::builder(Environment::Production)
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .identity(cert_pem, key_pem)
     ///     .build()?;
     /// # let _ = client;
@@ -252,6 +254,9 @@ impl ClientBuilder {
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
+    ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
+    ///   ASCII and spaces.
     pub fn build(self) -> Result<Client> {
         let Self {
             mut transport,
@@ -299,7 +304,7 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401 (the certificate, or a consent
     ///   that is not valid), 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
@@ -364,7 +369,7 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
-    ///   `account` is empty; nothing sent.
+    ///   `account` is blank; nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
@@ -392,7 +397,7 @@ impl Client {
     /// - [`Error::Api`](crate::Error::Api): the spec lists no error answers for this
     ///   call; expect those of the others (400, 401, 500).
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
-    ///   `account` is empty; nothing sent.
+    ///   `account` is blank; nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
