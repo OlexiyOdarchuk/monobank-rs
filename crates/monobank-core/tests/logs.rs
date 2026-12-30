@@ -136,7 +136,8 @@ async fn a_limiter_that_fails_on_a_repeat_is_logged_without_its_source() {
         .collect();
     assert_eq!(ours.len(), 1, "{lines:?}");
     assert!(
-        ours[0].contains("the client-side rate limiter failed"),
+        ours.iter()
+            .all(|line| line.contains("the client-side rate limiter failed")),
         "{ours:?}"
     );
     for secret in SECRETS {
