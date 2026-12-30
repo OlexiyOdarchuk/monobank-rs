@@ -273,7 +273,6 @@ pub use monobank_types::{Currency, Money};
 pub use jiff::civil::{Date, DateTime};
 
 #[cfg(test)]
-#[cfg(feature = "std")]
 mod redact_tests;
 #[cfg(test)]
 #[cfg(feature = "tokio")]

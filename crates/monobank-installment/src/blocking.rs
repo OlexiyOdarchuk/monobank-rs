@@ -5,13 +5,15 @@
 //! Each method is the async client's method of the same name, without `.await`: the
 //! same checks before sending, the same signed request, retries, rate limiting and
 //! errors. Both clients run the pure calls of [`calls`](crate::calls), so they cannot drift apart.
-//! The one difference: `guarantee_letter_pdf` returns the PDF as `Vec<u8>`, where the
-//! async client returns `bytes::Bytes`.
 //!
-//! Undocumented behaviour of the API (an unknown value, an answer the SDK cannot read) is
-//! not logged at `warn` here and `autoreport` sends nothing: only the async client
-//! reports it. An answer the SDK cannot read is still an
-//! [`Error::Decode`](crate::Error::Decode).
+//! Two things differ:
+//!
+//! - `guarantee_letter_pdf` returns the PDF as `Vec<u8>`, where the async client returns
+//!   `bytes::Bytes`;
+//! - undocumented behaviour of the API (an unknown value, an answer the SDK cannot read)
+//!   is not logged at `warn` and `autoreport` sends nothing: only the async client
+//!   reports it. An answer the SDK cannot read is still an
+//!   [`Error::Decode`](crate::Error::Decode).
 //!
 //! Not for async code: a call holds its thread until the answer (and its retries) are
 //! in. From an async task, use the async client, or run this one in

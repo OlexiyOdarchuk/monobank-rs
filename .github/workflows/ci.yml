@@ -104,6 +104,10 @@ jobs:
             cargo test -p "$crate" --no-default-features --features std --locked
             cargo test -p "$crate" --no-default-features --features blocking,rustls --locked
           done
+      # The testkit alone: its dev-dependencies name the features its doc tests need, and
+      # the workspace build above turns them on anyway.
+      - run: cargo test -p monobank-testkit --locked
+        if: runner.os == 'Linux'
       # cargo test only builds the examples. This one needs no network and proves every
       # claim it makes with an assert (the guide on money shows its code); the others call
       # the bank, so they are only compiled.
