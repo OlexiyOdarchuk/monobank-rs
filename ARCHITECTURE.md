@@ -1018,8 +1018,8 @@ a known error format) and `new-field` (a key the model does not have).
 - A URL the user gives must have `//` and a host right after the scheme in its own text
   (`ensure_explicit_host`, called before parsing): `https:/x`, `https:///x`, `https:x`
   and `https:\x` are `InvalidRequest`, unquoted. The parser would read `x` as the host,
-  so the token would go there and errors would name it. Base URLs, webhook and callback
-  URLs, relay targets and Laravel's `monobank:webhook` all go through it.
+  so the token would go there and errors would name it. Base and proxy URLs, webhook and
+  callback URLs, relay targets and Laravel's `monobank:webhook` all go through it.
 - The SDK's own HTTP client does not follow redirects: a redirect would carry `X-Token`
   and signatures to wherever it points. A 3xx comes back as `ApiError`.
 - Signature checks are mandatory in receivers; HMAC compared in constant time; ECDSA

@@ -209,6 +209,7 @@ pub(crate) fn url_origin(url: &str) -> String {
 /// A proxy URL: `http://` or `https://` with a host, user name and password allowed.
 /// The messages never quote it: it may hold the password.
 pub(crate) fn check_proxy_url(url: &str) -> Result<Url> {
+    ensure_explicit_host(url, "the proxy URL")?;
     let parsed =
         Url::parse(url).map_err(|_| Error::invalid("the proxy URL is not a valid absolute URL"))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
@@ -472,6 +473,35 @@ macro_rules! __transport_builder_methods {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proxy_url_without_two_slashes_is_refused_unquoted() {
+        for bad in [
+            "http:/s3cret:3128",
+            "http:///s3cret:3128",
+            "http:s3cret:3128",
+            "https:/ivan:s3cret@proxy",
+            "https:///s3cret/v1",
+            "https:s3cret/x",
+            "https:\\s3cret\\x",
+        ] {
+            let error = check_proxy_url(bad).unwrap_err();
+            assert!(matches!(error, Error::InvalidRequest(_)), "{bad}");
+            let text = format!("{error} {error:?}");
+            assert!(
+                text.contains("the proxy URL") && !text.contains("s3cret"),
+                "{text}"
+            );
+        }
+        for ok in [
+            "http://proxy:3128",
+            "HTTPS://ivan:s3cret@Proxy.example:8080",
+            "http://[::1]:3128",
+            "http://127.0.0.1:3128",
+        ] {
+            assert!(check_proxy_url(ok).is_ok(), "{ok}");
+        }
+    }
 
     /// The cases of `UrlOrigin` in the API crates, in this function's form.
     #[test]
