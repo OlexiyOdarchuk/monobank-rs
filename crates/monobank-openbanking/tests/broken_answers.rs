@@ -7,7 +7,8 @@
 #![cfg(feature = "reqwest-0_13")]
 #![allow(
     clippy::unwrap_used,
-    reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
+    clippy::panic,
+    reason = "helpers outside #[test] functions: clippy.toml allows these only inside them"
 )]
 
 use std::io::{Read as _, Write as _};
@@ -66,7 +67,7 @@ fn read_request(stream: &mut std::net::TcpStream) {
     let mut chunk = [0; 4096];
     loop {
         let read = stream.read(&mut chunk).unwrap();
-        request.extend_from_slice(&chunk[..read]);
+        request.extend_from_slice(chunk.get(..read).unwrap());
         let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
         if let Some((head, body)) = text.split_once("\r\n\r\n") {
             let length = head

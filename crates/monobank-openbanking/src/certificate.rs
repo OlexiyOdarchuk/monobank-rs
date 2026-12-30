@@ -19,7 +19,7 @@ use core::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use monobank_core::{ApiRequest, Call, Error, InvalidRequest, Result, RetryClass, StatusCode};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, RetryClass, StatusCode};
 #[cfg(feature = "tokio")]
 use monobank_core::{Transport, TransportBuilder};
 use serde::{Deserialize, Serialize};
@@ -99,7 +99,7 @@ fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
     STANDARD.decode(compact).ok()
 }
 
-fn not_a_request() -> Error {
+fn not_a_request() -> monobank_core::Error {
     InvalidRequest::new("only a certificate signing request is accepted").into()
 }
 
@@ -477,6 +477,8 @@ impl CertificateDeskBuilder {
 
 #[cfg(test)]
 mod tests {
+    use monobank_core::Error;
+
     use super::*;
 
     #[test]
@@ -548,7 +550,7 @@ mod tests {
             String::new(),
             "not PEM".to_owned(),
             key.clone(),
-            certificate.clone(),
+            certificate,
             format!("{request}{key}"),
             format!("{key}{request}"),
             format!("{request}{request}"),
