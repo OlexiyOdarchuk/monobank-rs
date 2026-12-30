@@ -742,7 +742,7 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; read the consent's
     ///   status before trying again.
@@ -767,7 +767,7 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
@@ -790,7 +790,7 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
@@ -816,7 +816,7 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be revoked.
     #[doc(alias = "/v2/consents/account-access/{consentId}")]

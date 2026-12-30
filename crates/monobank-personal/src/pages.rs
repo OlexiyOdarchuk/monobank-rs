@@ -915,7 +915,10 @@ mod tests {
             let to = parts.next().unwrap().parse().unwrap();
             let from = parts.next().unwrap().parse().unwrap();
             assert_eq!(parts.next(), Some("acc"), "{path}");
-            assert_eq!(call.request().limiter_key_str(), Some("acc"));
+            assert_eq!(
+                call.request().limiter_key_str(),
+                Some("/personal/statement")
+            );
             Some((from, to))
         }
 
