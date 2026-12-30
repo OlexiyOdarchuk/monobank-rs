@@ -408,6 +408,11 @@ impl Mailboxes {
         }
     }
 
+    /// Whether [`stop`](Self::stop) was called.
+    pub(crate) fn is_stopped(&self) -> bool {
+        lock(&self.state).stopped
+    }
+
     /// Stops every mailbox for good, waking their pulls. Returns how many events they
     /// held, all lost.
     pub(crate) fn stop(&self) -> usize {
@@ -432,6 +437,12 @@ impl Mailboxes {
     #[cfg(test)]
     fn total(&self) -> usize {
         lock(&self.state).total
+    }
+
+    /// Whether a pull of `key` is in progress.
+    #[cfg(test)]
+    pub(crate) fn is_pulling(&self, key: &KeyId) -> bool {
+        lock(&self.state).boxes.get(key).is_some_and(|m| m.busy)
     }
 
     #[cfg(test)]

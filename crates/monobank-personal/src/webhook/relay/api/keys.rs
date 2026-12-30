@@ -813,10 +813,11 @@ impl KeyStore {
         }
     }
 
-    /// Removes the key at once, then saves the removal; on a failed write the key comes
-    /// back. The save runs to its end even when the caller stops waiting. Meanwhile its
-    /// targets and mailbox keep queueing but send nothing and answer no pull: once the
-    /// removal is saved that is dropped, and after a failed save it is delivered, so a
+    /// Removes the key at once, then saves the removal; when the save fails (an error or
+    /// a panic) the key comes back. The save runs to its end even when the caller stops
+    /// waiting. Meanwhile its targets and mailbox keep queueing but send nothing, and a
+    /// pull already waiting goes on waiting: once the removal is saved the queues are
+    /// dropped and the pull is refused, and after a failed save all is delivered, so a
     /// failed revocation loses no event.
     pub(super) async fn revoke(self: &Arc<Self>, id: KeyId) -> Result<(), KeyError> {
         let now = self.now();
@@ -830,32 +831,23 @@ impl KeyStore {
             let expired = key.expired(now);
             map.revoked.insert(id.clone(), key);
             map.hold_targets(&id, true);
-            // A pull waiting for an event is refused now, not at its next event.
-            map.mailboxes.wake(&id);
             expired
         };
         self.change(move |store, warnings| {
+            // Brings the key back on every way out but a commit.
+            let _revoking = Revoking { store, id: &id };
             let mut map = store.write();
             map.drop_expired(store.now());
             // Otherwise another change's write saved the removal already.
             let unsaved = map.revoked.contains_key(&id);
             drop(map);
-            let saved = if !unsaved {
-                Ok(())
-            } else if store.stopping() {
-                // The state file may be the next process's: the key works again, as the
-                // file still has it.
-                Err(KeyError::ShuttingDown)
-            } else {
-                store.save(None, None, warnings)
-            };
-            if let Err(error) = saved {
-                let mut map = store.write();
-                if let Some(key) = map.revoked.remove(&id) {
-                    map.keys.insert(id.clone(), key);
-                    map.hold_targets(&id, false);
+            if unsaved {
+                if store.stopping() {
+                    // The state file may be the next process's: the key works again, as
+                    // the file still has it.
+                    return Err(KeyError::ShuttingDown);
                 }
-                return Err(error);
+                store.save(None, None, warnings)?;
             }
             if expired {
                 Err(KeyError::NotFound)
@@ -864,6 +856,13 @@ impl KeyStore {
             }
         })
         .await
+    }
+
+    /// How many changes hold the change lock or wait for it.
+    #[cfg(test)]
+    pub(super) fn changes(&self) -> usize {
+        // Each owns a clone of the lock beside the store's own.
+        Arc::strong_count(&self.changing) - 1
     }
 
     /// Runs `change` with the change lock held, on the blocking pool when there is a
@@ -977,6 +976,25 @@ impl KeyStore {
             map.forget_targets(&id);
         }
         Ok(())
+    }
+}
+
+/// A revocation being saved. When dropped it brings the key back, releases its targets
+/// and lets its waiting pull look again, unless a write saved the revocation: that write
+/// took the key out of `revoked`.
+struct Revoking<'a> {
+    store: &'a KeyStore,
+    id: &'a KeyId,
+}
+
+impl Drop for Revoking<'_> {
+    fn drop(&mut self) {
+        let mut map = self.store.write();
+        if let Some(key) = map.revoked.remove(self.id) {
+            map.keys.insert(self.id.clone(), key);
+            map.hold_targets(self.id, false);
+            map.mailboxes.wake(self.id);
+        }
     }
 }
 

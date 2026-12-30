@@ -4822,6 +4822,8 @@ struct Held {
     target: String,
     start: String,
     posts: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The URLs the posts went to.
+    urls: Arc<Mutex<Vec<String>>>,
 }
 
 async fn held() -> Held {
@@ -4835,9 +4837,11 @@ async fn held() -> Held {
         writer.writer(),
     );
     let posts = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-    let seen = Arc::clone(&posts);
+    let urls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (seen, went_to) = (Arc::clone(&posts), Arc::clone(&urls));
     let sender = Sender::FakeGet(
-        Arc::new(move |_url: &Url, forward: &super::super::Forward| {
+        Arc::new(move |url: &Url, forward: &super::super::Forward| {
+            went_to.lock().unwrap().push(url.raw().to_owned());
             seen.lock().unwrap().push(forward.body.clone());
             Box::pin(async { Sent::Delivered })
         }),
@@ -4864,6 +4868,7 @@ async fn held() -> Held {
         target,
         start,
         posts,
+        urls,
     }
 }
 
@@ -5074,8 +5079,19 @@ async fn a_target_added_while_its_key_waits_for_a_saved_revocation_is_held_then_
         .remove_dir();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+// One thread, so what a task did in one poll is done when another task looks: a change
+// counted as waiting is in the lock's queue.
+#[tokio::test]
 async fn a_revocation_saved_by_another_changes_write_drops_what_came_meanwhile() {
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        a_revocation_saved_by_another_changes_write(),
+    )
+    .await
+    .expect("the changes ran in another order");
+}
+
+async fn a_revocation_saved_by_another_changes_write() {
     let held = held().await;
     let target = held.target();
     held.hold_the_next_write(false);
@@ -5090,7 +5106,10 @@ async fn a_revocation_saved_by_another_changes_write_drops_what_came_meanwhile()
         let keys = Arc::clone(&held.keys);
         tokio::spawn(async move { keys.issue(KeyRequest::new("b").into()).await })
     };
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The first holds the lock and the second waits for it, ahead of the revocation.
+    while held.keys.changes() < 2 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     let revoke = held.spawn_revoke();
     held.until_refused().await;
     held.finish_write(false);
@@ -5137,14 +5156,40 @@ async fn events_during_an_emptied_webhook_whose_save_fails_are_delivered_after_i
     a_removal_whose_save_fails(Method::POST, "/personal/webhook", r#"{"webHookUrl":""}"#).await;
 }
 
+/// A slot's URL is replaced: the old target is not held, so it gets what comes until the
+/// change is saved, and after a failed save it goes on (#363 review).
+async fn a_replaced_slot(fail: bool) {
+    const NEW: &str = "https://tickets.example/new";
+    let held = held().await;
+    let old = held.target().url().raw().to_owned();
+    assert_ne!(old, NEW);
+    held.hold_the_next_write(fail);
+    let body = format!(r#"{{"webHookUrl":"{NEW}"}}"#);
+    let replace = held.spawn_call(Method::POST, "/personal/webhook", &body);
+    held.write_started().await;
+    let one = bank_sends(&held.relay, "jar", "1").await.into_bytes();
+    assert_eq!(
+        held.wait_for_posts(1).await,
+        std::slice::from_ref(&one),
+        "delivered while it is saved"
+    );
+    held.finish_write(fail);
+    assert_eq!(replace.await.unwrap(), if fail { 500 } else { 200 });
+    let two = bank_sends(&held.relay, "jar", "2").await.into_bytes();
+    assert_eq!(held.wait_for_posts(2).await, [one, two], "each once");
+    let second = if fail { old.as_str() } else { NEW };
+    assert_eq!(*held.urls.lock().unwrap(), [old.as_str(), second]);
+    held.remove_dir();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn events_during_a_replaced_slot_whose_save_fails_are_delivered_after_it() {
-    a_removal_whose_save_fails(
-        Method::POST,
-        "/personal/webhook",
-        r#"{"webHookUrl":"https://tickets.example/new"}"#,
-    )
-    .await;
+async fn events_while_a_slot_is_replaced_go_to_the_old_url_until_it_is_saved() {
+    a_replaced_slot(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_go_on_to_the_old_url_when_replacing_the_slot_is_not_saved() {
+    a_replaced_slot(true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5202,31 +5247,80 @@ async fn a_held_target_keeps_its_queue_bound() {
     held.remove_dir();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_waiting_pull_is_refused_as_soon_as_a_revocation_starts() {
+/// A pull that waits `wait` seconds when the revocation of its key begins; the write is
+/// held, and an event came meanwhile (the bodies: the event's).
+async fn a_pull_waiting_during_a_revocation(
+    wait: u8,
+) -> (
+    Held,
+    tokio::task::JoinHandle<Pulled>,
+    tokio::task::JoinHandle<Result<(), KeyError>>,
+    String,
+) {
     let held = held().await;
-    held.hold_the_next_write(true);
+    held.hold_the_next_write(false);
     let waiting = tokio::spawn({
-        let (relay, key, start) = (
-            Arc::clone(&held.relay),
-            held.key.clone(),
-            held.start.clone(),
-        );
-        async move { pull(&relay, &key, &format!("after={start}&wait=25")).await }
+        let (relay, key) = (Arc::clone(&held.relay), held.key.clone());
+        let query = format!("after={}&wait={wait}", held.start);
+        async move { pull(&relay, &key, &query).await }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let revoke = tokio::spawn({
-        let (keys, id) = (Arc::clone(&held.keys), held.id.clone());
-        async move { keys.revoke(id).await }
-    });
-    held.writer.entered.notified().await;
-    let answer = tokio::time::timeout(Duration::from_secs(5), waiting)
-        .await
-        .expect("answered before the save ends")
-        .unwrap();
+    while !held.keys.mailboxes().is_pulling(&held.id) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    // Its first look at the empty mailbox follows at once.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let revoke = held.spawn_revoke();
+    held.write_started().await;
+    let one = bank_sends(&held.relay, "jar", "1").await;
+    // A pull that comes now is refused, not kept waiting.
+    let new = pull(&held.relay, &held.key, "wait=25").await;
+    assert_eq!(new.status, 403);
+    (held, waiting, revoke, one)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_pull_is_refused_once_the_revocation_is_saved() {
+    let (held, waiting, revoke, _) = a_pull_waiting_during_a_revocation(25).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!waiting.is_finished(), "it waits while the save lasts");
+    held.finish_write(false);
+    revoke.await.unwrap().unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+    let answer = answer.expect("woken by the commit").unwrap();
     assert_eq!(answer.status, 403);
-    held.writer.open_once();
-    assert!(revoke.await.unwrap().is_err());
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_pull_gets_the_event_that_came_during_a_revocation_not_saved() {
+    let (held, waiting, revoke, one) = a_pull_waiting_during_a_revocation(25).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!waiting.is_finished(), "it waits while the save lasts");
+    held.finish_write(true);
+    revoke.await.unwrap().unwrap_err();
+    let answer = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+    let answer = answer.expect("woken by the release").unwrap();
+    assert_eq!((answer.status, answer.body), (200, one.into_bytes()));
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_whose_wait_ends_during_a_revocation_ends_with_204_before_the_event() {
+    let (held, waiting, revoke, one) = a_pull_waiting_during_a_revocation(1).await;
+    let answer = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+    let answer = answer.expect("answered at the end of its wait").unwrap();
+    assert_eq!(answer.status, 204);
+    // The cursor does not cover the event, which the pull did not get.
+    assert_eq!(answer.cursor(), held.start);
+    held.finish_write(true);
+    revoke.await.unwrap().unwrap_err();
+    let next = pull(
+        &held.relay,
+        &held.key,
+        &format!("after={}", answer.cursor()),
+    )
+    .await;
+    assert_eq!((next.status, next.body), (200, one.into_bytes()));
     held.remove_dir();
 }
 
@@ -5272,6 +5366,23 @@ async fn a_target_whose_removal_panics_while_saved_is_released() {
     held.writer.panic.store(false, Ordering::SeqCst);
     let one = bank_sends(&held.relay, "jar", "1").await;
     assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_whose_revocation_panics_while_saved_works_again_and_its_target_is_released() {
+    let held = held().await;
+    held.writer.panic.store(true, Ordering::SeqCst);
+    held.keys.revoke(held.id.clone()).await.unwrap_err();
+    held.writer.panic.store(false, Ordering::SeqCst);
+    let answer = pull(&held.relay, &held.key, "").await;
+    // `204`: accepted, and nothing in the mailbox.
+    assert_eq!(answer.status, 204, "the key works again");
+    let one = bank_sends(&held.relay, "jar", "1").await;
+    assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
+    // And it can be revoked again.
+    held.keys.revoke(held.id.clone()).await.unwrap();
+    assert!(held.relay.targets().is_empty());
     held.remove_dir();
 }
 

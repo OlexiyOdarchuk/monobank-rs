@@ -399,9 +399,8 @@ fn finish(target: &Arc<Target>, registry: Option<&Registry>, mut job: Job, attem
             let mut state = target.lock();
             state.in_flight = state.in_flight.saturating_sub(1);
             if !state.removed && !state.paused {
-                // Back at the head: it keeps its place ahead of what came during the
-                // hold, and its slot was only borrowed, so it pushes nothing out.
-                state.waiting.push_front(job);
+                // Ahead of what came during the hold.
+                target.put_back(&mut state, job);
             } else {
                 state.dropped += 1;
             }
@@ -497,7 +496,7 @@ mod tests {
     use http::HeaderValue;
     use tokio::time::Instant;
 
-    use super::super::{Filter, Forward, Job, Rule, Stop, Target, TargetUrl};
+    use super::super::{Filter, Forward, Job, MAX_QUEUED, Rule, Stop, Target, TargetUrl};
     use super::{
         Attempted, CheckingResolver, ForbiddenAddress, GetFailure, Lookup, Outcome, Sender,
         attempt, checked_addrs, finish, run,
@@ -566,7 +565,61 @@ mod tests {
             }),
             attempts: 0,
             not_before: Instant::now(),
+            place: 0,
         }
+    }
+
+    /// Takes the first waiting job, as the worker does before an attempt.
+    fn take(target: &Target) -> Job {
+        let mut state = target.lock();
+        state.in_flight += 1;
+        state.waiting.pop_front().unwrap()
+    }
+
+    fn waiting(target: &Target) -> Vec<Vec<u8>> {
+        let state = target.lock();
+        let bodies = state.waiting.iter().map(|job| job.forward.body.clone());
+        bodies.collect()
+    }
+
+    fn target_with(bodies: impl IntoIterator<Item = String>) -> Arc<Target> {
+        let url = TargetUrl::parse("https://hook.example/a", false).unwrap();
+        let target = Arc::new(Target::new(url, Rule::Filter(Filter::default())));
+        for body in bodies {
+            target.push(&mut target.lock(), job(body.as_bytes()));
+        }
+        target
+    }
+
+    #[test]
+    fn jobs_put_back_by_a_hold_keep_their_order_whichever_ends_first() {
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let target = target_with(["1", "2", "3", "4"].map(str::to_owned));
+            let mut taken: Vec<_> = (0..3).map(|_| Some(take(&target))).collect();
+            for i in order {
+                finish(&target, None, taken[i].take().unwrap(), Attempted::Held);
+            }
+            assert_eq!(waiting(&target), [b"1", b"2", b"3", b"4"], "{order:?}");
+            assert_eq!(target.counters(), (4, 0, 0, 0));
+        }
+    }
+
+    #[test]
+    fn jobs_put_back_by_a_hold_keep_the_queues_bound() {
+        let target = target_with((0..2).map(|n| n.to_string()));
+        let taken = [take(&target), take(&target)];
+        for n in 2..MAX_QUEUED + 1 {
+            target.push(&mut target.lock(), job(n.to_string().as_bytes()));
+        }
+        for job in taken {
+            finish(&target, None, job, Attempted::Held);
+        }
+        // One too many: the oldest is dropped and counted, as when an event comes.
+        let kept: Vec<_> = (1..=MAX_QUEUED)
+            .map(|n| n.to_string().into_bytes())
+            .collect();
+        assert_eq!(waiting(&target), kept);
+        assert_eq!(target.counters(), (MAX_QUEUED, 0, 0, 1));
     }
 
     #[tokio::test]
@@ -577,17 +630,11 @@ mod tests {
             seen.lock().unwrap().push(forward.body.clone());
             Box::pin(async { Outcome::Delivered })
         }));
-        let url = TargetUrl::parse("https://hook.example/a", false).unwrap();
-        let target = Arc::new(Target::new(url, Rule::Filter(Filter::default())));
         // The worker took "taken" and is about to send it; "later" came after.
-        {
-            let mut state = target.lock();
-            state.waiting.push_back(job(b"later"));
-            state.in_flight = 1;
-        }
+        let target = target_with(["taken", "later"].map(str::to_owned));
+        let taken = take(&target);
         target.hold();
-        let (taken, attempted) =
-            attempt(sender.clone(), Arc::clone(&target), None, job(b"taken")).await;
+        let (taken, attempted) = attempt(sender.clone(), Arc::clone(&target), None, taken).await;
         assert!(matches!(attempted, Attempted::Held));
         assert_eq!(taken.attempts, 0, "no attempt counted");
         finish(&target, None, taken, attempted);

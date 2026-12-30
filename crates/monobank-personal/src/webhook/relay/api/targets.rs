@@ -342,16 +342,15 @@ impl KeyStore {
             let targets = map.targets.clone();
             let (next, done) = edit(self, &map, targets)?;
             // The targets this change removes queue but send nothing until it is saved:
-            // then they are closed, and after a failed save they send what came.
+            // then they are closed, and after a failed save they send what came. One
+            // that another URL replaces is not held: it sends until the commit, or what
+            // comes during a save that succeeds would reach neither URL.
             let removed: Vec<Arc<Target>> = map
                 .targets
                 .iter()
-                .filter(|before| {
-                    !next
-                        .iter()
-                        .any(|kept| Arc::ptr_eq(&kept.target, &before.target))
-                })
-                .map(|before| Arc::clone(&before.target))
+                .enumerate()
+                .filter(|(i, before)| !listed(&next, before) && !replaced(&map.targets, &next, *i))
+                .map(|(_, before)| Arc::clone(&before.target))
                 .collect();
             (next, done, Held::new(removed))
         };
@@ -372,10 +371,7 @@ impl KeyStore {
             _ => true,
         });
         for before in &map.targets {
-            if !next
-                .iter()
-                .any(|kept| Arc::ptr_eq(&kept.target, &before.target))
-            {
+            if !listed(&next, before) {
                 before.target.close(true);
             }
         }
@@ -383,11 +379,7 @@ impl KeyStore {
             // A target its key added while the key's revocation waits to be saved: held
             // like the key's others, which the revocation held when it began, so it
             // sends nothing meanwhile and a failed save releases it with them.
-            let new = !map
-                .targets
-                .iter()
-                .any(|before| Arc::ptr_eq(&before.target, &registration.target));
-            if new
+            if !listed(&map.targets, registration)
                 && let TargetOwner::Key(id) = &registration.owner
                 && map.revoked.contains_key(id)
             {
@@ -596,6 +588,24 @@ impl KeyStore {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether `list` has the target of `registration`.
+fn listed(list: &[Registration], registration: &Registration) -> bool {
+    list.iter()
+        .any(|other| Arc::ptr_eq(&other.target, &registration.target))
+}
+
+/// Whether the change from `targets` to `next` puts a new target in the place of
+/// `targets[i]`: another URL in the same slot of the same owner. A replacement keeps the
+/// place in the list, and a change that removes targets adds none.
+fn replaced(targets: &[Registration], next: &[Registration], i: usize) -> bool {
+    match (targets.get(i), next.get(i)) {
+        (Some(before), Some(after)) => {
+            before.owner == after.owner && before.slot == after.slot && !listed(targets, after)
+        }
+        _ => false,
     }
 }
 
