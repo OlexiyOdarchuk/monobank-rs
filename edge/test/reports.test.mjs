@@ -394,6 +394,8 @@ describe('an unknown value that did not come as a string', () => {
     assert.equal(await signature(integer()), golden('unknown-value-integer').signature);
     const { env, github } = setup();
     assert.ok((await post(env, integer())).ok);
-    assert.ok(github[0].data.body.includes('"got": {"class":"digits","length":10,"type":"integer"}'), github[0].data.body);
+    await cron(env, NOW + HOUR);
+    const text = github.find((c) => c.method === 'POST').data.body;
+    assert.ok(text.includes('"got": {"class":"digits","length":10,"type":"integer"}'), text);
   });
 });
