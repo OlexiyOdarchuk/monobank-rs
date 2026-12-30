@@ -12,6 +12,12 @@ reqwest with `default-features = false, features = ["blocking", "rustls"]`); wit
 `alloc`: the models, the pure `calls` and `calls::StatementPager`, for a device.
 Checked against spec 1.0.2, pending a live check with the bank.
 
+To read the remaining request count, use
+`client.execute_with_metadata(calls::accounts()?).await?`. The result pairs
+`value` with `rate_limit_remaining` from the same response. A missing, repeated
+or invalid `X-Rate-Limit-Remaining` gives `None`. An error carries no count, and the
+statement and contact streams give none. Omit `.await` for the blocking client.
+
 ```rust
 use monobank_business::Client;
 

@@ -62,7 +62,7 @@ jiff = { workspace = true, features = ["alloc", "serde"] }
 # URL checks of the callback, webhook and document links, and their origin in `Debug`.
 # Only with `std`: url does not build for a chip without atomic read-modify-write
 # (riscv32imc); without it a smaller check of the same rules runs (`check.rs`).
-url = { workspace = true, optional = true }
+url = { workspace = true, features = ["std"], optional = true }
 base64 = { workspace = true }
 k256 = { workspace = true }
 sec1 = { workspace = true }
