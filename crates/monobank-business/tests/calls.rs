@@ -424,7 +424,7 @@ fn payslip_calls() {
  "failedEmployees": [], "createdAt": "2026-01-15T10:30:00Z", "updatedAt": "2026-01-15T10:35:00Z"}}"#,
     )
     .unwrap();
-    assert_eq!(upload.period, january);
+    assert_eq!(upload.period, Some(january));
 
     let call = calls::delete_payslips(january, &[Identification::new("3262002039")]).unwrap();
     assert_request(

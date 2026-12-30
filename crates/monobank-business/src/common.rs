@@ -517,6 +517,17 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// A date or a month, or `None` if it is missing or in another form: for answers that
+/// must not be lost for it, such as the answer to an upload already applied.
+pub(crate) fn lenient_date<'de, D, T>(deserializer: D) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: core::str::FromStr,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(|text| text.parse().ok()))
+}
+
 /// A code the spec types as a string but shows as a number in its examples
 /// (`counterEdrpou: 21133352`): either is read as text.
 pub(crate) fn text_or_number<'de, D: Deserializer<'de>>(

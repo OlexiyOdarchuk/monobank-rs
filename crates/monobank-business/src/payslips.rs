@@ -14,7 +14,7 @@ use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::empty;
-use crate::common::{invalid, lenient_time, null_as_default, require_text};
+use crate::common::{invalid, lenient_date, lenient_time, null_as_default, require_text};
 use crate::prelude::*;
 use crate::redact::Redacted;
 
@@ -351,7 +351,15 @@ pub struct OverallStats {
 #[doc(alias = "BatchPayslipResponse")]
 pub struct PayslipUpload {
     /// The month (`period`).
-    pub period: Period,
+    ///
+    /// `None` if the bank leaves it out or writes something that is not `YYYY-MM`:
+    /// the change is made by then, and the rest of the answer is worth having.
+    #[serde(
+        default,
+        deserialize_with = "lenient_date",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub period: Option<Period>,
     /// Its status (`status`, always `LOADED` here).
     pub status: ImportStatus,
     /// Counts of this upload (`batchStats`).
@@ -419,7 +427,15 @@ pub struct PayslipImport {
 #[non_exhaustive]
 pub struct PayslipsSent {
     /// The month (`period`).
-    pub period: Period,
+    ///
+    /// `None` if the bank leaves it out or writes something that is not `YYYY-MM`:
+    /// the change is made by then, and the rest of the answer is worth having.
+    #[serde(
+        default,
+        deserialize_with = "lenient_date",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub period: Option<Period>,
     /// Its status (`status`, `SENT`).
     pub status: ImportStatus,
     /// To how many employees they were sent (`employeesSent`). The spec does not say
@@ -496,7 +512,9 @@ endpoints! {
     pub fn upload_payslips(&self, batch: &PayslipBatch) -> PayslipUpload {
         batch.check()?;
         let request = ApiRequest::post(BATCH).json(batch)?;
-        Call::json(request).map(|wrapped: Wrapped<PayslipUpload>| wrapped.result)
+        Call::json(request)
+            .map(|wrapped: Wrapped<PayslipUpload>| wrapped.result)
+            .may_have_applied()
     }
 
     /// Deletes the payslips of some employees from a month's import. Employees not in
@@ -610,7 +628,9 @@ endpoints! {
     #[doc(alias = "sendToMobile")]
     pub fn send_payslips(&self, period: Period) -> PayslipsSent {
         let request = ApiRequest::post(SEND).query("period", period.to_string());
-        Call::json(request).map(|wrapped: Wrapped<PayslipsSent>| wrapped.result)
+        Call::json(request)
+            .map(|wrapped: Wrapped<PayslipsSent>| wrapped.result)
+            .may_have_applied()
     }
 
     /// One employee's payslip for a month, as a PDF document.
