@@ -1515,7 +1515,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   2026-12-14 that it carries no `X-Key-Id`/`X-Sign`, as now reflected in the spec,
   so it is unauthenticated and the docs say to confirm with
   `GET /personal/signature/status`. Five new endpoints of `v261113`.
-- **business**: all 27 calls of spec `1.0.2`. Idempotency (maintainer, 2026-12-17): an
+- **business**: all 27 calls of spec `1.0.2`. The async and blocking clients
+  offer `execute_with_metadata` for callers that need `X-Rate-Limit-Remaining`.
+  `calls::with_metadata` pairs the parsed value with the successful attempt's
+  remaining count. A shared client keeps no last-seen value, so concurrent
+  responses cannot overwrite each other's metadata. Ordinary calls keep their
+  return types. Missing, repeated or invalid counts give `None`. A failed answer
+  carries no count, and the statement and contact streams give none: a caller who needs
+  them runs the pager's calls with `execute_with_metadata`.
+  Idempotency (maintainer, 2026-12-17): an
   `IdempotencyKey` is required only on the three operations whose spec declares
   `idempotency-key`: `POST /ext/v1/payment/prepare` (any 3 to 256 characters),
   `POST /ext/v1/payments/salary/registries` and `POST /ext/v2/payments/salary/registries`
