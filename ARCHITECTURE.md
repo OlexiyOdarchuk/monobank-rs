@@ -1621,7 +1621,16 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   end); a blank id, link or status in the answer to a create is a decode error;
   `client_info` on a monoID answer (identity fields and no `permissions`, name, accounts
   or jars) is `Error::MissingData`. `SignatureStatus::is_finished` counts only signed,
-  canceled and expired.
+  canceled and expired; a document without a status has `DocumentStatus::Unknown("")`,
+  so one does not hide the others. A missing `permissions` of `client_info` is `None`
+  (not "none given") and the rest is kept; the answer for permission `c` is not in the
+  spec. A document's hash is hex, of 64 digits for `Dstu256` and `Gost`, of any length
+  but none for another type.
+  A grant needs only `requestIdMask` (another odd field reads as missing, an end as
+  `Unknown`). A row without it, `null` or unreadable is never dropped: one page fails
+  with `Error::Decode` naming the row's number (`DecodeError::with_item`), the walk
+  gives that `Err` in the row's place and goes on; an answer without `grants` is an
+  error.
   Grants are walked by `calls::GrantsPager` (`grants_stream`, blocking `grants_iter`):
   no pacing, and a `nextCursor` seen before ends the walk after that page's grants with
   `Error::Decode`, as the Open Banking statement does. It keeps a SHA-256 of each cursor

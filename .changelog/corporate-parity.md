@@ -11,6 +11,18 @@
   registration `status` in the answer to a create is a decode error, as a missing one is.
 - monobank-corporate: `client_info` on a monoID-only access is `Error::MissingData`
   instead of an empty client.
+- monobank-corporate: a grant needs its `requestIdMask` (`GrantInfo::request_id_mask` is
+  no longer an `Option`); another field it cannot read is as if not sent. A `null` or
+  unreadable row, or an answer without `grants`, is a decode error that names the row's
+  number. `GrantsPager::take` gives `Vec<Result<GrantInfo>>` and its calls give
+  `calls::GrantsAnswer`; the walk goes on past such a row.
+- monobank-core: a `DecodeError` can say which item of a list did not decode.
+- monobank-corporate: a document without a `status` no longer fails the signing status:
+  it has `DocumentStatus::Unknown` with no text.
+- monobank-corporate: `ClientInfo::permissions` is `Option<Permissions>`: `None` when the
+  answer does not say.
+- monobank-corporate: a document hash of an unknown `HashType` may be any hex, not only
+  64 digits.
 - monobank-corporate: a sendId of `jar/` and only spaces is refused before sending.
 - monobank-corporate: a key file with spaces at the ends of lines or extra line breaks
   loads. Explicit curve parameters are the new `KeyError::ExplicitParameters`, and both

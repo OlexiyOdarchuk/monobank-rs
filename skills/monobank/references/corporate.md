@@ -22,7 +22,7 @@ application. There is no test environment. To read only your own accounts, use a
 | The client's identity data (monoID, permission `d`) | `Client::mono_id(&request_id)` |
 | One period of at most 31 days and 1 hour | `Client::statement(&request_id, &account, from, to)` |
 | Any period | `Client::statement_stream` |
-| All the accesses in force | `Client::grants_stream(limit)`; one page: `Client::grants(limit, cursor)` |
+| All the accesses in force | `Client::grants_stream(limit)` (a row it cannot read is an `Err` item, the rest still come); one page: `Client::grants(limit, cursor)` |
 | End an access | `Client::revoke_grant(&request_id)` |
 | Ask a client to sign documents | `Client::create_signature` with `signature::SignatureRequest` of `signature::Document` |
 | Follow or cancel a signing request | `Client::signature_status`, `Client::cancel_signature` |
@@ -52,7 +52,7 @@ Rules that are easy to get wrong:
   operation's: use `row.amount_in(account.currency_code)` or `row.operation_amount()`, never
   `amount` with `currency_code`.
 - The bank signs a document's hash, not the file: 64 hex digits of DSTU 7564:2014 Kupyna-256 by
-  default (`HashType::Dstu256`); the SDK does not compute it. A request holds 1 to 10 documents
+  default (`HashType::Dstu256`; another `HashType` takes any hex); the SDK does not compute it. A request holds 1 to 10 documents
   and lives 3 days. Do not ask for a document again while a request for it is open.
 - `SignatureRequest::redirect_url` takes `https` or an app's own scheme (`myapp://done`). Any
   application can register that scheme: check the signature with `signature_status`, never by

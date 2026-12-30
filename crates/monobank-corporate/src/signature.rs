@@ -120,8 +120,9 @@ monobank_core::string_enum! {
 
 /// A document to sign (`KepSignDocument`).
 ///
-/// The hash is hex of 32 bytes (64 digits), as ГОСТ 34.311-95 and Купина-256 give;
-/// it is checked before sending. `Debug` shows only the origin of the link.
+/// The hash is hex, checked before sending: 32 bytes (64 digits) for
+/// [`HashType::Dstu256`] and [`HashType::Gost`], which give that many; for another
+/// type ([`HashType::Unknown`]) any length but none. `Debug` shows only the origin of the link.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
@@ -177,8 +178,13 @@ impl Document {
 
     fn check(&self) -> Result<()> {
         check::text(&self.name, "the document name", usize::MAX, true)?;
-        if self.hash.len() != 64 || !self.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let hex = !self.hash.is_empty() && self.hash.bytes().all(|b| b.is_ascii_hexdigit());
+        let known = matches!(self.hash_type.as_str(), "Dstu256" | "Gost");
+        if known && !(hex && self.hash.len() == 64) {
             return Err(invalid("a document hash must be 64 hex digits (32 bytes)"));
+        }
+        if !hex {
+            return Err(invalid("a document hash must be hex"));
         }
         if let Some(link) = &self.link {
             check::url(link, "the document link")?;
@@ -343,6 +349,18 @@ impl SignatureStatus {
     }
 }
 
+/// The status of a document the bank gave none for.
+fn no_status() -> DocumentStatus {
+    DocumentStatus::Unknown(String::new())
+}
+
+/// `null` is no status, as a missing field is.
+fn status_or_none<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> core::result::Result<DocumentStatus, D::Error> {
+    Ok(Option::<DocumentStatus>::deserialize(deserializer)?.unwrap_or_else(no_status))
+}
+
 /// A document of a signing request with its state (`KepSignedDocument`). `Debug` shows
 /// only the origin of the link.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,7 +381,10 @@ pub struct SignedDocument {
     /// Where it can be read (`link`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
-    /// Its state (`status`).
+    /// Its state (`status`). A document the bank gave without one has
+    /// [`DocumentStatus::Unknown`] with no text: it is not signed or finished, and the
+    /// other documents are read all the same.
+    #[serde(default = "no_status", deserialize_with = "status_or_none")]
     pub status: DocumentStatus,
     /// Who signed it (`signers`).
     #[serde(

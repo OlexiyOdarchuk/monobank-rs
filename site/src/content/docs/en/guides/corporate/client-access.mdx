@@ -118,7 +118,9 @@ hour, and returns the bank's newest 500 rows of it.
 
 `Client::grants_stream` (`grants_iter` in the blocking client) reads all the company's
 active grants, newest first, page after page, and stops with an error if the bank repeats
-a cursor. `Client::grants` (`GET /personal/corp/grants`) gives one page: up to 100 grants,
+a cursor. A row that cannot be read (one without `requestIdMask`, say) is an error in its
+place, naming the row's number on the page, and the reading goes on; `try_next` with `?`,
+as in the example, stops there. `Client::grants` (`GET /personal/corp/grants`) gives one page: up to 100 grants,
 pages of 25 with `Some(25)` as the first argument, `next_cursor` is `None` on the last one.
 The bank allows 10 requests a minute per key; invalid requests and the SDK's repeats count
 too, and the SDK does not pause between pages on its own.

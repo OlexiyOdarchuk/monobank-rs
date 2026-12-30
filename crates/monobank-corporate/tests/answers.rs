@@ -9,10 +9,12 @@
 
 mod support;
 
-use monobank_corporate::signature::{Document, DocumentType, SignatureRequest, SignatureStatus};
+use monobank_corporate::signature::{
+    Document, DocumentStatus, DocumentType, HashType, SignatureRequest, SignatureStatus,
+};
 use monobank_corporate::{
     AccessDenied, AccessEnd, AccessRequest, AuthStatus, ClientInfo, Error, GrantsPage, Permission,
-    Registration, RequestId, SendId, Settings,
+    Permissions, Registration, RequestId, SendId, Settings, calls,
 };
 use serde_json::{Value, json};
 use support::{mount, mount_error, setup};
@@ -457,5 +459,80 @@ async fn an_answer_without_grants_is_a_decode_error() {
             matches!(result, Err(Error::Decode(_))),
             "{body:?}: {result:?}"
         );
+    }
+}
+
+#[test]
+fn a_document_without_a_status_does_not_hide_the_others() {
+    for status in [None, Some(Value::Null)] {
+        let mut odd = json!({"name": "b", "hash": "b1", "type": "pdf"});
+        if let Some(status) = status {
+            odd["status"] = status;
+        }
+        let answer: SignatureStatus = read(&json!({"requestId": "r", "documents": [
+            {"name": "a", "hash": "a1", "type": "pdf", "status": "signed"},
+            odd,
+        ]}));
+        assert_eq!(answer.documents[0].status, DocumentStatus::Signed);
+        assert_eq!(
+            answer.documents[1].status,
+            DocumentStatus::Unknown(String::new())
+        );
+        assert!(!answer.is_signed());
+        assert!(!answer.is_finished());
+    }
+}
+
+/// The permissions that are missing are told from the empty ones; what else was read
+/// stays either way.
+#[tokio::test]
+async fn client_info_without_permissions_keeps_what_was_read() {
+    for (permissions, expected) in [
+        (None, None),
+        (Some(Value::Null), None),
+        (Some(json!("")), Some(Permissions::new())),
+        (Some(json!("p")), Some(Permissions::from_letters("p"))),
+    ] {
+        let (server, client) = setup().await;
+        let mut body = json!({"clientId": "c", "name": "Мазепа Іван"});
+        if let Some(permissions) = permissions {
+            body["permissions"] = permissions;
+        }
+        mount(
+            &server,
+            "GET",
+            "/personal/client-info",
+            200,
+            &body.to_string(),
+        )
+        .await;
+        let info = client
+            .client_info(&RequestId::new("request"))
+            .await
+            .unwrap();
+        assert_eq!(info.permissions, expected, "{body}");
+        assert_eq!(info.name, "Мазепа Іван");
+    }
+}
+
+/// 64 hex digits for the two hashes whose length is known; any hex for another.
+#[test]
+fn a_documents_hash_is_checked_by_its_type() {
+    let ok = |hash: &str, hash_type: HashType| {
+        let document = Document::new("a", hash, DocumentType::Pdf).hash_type(hash_type);
+        calls::create_signature(&SignatureRequest::new([document])).is_ok()
+    };
+    let digits = "a1".repeat(32);
+    let other = HashType::Unknown("Sha384".to_owned());
+    for known in [HashType::Dstu256, HashType::Gost] {
+        assert!(ok(&digits, known.clone()));
+        assert!(!ok(&"a1".repeat(48), known.clone()));
+        assert!(!ok("a1", known));
+    }
+    for hash in ["a1", &"A1".repeat(48), "abc"] {
+        assert!(ok(hash, other.clone()), "{hash}");
+    }
+    for hash in ["", " ", "g1", "a1 ", "0x12"] {
+        assert!(!ok(hash, other.clone()), "{hash:?}");
     }
 }

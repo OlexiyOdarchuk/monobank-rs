@@ -160,9 +160,13 @@ pub struct ClientInfo {
     /// [`Permission::Name`]: crate::Permission::Name
     #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
-    /// The permissions the client gave (`permissions`).
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub permissions: Permissions,
+    /// The permissions the client gave (`permissions`). `None` when the answer does not
+    /// say, which is not the same as giving none; the rest of the answer is read all
+    /// the same. The spec does not describe the answer to an access with permission
+    /// `c` ([`Permission::Checkbox`](crate::Permission::Checkbox)): it has another
+    /// format, so do not count on any field of this type there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<Permissions>,
     /// Whether the client is 18 or older (`isAdult`): only with
     /// [`Permission::IsAdult`](crate::Permission::IsAdult). `None` says nothing about
     /// the age; `Some(false)` means under 18 or the birth date is unknown.
@@ -363,7 +367,8 @@ mod tests {
         assert_eq!(info.is_adult, Some(true));
         assert!(
             info.permissions
-                .contains(Permission::SoleProprietorAccounts)
+                .as_ref()
+                .is_some_and(|given| given.contains(Permission::SoleProprietorAccounts))
         );
         let account = info.account(&AccountId::new("kKGVoZuHWzqVoZuH")).unwrap();
         assert_eq!(
