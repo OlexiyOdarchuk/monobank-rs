@@ -26,16 +26,17 @@ in its text or in an example region it shows, and only when the page is about th
 a gate: a hit means a page mentions the call, not that it explains it. Rerun it at the
 start and end of every batch.
 
-Calls on main on 2026-12-24 (the totals table of the inventory):
+Calls on main on 2026-12-24 (the totals table of the inventory). The Calls column is as
+the inventory counts since 2026-12-30: a call once, whatever its forms.
 
 | Crate | Calls | On a page | In an example |
 |---|---|---|---|
 | acquiring | 37 | 13 | 6 |
 | business (corp-api) | 30 | 7 | 2 |
-| corporate (providers) | 18 | 6 | 4 |
+| corporate (providers) | 21 | 6 | 4 |
 | installment | 16 | 5 | 3 |
 | Open Banking | 19 | 10 | 6 |
-| personal | 14 | 9 | 8 |
+| personal | 15 | 9 | 8 |
 
 Not on main yet, so not in the inventory: the blocking client (#254), actix-web
 resources (#256), relay pull (#315) and personal's sans-IO calls with `StatementPager`

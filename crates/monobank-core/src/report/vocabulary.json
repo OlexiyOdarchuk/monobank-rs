@@ -1017,6 +1017,10 @@
         500
       ]
     },
+    "POST /api/handler": {
+      "client": "personal",
+      "statuses": []
+    },
     "POST /api/merchant/invoice/cancel": {
       "client": "acquiring",
       "statuses": [

@@ -236,10 +236,11 @@ impl Transport {
         let decoded = parse(&answer, Some(jiff::Timestamp::now()));
         let unknown = watch.saw_unknown();
         drop(watch);
-        // `MissingData` is an answer the bank documents, for another call: its fields are
-        // no news to report.
+        // A step that returns another error than `Decode` made something else of the body
+        // (an error the bank sends with a 200, an answer it documents for another call):
+        // the model is not what to compare it with.
         if let Some(model) = model
-            && !matches!(decoded, Err(Error::MissingData(_)))
+            && matches!(decoded, Ok(_) | Err(Error::Decode(_)))
         {
             // What a report of undocumented behaviour may say about the request: names
             // and the body's shape only.
@@ -584,6 +585,18 @@ impl TransportBuilder {
             options: Vec::new(),
             user_agent: None,
         }
+    }
+
+    /// Another default address, for a client's second host: the other settings stay, the
+    /// user's [`base_url`](Self::base_url) is for the first host and is dropped. Not a
+    /// setting of the user's, so reports of undocumented behaviour are not held back
+    /// for it.
+    #[doc(hidden)]
+    pub fn default_base_url(mut self, url: &'static str) -> Self {
+        self.default_base_url = url;
+        self.base_url = None;
+        self.options.retain(|option| *option != "base-url");
+        self
     }
 
     /// Notes that the user changed a setting, for reports (names only, never values).

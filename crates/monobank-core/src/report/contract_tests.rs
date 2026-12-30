@@ -171,7 +171,7 @@ fn invoice_request() -> InvoiceRequest {
 
 fn read<T: serde::de::DeserializeOwned>(body: &str) -> (Findings, Shape, bool) {
     let tree = Node::read(body.as_bytes()).unwrap();
-    let found = probe::<T>(&tree);
+    let found = probe::<T>(&tree, &[]);
     let (shape, cut) = shape::of_tree(&tree, &found.schema);
     (found, shape, cut)
 }
