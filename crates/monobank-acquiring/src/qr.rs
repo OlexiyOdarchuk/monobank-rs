@@ -152,7 +152,8 @@ impl Client {
             .await
     }
 
-    /// Takes the amount off a cash desk: its invoice can no longer be paid.
+    /// Takes the amount off a cash desk. The bank does not document whether its invoice
+    /// can still be paid after that: go by the invoice's webhook or status.
     ///
     /// `POST /api/merchant/qr/reset-amount`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/qr/post--api--merchant--qr--reset-amount).

@@ -19,11 +19,13 @@
 use std::error::Error;
 use std::time::Duration;
 
+use jiff::SignedDuration;
 use monobank::acquiring::invoice::{Invoice, InvoiceRequest, InvoiceStatus};
+use monobank::acquiring::merchant::{StatementItem, StatementQuery};
 use monobank::acquiring::order::MerchantPaymInfo;
 use monobank::acquiring::poll::{PollOptions, PollOutcome};
 use monobank::acquiring::qr::{QrAmountType, QrCashDesk};
-use monobank::acquiring::{Client, InvoiceId, Mode, error_code};
+use monobank::acquiring::{Client, InvoiceId, Mode, Timestamp, error_code};
 use monobank::{Currency, Money};
 
 const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
@@ -48,25 +50,32 @@ fn pick_desk<'a>(desks: &'a [QrCashDesk], wanted: &str) -> Result<&'a QrCashDesk
 // endregion
 
 // region: lost
-/// Whose invoice is on the desk, when the answer to yours was lost.
+/// What is known about your invoice when its answer was lost.
 #[derive(Debug, PartialEq, Eq)]
-enum OnDesk {
-    /// Yours: it was made. Go on with this id, and do not charge again.
+enum Lost {
+    /// Found, in the statement or on the desk: it was made. Go on with this id, and do not charge again.
     Ours(InvoiceId),
-    /// Somebody else's, or one whose `reference` the bank did not give.
+    /// The desk holds somebody else's, or one whose `reference` the bank did not give.
     Other,
-    /// None is there now; yours may still appear.
-    Nothing,
+    /// Neither has it. That proves nothing: it may still appear.
+    NotSeen,
 }
 
-/// `reference` is the one you gave your invoice; `invoice` is what the desk holds.
-fn on_desk(reference: &str, invoice: Option<&Invoice>) -> OnDesk {
-    match invoice {
+/// `reference` is the one you gave your invoice; `on_desk` is what the desk holds. The
+/// statement comes first: a paid invoice may already be off the desk.
+fn find_lost(reference: &str, statement: &[StatementItem], on_desk: Option<&Invoice>) -> Lost {
+    let paid = statement
+        .iter()
+        .find(|row| row.reference.as_deref() == Some(reference));
+    if let Some(row) = paid {
+        return Lost::Ours(row.invoice_id.clone());
+    }
+    match on_desk {
         Some(invoice) if invoice.reference.as_deref() == Some(reference) => {
-            OnDesk::Ours(invoice.invoice_id.clone())
+            Lost::Ours(invoice.invoice_id.clone())
         }
-        Some(_) => OnDesk::Other,
-        None => OnDesk::Nothing,
+        Some(_) => Lost::Other,
+        None => Lost::NotSeen,
     }
 }
 
@@ -84,20 +93,22 @@ fn outcome_open(error: &monobank::Error) -> bool {
 /// The id of the invoice whose answer was lost, if the desk holds it. An amount on a
 /// printed code can be paid by anyone who scans it, so it is not left there unknown, and
 /// a second invoice is not made before looking.
-async fn find_lost(
+async fn look_for_lost(
     client: &Client,
     desk: &QrCashDesk,
     reference: &str,
 ) -> Result<InvoiceId, Box<dyn Error>> {
+    let since = Timestamp::now() - SignedDuration::from_hours(24);
+    let statement = client.statement(&StatementQuery::since(since)).await?;
     let invoice = match client.qr_details(&desk.qr_id).await?.invoice_id {
         Some(id) => Some(client.invoice_status(&id).await?),
         None => None,
     };
-    match on_desk(reference, invoice.as_ref()) {
-        OnDesk::Ours(id) => Ok(id),
-        OnDesk::Other => Err("the desk holds another invoice: leave it alone".into()),
-        OnDesk::Nothing => {
-            Err("no invoice on the desk yet: look again before charging once more".into())
+    match find_lost(reference, &statement, invoice.as_ref()) {
+        Lost::Ours(id) => Ok(id),
+        Lost::Other => Err("the desk holds another invoice: leave it alone".into()),
+        Lost::NotSeen => {
+            Err("not seen yet: look again later, do not charge once more blindly".into())
         }
     }
 }
@@ -162,7 +173,7 @@ async fn charge(
         Ok(created) => created.invoice_id,
         Err(error) if outcome_open(&error) => {
             println!("sale {reference}: no readable answer ({error}); looking at the desk");
-            find_lost(client, desk, reference).await?
+            look_for_lost(client, desk, reference).await?
         }
         Err(error) => return Err(error.into()),
     };
@@ -239,15 +250,33 @@ mod tests {
     #[test]
     fn a_lost_invoice_is_known_on_the_desk_by_its_reference() {
         assert_eq!(
-            on_desk("sale-7", Some(&invoice(Some("sale-7")))),
-            OnDesk::Ours(InvoiceId::new("p2_9ZgpZVsl3"))
+            find_lost("sale-7", &[], Some(&invoice(Some("sale-7")))),
+            Lost::Ours(InvoiceId::new("p2_9ZgpZVsl3"))
         );
         assert_eq!(
-            on_desk("sale-7", Some(&invoice(Some("sale-70")))),
-            OnDesk::Other
+            find_lost("sale-7", &[], Some(&invoice(Some("sale-70")))),
+            Lost::Other
         );
-        assert_eq!(on_desk("sale-7", Some(&invoice(None))), OnDesk::Other);
-        assert_eq!(on_desk("sale-7", None), OnDesk::Nothing);
+        assert_eq!(find_lost("sale-7", &[], Some(&invoice(None))), Lost::Other);
+        assert_eq!(find_lost("sale-7", &[], None), Lost::NotSeen);
+    }
+
+    #[test]
+    fn a_lost_invoice_already_paid_is_found_in_the_statement() {
+        let row = |reference: &str| -> StatementItem {
+            serde_json::from_value(serde_json::json!({
+                "invoiceId": "p2_paid", "status": "success", "amount": 4200, "ccy": 980,
+                "date": "2026-12-24T10:00:00Z", "reference": reference,
+            }))
+            .unwrap()
+        };
+        let ours = Lost::Ours(InvoiceId::new("p2_paid"));
+        // The buyer paid and the desk is empty, or already has the next sale.
+        assert_eq!(find_lost("sale-7", &[row("sale-7")], None), ours);
+        let next = invoice(Some("sale-8"));
+        assert_eq!(find_lost("sale-7", &[row("sale-7")], Some(&next)), ours);
+        // Another sale's row says nothing about this one.
+        assert_eq!(find_lost("sale-7", &[row("sale-6")], None), Lost::NotSeen);
     }
 
     fn desk(short: &str, qr: &str, amount_type: &str) -> QrCashDesk {

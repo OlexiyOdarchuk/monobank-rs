@@ -46,18 +46,22 @@ are sent once, never retried. `Error::Transport`, `Error::Decode`,
 have moved. Then:
 
 - `finalize_invoice`, `cancel_invoice`: read the invoice before trying again. Give each
-  refund your own `ext_ref` and refuse one already in `cancel_list`. An id not listed yet
-  proves nothing: wait for the webhook or read again later before resending.
+  refund your own `ext_ref` and refuse one already in `cancel_list`. Send a new
+  refund only when the invoice's `cancel_list` lists that attempt as failed, or the bank
+  answered that very attempt with a 4xx other than 408 and 429 (a refusal of a repeat says
+  nothing about an earlier lost one). The statement's `cancel_list` has no id and no
+  status.
 - `cancel_subscription` with a refund: read `subscription_status`; no field shows the
   refund, so never resend the amount blindly.
 - `create_invoice`: a lost unpaid invoice is harmless (nobody got its page URL); create a
   new one. An unpaid invoice is not documented to appear in the statement. Exception:
-  with `qr_id` the amount may be payable on a printed code, so read `qr_details` and compare
-  the invoice's reference before resetting the desk or charging again.
+  with `qr_id` the amount may be payable on a printed code, so look for your reference in the
+  statement, then in the invoice of `qr_details`, before resetting the desk or charging
+  again. An empty desk proves nothing.
 - `wallet_payment`, `payment_direct`, `sync_payment`: there is no invoice id. Give the
   request your order number as its reference (`MerchantPaymInfo::reference`, or
   `SyncPaymentRequest::reference`). In the statement only a row with it whose status is
-  `success` proves the payment: `hold` means blocked money, `processing` wait, `failure`
+  `success` proves the payment (read its `cancel_list` for refunds before shipping): `hold` means blocked money, `processing` wait, `failure`
   that attempt failed, and a missing row proves nothing (no documented delay; 3-D Secure
   may be pending). Set `webhook_url` on the first two and wait for the webhook;
   `sync_payment` takes none. Look again, never repeat automatically.
@@ -214,7 +218,23 @@ println!("asking for refund {ext_ref}");
 // `Error::Decode`, `Error::ResponseTooLarge` or a 5xx `Error::Api`), the refund may
 // have been made and not be listed yet, so do not rerun at once: a partial refund
 // could be paid twice. Wait for the webhook, or read the invoice again later.
-let accepted = client.cancel_invoice(&request).await?;
+let accepted = match client.cancel_invoice(&request).await {
+    Ok(accepted) => accepted,
+    Err(error) => {
+        let answer = match &error {
+            monobank::Error::Api(api) => Some(api.status().as_u16()),
+            _ => None,
+        };
+        println!(
+            "refund {ext_ref}: {}",
+            match attempt(None, answer) {
+                Attempt::NotMade => "refused; if it was sent only this once, it was not made",
+                _ => "not known if it was made: do not send it again, read the invoice later",
+            }
+        );
+        return Err(error.into());
+    }
+};
 println!("refund {ext_ref}: {}", accepted.status);
 ```
 
@@ -244,8 +264,9 @@ println!("charging order {reference}");
 // Sent once, never repeated by the program: a repeat could charge twice. After an
 // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
 // `Error::ResponseTooLarge`, a 5xx `Error::Api`), wait for the webhook and look for
-// `reference` in the statement (`find_order`): only a `success` row proves the
-// payment, and a missing row proves nothing.
+// `reference` in the statement (`find_order`): only a `success` row proves that
+// the money was taken (its `cancel_list`, whether it went back), and a missing row
+// proves nothing.
 let result = client.wallet_payment(&request).await?;
 match charge_result(&result) {
     Charge::Confirm(url) => {
@@ -258,6 +279,12 @@ match charge_result(&result) {
 A subscription charges on its interval by itself. `classify_charge` reads a charge with
 its card's state and `summary.total_paid` (zero if absent). Only a successful charge
 starts access. A failed renewal can qualify for a grace period.
+
+- Check the subscription's status first: `classify_charge` does not see a cancelled one.
+- Read every page of `subscription_payments` (20 a page by default, no documented order) and
+  compare the dates. Charges do not show refunds.
+- `summary.total_paid` counts all paid charges ever, not whether this interval is paid.
+- A card that could not be saved: cancel the subscription before making a new one.
 
 <!-- example: monobank/acquiring_subscription#create -->
 ```rust

@@ -62,3 +62,46 @@ pub(crate) fn statement_window(account: &Iban, from: i64, to: i64) -> Call<Vec<S
             .query("limit", STATEMENT_PAGE_ROWS.to_string()),
     )
 }
+
+/// A decoded corp-api response and its rate limit at the time of that response.
+/// Concurrent requests can complete in any order.
+///
+/// Only a successful answer becomes a `Response`: an error carries no count, and the
+/// statement and contact streams give none.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Response<T> {
+    /// The same value as the ordinary call returns.
+    pub value: T,
+    /// Requests remaining according to `X-Rate-Limit-Remaining`. Missing,
+    /// repeated or malformed values yield `None`. Zero is a valid count.
+    pub rate_limit_remaining: Option<u64>,
+}
+
+/// Keep rate-limit metadata from the successful answer to a [corp-api](https://corp-api.monobank.ua/docs/) call.
+/// A failed answer is the same error as without it, with no count.
+///
+/// ```
+/// use monobank_business::calls;
+///
+/// # fn run() -> monobank_business::Result<()> {
+/// let call = calls::with_metadata(calls::accounts()?);
+/// assert_eq!(call.request().path()?, "/ext/v1/accounts");
+/// # Ok(())
+/// # }
+/// ```
+pub fn with_metadata<T: 'static>(call: Call<T>) -> Call<Response<T>> {
+    call.map_with_headers(|value, headers| Response {
+        value,
+        rate_limit_remaining: remaining(headers),
+    })
+}
+
+fn remaining(headers: &monobank_core::Headers) -> Option<u64> {
+    let mut values = headers.get_all("x-rate-limit-remaining");
+    let text = values.next()?.to_str().ok()?.trim();
+    if values.next().is_some() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}

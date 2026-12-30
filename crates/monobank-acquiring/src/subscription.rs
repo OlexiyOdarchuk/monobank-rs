@@ -821,7 +821,8 @@ impl Client {
 /// Only a successful charge starts access. After a failed renewal the buyer
 /// may top up the card before the next interval. The bank does not say whether
 /// it retries sooner. If the card could not be saved, the buyer needs a new
-/// subscription because no endpoint binds another card to an existing one.
+/// subscription because no endpoint binds another card to an existing one. Cancel the old
+/// one first: the bank does not document that its charges stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SubscriptionHealth {
@@ -871,6 +872,12 @@ impl SubscriptionHealth {
 /// Pass `summary.totalPaid` from [`Client::subscription_status`] as `total_paid`.
 /// It counts successful charges. Use zero when the summary is missing. The summary may
 /// lag: if [`Client::subscription_payments`] shows a successful charge, pass at least 1.
+/// The count covers the subscription's whole life: it does not show that the current
+/// interval is paid.
+///
+/// Check [`Subscription::status`] first: this function does not see a
+/// [`Cancelled`](SubscriptionStatus::Cancelled) subscription, which pays for nothing
+/// after its last paid interval.
 ///
 /// | Card | Charge | Successful charges | Health |
 /// |---|---|---|---|

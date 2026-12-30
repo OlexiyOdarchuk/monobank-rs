@@ -52,8 +52,10 @@ amount:
 - `create_invoice` is sent once, and here a lost answer is not harmless: the amount may
   already be on a printed code that anyone can scan. After an error that leaves the
   outcome open (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge`, or
-  `Error::Api` with a 5xx status), read `qr_details` and compare the reference of the
-  desk's invoice with yours before you reset the desk or charge again:
+  `Error::Api` with a 5xx status), look for your reference in the statement first (the
+  buyer may have paid already), then compare it with the invoice in `qr_details`. An empty
+  desk does not prove that the request was lost. Do this before you reset the desk or
+  charge again:
 
 <Example example="monobank/acquiring_qr#lost" />
 
@@ -68,8 +70,9 @@ in `processing` a payment is under way, so it leaves the desk alone:
 The desk may hold another invoice by then, so the example first checks that
 `qr_details` still names its own.
 
-`qr_reset_amount` takes the amount off: its invoice can no longer be paid. It is a `POST`
-and is not repeated by the SDK.
+`qr_reset_amount` takes the amount off. The bank does not document whether the invoice can
+still be paid after that, so keep acting on its webhook. It is a `POST` and is not repeated
+by the SDK.
 
 ## What can go wrong
 

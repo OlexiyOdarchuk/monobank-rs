@@ -65,8 +65,12 @@ fn saving(data: &WalletData) -> Saving {
 /// What the statement says about an order whose charge got no readable answer.
 #[derive(Debug, PartialEq, Eq)]
 enum Found {
-    /// The money is taken.
+    /// The money was taken and no refund is listed.
     Paid,
+    /// Taken, and some of it went back: read `cancel_list` before you ship.
+    PartlyRefunded,
+    /// Taken, and all of it went back: nothing to ship.
+    Refunded,
     /// The money is blocked on the card (a hold): capture or release it.
     Held,
     /// Still in progress, or a status this SDK does not know: look again later.
@@ -77,11 +81,19 @@ enum Found {
     NotListed,
 }
 
-/// What one row's status means. Only `success` proves the payment: the statement also
-/// lists failed attempts.
-fn row_means(status: &InvoiceStatus) -> Found {
-    match status {
-        InvoiceStatus::Success => Found::Paid,
+/// What one row means. Only `success` proves that the money was taken: the statement
+/// also lists failed attempts. That it is still yours only `cancel_list` can say.
+fn row_means(row: &StatementItem) -> Found {
+    let mut back = 0_i64;
+    let mut same_currency = true;
+    for refund in &row.cancel_list {
+        back = back.saturating_add(refund.amount);
+        same_currency &= refund.ccy == row.ccy;
+    }
+    match row.status {
+        InvoiceStatus::Success if row.cancel_list.is_empty() => Found::Paid,
+        InvoiceStatus::Success if same_currency && back >= row.amount => Found::Refunded,
+        InvoiceStatus::Success => Found::PartlyRefunded,
         InvoiceStatus::Hold => Found::Held,
         InvoiceStatus::Failure => Found::Failed,
         _ => Found::Wait,
@@ -93,10 +105,18 @@ fn find_order(statement: &[StatementItem], reference: &str) -> Found {
     let rows: Vec<Found> = statement
         .iter()
         .filter(|item| item.reference.as_deref() == Some(reference))
-        .map(|item| row_means(&item.status))
+        .map(row_means)
         .collect();
     // The first of these that any row says; one failed attempt does not undo a paid one.
-    [Found::Paid, Found::Held, Found::Wait, Found::Failed]
+    let order = [
+        Found::Paid,
+        Found::PartlyRefunded,
+        Found::Held,
+        Found::Wait,
+        Found::Refunded,
+        Found::Failed,
+    ];
+    order
         .into_iter()
         .find(|means| rows.contains(means))
         .unwrap_or(Found::NotListed)
@@ -240,8 +260,9 @@ async fn charge(
     // Sent once, never repeated by the program: a repeat could charge twice. After an
     // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
     // `Error::ResponseTooLarge`, a 5xx `Error::Api`), wait for the webhook and look for
-    // `reference` in the statement (`find_order`): only a `success` row proves the
-    // payment, and a missing row proves nothing.
+    // `reference` in the statement (`find_order`): only a `success` row proves that
+    // the money was taken (its `cancel_list`, whether it went back), and a missing row
+    // proves nothing.
     let result = client.wallet_payment(&request).await?;
     match charge_result(&result) {
         Charge::Confirm(url) => {
@@ -326,7 +347,7 @@ mod tests {
             ("failure", Found::Failed),
             ("a-status-from-the-future", Found::Wait),
         ] {
-            assert_eq!(row_means(&row(None, status).status), means, "{status}");
+            assert_eq!(row_means(&row(None, status)), means, "{status}");
             assert_eq!(
                 find_order(&[row(Some("order-1"), status)], "order-1"),
                 means
@@ -360,6 +381,52 @@ mod tests {
                 means,
                 "{statuses:?}"
             );
+        }
+    }
+
+    fn refunded(amounts: &[(i64, u16)]) -> StatementItem {
+        let list: Vec<_> = amounts
+            .iter()
+            .map(|(amount, ccy)| {
+                serde_json::json!({
+                    "amount": amount, "ccy": ccy, "date": "2026-12-25T10:00:00Z",
+                    "maskedPan": "444403******1902",
+                })
+            })
+            .collect();
+        let mut paid = serde_json::to_value(row(Some("order-1"), "success")).unwrap();
+        paid["cancelList"] = list.into();
+        serde_json::from_value(paid).unwrap()
+    }
+
+    #[test]
+    fn a_paid_row_says_how_much_went_back() {
+        // The row is 4200 kopiykas.
+        for (refunds, means) in [
+            (&[][..], Found::Paid),
+            (&[(1, 980)][..], Found::PartlyRefunded),
+            (&[(4199, 980)][..], Found::PartlyRefunded),
+            (&[(4200, 980)][..], Found::Refunded),
+            (&[(2000, 980), (2200, 980)][..], Found::Refunded),
+            (&[(2000, 980), (2199, 980)][..], Found::PartlyRefunded),
+            // Another currency cannot be compared: a person has to look.
+            (&[(4200, 840)][..], Found::PartlyRefunded),
+        ] {
+            assert_eq!(row_means(&refunded(refunds)), means, "{refunds:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_attempt_after_a_full_refund_decides() {
+        let back = refunded(&[(4200, 980)]);
+        for (other, means) in [
+            ("success", Found::Paid),
+            ("processing", Found::Wait),
+            ("hold", Found::Held),
+            ("failure", Found::Refunded),
+        ] {
+            let rows = [back.clone(), row(Some("order-1"), other)];
+            assert_eq!(find_order(&rows, "order-1"), means, "{other}");
         }
     }
 
