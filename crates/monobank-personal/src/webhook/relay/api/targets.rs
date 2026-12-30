@@ -15,6 +15,7 @@ use super::super::address::{UrlRefusal, check_target_url, same_url};
 use super::super::deliver::GetFailure;
 use super::super::filter::Filter;
 use super::super::mailbox::Mailboxes;
+use super::super::notice::RefusedBy;
 use super::super::{Registration, Target, TargetId, TargetOwner, TargetUrl};
 use super::body::{TargetFields, read_target_fields};
 use super::checklimit::CheckTurn;
@@ -429,17 +430,25 @@ impl KeyStore {
     ) -> bool {
         // `queues`, not `live`: a target whose key's revocation is being saved keeps
         // queueing (it is held, and sends nothing).
-        if registration.off()
-            || !map.queues(registration, now)
-            || !registration.filter.matches_raw(raw)
-        {
-            return false;
+        !registration.off()
+            && map.queues(registration, now)
+            && Self::refused(map, registration, raw).is_none()
+    }
+
+    /// What does not let the event `raw` through to `registration`: its own filter, then
+    /// the scope of its key.
+    fn refused(
+        map: &KeyMap,
+        registration: &Registration,
+        raw: &super::super::RawEvent<'_>,
+    ) -> Option<RefusedBy> {
+        if !registration.filter.matches_raw(raw) {
+            return Some(RefusedBy::Filter);
         }
-        registration
-            .owner
-            .key()
-            .and_then(|id| map.held_or_revoking(id))
-            .is_none_or(|key| key.meta.scope.matches_raw(raw))
+        let key = registration.owner.key();
+        key.and_then(|id| map.held_or_revoking(id))
+            .is_some_and(|key| !key.meta.scope.matches_raw(raw))
+            .then_some(RefusedBy::Key)
     }
 
     /// Gives `then` the targets that get the event `raw` now, and the mailboxes with the
@@ -480,12 +489,10 @@ impl KeyStore {
             .is_some_and(|key| key.expired(now))
         {
             Gets::KeyExpired
-        } else if registration.off() {
+        } else if registration.off() || !map.queues(registration, now) {
             Gets::Gone
-        } else if Self::passes(&map, registration, &raw, now) {
-            Gets::Yes
         } else {
-            Gets::No
+            Self::refused(&map, registration, &raw).map_or(Gets::Yes, Gets::No)
         }
     }
 
@@ -642,7 +649,7 @@ impl KeyStore {
 pub(crate) enum Gets {
     Yes,
     /// Its filter or its key's scope does not let the event through.
-    No,
+    No(RefusedBy),
     /// It was removed or paused.
     Gone,
     /// Its key has expired. The target is there until the next change, or

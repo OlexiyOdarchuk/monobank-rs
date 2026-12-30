@@ -16,6 +16,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::super::deliver::tests::{Lines, line, lost};
 use super::super::deliver::{Attempted, attempt, settle};
+use super::super::notice::RefusedBy;
 use super::body::read_key_fields;
 use super::credentials::{
     ACCEPTED_FOR, BANK_CHECK_INTERVAL, CheckState, ClientAddr, FAILURE_LIMIT, FAILURE_WINDOW,
@@ -5790,6 +5791,8 @@ async fn no_lock_is_held_while_a_warning_is_logged() {
     for n in 0..=super::super::MAX_QUEUED {
         bank_sends(&relay, "jar", &n.to_string()).await;
     }
+    // What a filter dropped, written when the target is paused, and when it is idle again.
+    target.lock().refused.add(RefusedBy::Filter, Instant::now());
     for paused in [true, false] {
         let reader = reader.clone();
         keys.change_targets(move |_, _, mut list| {
@@ -5801,6 +5804,8 @@ async fn no_lock_is_held_while_a_warning_is_logged() {
         .await
         .unwrap();
     }
+    let refused = Attempted::Skipped(RefusedBy::Key);
+    settle(&target, Some(&keys), (job("2"), refused), || None);
     bank_sends(&relay, "jar", "last").await;
     expire_soon(&keys, &KeyId::parse(&key[4..14]).unwrap(), &clock).await;
     clock.advance(10);
@@ -5827,6 +5832,8 @@ async fn no_lock_is_held_while_a_warning_is_logged() {
         "released that was not held",
         "the queue of a target is full",
         "holds 1024 events",
+        "the target's filter",
+        "the key's permissions",
         "was paused",
         "removed, or its key",
         "the key was revoked or expired",
@@ -5990,27 +5997,245 @@ async fn a_new_expiry_being_saved_when_the_old_one_passes_wins_over_the_removal(
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_delivery_the_filter_no_longer_wants_is_logged_at_debug_with_the_target() {
-    let clock = TestClock::new();
-    let (relay, keys, key, attempts) = timing_out(&clock, 1).await;
-    let id = KeyId::parse(&key[4..14]).unwrap();
-    bank_sends(&relay, "jar", "1").await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let scope = Filter::default().direction(Direction::Debit);
-    keys.update(id, KeyUpdate::new().scope(scope).into())
-        .await
-        .unwrap();
+// ------------------------------------------- what a changed filter drops (#439)
+
+const SECOND: Duration = Duration::from_secs(1);
+
+/// A relay with one target that always times out, and `events` events, 10 s apart: their
+/// retries are due 60 s after each. It is 10 s after the last one.
+struct Retrying {
+    relay: Relay,
+    keys: Arc<super::keys::KeyStore>,
+    key: String,
+    target: Arc<super::super::Target>,
+    attempts: Arc<AtomicUsize>,
+    lines: Lines,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+async fn retrying(events: usize) -> Retrying {
+    let (relay, keys, key, attempts) = timing_out(&TestClock::new(), 1).await;
+    for n in 0..events {
+        bank_sends(&relay, "jar", &format!("PRIVATE-{n}")).await;
+        tokio::time::sleep(10 * SECOND).await;
+    }
     let target = Arc::clone(&keys.registrations(false)[0].target);
-    let (lines, _guard) = log_lines();
-    tokio::time::sleep(Duration::from_secs(61)).await;
-    assert_eq!(attempts.load(Ordering::SeqCst), 1);
-    assert_eq!(target.counters(), (0, 0, 0, 1));
-    let said = lines_with(&lines, target.id().as_str());
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("DEBUG"), "{said:?}");
-    assert!(!said[0].contains("tickets.example"), "{said:?}");
-    relay.shutdown(Duration::from_secs(1)).await;
+    let (lines, guard) = log_lines();
+    Retrying {
+        relay,
+        keys,
+        key,
+        target,
+        attempts,
+        lines,
+        _guard: guard,
+    }
+}
+
+impl Retrying {
+    /// Changes the target's own filter.
+    async fn filter(&self, filter: Filter) {
+        let lines = self.lines.clone();
+        self.keys
+            .change_targets(move |_, _, mut list| {
+                // What the change logs, it logs on this thread.
+                std::mem::forget(tracing::subscriber::set_default(lines));
+                list[0].filter = filter;
+                Ok((list, ()))
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The warnings so far, after a check that nothing else was logged and that they have
+    /// no private data. As (the reason, the number).
+    fn warnings(&self) -> Vec<(&'static str, u64)> {
+        let lines = self.lines.0.lock().unwrap();
+        let warnings = lines.iter().map(|line| {
+            assert!(line.starts_with("WARN"), "{line}");
+            assert!(line.contains(self.target.id().as_str()), "{line}");
+            for secret in ["PRIVATE", "tickets.example", "https", &self.key, "jar"] {
+                assert!(!line.contains(secret), "{line}");
+            }
+            let one = Lines(Arc::new(Mutex::new(vec![line.clone()])));
+            let reason = match line {
+                line if line.contains("reason=\"the target's filter\"") => "filter",
+                line if line.contains("reason=\"the key's permissions\"") => "key",
+                _ => "gone",
+            };
+            (reason, lost(&one))
+        });
+        warnings.collect()
+    }
+
+    async fn stop(self) {
+        self.relay.shutdown(SECOND).await;
+    }
+}
+
+/// A filter the events of these tests do not pass.
+fn debits() -> Filter {
+    Filter::default().direction(Direction::Debit)
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_changed_filter_or_scope_drops_is_one_warning_with_the_number() {
+    for scope in [false, true] {
+        let relay = retrying(3).await;
+        if scope {
+            let id = KeyId::parse(&relay.key[4..14]).unwrap();
+            let update = KeyUpdate::new().scope(debits());
+            relay.keys.update(id, update.into()).await.unwrap();
+        } else {
+            relay.filter(debits()).await;
+        }
+        assert_eq!(relay.target.counters(), (3, 0, 0, 0), "dropped when due");
+        tokio::time::sleep(100 * SECOND).await;
+        let reason = if scope { "key" } else { "filter" };
+        assert_eq!(relay.warnings(), [(reason, 3)]);
+        assert_eq!(relay.target.counters(), (0, 0, 0, 3), "each counted once");
+        assert_eq!(relay.attempts.load(Ordering::SeqCst), 3);
+        relay.stop().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_filter_widened_again_before_the_retries_loses_and_logs_nothing() {
+    let relay = retrying(2).await;
+    relay.filter(debits()).await;
+    tokio::time::sleep(10 * SECOND).await;
+    relay.filter(Filter::default()).await;
+    tokio::time::sleep(100 * SECOND).await;
+    assert_eq!(relay.attempts.load(Ordering::SeqCst), 4, "both sent again");
+    assert_eq!(relay.target.counters(), (2, 0, 0, 0));
+    assert_eq!(relay.warnings(), []);
+    relay.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn close_changes_share_a_warning_and_a_later_one_has_its_own() {
+    let relay = retrying(3).await;
+    relay.filter(debits()).await;
+    // 65 s after the first event: its retry was due.
+    tokio::time::sleep(35 * SECOND).await;
+    assert_eq!(relay.target.counters(), (2, 0, 0, 1));
+    assert_eq!(relay.warnings(), [], "more may come");
+    relay.filter(debits().accounts(["other"])).await;
+    tokio::time::sleep(100 * SECOND).await;
+    assert_eq!(relay.warnings(), [("filter", 3)]);
+    // The next change, once nothing was left of the ones before.
+    relay.filter(Filter::default()).await;
+    bank_sends(&relay.relay, "jar", "4").await;
+    tokio::time::sleep(SECOND).await;
+    relay.filter(debits()).await;
+    tokio::time::sleep(100 * SECOND).await;
+    assert_eq!(relay.warnings(), [("filter", 3), ("filter", 1)]);
+    assert_eq!(relay.target.counters(), (0, 0, 0, 4));
+    relay.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_targets_filter_and_the_keys_permissions_are_counted_apart() {
+    let relay = retrying(3).await;
+    relay.filter(debits()).await;
+    tokio::time::sleep(35 * SECOND).await;
+    relay.filter(Filter::default()).await;
+    let id = KeyId::parse(&relay.key[4..14]).unwrap();
+    let update = KeyUpdate::new().scope(debits());
+    relay.keys.update(id, update.into()).await.unwrap();
+    tokio::time::sleep(100 * SECOND).await;
+    assert_eq!(relay.warnings(), [("filter", 1), ("key", 2)]);
+    assert_eq!(relay.target.counters(), (0, 0, 0, 3));
+    relay.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_filter_dropped_is_logged_when_the_target_goes_or_the_relay_stops() {
+    for shutdown in [false, true] {
+        let relay = retrying(3).await;
+        relay.filter(debits()).await;
+        tokio::time::sleep(35 * SECOND).await;
+        assert_eq!(relay.warnings(), []);
+        if shutdown {
+            relay.relay.shutdown(SECOND).await;
+            let lines = relay.lines.0.lock().unwrap();
+            let mut filter = lines.iter().filter(|line| line.contains("target's filter"));
+            assert!(filter.next().unwrap().contains("lost=1"), "{lines:?}");
+            assert!(filter.next().is_none() && lines.len() == 2, "{lines:?}");
+        } else {
+            let lines = relay.lines.clone();
+            relay
+                .keys
+                .change_targets(move |_, _, _| {
+                    std::mem::forget(tracing::subscriber::set_default(lines));
+                    Ok((Vec::new(), ()))
+                })
+                .await
+                .unwrap();
+            assert_eq!(relay.warnings(), [("filter", 1), ("gone", 2)]);
+        }
+        assert_eq!(relay.target.counters(), (0, 0, 0, 3));
+        if !shutdown {
+            relay.stop().await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delivery_being_sent_when_the_filter_changes_is_in_the_same_warning() {
+    let relay = retrying(0).await;
+    let sender = Sender::Fake(Arc::new(|_: &Url, _: &super::super::Forward| {
+        Box::pin(async {
+            tokio::time::sleep(4 * SECOND).await;
+            Sent::Retry(super::super::deliver::Failure::Timeout)
+        })
+    }));
+    let target = replace_target(&relay.keys, sender, || {}).await;
+    let relay = Retrying { target, ..relay };
+    // Its retry is due at 64 s.
+    bank_sends(&relay.relay, "jar", "1").await;
+    tokio::time::sleep(62 * SECOND).await;
+    // Sent from 62 s to 66 s, with a retry at 126 s.
+    bank_sends(&relay.relay, "jar", "2").await;
+    tokio::time::sleep(SECOND).await;
+    relay.filter(debits()).await;
+    tokio::time::sleep(SECOND + SECOND / 2).await;
+    assert_eq!(
+        relay.target.counters(),
+        (0, 1, 0, 1),
+        "the first is dropped"
+    );
+    assert_eq!(relay.warnings(), [], "the second may be too");
+    tokio::time::sleep(70 * SECOND).await;
+    assert_eq!(relay.warnings(), [("filter", 2)]);
+    assert_eq!(relay.target.counters(), (0, 0, 0, 2));
+    relay.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_target_that_is_never_idle_logs_what_a_filter_dropped_after_605_seconds() {
+    let relay = retrying(1).await;
+    relay.filter(Filter::default().min_amount(200)).await;
+    // An event the new filter lets through every second: some always wait. The one event
+    // it refuses is due 60 s after it came, 50 s from now.
+    let send = async |from: u32, to: u32| {
+        for n in from..to {
+            let body = statement("jar", &format!("after-{n}"), 300);
+            let event = body.as_bytes();
+            relay
+                .relay
+                .relay(&signed(), event, None, 30 * SECOND, Instant::now())
+                .await
+                .unwrap();
+            tokio::time::sleep(SECOND).await;
+        }
+    };
+    send(0, 50 + 604).await;
+    assert_eq!(relay.target.counters().3, 1);
+    assert_eq!(relay.warnings(), [], "604 s after the loss");
+    send(50 + 604, 50 + 607).await;
+    assert!(relay.target.counters().0 > 0);
+    assert_eq!(relay.warnings(), [("filter", 1)]);
 }
 
 // ------------------------------------------- the task of a removed target (#427)

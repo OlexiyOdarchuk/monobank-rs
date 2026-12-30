@@ -108,6 +108,10 @@
 //!   ([`MAX_QUEUED`]); past that the oldest is dropped.
 //! - What a target has not accepted when it is removed or paused, or its URL is replaced,
 //!   is dropped, with a `warn` event: the target's id and the number.
+//! - A changed filter or key scope also holds for what is queued: each delivery is checked
+//!   again when it is due. What is refused is gathered in one `warn` event for each
+//!   reason (the target's filter, the key's scope): the target's id, the reason and the
+//!   number.
 //! - An event no target and no device wants when it comes is finished: a target
 //!   registered later does not get it.
 //! - Redirects are never followed, and the proxies of the environment (`HTTP_PROXY`,
@@ -375,7 +379,7 @@ pub use registry::{TargetId, TargetOwner};
 
 pub(crate) use self::deliver::Sender;
 use self::mailbox::Mailboxes;
-use self::notice::{Notice, Notices};
+use self::notice::{Notice, Notices, RefusedBy};
 pub(crate) use self::raw::RawEvent;
 pub(crate) use self::raw::event_time;
 pub(crate) use self::registry::Registration;
@@ -572,6 +576,43 @@ pub(crate) struct Job {
     place: u64,
 }
 
+/// What a target dropped because its filter, or its key's scope, no longer let it through,
+/// since the last warning about it.
+#[derive(Default)]
+struct Refused {
+    by_filter: u64,
+    by_key: u64,
+    /// When the first of them was dropped.
+    since: Option<Instant>,
+}
+
+impl Refused {
+    fn add(&mut self, by: RefusedBy, now: Instant) {
+        match by {
+            RefusedBy::Filter => self.by_filter += 1,
+            RefusedBy::Key => self.by_key += 1,
+        }
+        self.since.get_or_insert(now);
+    }
+
+    /// The warnings, one for each reason; the count starts again.
+    fn take(&mut self, id: &TargetId) -> impl Iterator<Item = Notice> + use<> {
+        let all = std::mem::take(self);
+        let id = id.clone();
+        [
+            (RefusedBy::Filter, all.by_filter),
+            (RefusedBy::Key, all.by_key),
+        ]
+        .into_iter()
+        .filter(|(_, lost)| *lost > 0)
+        .map(move |(by, lost)| Notice::Refused {
+            id: id.clone(),
+            by,
+            lost,
+        })
+    }
+}
+
 #[derive(Default)]
 struct TargetState {
     /// By `place`, ascending.
@@ -581,6 +622,8 @@ struct TargetState {
     in_flight: usize,
     delivered: u64,
     dropped: u64,
+    /// Those of `dropped` that a changed filter refused and no warning has named yet.
+    refused: Refused,
     worker: Option<JoinHandle<()>>,
     /// Removed from the relay: it gets nothing more. Keeps an event chosen just before
     /// the change out of the queue.
@@ -706,8 +749,9 @@ impl Target {
     /// more, and its task ends once nothing is in flight; a paused one gets events again
     /// after [`reopen`](Self::reopen).
     #[must_use = "the warning is written once the locks of deliveries are free"]
-    pub(crate) fn close(&self, removed: bool) -> Option<Notice> {
+    pub(crate) fn close(&self, removed: bool) -> Vec<Notice> {
         let mut state = self.lock();
+        let refused = state.refused.take(&self.id);
         state.removed = state.removed || removed;
         state.paused = true;
         let lost = u64::try_from(state.waiting.len()).unwrap_or(u64::MAX);
@@ -715,11 +759,12 @@ impl Target {
         state.dropped += lost;
         drop(state);
         self.wake.notify_one();
-        (lost > 0).then(|| Notice::TargetGone {
+        let gone = (lost > 0).then(|| Notice::TargetGone {
             id: self.id.clone(),
             removed,
             lost,
-        })
+        });
+        refused.chain(gone).collect()
     }
 
     pub(crate) fn reopen(&self) {
@@ -836,7 +881,8 @@ pub struct TargetStatus {
     pub delivered: u64,
     /// Events dropped for the target: failed three times, refused with an answer that
     /// is not retried, pushed out of a full queue, queued when it was paused or removed,
-    /// or not sent by [`shutdown`](Relay::shutdown) in time.
+    /// no longer let through by a changed filter or key scope, or not sent by
+    /// [`shutdown`](Relay::shutdown) in time.
     pub dropped: u64,
 }
 
@@ -1079,7 +1125,9 @@ impl Relay {
             state.waiting.clear();
             state.in_flight = 0;
             state.dropped += u64::try_from(lost).unwrap_or(u64::MAX);
+            let refused = state.refused.take(&target.id);
             drop(state);
+            refused.for_each(Notice::write);
             if lost > 0 {
                 tracing::warn!(
                     host = target.url.host(),
