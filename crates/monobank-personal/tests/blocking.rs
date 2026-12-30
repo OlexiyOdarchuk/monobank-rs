@@ -4,7 +4,8 @@
 
 #![allow(
     clippy::unwrap_used,
-    reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
+    clippy::panic,
+    reason = "helpers outside #[test] functions: clippy.toml allows these only inside them"
 )]
 
 use std::time::Duration;
