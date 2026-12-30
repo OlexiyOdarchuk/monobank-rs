@@ -12,3 +12,6 @@
 - monobank-corporate: `client_info` on a monoID-only access is `Error::MissingData`
   instead of an empty client.
 - monobank-corporate: a sendId of `jar/` and only spaces is refused before sending.
+- monobank-corporate: a key file with spaces at the ends of lines or extra line breaks
+  loads. Explicit curve parameters are the new `KeyError::ExplicitParameters`, and both
+  it and `KeyError::InvalidScalar` say how to convert the key with `openssl`.
