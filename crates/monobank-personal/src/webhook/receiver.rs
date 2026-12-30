@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use http::HeaderMap;
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use k256::ecdsa::VerifyingKey;
 use monobank_core::report;
 use monobank_core::webhook::{
