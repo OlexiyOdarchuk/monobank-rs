@@ -14,30 +14,35 @@ use crate::client::Client;
 #[cfg(not(feature = "tokio"))]
 #[allow(unused_imports, reason = "only doc links use it")]
 use crate::LinkClient as Client;
-use crate::common::{OrderId, lenient_civil_time, lenient_date, null_as_default};
+use crate::common::{BankTime, OrderId, lenient_civil_time, lenient_date, not_blank};
 use crate::money::{Percent, uah_option};
 use crate::order::read_only;
 use crate::prelude::*;
 
 const REPORT: &str = "/api/store/report";
 
+/// The most a day's report may have: 32 MiB, as in go-monobank-sdk; about 100 000
+/// operations. The API has no paging.
+const MAX_REPORT_BYTES: usize = 32 * 1024 * 1024;
+
 /// One operation of the daily report (`orders[]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ReportOrder {
     /// The order (`order_id`).
+    #[serde(deserialize_with = "not_blank")]
     pub order_id: OrderId,
     /// The invoice's number (`invoice_number`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoice_number: Option<String>,
-    /// The invoice's date (`order_date`); `None` also for a value that is not a plain
-    /// date.
+    /// The invoice's date (`order_date`); a value that is not a plain date keeps its
+    /// text ([`BankTime::Unread`]).
     #[serde(
         default,
         deserialize_with = "lenient_date",
         skip_serializing_if = "Option::is_none"
     )]
-    pub order_date: Option<Date>,
+    pub order_date: Option<BankTime<Date>>,
     /// The number of monthly payments of the credit (`pay_parts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pay_parts: Option<u32>,
@@ -55,14 +60,15 @@ pub struct ReportOrder {
     pub commission: Option<Money>,
     /// When, in Kyiv time as the bank writes it, without an offset
     /// (`operation_timestamp`).
-    /// `None` also for a value this SDK cannot read as such (empty, with an offset or `Z`),
-    /// so one odd value does not fail the answer; offsets are never interpreted.
+    /// A value this SDK cannot read as such (with an offset or `Z`) keeps its text
+    /// ([`BankTime::Unread`]), so one odd value does not fail the answer; offsets are
+    /// never interpreted.
     #[serde(
         default,
         deserialize_with = "lenient_civil_time",
         skip_serializing_if = "Option::is_none"
     )]
-    pub operation_timestamp: Option<DateTime>,
+    pub operation_timestamp: Option<BankTime<DateTime>>,
     /// The credit contract's number (`odb_contract_number`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub odb_contract_number: Option<String>,
@@ -75,7 +81,6 @@ struct ReportBody {
 
 #[derive(Deserialize)]
 pub(crate) struct Report {
-    #[serde(default, deserialize_with = "null_as_default")]
     orders: Vec<ReportOrder>,
 }
 
@@ -90,7 +95,7 @@ monobank_core::endpoints! {
     /// `POST /api/store/report`.
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zvitnist/post--api--store--report).
     ///
-    /// Reads answers up to 8 MiB, about 25 000 operations; a larger one fails with
+    /// Reads answers up to 32 MiB, about 100 000 operations; a larger one fails with
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge) rather than coming
     /// back cut. Repeated after a temporary failure (it only reads).
     ///
@@ -99,8 +104,9 @@ monobank_core::endpoints! {
     /// - [`Error::Api`](crate::Error::Api): 400; 401; 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the credentials cannot
     ///   be sent; nothing sent.
+    /// - [`Error::Decode`](crate::Error::Decode): also an answer without `orders` (not
+    ///   an empty day) or an operation without its `order_id`.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     ///
     /// # Examples
@@ -120,7 +126,8 @@ monobank_core::endpoints! {
     #[doc(alias = "/api/store/report")]
     #[doc(alias = "getDailyReport")]
     pub fn daily_report(&self, date: Date) -> Vec<ReportOrder> {
-        let api = read_only(ApiRequest::post(REPORT).json(&ReportBody { date })?);
+        let api = read_only(ApiRequest::post(REPORT).json(&ReportBody { date })?)
+            .max_body(MAX_REPORT_BYTES);
         Call::json(api).map(|report: Report| report.orders)
     }
 }

@@ -141,26 +141,22 @@ async fn the_handler_gets_the_state_the_bank_sent() {
 }
 
 #[tokio::test]
-async fn a_callback_without_an_order_id_is_never_deduplicated() {
+async fn a_callback_with_a_blank_id_or_state_is_refused() {
     let receiver = receiver();
-    let nameless =
-        r#"{"order_id":"","state":"IN_PROCESS","order_sub_state":"WAITING_FOR_STORE_CONFIRM"}"#;
-    let headers = signed(nameless);
     let runs = AtomicUsize::new(0);
-    for _ in 0..3 {
-        receiver
-            .handle(&headers, nameless.as_bytes(), |_| async {
-                runs.fetch_add(1, Ordering::SeqCst);
-                Ok::<_, std::convert::Infallible>(())
-            })
-            .await
-            .unwrap();
+    for body in [
+        r#"{"order_id":"","state":"IN_PROCESS"}"#,
+        r#"{"order_id":"  ","state":"IN_PROCESS"}"#,
+        r#"{"order_id":"a","state":""}"#,
+        r#"{"order_id":"a","state":" "}"#,
+    ] {
+        assert_eq!(
+            deliver(&receiver, &signed(body), body, &runs).await,
+            400,
+            "{body}"
+        );
     }
-    assert_eq!(
-        runs.load(Ordering::SeqCst),
-        3,
-        "no key: every delivery runs"
-    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -708,11 +704,12 @@ mod router {
         let url = serve(framework, router).await;
         let http = reqwest::Client::new();
 
-        // A GET needs no signature and gets 200.
-        let ping = http.get(&url).send().await.unwrap();
-        assert_eq!(ping.status(), StatusCode::OK);
-        let head = http.head(&url).send().await.unwrap();
-        assert_eq!(head.status(), StatusCode::OK);
+        // The docs name only POST.
+        for request in [http.get(&url), http.head(&url), http.put(&url)] {
+            let refused = request.send().await.unwrap();
+            assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+            assert_eq!(refused.headers().get("allow").unwrap(), "POST");
+        }
 
         let post =
             |body: String, headers: HeaderMap| http.post(&url).headers(headers).body(body).send();
@@ -740,7 +737,7 @@ mod router {
 
         let put = http.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
-        assert_eq!(put.headers()["allow"], "GET,HEAD,POST");
+        assert_eq!(put.headers()["allow"], "POST");
 
         // Each failure reached the hook once, the one axum refused while reading too.
         assert_eq!(*rejected.lock().unwrap(), vec![401, 500, 413]);

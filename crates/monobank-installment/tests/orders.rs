@@ -18,7 +18,8 @@ use monobank_installment::order::{
 };
 use monobank_installment::qr::QrCartRequest;
 use monobank_installment::{
-    Currency, Error, Iban, Money, OrderId, Phone, QrId, RetryPolicy, StoreOrderId, StoreReturnId,
+    BankTime, Currency, Error, Iban, Money, OrderId, Phone, QrId, RetryPolicy, StoreOrderId,
+    StoreReturnId,
 };
 use serde_json::json;
 use support::{assert_call, hmac_of, mount, nothing_sent, only_request, setup, setup_with};
@@ -340,7 +341,10 @@ async fn order_data_and_info_decode_the_details() {
         assert_eq!(details.total_sum, Some(uah(249_999)));
         assert_eq!(details.source, Some(SalesChannel::Internet));
         assert_eq!(details.invoice_number.as_deref(), Some("INV-001234"));
-        assert_eq!(details.invoice_date, Some(date(2024, 1, 23)));
+        assert_eq!(
+            details.invoice_date,
+            Some(BankTime::Read(date(2024, 1, 23)))
+        );
         assert_eq!(details.point_id.as_deref(), Some("STORE-001"));
         assert_eq!(
             details.store_order_id,
@@ -348,7 +352,7 @@ async fn order_data_and_info_decode_the_details() {
         );
         assert_eq!(
             details.create_timestamp,
-            Some(date(2024, 1, 16).at(16, 49, 51, 0))
+            Some(BankTime::Read(date(2024, 1, 16).at(16, 49, 51, 0)))
         );
         assert_eq!(details.reverse_list.len(), 1);
         assert_eq!(details.reverse_list[0].sum, uah(50_000));
@@ -507,10 +511,18 @@ async fn odd_timestamps_do_not_fail_the_details() {
     )
     .await;
     let details = client.order_data(&order_id()).await.unwrap();
-    assert_eq!(details.create_timestamp, None);
+    let unread = |text: &str| Some(BankTime::Unread(text.into()));
+    assert_eq!(details.create_timestamp, unread("2024-01-16T16:49:51Z"));
     assert_eq!(details.invoice_date, None);
     assert_eq!(details.reverse_list.len(), 2);
-    assert!(details.reverse_list.iter().all(|r| r.timestamp.is_none()));
+    assert_eq!(
+        details.reverse_list[0].timestamp.as_ref().unwrap().unread(),
+        Some("2024-01-16T16:49:51+02:00")
+    );
+    assert_eq!(
+        details.reverse_list[1].timestamp.as_ref().unwrap().unread(),
+        Some("garbage")
+    );
 }
 
 #[tokio::test]

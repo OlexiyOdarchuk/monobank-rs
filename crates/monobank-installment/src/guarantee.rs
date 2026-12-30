@@ -24,7 +24,9 @@ use crate::client::Client;
 #[cfg(not(feature = "tokio"))]
 #[allow(unused_imports, reason = "only doc links use it")]
 use crate::LinkClient as Client;
-use crate::common::{Ends, OrderId, initial_opt, redact_opt, require_id};
+use crate::cms::looks_like_letter;
+pub use crate::cms::{ExtractPdfError, extract_pdf};
+use crate::common::{Ends, OrderId, initial_opt, null_as_default, redact_opt, require_id};
 use crate::money::LetterAmount;
 use crate::order::read_only;
 use crate::prelude::*;
@@ -100,17 +102,6 @@ impl GuaranteeLetterRequest {
         }
         Ok(read_only(ApiRequest::post(route).json(self)?))
     }
-}
-
-/// Whether a success answer is a PDF: its magic `%PDF-`, or a non-empty body the
-/// server calls `application/pdf` (a PDF may start with a few bytes of junk).
-fn is_pdf(answer: &Answer<'_>) -> bool {
-    let labelled = answer.headers().get_str("content-type").is_some_and(|v| {
-        v.trim_start()
-            .to_ascii_lowercase()
-            .starts_with("application/pdf")
-    });
-    answer.body().starts_with(b"%PDF-") || (labelled && !answer.body().is_empty())
 }
 
 /// Text of the letter as the bank sent it: a JSON string's contents, or a number's
@@ -678,10 +669,10 @@ impl fmt::Debug for LetterExpansion {
 #[doc(alias = "OrderDataHeader")]
 pub struct GuaranteeLetter {
     /// The header (`header`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub header: LetterHeader,
     /// The body (`expansion`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub expansion: LetterExpansion,
 }
 
@@ -809,6 +800,10 @@ pub(crate) mod pdf_calls {
     /// `POST /api/order/guarantee/letter`, answered with `application/pdf`.
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/harantiini-lysty/post--api--order--guarantee--letter).
     ///
+    /// The bytes are as the bank sent them: a PDF, or, as go-monobank-sdk documents,
+    /// a signed PDF in CMS `SignedData` (`.p7s`); [`extract_pdf`] gives the PDF of
+    /// either.
+    ///
     /// Reads up to 50 MiB; a larger answer fails with
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), so a cut PDF is
     /// never returned. Repeated after a temporary failure (it only reads).
@@ -818,9 +813,9 @@ pub(crate) mod pdf_calls {
     /// - [`Error::Api`](crate::Error::Api): 400 (no letter for this order); 401; 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the order id or a
     ///   given invoice number is blank; nothing sent.
-    /// - [`Error::Decode`](crate::Error::Decode): a success answer that is not a PDF
-    ///   (neither starts with `%PDF-` nor says `Content-Type: application/pdf`), such
-    ///   as a proxy's page.
+    /// - [`Error::Decode`](crate::Error::Decode): a success answer whose body neither
+    ///   starts with `%PDF` nor is CMS `SignedData` (a signed PDF), such as a proxy's
+    ///   page; `Content-Type` decides nothing.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     ///
@@ -840,11 +835,12 @@ pub(crate) mod pdf_calls {
             .header("accept", "application/pdf, application/json")
             .max_body(MAX_PDF_BYTES);
         Ok(Call::new(api, |answer: &Answer<'_>| {
-            if is_pdf(answer) {
+            if looks_like_letter(answer.body()) {
                 Ok(answer.body().to_vec())
             } else {
-                let source =
-                    <serde_json::Error as serde::de::Error>::custom("the answer is not a PDF");
+                let source = <serde_json::Error as serde::de::Error>::custom(
+                    "the answer is neither a PDF nor CMS SignedData",
+                );
                 Err(Error::Decode(DecodeError::new(
                     Method::POST,
                     PDF,
@@ -864,6 +860,10 @@ impl Client {
     /// `POST /api/order/guarantee/letter`, answered with `application/pdf`.
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/harantiini-lysty/post--api--order--guarantee--letter).
     ///
+    /// The bytes are as the bank sent them: a PDF, or, as go-monobank-sdk documents,
+    /// a signed PDF in CMS `SignedData` (`.p7s`); [`extract_pdf`] gives the PDF of
+    /// either.
+    ///
     /// Reads up to 50 MiB; a larger answer fails with
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), so a cut PDF is
     /// never returned. Repeated after a temporary failure (it only reads).
@@ -873,9 +873,9 @@ impl Client {
     /// - [`Error::Api`](crate::Error::Api): 400 (no letter for this order); 401; 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the order id or a
     ///   given invoice number is blank; nothing sent.
-    /// - [`Error::Decode`](crate::Error::Decode): a success answer that is not a PDF
-    ///   (neither starts with `%PDF-` nor says `Content-Type: application/pdf`), such
-    ///   as a proxy's page.
+    /// - [`Error::Decode`](crate::Error::Decode): a success answer whose body neither
+    ///   starts with `%PDF` nor is CMS `SignedData` (a signed PDF), such as a proxy's
+    ///   page; `Content-Type` decides nothing.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     ///
@@ -910,6 +910,10 @@ impl blocking::Client {
     /// `POST /api/order/guarantee/letter`, answered with `application/pdf`.
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/harantiini-lysty/post--api--order--guarantee--letter).
     ///
+    /// The bytes are as the bank sent them: a PDF, or, as go-monobank-sdk documents,
+    /// a signed PDF in CMS `SignedData` (`.p7s`); [`extract_pdf`] gives the PDF of
+    /// either.
+    ///
     /// Reads up to 50 MiB; a larger answer fails with
     /// [`Error::ResponseTooLarge`], so a cut PDF is
     /// never returned. Repeated after a temporary failure (it only reads).
@@ -919,9 +923,9 @@ impl blocking::Client {
     /// - [`Error::Api`]: 400 (no letter for this order); 401; 500.
     /// - [`Error::InvalidRequest`]: the order id or a
     ///   given invoice number is blank; nothing sent.
-    /// - [`Error::Decode`]: a success answer that is not a PDF
-    ///   (neither starts with `%PDF-` nor says `Content-Type: application/pdf`), such
-    ///   as a proxy's page.
+    /// - [`Error::Decode`]: a success answer whose body neither starts with `%PDF` nor
+    ///   is CMS `SignedData` (a signed PDF), such as a proxy's page; `Content-Type`
+    ///   decides nothing.
     /// - [`Error::Transport`],
     ///   [`Error::ResponseTooLarge`].
     ///

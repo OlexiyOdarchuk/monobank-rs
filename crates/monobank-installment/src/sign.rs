@@ -103,6 +103,17 @@ impl StoreAuth {
         }
     }
 
+    /// The `store-id` header's value; an error for a blank id or one no header can
+    /// carry. The client builders check it, so a wrong one fails before any call.
+    pub(crate) fn store_id_header(&self) -> Result<HeaderValue> {
+        if self.store_id.trim().is_empty() {
+            return Err(InvalidRequest::new("the store id is empty").into());
+        }
+        HeaderValue::from_str(&self.store_id).map_err(|_| -> Error {
+            InvalidRequest::new("the store id has characters not allowed in an HTTP header").into()
+        })
+    }
+
     /// The store id it sends (`store-id`).
     #[must_use]
     pub fn store_id(&self) -> &str {
@@ -145,12 +156,7 @@ impl fmt::Debug for StoreAuth {
 
 impl Authorizer for StoreAuth {
     fn authorize(&self, request: &mut SignableRequest<'_>) -> Result<()> {
-        if self.store_id.trim().is_empty() {
-            return Err(InvalidRequest::new("the store id is empty").into());
-        }
-        let store_id = HeaderValue::from_str(&self.store_id).map_err(|_| -> Error {
-            InvalidRequest::new("the store id has characters not allowed in an HTTP header").into()
-        })?;
+        let store_id = self.store_id_header()?;
         let mut signature =
             HeaderValue::from_str(&sign(&self.secret, request.body())?).map_err(|_| -> Error {
                 InvalidRequest::new("the signature is not a header value").into()
