@@ -709,15 +709,17 @@ impl Behaviour {
         let reason = self.reason();
         let url = self.issue_url();
         let hint = match sending {
-            Sending::On => "The `autoreport` feature is on, so the SDK sends this report too: \
-                 the shape only, no values"
-                .to_owned(),
-            Sending::Held(why) => {
-                format!("The `autoreport` feature is on, but this report is not sent: {why}")
-            }
-            Sending::Off => "Turn on the `autoreport` feature to send such reports \
-                 automatically: it sends only the shape, no values"
-                .to_owned(),
+            Sending::On => format!(
+                "The `autoreport` feature is on, so the SDK may send this report, within its \
+                 limits (names and types only, no values), see {README}."
+            ),
+            Sending::Held(why) => format!(
+                "The `autoreport` feature is on, but this report is not sent: {why} ({README})."
+            ),
+            Sending::Off => format!(
+                "Turn on the `autoreport` feature to send such reports automatically: it \
+                 sends only the shape, no values ({README})."
+            ),
         };
         let nothing = if sending == Sending::On {
             ""
@@ -726,7 +728,7 @@ impl Behaviour {
         };
         format!(
             "monobank did something this SDK does not describe: {reason}\nReport it \
-             here{nothing}:\n{url}\n{hint} ({README})."
+             here{nothing}:\n{url}\n{hint}"
         )
     }
 }

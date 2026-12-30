@@ -535,7 +535,13 @@ fn the_warn_has_the_link_and_the_hint() {
     assert!(off.contains("Turn on the `autoreport` feature"));
     assert!(off.contains(super::payload::README));
     let on = report.warn(Sending::On);
-    assert!(on.contains("The `autoreport` feature is on"));
+    // The limits may stop the sending, so the line promises nothing (the words of
+    // go-monobank-sdk).
+    assert!(on.ends_with(&format!(
+        "\nThe `autoreport` feature is on, so the SDK may send this report, within its \
+         limits (names and types only, no values), see {}.",
+        super::payload::README
+    )));
     assert!(!on.contains("nothing has been sent"));
     // On, but held back: the warn says why, and that nothing went out.
     let held = report.warn(Sending::Held("a debug build"));
