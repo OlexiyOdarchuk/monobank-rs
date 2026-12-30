@@ -309,6 +309,7 @@ impl<T> Call<T> {
         &mut self.request
     }
 
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
     pub(crate) fn needs_body(&self) -> bool {
         self.needs_body
     }
