@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::unversioned::transport::{
+    ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport as Connection,
+};
 use url::Url;
 
 use crate::auth::{Authorizer, SignableRequest};
@@ -28,7 +30,7 @@ use crate::request::ApiRequest;
 use crate::request::DEFAULT_MAX_BODY;
 use crate::retry::{Attempt, RetryPolicy, run_blocking};
 use crate::secret::Secret;
-use crate::transport_error::{LookupFailed, TransportError};
+use crate::transport_error::{NotSent, TransportError};
 use crate::wire::{HeaderValue, Headers, Method, StatusCode};
 
 /// Sends requests for an API crate's blocking client: base URL, retries, rate limit,
@@ -534,7 +536,7 @@ impl TransportBuilder {
             inner: Arc::new(Inner {
                 agent: ureq::Agent::with_parts(
                     config.build(),
-                    DefaultConnector::default(),
+                    ConnectErrors(DefaultConnector::default()),
                     LookupErrors(DefaultResolver::default()),
                 ),
                 base_url,
@@ -569,7 +571,30 @@ impl Resolver for LookupErrors {
         self.0
             .resolve(uri, config, timeout)
             .map_err(|error| match error {
-                ureq::Error::Io(e) => ureq::Error::Io(LookupFailed::wrap(e)),
+                ureq::Error::Io(e) => ureq::Error::Io(NotSent::lookup(e)),
+                other => other,
+            })
+    }
+}
+
+/// ureq's connector, whose I/O errors say that no connection was made. ureq calls it before
+/// it writes the request, and not for a connection from its pool.
+#[derive(Debug)]
+struct ConnectErrors(DefaultConnector);
+
+impl Connector for ConnectErrors {
+    type Out = Box<dyn Connection>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails<'_>,
+        chained: Option<()>,
+    ) -> std::result::Result<Option<Self::Out>, ureq::Error> {
+        self.0
+            .connect(details, chained)
+            .map_err(|error| match error {
+                // Through a proxy ureq connects by this connector again: marked already.
+                ureq::Error::Io(e) if !NotSent::is(&e) => ureq::Error::Io(NotSent::connect(e)),
                 other => other,
             })
     }

@@ -21,8 +21,8 @@
 - **Changed behaviour:** a `Retry-After` of 0 or in the past waits 50 ms; a number of any
   length is a long wait, not a missing one; `ApiError::retry_after()` is at most 24 hours; the
   RFC 850 and asctime forms of a date are read.
-- Blocking client: a host name that does not resolve is `TransportError::is_connect()`, and
-  is retried for every method, as in the async client.
+- Blocking client: a host name that does not resolve and a refused or unreachable host are
+  `TransportError::is_connect()`, and are retried for every method, as in the async client.
 - **Changed behaviour:** `build` refuses a token that is blank or has whitespace at an end
   (acquiring, business, personal); a client made with `new` reports it from the first call.
   The bank answers 403 with no hint.

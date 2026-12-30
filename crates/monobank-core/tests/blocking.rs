@@ -608,6 +608,29 @@ fn a_refused_connection_is_a_connect_error_without_the_url() {
     }
 }
 
+// Nothing listens on the port, so nothing was sent: a payment too says so, and is tried
+// again, whether the bank's host or the proxy refused.
+#[test]
+fn a_refused_connection_is_a_connect_error_for_a_write_too() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let direct = blocking::Transport::builder("https://api.monobank.ua").base_url(closed.clone());
+    let proxied = blocking::Transport::builder("https://api.monobank.ua").proxy(closed);
+    for builder in [direct, proxied] {
+        let client = builder.retry(RetryPolicy::none()).build().unwrap();
+        let err = client
+            .execute_call(json_call(ApiRequest::post("/pay")), &NoAuth)
+            .unwrap_err();
+        let Error::Transport(transport) = &err else {
+            panic!("{err:?}");
+        };
+        assert!(transport.is_connect(), "{transport:?}");
+        assert!(transport.is_retryable(false), "{transport:?}");
+        assert!(!format!("{err}").contains("may have been done"), "{err}");
+    }
+}
+
 // RFC 6761, 6.4: names under `.invalid` do not resolve. Nothing was sent, so a POST too is
 // tried again, and `is_connect` says so to the caller (`TransportError`'s docs).
 #[tokio::test(flavor = "multi_thread")]

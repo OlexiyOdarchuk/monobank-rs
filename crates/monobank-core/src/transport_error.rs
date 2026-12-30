@@ -91,10 +91,9 @@ impl TransportError {
     /// No connection was made: the name did not resolve, the host refused or did not
     /// answer, or the TLS handshake failed. The request was not sent.
     ///
-    /// In the blocking client a refused connection or an unreachable host or network
-    /// is reported so only for a request that is safe to repeat: the HTTP library does
-    /// not say whether the request was already written when the error came, so for a
-    /// `POST` it is [`is_request`](Self::is_request) alone, and not repeated.
+    /// When that is not certain it is false: in the blocking client an "unreachable" or
+    /// "refused" that comes on a connection already made, for a request that is not safe
+    /// to repeat, is [`is_request`](Self::is_request) alone.
     #[must_use]
     pub fn is_connect(&self) -> bool {
         self.kind.connect
@@ -201,8 +200,9 @@ impl TransportError {
         use std::io::ErrorKind as Io;
         use ureq::Error as E;
         use ureq::Timeout as T;
-        // Refused, host or network unreachable: usually `connect()` failing, but they
-        // can also come after the request was written. Linux returns a soft ICMP error
+        // The resolver's and the connector's own errors are marked `NotSent`. Refused, host
+        // or network unreachable without that mark come from a connection already made,
+        // maybe after the request was written. Linux returns a soft ICMP error
         // stored on the socket when the retransmission timer runs out, and with a
         // lowered `tcp_retries2` that is within the timeout. ureq does not say which
         // phase failed, so they count as connecting (repeated whatever the method) only
@@ -247,7 +247,7 @@ impl TransportError {
             E::ConnectProxyFailed(_) => (Self::connect_kind(), false),
             // Not `InvalidData`: rustls reports a failed handshake so, but also a TLS
             // error in the middle of an answer, after which a POST must not be repeated.
-            E::Io(e) if LookupFailed::is(e) || connect_kind(e) => (Self::connect_kind(), true),
+            E::Io(e) if NotSent::is(e) || connect_kind(e) => (Self::connect_kind(), true),
             E::Io(_) | E::Protocol(_) => (
                 Kind {
                     request: true,
@@ -428,34 +428,45 @@ impl core::error::Error for TransportError {
     }
 }
 
-/// The error of looking up a host name, inside the `io::Error` ureq carries it in, so
-/// [`TransportError::from_ureq`] knows that nothing was sent.
+/// The error of looking up a host name or of connecting, inside the `io::Error` ureq
+/// carries it in, so [`TransportError::from_ureq`] knows that nothing was sent.
 #[cfg(feature = "blocking")]
 #[derive(Debug)]
-pub(crate) struct LookupFailed(std::io::Error);
+pub(crate) struct NotSent {
+    what: &'static str,
+    source: std::io::Error,
+}
 
 #[cfg(feature = "blocking")]
-impl LookupFailed {
-    pub(crate) fn wrap(error: std::io::Error) -> std::io::Error {
-        std::io::Error::new(error.kind(), Self(error))
+impl NotSent {
+    pub(crate) fn lookup(source: std::io::Error) -> std::io::Error {
+        Self::wrap("could not look up the host name", source)
     }
 
-    fn is(error: &std::io::Error) -> bool {
+    pub(crate) fn connect(source: std::io::Error) -> std::io::Error {
+        Self::wrap("could not connect", source)
+    }
+
+    fn wrap(what: &'static str, source: std::io::Error) -> std::io::Error {
+        std::io::Error::new(source.kind(), Self { what, source })
+    }
+
+    pub(crate) fn is(error: &std::io::Error) -> bool {
         matches!(error.get_ref(), Some(inner) if inner.is::<Self>())
     }
 }
 
 #[cfg(feature = "blocking")]
-impl fmt::Display for LookupFailed {
+impl fmt::Display for NotSent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("could not look up the host name")
+        f.write_str(self.what)
     }
 }
 
 #[cfg(feature = "blocking")]
-impl std::error::Error for LookupFailed {
+impl std::error::Error for NotSent {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
+        Some(&self.source)
     }
 }
 
