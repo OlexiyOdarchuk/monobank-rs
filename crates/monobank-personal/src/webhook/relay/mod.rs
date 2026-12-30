@@ -666,7 +666,7 @@ impl Target {
     }
 
     /// Queues a job at the end, dropping the oldest waiting one when the queue is full.
-    #[must_use = "the warning is written once no lock is held"]
+    #[must_use = "the warning is written once the locks of deliveries are free"]
     fn push(&self, state: &mut TargetState, mut job: Job) -> Option<Notice> {
         job.place = state.next_place;
         state.next_place = state.next_place.saturating_add(1);
@@ -675,7 +675,7 @@ impl Target {
 
     /// Puts a job taken from the queue back in its place, dropping the oldest waiting one
     /// (which may be this one) when the queue got full meanwhile.
-    #[must_use = "the warning is written once no lock is held"]
+    #[must_use = "the warning is written once the locks of deliveries are free"]
     fn put_back(&self, state: &mut TargetState, job: Job) -> Option<Notice> {
         let at = state
             .waiting
@@ -707,7 +707,7 @@ impl Target {
     /// Drops what it has queued; the warning says how much. A target that is removed gets nothing
     /// more, and its task ends once nothing is in flight; a paused one gets events again
     /// after [`reopen`](Self::reopen).
-    #[must_use = "the warning is written once no lock is held"]
+    #[must_use = "the warning is written once the locks of deliveries are free"]
     pub(crate) fn close(&self, removed: bool) -> Option<Notice> {
         let mut state = self.lock();
         state.removed = state.removed || removed;
@@ -736,7 +736,7 @@ impl Target {
     }
 
     /// The save of a removal failed: sends again what it queued meanwhile.
-    #[must_use = "the warning is written once no lock is held"]
+    #[must_use = "the warning is written once the locks of deliveries are free"]
     pub(crate) fn release(&self) -> Option<Notice> {
         let mut state = self.lock();
         let held = state.held > 0;

@@ -399,7 +399,7 @@ impl Mailboxes {
     }
 
     /// Removes the mailbox of a key revoked or expired, waking its pull.
-    #[must_use = "the warning is written once no lock is held"]
+    #[must_use = "the warning is written once the locks of deliveries are free"]
     pub(crate) fn forget(&self, key: &KeyId) -> Option<Notice> {
         let mailbox = lock(&self.state).remove_box(key)?;
         mailbox.notify.notify_one();

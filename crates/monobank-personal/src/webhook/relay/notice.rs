@@ -1,13 +1,17 @@
-//! What the relay says about events it dropped. A lock may be held where they are
-//! dropped, so the warnings are collected there and written once it is free: a slow log
-//! must not hold up the relay, and a `tracing` layer may read it.
+//! What the relay says about events it dropped. A lock that deliveries and
+//! `Relay::targets` need may be held where they are dropped, so the warnings are collected
+//! there and written once it is free: a slow log must not hold up deliveries, and a
+//! `tracing` subscriber may read the relay.
+//!
+//! The warnings of a change of the keys or targets are written before the next change
+//! starts. So a subscriber must not start a change, or `Relay::shutdown`, and wait for it.
 
 use super::TargetId;
 use super::api::KeyId;
 
 /// One warning: ids, hosts and numbers only, never a URL's path, a body or a key.
 #[derive(Debug)]
-#[must_use = "write it once no lock is held"]
+#[must_use = "write it once the locks of deliveries are free"]
 pub(crate) enum Notice {
     /// Deliveries lost with their target, which was removed or paused.
     TargetGone {
@@ -68,7 +72,7 @@ impl Notice {
 /// Warnings collected under a lock, written when dropped: declare it before the guard, or
 /// drop it after.
 #[derive(Debug, Default)]
-#[must_use = "dropping it writes the warnings: do so once no lock is held"]
+#[must_use = "dropping it writes the warnings: do so once the locks of deliveries are free"]
 pub(crate) struct Notices(Vec<Notice>);
 
 impl Notices {

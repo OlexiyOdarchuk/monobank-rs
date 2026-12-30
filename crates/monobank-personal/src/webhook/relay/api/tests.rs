@@ -5477,24 +5477,41 @@ async fn a_change_of_the_targets_waits_until_the_event_is_queued() {
     let held = held().await;
     let old = held.target();
     let (keys, relay) = (Arc::clone(&held.keys), Arc::clone(&held.relay));
-    let runtime = tokio::runtime::Handle::current();
-    // The step an event is queued in, which here takes 200 ms.
+    let (target, runtime) = (Arc::clone(&old), tokio::runtime::Handle::current());
+    // Off the runtime: it holds a lock and waits.
     let queueing = tokio::task::spawn_blocking(move || {
-        let body = statement("jar", "1", 1);
-        let raw = super::super::RawEvent::from_body(body.as_bytes());
-        relay.with_wanted(&raw, &[], |targets, _| {
-            assert_eq!(targets.len(), 1);
-            let change = runtime
-                .spawn(async move { keys.change_targets(|_, _, _| Ok((Vec::new(), ()))).await });
-            std::thread::sleep(Duration::from_millis(200));
-            assert!(!change.is_finished(), "the change is not published");
-            assert!(!targets[0].lock().removed);
-            change
-        })
+        // The event has been given its target, and waits to be put in its queue.
+        let queue = target.lock();
+        let event = runtime.spawn({
+            let relay = Arc::clone(&relay);
+            async move { bank_sends(&relay, "jar", "1").await }
+        });
+        while relay.gate.try_write().is_ok() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let began = Arc::new(AtomicUsize::new(0));
+        let change = runtime.spawn({
+            let began = Arc::clone(&began);
+            async move {
+                keys.change_targets(move |_, _, _| {
+                    began.fetch_add(1, Ordering::SeqCst);
+                    Ok((Vec::new(), ()))
+                })
+                .await
+            }
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        // It has not even seen the targets it is to change.
+        let early = began.load(Ordering::SeqCst);
+        drop(queue);
+        (event, change, early)
     });
-    let change = queueing.await.unwrap();
+    let (event, change, early) = queueing.await.unwrap();
+    event.await.unwrap();
     change.await.unwrap().unwrap();
-    assert!(old.lock().removed, "and is right after");
+    assert_eq!(early, 0, "the change began before the event was queued");
+    assert!(old.lock().removed, "and is made after");
     held.remove_dir();
 }
 

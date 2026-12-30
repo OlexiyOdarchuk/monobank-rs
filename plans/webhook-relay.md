@@ -577,9 +577,11 @@ the ones the first draft left open decided by recommendation while the owner was
   whose attempt had not started, and one whose attempt fails after it get a `warn` of the
   same kind, one for all that end together: deliveries that succeeded, those in these
   warnings and those dropped by the schedule add up to what was queued.
-- No warning about dropped events is written while the relay holds a lock (Rust: they are
-  collected and written once it is free), so a slow log does not hold up deliveries and a
-  `tracing` layer may read the relay.
+- No warning about dropped events is written while the relay holds a lock that deliveries
+  or `Relay::targets` need (Rust: they are collected and written once it is free), so a
+  slow log does not hold up deliveries and a `tracing` subscriber may read the relay. A
+  change's warnings are written before the next change starts: a subscriber must not start
+  a change or `shutdown` and wait for it.
 - Nothing runs at the moment a key expires. The first delivery due after it removes the
   key's targets and mailbox, as the next change would, so the whole queue goes at once
   (Rust: in a task of its own, which waits for the change being saved; the target is held
