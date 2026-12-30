@@ -93,8 +93,14 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// `CacheDeduper` when that store is shared (any but `memory` and `discard`), and in the
 /// process's memory otherwise; see [`webhook`](crate::webhook#redeliveries).
 ///
-/// The app does not start (its `boot` fails, with no call to the bank) when a variable of
-/// a compiled-in API is set but blank, only one of the installment pair is set,
+/// `MONOBANK_USER_AGENT` (optional, for example `shop/2.0`) names the app before the SDK in
+/// the `User-Agent` of every client above, the `PublicClient` that fetches the webhook key
+/// included. It goes to the bank, so no secrets or personal data. A client the app
+/// registers itself is not changed: give it its own `user_agent`.
+///
+/// The app does not start (its `boot` fails, with no call to the bank) when
+/// `MONOBANK_USER_AGENT` holds anything but printable ASCII and spaces or only spaces, a
+/// variable of a compiled-in API is set but blank, only one of the installment pair is set,
 /// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, both
 /// `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, the Open Banking
 /// certificate or its key is set without the other, `MONOBANK_OPENBANKING_ENVIRONMENT` is

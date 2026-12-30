@@ -72,8 +72,11 @@ use monobank::Secret;
 #[derive(Clone, Debug, Section)]
 #[non_exhaustive]
 pub struct MonobankConfig {
-    /// Optional application part of the HTTP User-Agent, for example `shop/2.0`.
-    /// Sent to the bank. The provider never infers this from `APP_NAME`.
+    /// The application's part of the `User-Agent` of every client the provider makes, for
+    /// example `shop/2.0`: the header is then `shop/2.0 monobank-rs/<version>`. Only
+    /// printable ASCII and spaces; anything else, or only spaces, stops the start. It goes
+    /// to the bank with every request, so no secrets or personal data. Never taken from
+    /// `APP_NAME`: unset (or empty) sends the SDK's name only.
     #[env("MONOBANK_USER_AGENT")]
     pub user_agent: Option<String>,
 
@@ -230,18 +233,21 @@ pub(crate) fn exposed(secret: Option<&Secret>) -> Option<&str> {
 
 impl MonobankConfig {
     /// Checks the variables of the APIs that are compiled in, and names the first wrong
-    /// one: blank, one half of the installment pair or of the Open Banking certificate
+    /// one: an application name the builders would refuse, a blank credential, one half of the installment pair or of the Open Banking certificate
     /// without the other, an unknown Open Banking environment, both acquiring tokens, or
     /// the personal token in the production acquiring slot. It never quotes a value. The
     /// files are not read here.
     pub(crate) fn check(&self) -> Result<(), String> {
-        // Validate even when no singleton is resolved at boot. Keep the same
-        // whitespace and ASCII rules as the SDK builder.
+        // Checked here too: most clients are built when a handler first asks for one, and
+        // a wrong name should stop the start, not that request. The rule is the builder's
+        // (`the_user_agent_rule_is_the_builders`).
         if let Some(app) = &self.user_agent {
             let app = app.trim_matches([' ', '\t']);
             if app.is_empty() || !app.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
                 return Err(
-                    "MONOBANK_USER_AGENT must contain printable ASCII and cannot be blank".into(),
+                    "MONOBANK_USER_AGENT may hold only printable ASCII and spaces, and must not \
+                     be blank"
+                        .into(),
                 );
             }
         }
@@ -722,6 +728,49 @@ mod tests {
             MonobankConfig::from_env(&Env::from_iter([("MONOBANK_USER_AGENT", "shop/2.0")]));
         assert_eq!(config.user_agent.as_deref(), Some("shop/2.0"));
         config.check().unwrap();
+    }
+
+    /// laravel-rust reads an empty variable, and the words `null` and `empty`, as no value,
+    /// so `MONOBANK_USER_AGENT=` in `.env` is the same as no line.
+    #[test]
+    fn an_empty_user_agent_is_unset() {
+        for value in ["", "null", "(empty)"] {
+            let config =
+                MonobankConfig::from_env(&Env::from_iter([("MONOBANK_USER_AGENT", value)]));
+            assert!(config.user_agent.is_none(), "{value:?}");
+            config.check().unwrap();
+        }
+    }
+
+    /// `check` repeats the builder's rule. If they part, an app either does not start
+    /// with a good name, or starts and fails its first call.
+    #[cfg(feature = "personal")]
+    #[test]
+    fn the_user_agent_rule_is_the_builders() {
+        let every_char = (0..=0x2100_u32)
+            .filter_map(char::from_u32)
+            .map(|c| format!("a{c}b"));
+        let edges = [
+            "",
+            " ",
+            "\t",
+            " \t ",
+            "shop/2.0",
+            " shop/2.0\t",
+            "\nshop",
+            "shop\n",
+        ]
+        .map(str::to_owned);
+        for value in every_char.chain(edges) {
+            let config = MonobankConfig {
+                user_agent: Some(value.clone()),
+                ..MonobankConfig::from_env(&Env::from_iter([("APP_NAME", "x")]))
+            };
+            let built = monobank::personal::PublicClient::builder()
+                .user_agent(&value)
+                .build();
+            assert_eq!(config.check().is_ok(), built.is_ok(), "{value:?}");
+        }
     }
 
     #[test]
