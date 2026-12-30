@@ -290,7 +290,7 @@ struct DecodeErrorInner {
     status: StatusCode,
     source: serde_json::Error,
     body: String,
-    note: Option<&'static str>,
+    after_write: bool,
 }
 
 impl DecodeError {
@@ -310,15 +310,14 @@ impl DecodeError {
             status: status.into(),
             source,
             body: truncated_text(body),
-            note: None,
+            after_write: false,
         }))
     }
 
-    /// The same error with `note` at the end of its text: what the caller must know
-    /// about the call, as the text has nothing from the body.
-    #[must_use]
-    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
-        self.0.note = Some(note);
+    /// Marks the answer to a change, which [`Display`](fmt::Display) then says may have
+    /// been done.
+    pub(crate) fn after_write(mut self) -> Self {
+        self.0.after_write = true;
         self
     }
 
@@ -393,10 +392,10 @@ impl fmt::Display for DecodeError {
             self.line(),
             self.column()
         )?;
-        match e.note {
-            Some(note) => write!(f, "; {note}"),
-            None => Ok(()),
+        if e.after_write {
+            f.write_str("; the action may have been done: check before you repeat it")?;
         }
+        Ok(())
     }
 }
 

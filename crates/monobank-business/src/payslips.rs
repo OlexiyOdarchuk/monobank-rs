@@ -14,7 +14,7 @@ use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::empty;
-use crate::common::{invalid, lenient_time, require_text};
+use crate::common::{invalid, lenient_time, null_as_default, require_text};
 use crate::prelude::*;
 use crate::redact::Redacted;
 
@@ -359,7 +359,7 @@ pub struct PayslipUpload {
     /// Counts of every upload of the month (`overallStats`).
     pub overall_stats: OverallStats,
     /// Employees of this upload not taken (`failedEmployees`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub failed_employees: Vec<FailedEmployee>,
     /// When the month's first upload came (`createdAt`); `None` if not RFC 3339.
     #[serde(
@@ -395,7 +395,7 @@ pub struct PayslipImport {
     /// Not taken (`totalFailedEmployees`).
     pub total_failed_employees: u32,
     /// Who was not taken (`failedEmployees`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub failed_employees: Vec<FailedEmployee>,
     /// When the first upload came (`createdAt`); `None` if not RFC 3339.
     #[serde(

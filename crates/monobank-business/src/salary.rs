@@ -7,7 +7,7 @@ use core::fmt;
 use futures_util::Stream;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, IdempotencyKey, Result, RetryClass, endpoints, id_type};
+use monobank_core::{ApiRequest, Call, IdempotencyKey, Result, RetryClass, endpoints, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -17,7 +17,7 @@ use crate::blocking;
 use crate::client::Client;
 use crate::common::{
     CardNumber, DocumentType, Iban, Inn, MaskedPan, Page, PersonId, invalid, is_uuid, lenient_time,
-    require_text,
+    not_blank, null_as_default, require_text,
 };
 use crate::common::{empty, require_uuid_key};
 #[cfg(feature = "tokio")]
@@ -156,7 +156,7 @@ pub struct SalaryContactPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_more: Option<bool>,
     /// The contacts (`contacts`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub contacts: Vec<SalaryContact>,
 }
 
@@ -562,6 +562,7 @@ impl RegistryStatus {
 #[doc(alias = "SalaryRegistryCreatedResponse")]
 pub struct SalaryRegistryCreated {
     /// The registry's id (`id`), for [`Client::salary_registry_status`](crate::LinkClient::salary_registry_status).
+    #[serde(deserialize_with = "not_blank")]
     pub id: SalaryRegistryId,
     /// Its status (`state`, such as `SAVED`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -586,6 +587,7 @@ pub struct SalaryRegistryCreated {
 #[doc(alias = "SalaryRegistryStatusResponse")]
 pub struct SalaryRegistryStatus {
     /// Where it is (`status`).
+    #[serde(deserialize_with = "not_blank")]
     pub status: RegistryStatus,
     /// When the status last changed (`updatedAt`); `None` if missing or not RFC 3339.
     #[serde(
@@ -620,12 +622,12 @@ pub struct SalaryRegistryType {
     /// The value to send as the registry's type (`alias`).
     pub alias: RegistryTypeAlias,
     /// What it is (`description`, such as "Аванс по зарплаті").
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub description: String,
     /// Whether recipients of this type may have an
     /// [`additional_purpose`](SalaryRecipient::additional_purpose)
     /// (`additionalPurposeAllowed`); the bank leaves the field out when they may not.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub additional_purpose_allowed: bool,
 }
 
@@ -647,6 +649,7 @@ monobank_core::string_enum! {
 #[doc(alias = "SalaryRegistryBatchAcceptedResponse")]
 pub struct SalaryRegistryBatchAccepted {
     /// The registry's id (`id`).
+    #[serde(deserialize_with = "not_blank")]
     pub id: SalaryRegistryId,
     /// Your reference (`registryReference`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -785,7 +788,7 @@ monobank_core::string_enum! {
 #[doc(alias = "SalaryRegistryRecipientError")]
 pub struct RecipientError {
     /// The error's text (`description`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub description: String,
 }
 
@@ -838,7 +841,7 @@ pub struct RegistryRecipient {
     pub receipt_id: Option<String>,
     /// The row's validation errors (`errors`), only with
     /// [`RecipientPaymentStatus::Failed`].
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub errors: Vec<RecipientError>,
 }
 
@@ -878,7 +881,7 @@ pub struct RecipientSearchResult {
     pub registry_state: RegistryProcessingState,
     /// The rows found, in the registry's order (`recipients`): one person may be in a
     /// registry more than once, say with two accounts.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub recipients: Vec<RegistryRecipient>,
 }
 
@@ -1103,8 +1106,8 @@ endpoints! {
     ///   403, 404, 406, 429 as the spec lists them. A 5xx: the bank may have the
     ///   registry, see above.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode) (an answer without the registry's id,
-    ///   an empty body included),
+    ///   [`Error::Decode`](crate::Error::Decode) (an answer without the registry's id
+    ///   or with a blank one, an empty body included),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): see above.
     ///
     /// # Examples
@@ -1173,9 +1176,10 @@ endpoints! {
                 ));
             }
         }
-        ApiRequest::post(REGISTRIES)
+        let request = ApiRequest::post(REGISTRIES)
             .json(registry)?
-            .idempotency_key(key.clone())
+            .idempotency_key(key.clone());
+        Call::json(request).may_have_applied()
     }
 
     /// The types of salary registry the company may create.
@@ -1287,9 +1291,10 @@ endpoints! {
         for recipient in &batch.recipients {
             recipient.check()?;
         }
-        ApiRequest::post(BATCH)
+        let request = ApiRequest::post(BATCH)
             .json(batch)?
-            .idempotency_key(key.clone())
+            .idempotency_key(key.clone());
+        Call::json(request).may_have_applied()
     }
 
     /// Finalizes a registry uploaded in batches. If every batch is processed, it

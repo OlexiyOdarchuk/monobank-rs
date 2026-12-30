@@ -158,23 +158,6 @@ impl<T> Call<T> {
         }
     }
 
-    /// The same call, with `note` at the end of the text of a decode error: what the
-    /// caller must know when the bank did the work but its answer cannot be read.
-    #[doc(hidden)]
-    pub fn note_on_decode_error(mut self, note: &'static str) -> Self
-    where
-        T: 'static,
-    {
-        let parse = self.parse;
-        self.parse = Box::new(move |answer: &Answer<'_>, now| {
-            parse(answer, now).map_err(|error| match error {
-                Error::Decode(decode) => Error::Decode(decode.with_note(note)),
-                other => other,
-            })
-        });
-        self
-    }
-
     /// The request to send.
     #[must_use]
     pub fn request(&self) -> &ApiRequest {
@@ -195,6 +178,27 @@ impl<T> Call<T> {
     pub fn map_request(mut self, f: impl FnOnce(ApiRequest) -> ApiRequest) -> Self {
         self.request = f(self.request);
         self
+    }
+
+    /// The same call for a change: the error of an answer that cannot be read says the
+    /// change may have been done all the same.
+    #[doc(hidden)]
+    pub fn may_have_applied(self) -> Self
+    where
+        T: 'static,
+    {
+        let parse = self.parse;
+        Call {
+            request: self.request,
+            parse: Box::new(move |answer: &Answer<'_>, now| {
+                parse(answer, now).map_err(|error| match error {
+                    Error::Decode(e) => Error::Decode(e.after_write()),
+                    other => other,
+                })
+            }),
+            #[cfg(feature = "tokio")]
+            model: self.model,
+        }
     }
 
     /// The same call, its result passed through `f` (an answer wrapped in an object,
@@ -690,6 +694,22 @@ mod tests {
         assert_eq!(e.status(), StatusCode::OK);
         assert_eq!(*e.method(), Method::GET);
         assert_eq!(e.body(), r#"{"nom":"A"}"#);
+    }
+
+    #[test]
+    fn a_write_with_an_unreadable_answer_says_it_may_be_done() {
+        let h = Headers::new();
+        let message = |call: Call<Info>| {
+            let error = call
+                .finish(&answer(200, &h, br#"{"nom":"A"}"#), None)
+                .unwrap_err();
+            assert!(matches!(error, Error::Decode(_)), "{error:?}");
+            alloc::format!("{error}")
+        };
+        let write = Call::json(ApiRequest::post("/x")).may_have_applied();
+        assert!(message(write).contains("may have been done"));
+        let read = Call::json(ApiRequest::get("/x"));
+        assert!(!message(read).contains("may have been done"));
     }
 
     #[test]

@@ -1075,6 +1075,9 @@ a known error format) and `new-field` (a key the model does not have).
   and `https:\x` are `InvalidRequest`, unquoted. The parser would read `x` as the host,
   so the token would go there and errors would name it. Base and proxy URLs, webhook and
   callback URLs, relay targets and Laravel's `monobank:webhook` all go through it.
+- A webhook URL of corp-api is sent to the bank as written, so it must also have nothing
+  the parser would correct or drop (`ensure_url_as_written`): no user name or password,
+  fragment, backslash, space, line break or other control character.
 - The SDK's own HTTP client does not follow redirects: a redirect would carry `X-Token`
   and signatures to wherever it points. A 3xx comes back as `ApiError`.
 - Signature checks are mandatory in receivers; HMAC compared in constant time; ECDSA
@@ -1653,11 +1656,14 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   checks the spec's text lengths in characters (`destination` 6–420, `payCode` 3,
   `additionalInfo` 6–130 with no line break, `externalReference` 3–256,
   `ultimateDebit.name` 3–240; #193). An empty or
-  `{}` 200 answer to a call that returns an id is a decode error. Ids that the spec
+  `{}` 200 answer to a call that returns an id is a decode error, and so is a blank id,
+  payment state or registry status; for a call that changes something the error's text
+  says it may have been done (`Call::may_have_applied` in core). Ids that the spec
   types as UUIDs are checked, so a value like `search` cannot turn
   `/salary-contacts/{id}` into another endpoint. A statement row needs only `id`,
   `time` and `amount`; an unknown or missing `currencyCode` or `status` is `None`, so
-  one odd row cannot fail a page.
+  one odd row cannot fail a page. Lists, flags and descriptions sent as `null` read as
+  missing; amounts and required ids do not.
   `statement_stream` has no cursor to follow: it narrows the period past each full
   page of 500, re-asks the boundary second and drops the rows it has yielded there (the
   rule is under "Pagination"), and reads the
