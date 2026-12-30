@@ -182,7 +182,7 @@ Store the body and alert someone, and expect such events after the bank changes 
 
 ```rust
 WebhookEvent::Unparsed(event) => {
-    save_raw(event.body()).await?; // an error here answers 500, and the bank retries
+    save_raw(event.body()).await?; // an error here answers 500 and releases the event
     tracing::error!("{}", event.report());
 }
 ```

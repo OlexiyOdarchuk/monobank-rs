@@ -183,7 +183,7 @@ actix-web будує застосунок окремо для кожного р�
 
 ```rust
 WebhookEvent::Unparsed(event) => {
-    save_raw(event.body()).await?; // помилка тут дає 500, і банк повторить доставку
+    save_raw(event.body()).await?; // помилка тут дає 500 і звільняє подію
     tracing::error!("{}", event.report());
 }
 ```
