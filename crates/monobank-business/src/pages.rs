@@ -25,11 +25,11 @@
 //! second.
 //!
 //! After a full answer the second where it was cut is asked again, so the rows given at
-//! it come again. Two rows are the same row when the id, the second, the amount and the
-//! reversal flag are equal ([`same_row`]), and equal rows are counted: as many of them are
-//! left out as were given. An id alone does not say it: nothing says which id a reversal
-//! has, and an id may be empty. Neither does the order of the rows, which may differ from
-//! answer to answer.
+//! it come again. Each row given leaves out one row at most, matched in three passes
+//! ([`not_given`]): an equal row; the same id, second, reversal flag and amount; the same
+//! with another amount of the same sign. An id alone does not say it: nothing says which
+//! id a reversal has, and an id may be empty. Neither does the order of the rows, which may
+//! differ from answer to answer.
 
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 use alloc::collections::BTreeSet;
@@ -658,31 +658,40 @@ impl Walk {
     }
 }
 
-/// The rows of an answer without the ones in `given`, equal rows as many times as they
-/// are there.
+/// The rows of an answer without the ones in `given`, of which each leaves out one row at
+/// most. Three passes, each over what the pass before left: an equal row; the same
+/// operation with the same amount; the same operation with another amount of the same sign
+/// (a hold may close with another amount).
 fn not_given(given: &[StatementItem], mut rows: Vec<StatementItem>) -> Vec<StatementItem> {
     let mut left: Vec<&StatementItem> = given.iter().collect();
-    rows.retain(
-        |row| match left.iter().position(|given| same_row(given, row)) {
-            Some(at) => {
-                left.swap_remove(at);
-                false
-            }
-            None => true,
-        },
-    );
+    let passes: [fn(&StatementItem, &StatementItem) -> bool; 3] = [
+        |a, b| a == b,
+        |a, b| same_operation(a, b) && a.amount == b.amount,
+        |a, b| same_operation(a, b) && a.amount.signum() == b.amount.signum(),
+    ];
+    for alike in passes {
+        rows.retain(
+            |row| match left.iter().position(|given| alike(given, row)) {
+                Some(at) => {
+                    left.swap_remove(at);
+                    false
+                }
+                None => true,
+            },
+        );
+    }
     rows
 }
 
-/// Whether two rows of the statement, from two answers, are one operation. Not by every
+/// Whether two rows of the statement, from two answers, may be one operation. Not by every
 /// field: some change between the answers (`status`, `completedTime`, the receipt), and
-/// one operation would become two. A row without an id has nothing else to go by, so it is
-/// compared whole.
-fn same_row(a: &StatementItem, b: &StatementItem) -> bool {
-    if monobank_core::is_blank(a.id.as_str()) {
-        return a == b;
-    }
-    a.amount == b.amount && a.reverse == b.reverse && a.time == b.time && a.id == b.id
+/// one operation would become two. A row without an id has nothing else to go by, so only
+/// an equal row is the same.
+fn same_operation(a: &StatementItem, b: &StatementItem) -> bool {
+    !monobank_core::is_blank(a.id.as_str())
+        && a.reverse == b.reverse
+        && a.time == b.time
+        && a.id == b.id
 }
 
 /// The rows of `answer` inside `window`.
@@ -853,6 +862,8 @@ mod tests {
         shared_ids: Option<usize>,
         /// Rows this far apart are alike in everything but the time.
         twins: Option<usize>,
+        /// Rows with an id have another amount of the same sign in each answer.
+        moving: bool,
         calls: Arc<Mutex<Vec<(i64, i64)>>>,
     }
 
@@ -921,6 +932,9 @@ mod tests {
                     if !row.id.as_str().is_empty() {
                         // Another status text in each answer.
                         row.description = format!("answer {from}..{to}");
+                        if self.moving {
+                            row.amount *= 1 + (from + to) % 3;
+                        }
                     }
                     row
                 })
@@ -938,6 +952,7 @@ mod tests {
             shuffle: None,
             shared_ids: None,
             twins: None,
+            moving: false,
             calls: Arc::default(),
         }
     }
@@ -1161,6 +1176,43 @@ mod tests {
         // Asked with the second before; four of them now, so two are new.
         let given = w.take(vec![twin(), twin(), twin(), twin()]).unwrap();
         assert_eq!(given.len(), 2);
+    }
+
+    /// An equal row, then the same amount, then the same sign: each given row leaves out
+    /// one row at most, whichever comes first.
+    #[test]
+    fn a_hold_that_closes_with_another_amount_is_given_once() {
+        let x = |amount: i64| {
+            let mut x = row(1, 20);
+            x.amount = amount;
+            x
+        };
+        let changed = |amount| {
+            let mut x = x(amount);
+            x.description = "settled".to_owned();
+            x
+        };
+        let reversed = |amount| {
+            let mut x = x(amount);
+            x.reverse = true;
+            x
+        };
+        let nameless = |amount| {
+            let mut x = x(amount);
+            x.id = PaymentId::new(" ");
+            x
+        };
+        for (given, second, want) in [
+            (x(-5), vec![x(-7)], vec![]),
+            (x(-5), vec![x(-7), x(-5)], vec![x(-7)]),
+            (x(-5), vec![x(-7), changed(-5)], vec![x(-7)]),
+            (x(-5), vec![changed(-5), x(-5)], vec![changed(-5)]),
+            (x(-5), vec![x(7), x(-6)], vec![x(7)]),
+            (x(-5), vec![reversed(-6)], vec![reversed(-6)]),
+            (nameless(-5), vec![nameless(-6)], vec![nameless(-6)]),
+        ] {
+            assert_eq!(not_given(&[given], second), want);
+        }
     }
 
     /// A reversal shares the id and the second: which of the two was given is read from
@@ -1725,6 +1777,7 @@ mod tests {
                 shuffle in proptest::option::of(any::<u64>()),
                 shared_ids in proptest::option::of(1usize..5),
                 twins in proptest::option::of(1usize..9),
+                moving in any::<bool>(),
                 limit in 1usize..8,
                 from in 0i64..6,
                 span in 0i64..40,
@@ -1746,6 +1799,7 @@ mod tests {
                 b.shuffle = shuffle;
                 b.shared_ids = shared_ids;
                 b.twins = twins;
+                b.moving = moving;
                 let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
                 let (got, error) = runtime.block_on(collect_in_parts(&b, from, to, max_call));
                 // The machine alone, against the same bank: the same rows in the same
@@ -1767,9 +1821,12 @@ mod tests {
                 };
                 prop_assert_eq!(kind(&machine_error), kind(&error));
                 // Rows may share an id, and twins are alike in everything: counted by the
-                // second and what tells operations apart.
+                // second and what tells operations apart. Of an amount that changes only
+                // the sign is known.
                 let mark = |r: &StatementItem| {
-                    (r.time.as_second(), r.id.to_string(), r.amount, r.reverse)
+                    let moves = moving && !r.id.as_str().is_empty();
+                    let amount = if moves { r.amount.signum() } else { r.amount };
+                    (r.time.as_second(), r.id.to_string(), amount, r.reverse)
                 };
                 let mut given = BTreeMap::new();
                 for r in &got {

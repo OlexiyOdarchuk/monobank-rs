@@ -695,8 +695,9 @@ mod with_tokio {
         /// - When more rows match than an answer holds (500), the bank keeps the newest
         ///   and leaves older ones out (observed). Following the spec, the stream asks
         ///   the window again up to the oldest row's second and drops the
-        ///   rows already yielded at that second: those with the same id and amount, as
-        ///   many as were yielded. So a reversal under the payment's id comes too, though
+        ///   rows already yielded at that second: one for each yielded, with the same id
+        ///   and amount or (a hold that closed) another amount of the same sign. So a
+        ///   reversal under the payment's id comes too, though
         ///   transaction ids are unique, monobank's support said on 2026-12-23. The order
         ///   of the rows inside an answer is not relied on.
         /// - Between its own calls it waits the client's

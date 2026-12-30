@@ -617,13 +617,15 @@ real.
 
 Which rows of the next answer are the ones already given (#450; the personal, corporate and
 corp-api streams alike): only rows at the second where the full answer was cut, since only
-that second is asked again. There two rows are the same row when their id and amount are
-equal, and in corp-api the `reverse` flag; equal rows are counted, and as many are dropped as
-were given. A row with an empty id is compared whole. An id alone is not enough: nothing
-says which id a reversal has, and an id seen at another second would drop a row without an
-error. The personal API has no reversal flag, but a reversal's amount has the other sign.
-Whole rows are not compared when there is an id: `hold`, a balance or a receipt number may
-change between two answers, and one row would come twice.
+that second is asked again. Each row given drops at most one row there, matched in three
+passes, each over what the pass before left: an equal row; the same id and amount; the same id
+and sign of the amount (a hold may close with another amount between two answers). In
+corp-api the `reverse` flag must be the same too; the personal API has none, but a reversal's
+amount has the other sign. A row with an empty id matches only an equal one. An id alone is
+not enough: nothing says which id a reversal has, and an id seen at another second would drop
+a row without an error. Whole rows alone are not enough either: `hold`, a balance or a receipt
+number may change between two answers, and one row would come twice. Fed one row at a time,
+`row` holds back a row that needs a later pass, and `end_answer` returns those that are new.
 
 ### Webhooks
 

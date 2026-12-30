@@ -699,7 +699,7 @@ fn window_request(request_id: &RequestId, account: &AccountId, from: i64, to: i6
 ///    other), or `None` at the end of the range.
 /// 2. Its answer goes to [`take`](Self::take), which returns the new rows, newest first;
 ///    or, to hold one row at a time, each row goes to [`row`](Self::row) and then
-///    [`end_answer`](Self::end_answer).
+///    [`end_answer`](Self::end_answer), which may return a few more new rows.
 /// 3. Go back to 1. The spec documents no rate limit for statements.
 ///
 /// When a call fails, send it again (or stop: the rows given out so far are correct):
@@ -772,18 +772,21 @@ impl StatementPager {
     }
 
     /// One row of the answer to the last call: `true` if it is new, so give it out.
-    /// Ignored (`false`) when no call is waiting for its answer.
+    /// Ignored (`false`) when no call is waiting for its answer. A row that may be one
+    /// given out before, changed since, is held back (`false`) for
+    /// [`end_answer`](Self::end_answer).
     pub fn row(&mut self, row: &StatementItem) -> bool {
         self.walk.row(row)
     }
 
-    /// The end of the answer whose rows went to [`row`](Self::row).
+    /// The end of the answer whose rows went to [`row`](Self::row): the new rows among
+    /// those it held back, to give out too. Almost always none.
     ///
     /// # Errors
     ///
     /// [`Error::PageOverflow`]: 500 rows or more share one second, so some rows of it
     /// may be missing; the walk is over.
-    pub fn end_answer(&mut self) -> Result<()> {
+    pub fn end_answer(&mut self) -> Result<Vec<StatementItem>> {
         self.walk.end_answer()
     }
 

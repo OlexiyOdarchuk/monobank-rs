@@ -429,8 +429,9 @@ impl Client {
     ///   has confirmed) and yields each part's operations in the bank's order.
     /// - A full answer (500 operations) is followed by a call for the rest of the
     ///   part, from the second where it was cut, which is asked again; the
-    ///   operations already yielded are dropped there: those with the same id, second,
-    ///   amount and [`reverse`](StatementItem::reverse), as many as were yielded.
+    ///   operations already yielded are dropped there: one for each yielded, with the
+    ///   same id, second and [`reverse`](StatementItem::reverse), and the same amount or
+    ///   (a hold that closed) another one of the same sign.
     /// - 500 or more operations in one second cannot be told apart by time: the
     ///   stream reads the rest of the period on both sides of that second, then ends
     ///   with [`Error::PageOverflow`](crate::Error::PageOverflow).
