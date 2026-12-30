@@ -26,7 +26,10 @@ struct Input<'a> {
 
 fuzz_target!(|input: Input<'_>| {
     if let Ok(state) = parse_callback(input.body) {
-        assert!(!state.order_id.as_str().trim().is_empty(), "a blank order id");
+        assert!(
+            !state.order_id.as_str().trim().is_empty(),
+            "a blank order id"
+        );
         assert!(!state.state.as_str().trim().is_empty(), "a blank state");
     }
     let client = Client::new("synthetic-store", SECRET);
