@@ -11,6 +11,7 @@ use monobank_core::webhook::__actix::{
 use super::Receiver;
 use super::serving::deliver;
 use crate::webhook::WebhookEvent;
+use crate::webhook::relay::Relay;
 
 impl Receiver {
     /// A ready [`actix_web::Resource`] for the webhook URL at `path`: GET (and HEAD)
@@ -125,7 +126,8 @@ impl Receiver {
     /// `400 BAD_REQUEST`.
     /// The receiver's [`body_timeout`](super::ReceiverBuilder::body_timeout)
     /// covers reading the request, excluding the wait for an event. A timeout
-    /// or broken stream is logged, sent to `on_rejected` and answered 408.
+    /// or broken stream is logged, sent to `on_rejected` and answered with the API's
+    /// own `408 BAD_REQUEST`.
     ///
     /// Needs the `actix-web` feature.
     ///
@@ -175,8 +177,8 @@ impl Receiver {
                     .uri()
                     .path_and_query()
                     .map_or_else(|| request.path().to_owned(), |pq| pq.as_str().to_owned());
-                let Ok(body) = receiver.read_relay_body(payload).await else {
-                    return receiver.refuse_incomplete_body().error_response();
+                let Some(body) = receiver.read_relay_body(payload).await else {
+                    return response(Relay::incomplete_body());
                 };
                 let answer = receiver
                     .relay()

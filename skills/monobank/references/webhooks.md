@@ -196,7 +196,7 @@ impl Deduper for TableDeduper {
 - Every ready axum and actix-web webhook route, business token endpoint and personal
   relay API route allows 10 s to read the entire body from the first read. Set
   `body_timeout(Duration)` on `ReceiverBuilder` or `TokenEndpointBuilder` to change it.
-  a zero duration disables it. Expiry is logged, sent to `on_rejected` and answered
+  A zero duration disables it. Expiry is logged, sent to `on_rejected` and answered
   408. Processing and waiting for a relay event are outside that limit.
   `monobank-laravel` uses the framework's `SERVER_BODY_TIMEOUT` instead.
 - A host that reads the body itself (every receiver: personal, acquiring, installment,

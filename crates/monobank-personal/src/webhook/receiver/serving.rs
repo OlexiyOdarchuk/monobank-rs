@@ -48,11 +48,13 @@ where
 }
 
 impl Receiver {
-    pub(super) async fn read_relay_body<S, E>(&self, stream: S) -> Result<Vec<u8>, BodyError>
+    /// The relay API's body, or `None` when it did not arrive whole: that is logged and
+    /// given to `on_rejected` here, and the route answers `Relay::incomplete_body`.
+    pub(super) async fn read_relay_body<S, E>(&self, stream: S) -> Option<Vec<u8>>
     where
         S: Stream<Item = Result<Bytes, E>>,
     {
-        within_timeout(self.inner.body_timeout, async {
+        let read = within_timeout(self.inner.body_timeout, async {
             let mut stream = pin!(stream);
             let mut out = Vec::new();
             while out.len() < API_BODY_CAP {
@@ -65,6 +67,13 @@ impl Receiver {
             }
             Ok(out)
         })
-        .await?
+        .await;
+        match read {
+            Ok(Ok(body)) => Some(body),
+            Ok(Err(_)) | Err(_) => {
+                self.rejected(&WebhookError::IncompleteBody);
+                None
+            }
+        }
     }
 }

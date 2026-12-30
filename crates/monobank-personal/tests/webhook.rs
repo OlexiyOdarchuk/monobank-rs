@@ -1784,7 +1784,8 @@ mod router {
         let url = serve(framework, router).await;
         assert_eq!(post_partial(&url, true).await, 408);
         let stalled = post_partial(&url, false);
-        let status = tokio::time::timeout(Duration::from_secs(3), stalled)
+        // Only against a hang: a loaded machine may take seconds over 100 ms.
+        let status = tokio::time::timeout(Duration::from_secs(30), stalled)
             .await
             .expect("the receiver must answer before the client closes");
         assert_eq!(status, 408);

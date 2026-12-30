@@ -316,6 +316,7 @@ Every error answer has the bank's shape, `{"errCode": "...", "errText": "..."}`:
 | 403 | `FORBIDDEN` | Credential not accepted, or not allowed to do this |
 | 403 | `OUT_OF_SCOPE` | Filter disjoint from the key's scope |
 | 404 | `NOT_FOUND` | No such target or key (also: any `/bank/*` path) |
+| 408 | `BAD_REQUEST` | The body did not arrive whole: the connection broke or it took too long |
 | 409 | `KEY_FULL` | A key with `maxTargets > 1` is full |
 | 409 | `TOO_MANY_KEYS` | The relay holds as many keys as it may |
 | 409 | `TOO_MANY_TARGETS` | The relay holds as many targets as it may (static ones count) |

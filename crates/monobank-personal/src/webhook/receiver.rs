@@ -1513,6 +1513,7 @@ mod with_axum {
     use super::Receiver;
     use super::serving::deliver;
     use crate::webhook::WebhookEvent;
+    use crate::webhook::relay::Relay;
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -1612,7 +1613,8 @@ mod with_axum {
         /// API's own `400 BAD_REQUEST`.
         /// The receiver's [`body_timeout`](super::ReceiverBuilder::body_timeout)
         /// covers reading the request, excluding the wait for an event. A timeout
-        /// or broken stream is logged, sent to `on_rejected` and answered 408.
+        /// or broken stream is logged, sent to `on_rejected` and answered with the API's
+        /// own `408 BAD_REQUEST`.
         ///
         /// Needs the `axum` feature.
         ///
@@ -1657,8 +1659,8 @@ mod with_axum {
                         .uri
                         .path_and_query()
                         .map_or_else(|| parts.uri.path().to_owned(), |pq| pq.as_str().to_owned());
-                    let Ok(body) = receiver.read_relay_body(body.into_data_stream()).await else {
-                        return receiver.refuse_incomplete_body().into_response();
+                    let Some(body) = receiver.read_relay_body(body.into_data_stream()).await else {
+                        return Relay::incomplete_body().map(axum::body::Body::from);
                     };
                     let answer = receiver
                         .relay()
