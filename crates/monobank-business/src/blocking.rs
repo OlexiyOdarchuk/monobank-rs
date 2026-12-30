@@ -81,8 +81,8 @@ impl Client {
     /// says how long to wait.
     ///
     /// The statement and contact streams give no counts. To see them, ask the pages
-    /// yourself: run each call of [`calls::StatementPager`](crate::calls::StatementPager),
-    /// or [`calls::salary_contacts`](crate::calls::salary_contacts) page by page, with
+    /// yourself: run each call of [`calls::StatementPager`],
+    /// or [`calls::salary_contacts`] page by page, with
     /// this method.
     ///
     /// # Errors
