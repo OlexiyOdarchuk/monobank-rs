@@ -130,12 +130,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // `amount` is in the account's currency and `currency_code` is the operation's:
         // `amount_in` pairs the amount with the account's, `operation_amount()` gives
         // the other side.
-        println!(
-            "{} {} (operation: {})",
-            row.time,
-            row.amount_in(account.currency_code),
-            row.operation_amount()
-        );
+        print!("{} {}", row.time, row.amount_in(account.currency_code));
+        match row.operation_amount() {
+            Some(operation) => println!(" (operation: {operation})"),
+            None => println!(),
+        }
     }
     // endregion
 

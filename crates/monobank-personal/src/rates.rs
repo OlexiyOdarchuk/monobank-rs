@@ -36,14 +36,26 @@ pub struct Rate {
     )]
     pub date: Option<Timestamp>,
     /// What the bank pays in B for one A, when you sell A (`rateBuy`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rate_buy: Option<f64>,
     /// What the bank asks in B for one A, when you buy A (`rateSell`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rate_sell: Option<f64>,
     /// One rate for both directions (`rateCross`), for pairs without a buy and a sell
     /// rate.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rate_cross: Option<f64>,
 }
 

@@ -37,7 +37,7 @@ A jar has two ids, and they come from two different hosts:
 
 | Id | Where it is | Used by | Host |
 |---|---|---|---|
-| Short id, 10 characters | the end of the share link `https://send.monobank.ua/jar/<id>` | `JarClient::by_short_id` | `send.monobank.ua` |
+| Short id, 9 or 10 characters | the end of the share link `https://send.monobank.ua/jar/<id>` | `JarClient::by_short_id` | `send.monobank.ua` |
 | Long id, 32 characters | the answer to the short-id call (`extJarId`), and the widget's URL | `JarClient::by_long_id` | `api.monobank.ua` |
 
 `send.monobank.ua` has the tighter limits. So the pattern is: **look up the long id once
@@ -56,7 +56,8 @@ link. `JarPage::long_jar_id` is `None` when the link leads to something that is 
 
 <Example example="monobank/jar_progress#progress" />
 
-`jar.amount()` and `jar.goal()` are `Money`; `goal()` is `None` for a jar without a goal.
+`jar.amount()` and `jar.goal()` are `Option<Money>`: `goal()` is `None` for a jar without a goal,
+and `amount()` when the answer has no balance, which is not zero.
 Compute the percentage with integers, as here:
 
 <Example example="monobank/jar_progress#percent" />
@@ -75,6 +76,8 @@ page that many people open would otherwise call the bank for each of them.
   2026-12-16, about 12 minutes after two other calls; how often is too often was not
   measured. `send.monobank.ua` sometimes sends the same error with **HTTP 200**; the SDK
   reads it as an error too (`status()` is 200), so you do not parse it yourself.
+- **A link that leads to a person**, not to a jar, looks the same. `by_short_id` then ends with
+  `Error::MissingData`.
 - **A jar the owner closed**: `Jar::closed` is `true`, and `JarPage::jar_status` is
   `JarStatus::Closed`. It does not take top-ups.
 - If you build the client with a rate limiter, both hosts share it, and each call gives

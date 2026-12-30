@@ -101,6 +101,10 @@ So for a payment in dollars from a hryvnia account, `currencyCode` is 840 and
 `operationAmount` is in cents, while `amount` is in kopiyky. The SDK is built on that: only
 `operation_amount()` carries `currencyCode`.
 
+A row always has `id`, `time`, `amount` and `currency_code`. The rest (`mcc`, `hold`, `balance`,
+`operation_amount` and others) are `Option`: `None` when the bank left the field out or it cannot
+be read, which is neither zero nor `false`.
+
 Two more fields to read carefully: `hold` is true when the amount is held and not settled
 yet; and the bank's spec does not say which currency `commissionRate` is in.
 

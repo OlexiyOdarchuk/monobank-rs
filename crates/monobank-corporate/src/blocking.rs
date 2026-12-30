@@ -294,7 +294,7 @@ impl Client {
     /// let from = Timestamp::from_second(1_764_633_600)?;
     /// for row in client.statement_iter(&id, &AccountId::default_account(), from, None) {
     ///     let row = row?;
-    ///     println!("{} {}", row.time, row.operation_amount());
+    ///     println!("{} {}", row.time, row.amount);
     /// }
     /// # Ok(())
     /// # }

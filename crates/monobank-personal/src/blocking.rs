@@ -155,7 +155,7 @@ impl Client {
     /// let client = Client::new("token");
     /// let week_ago = Timestamp::now() - SignedDuration::from_hours(7 * 24);
     /// for row in client.statement(&AccountId::default_account(), week_ago, None)? {
-    ///     println!("{} {}", row.time, row.operation_amount());
+    ///     println!("{} {}", row.time, row.amount);
     /// }
     /// # Ok(())
     /// # }
@@ -204,7 +204,7 @@ impl Client {
     /// let from = Timestamp::now() - SignedDuration::from_hours(90 * 24);
     /// for row in client.statement_iter(&AccountId::default_account(), from, None) {
     ///     let row = row?;
-    ///     println!("{} {}", row.time, row.operation_amount());
+    ///     println!("{} {}", row.time, row.amount);
     /// }
     /// # Ok(())
     /// # }

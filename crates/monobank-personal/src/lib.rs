@@ -51,12 +51,12 @@
 //! ```no_run
 //! use futures_util::TryStreamExt;
 //! use jiff::SignedDuration;
-//! use monobank_personal::{Client, Timestamp};
+//! use monobank_personal::{Client, Currency, Timestamp};
 //!
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! let client = Client::new(std::env::var("MONO_TOKEN")?);
 //! let info = client.client_info().await?;
-//! let Some(account) = info.accounts.first() else {
+//! let Some(account) = info.accounts_by_currency(Currency::UAH).next() else {
 //!     return Ok(());
 //! };
 //!
@@ -65,7 +65,7 @@
 //! let rows = client.statement_stream(&account.id, from, None);
 //! let mut rows = std::pin::pin!(rows);
 //! while let Some(row) = rows.try_next().await? {
-//!     println!("{} {}", row.time, row.amount_in(account.currency_code));
+//!     println!("{} {}", row.time, row.amount_in(Currency::UAH));
 //! }
 //! # Ok(())
 //! # }

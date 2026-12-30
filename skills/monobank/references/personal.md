@@ -133,7 +133,8 @@ async fn long_id_of(
 // As often as your cache expires (every minute or two), not once per visitor.
 match client.by_long_id(&long_id).await {
     Ok(jar) => {
-        let amount = jar.amount();
+        // `None`: the answer has no balance or no currency, which is not zero.
+        let amount = jar.amount().ok_or("the bank did not send the balance")?;
         match jar.goal() {
             Some(goal) => {
                 let percent = progress_percent(amount.minor(), goal.minor());
@@ -180,19 +181,19 @@ is `crates/monobank/examples/jar_payments.rs`.
 
 One call per 60 s: keep the answer. Pick accounts by what you know (`accounts_by_currency`,
 `account_by_iban`, `account`), not by position. Amounts are minor units; the methods
-`balance()` and `credit_limit()` give `Money`.
+`balance()` and `credit_limit()` give `Option<Money>`. Only ids are certain: any other field
+the bank leaves out or garbles is `None`, never a zero (a text or a list of cards is empty).
 
 <!-- example: monobank/client_info#read -->
 ```rust
 // The bank allows one call per 60 seconds: keep `info` instead of asking again.
 let info = client.client_info().await?;
 for account in &info.accounts {
-    println!(
-        "{:?} account in {}: {}",
-        account.account_type,
-        account.currency_code,
-        account.balance(),
-    );
+    // `None`: the bank left the balance or the currency out, which is not zero.
+    match account.balance() {
+        Some(balance) => println!("{:?}: {balance}", account.account_type),
+        None => println!("{:?}: balance unknown", account.account_type),
+    }
 }
 println!("{} jars", info.jars.len());
 ```
@@ -208,6 +209,8 @@ per call; at most 500 rows per answer, newest first, older rows dropped without 
 
 `StatementItem` money: `operation_amount()` is in `currency_code` (the operation's currency;
 the spec is wrong); `amount_in(account_currency)` and `balance_in(..)` are in the account's.
+A row always has `id`, `time`, `amount` and `currency_code`; `mcc`, `hold`, `balance`,
+`operation_amount` and the rest are `Option`.
 `description`, `comment`, `counter_name`, `counter_iban` are personal data.
 
 <!-- example: monobank/statements#client -->
@@ -234,12 +237,12 @@ loop {
     match rows.try_next().await {
         Ok(Some(row)) => {
             // Negative is money out. `amount` is in the account's currency, which
-            // the row does not name: take it from the account.
+            // the row does not name: a hryvnia one here.
             if row.amount < 0 {
                 let total = spent
-                    .entry(row.mcc.category())
-                    .or_insert_with(|| Money::new(0, account.currency_code));
-                *total = total.checked_add(row.amount_in(account.currency_code))?;
+                    .entry(row.mcc.map_or(Category::Unknown, Mcc::category))
+                    .or_insert_with(|| Money::new(0, Currency::UAH));
+                *total = total.checked_add(row.amount_in(Currency::UAH))?;
             }
         }
         Ok(None) => break,

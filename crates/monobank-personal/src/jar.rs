@@ -169,43 +169,66 @@ pub struct Jar {
     /// The short id (`jarId`): the last part of the jar's share link.
     pub jar_id: ShortJarId,
     /// The name of the jar (`title`). Empty if the answer has none.
-    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
+    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
     pub title: String,
     /// The owner's text (`description`), if there is one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub description: Option<String>,
     /// The owner's first name and the first letter of the surname, as the bank shows
     /// it (`ownerName`): personal data. Empty if the answer has none.
-    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
+    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
     pub owner_name: String,
     /// The URL of the owner's avatar (`ownerIcon`): personal data.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub owner_icon: Option<String>,
     /// The balance in minor units of [`currency`](Self::currency) (`amount`); see
     /// [`amount()`](Self::amount).
-    pub amount: i64,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub amount: Option<i64>,
     /// The goal in minor units (`goal`), `0` without a goal; see
     /// [`goal()`](Self::goal).
-    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
-    pub goal: i64,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub goal: Option<i64>,
     /// The currency of the jar (`currency`).
-    pub currency: Currency,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub currency: Option<Currency>,
     /// Whether the owner closed the jar (`closed`; observed, missing is `false`).
-    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
+    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
     pub closed: bool,
 }
 
 impl Jar {
-    /// The balance as [`Money`].
+    /// The balance as [`Money`]; `None` if the answer has no balance or no currency.
     #[must_use]
-    pub fn amount(&self) -> Money {
-        Money::new(self.amount, self.currency)
+    pub fn amount(&self) -> Option<Money> {
+        Some(Money::new(self.amount?, self.currency?))
     }
 
-    /// The goal as [`Money`], `None` if the jar has no goal.
+    /// The goal as [`Money`], `None` without a goal or a currency.
     #[must_use]
     pub fn goal(&self) -> Option<Money> {
-        (self.goal != 0).then(|| Money::new(self.goal, self.currency))
+        let goal = self.goal.filter(|goal| *goal != 0)?;
+        Some(Money::new(goal, self.currency?))
     }
 }
 
@@ -321,27 +344,27 @@ impl fmt::Debug for JarPage {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct JarPageWire {
-    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
+    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     description: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     avatar: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     owner_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     jar_amount: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     jar_goal: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     currency: Option<Currency>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     jar_status: Option<JarStatus>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     ext_jar_id: Option<LongJarId>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     long_jar_id: Option<LongJarId>,
-    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
+    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
     is_trusted: bool,
 }
 
@@ -705,6 +728,14 @@ mod tests {
         ] {
             assert_eq!(id(link).as_deref(), Some("3KnuZcZuKz"), "{link}");
         }
+        // Some short ids have 9 characters.
+        for link in [
+            "https://send.monobank.ua/jar/3KnuZcZuK",
+            "https://send.monobank.ua/3KnuZcZuK",
+            "https://send.monobank.ua/3KnuZcZuK/?a=1",
+        ] {
+            assert_eq!(id(link).as_deref(), Some("3KnuZcZuK"), "{link}");
+        }
         for link in [
             "",
             "3KnuZcZuKz",
@@ -712,6 +743,9 @@ mod tests {
             "https://send.monobank.ua/jar/",
             "https://send.monobank.ua/jar",
             "https://send.monobank.ua/terms",
+            "https://send.monobank.ua/3KnuZcZu",
+            "https://send.monobank.ua/3KnuZcZuKz1",
+            "https://send.monobank.ua/3KnuZcZu-",
             "https://send.monobank.ua/api/handler",
             "https://send.monobank.ua:8443/jar/3KnuZcZuKz",
             "https://send.monobank.ua:80/jar/3KnuZcZuKz",
@@ -831,7 +865,7 @@ mod tests {
             serde_json::from_str(r#"{"jarId":"a","title":"t","amount":1,"currency":980}"#).unwrap();
         assert_eq!(
             (jar.goal, jar.goal(), jar.owner_name.as_str()),
-            (0, None, "")
+            (None, None, "")
         );
         let page: JarPage = serde_json::from_str(r#"{"name":null,"isTrusted":null}"#).unwrap();
         assert_eq!((page.name.as_str(), page.is_trusted), ("", false));
@@ -843,7 +877,7 @@ mod tests {
             r#"{"jarId":"a","title":"t","ownerName":"o","amount":150,"goal":0,"currency":980}"#,
         )
         .unwrap();
-        assert_eq!(jar.amount(), Money::new(150, Currency::UAH));
+        assert_eq!(jar.amount(), Some(Money::new(150, Currency::UAH)));
         assert_eq!(jar.goal(), None);
         assert!(!jar.closed);
         let page: JarPage =

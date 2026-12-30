@@ -335,7 +335,7 @@ impl RowLoop {
 ///     # let _ = call;
 ///     let answer = Vec::new();
 ///     for row in pager.take(answer)? {
-///         println!("{} {}", row.time, row.operation_amount());
+///         println!("{} {}", row.time, row.amount);
 ///     }
 /// }
 /// # Ok(())
@@ -701,15 +701,15 @@ mod tests {
             id: StatementItemId::new(id),
             time: Timestamp::from_second(time).unwrap(),
             description: String::new(),
-            mcc: monobank_types::Mcc::new(0),
-            original_mcc: monobank_types::Mcc::new(0),
-            hold: false,
+            mcc: None,
+            original_mcc: None,
+            hold: None,
             amount: -1,
-            operation_amount: -1,
+            operation_amount: Some(-1),
             currency_code: monobank_types::Currency::UAH,
-            commission_rate: 0,
-            cashback_amount: 0,
-            balance: 0,
+            commission_rate: None,
+            cashback_amount: None,
+            balance: None,
             comment: None,
             receipt_id: None,
             invoice_id: None,
@@ -1447,8 +1447,8 @@ mod tests {
         fn a_reversal_is_not_the_payment_and_a_changed_payment_still_is() {
             let mut first = newer(499, 901);
             first.push(StatementItem {
-                hold: true,
-                balance: 100,
+                hold: Some(true),
+                balance: Some(100),
                 ..with_amount("X", 900, -5)
             });
             let next = [with_amount("X", 900, 5), with_amount("X", 900, -5)];
@@ -1467,7 +1467,7 @@ mod tests {
         fn a_hold_that_closes_with_another_amount_is_given_once() {
             let x = |amount| with_amount("X", 900, amount);
             let changed = |amount| StatementItem {
-                balance: 7,
+                balance: Some(7),
                 ..x(amount)
             };
             let cases = [
@@ -1691,8 +1691,8 @@ mod tests {
             answer.sort_by_key(|r| (std::cmp::Reverse(r.time), tie(r)));
             answer.truncate(PAGE_ROWS);
             for r in answer.iter_mut().filter(|r| !r.id.as_str().is_empty()) {
-                r.balance = t;
-                r.hold = t % 2 == 0;
+                r.balance = Some(t);
+                r.hold = Some(t % 2 == 0);
                 if moves(r) {
                     r.amount *= 1 + t % 3;
                 }

@@ -286,7 +286,7 @@ impl Client {
     /// let rows = client.statement_stream(&id, &AccountId::default_account(), from, None);
     /// let mut rows = std::pin::pin!(rows);
     /// while let Some(row) = rows.try_next().await? {
-    ///     println!("{} {}", row.time, row.operation_amount());
+    ///     println!("{} {}", row.time, row.amount);
     /// }
     /// # Ok(())
     /// # }

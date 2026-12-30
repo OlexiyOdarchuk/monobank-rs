@@ -103,6 +103,10 @@ MONO_TOKEN=... cargo run -p monobank --example statements
 `operationAmount` записано в центах, а `amount` у копійках. SDK так і зроблено: валюту
 `currencyCode` має лише `operation_amount()`.
 
+У рядку завжди є `id`, `time`, `amount` і `currency_code`. Решта полів (`mcc`, `hold`, `balance`,
+`operation_amount` та інші) мають тип `Option`: `None`, коли банк не надіслав поле або його не
+вдалося прочитати, а це не нуль і не `false`.
+
 Ще два поля, де легко помилитися: `hold` дорівнює true, поки сума заблокована й ще не
 списана, а в якій валюті `commissionRate`, специфікація не пише.
 

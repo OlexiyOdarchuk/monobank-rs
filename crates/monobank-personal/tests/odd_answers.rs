@@ -12,9 +12,14 @@
 use std::fmt::Debug;
 
 use monobank_core::{Answer, Call, Headers, StatusCode};
-use monobank_personal::jar::{LongJarId, ShortJarId};
+use monobank_personal::jar::{JarPage, LongJarId, ShortJarId};
 use monobank_personal::payment::{CreatedPayment, ExternalId, Payee, PaymentId, PaymentRequest};
-use monobank_personal::{AccountId, Currency, Error, Money, Result, Secret, Timestamp, calls};
+use monobank_personal::{
+    Account, AccountId, ClientInfo, Currency, Error, Money, Rate, Result, Secret, ServerKey,
+    StatementItem, Timestamp, calls,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 const ID: &str = "2026121500012345";
@@ -46,6 +51,296 @@ fn created(body: &str) -> Result<CreatedPayment> {
 fn refused<T: Debug>(result: Result<T>) {
     let error = result.unwrap_err();
     assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+}
+
+// Every field but the ones that say what the answer is about may be missing, `null` or of
+// another form, and only that field is lost (the maintainer's rule of 2026-12-30).
+
+/// Reads `full` with each of `optional` missing and of every JSON form in turn, and checks
+/// that the other fields stay as they are; then that each of `required` is.
+fn only_the_odd_field_is_lost<T>(full: &Value, optional: &[&str], required: &[&str])
+where
+    T: Serialize + DeserializeOwned,
+{
+    let read = |body: &Value| -> serde_json::Result<Value> {
+        serde_json::to_value(serde_json::from_value::<T>(body.clone())?)
+    };
+    let mut names: Vec<&str> = full
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut listed = [optional, required].concat();
+    names.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(names, listed, "every field of the model is listed");
+    let whole = read(full).unwrap();
+    assert_eq!(whole, *full, "the full answer is read whole");
+    let forms = [
+        json!(null),
+        json!({}),
+        json!({"a": 1}),
+        json!([]),
+        json!([1]),
+        json!(true),
+        json!("odd"),
+        json!(""),
+        json!(-1.5),
+        json!(1e300),
+        json!(u64::MAX),
+    ];
+    let without = |value: &Value, field: &str| {
+        let mut value = value.clone();
+        value.as_object_mut().unwrap().remove(field);
+        value
+    };
+    for field in optional {
+        let want = without(&whole, field);
+        let got = read(&without(full, field)).unwrap_or_else(|e| panic!("no {field}: {e}"));
+        assert_eq!(without(&got, field), want, "no {field}");
+        for form in &forms {
+            let mut body = full.clone();
+            body[*field] = form.clone();
+            let got = read(&body).unwrap_or_else(|e| panic!("{field} = {form}: {e}"));
+            assert_eq!(without(&got, field), want, "{field} = {form}");
+        }
+    }
+    for field in required {
+        assert!(read(&without(full, field)).is_err(), "no {field}");
+        for form in [json!(null), json!({}), json!([1]), json!(true)] {
+            let mut body = full.clone();
+            body[*field] = form.clone();
+            assert!(read(&body).is_err(), "{field} = {form}");
+        }
+    }
+}
+
+#[test]
+fn a_statement_row_needs_its_id_time_amount_and_currency() {
+    let full = json!({
+        "id": "ZuHWzqkKGVo=", "time": 1_554_466_347, "description": "Покупка щастя", "mcc": 7997,
+        "originalMcc": 7997, "hold": true, "amount": -95000, "operationAmount": -95000,
+        "currencyCode": 980, "commissionRate": 1, "cashbackAmount": 19000, "balance": 10_050_000,
+        "comment": "За каву", "receiptId": "XXXX-XXXX-XXXX-XXXX", "invoiceId": "2103.в.27",
+        "counterEdrpou": "3096889974", "counterIban": "UA898999980000355639201001404",
+        "counterName": "ТОВ"
+    });
+    only_the_odd_field_is_lost::<StatementItem>(
+        &full,
+        &[
+            "description",
+            "mcc",
+            "originalMcc",
+            "hold",
+            "operationAmount",
+            "commissionRate",
+            "cashbackAmount",
+            "balance",
+            "comment",
+            "receiptId",
+            "invoiceId",
+            "counterEdrpou",
+            "counterIban",
+            "counterName",
+        ],
+        &["id", "time", "amount", "currencyCode"],
+    );
+    // Absent is not zero.
+    let row: StatementItem = serde_json::from_value(
+        json!({"id": "a", "time": 1, "amount": -5, "currencyCode": 980, "balance": "x"}),
+    )
+    .unwrap();
+    assert_eq!((row.balance, row.hold, row.mcc), (None, None, None));
+    assert_eq!(row.balance_in(Currency::UAH), None);
+    assert_eq!(row.operation_amount(), None);
+}
+
+#[test]
+fn an_account_and_a_jar_need_only_their_ids() {
+    only_the_odd_field_is_lost::<Account>(
+        &json!({
+            "id": "kKGVoZuHWzqVoZuH", "sendId": "uHWzqVoZuH", "balance": 10_000_000,
+            "creditLimit": 1, "type": "black", "currencyCode": 980, "cashbackType": "UAH",
+            "maskedPan": ["537541******1234"], "iban": "UA733220010000026201234567890"
+        }),
+        &[
+            "sendId",
+            "balance",
+            "creditLimit",
+            "type",
+            "currencyCode",
+            "cashbackType",
+            "maskedPan",
+            "iban",
+        ],
+        &["id"],
+    );
+    only_the_odd_field_is_lost::<monobank_personal::Jar>(
+        &json!({
+            "id": "kKGVoZuHWzqVoZuH", "sendId": "uHWzqVoZuH", "title": "На тепловізор",
+            "description": "text", "currencyCode": 980, "balance": 1_000_000, "goal": 10_000_000
+        }),
+        &[
+            "sendId",
+            "title",
+            "description",
+            "currencyCode",
+            "balance",
+            "goal",
+        ],
+        &["id"],
+    );
+    let account: Account = serde_json::from_value(json!({"id": "a", "balance": 5})).unwrap();
+    assert_eq!((account.balance, account.balance()), (Some(5), None));
+    let jar: monobank_personal::Jar =
+        serde_json::from_value(json!({"id": "a", "currencyCode": 980, "goal": null})).unwrap();
+    assert_eq!((jar.balance(), jar.goal()), (None, None));
+}
+
+/// The lists are not among them: a list read as empty would hide accounts.
+#[test]
+fn client_info_keeps_its_other_fields() {
+    let full = json!({
+        "clientId": "3MSaMMtczs", "name": "Мазепа Іван", "webHookUrl": "https://example.com/x",
+        "permissions": "psfj", "isAdult": true
+    });
+    let mut read = full.clone();
+    read["accounts"] = json!([]);
+    read["jars"] = json!([]);
+    for field in ["name", "webHookUrl", "permissions", "isAdult"] {
+        for form in [json!(null), json!({}), json!([1]), json!(-1.5)] {
+            let mut body = full.clone();
+            body[field] = form.clone();
+            let info: ClientInfo =
+                serde_json::from_value(body).unwrap_or_else(|e| panic!("{field} = {form}: {e}"));
+            let mut got = serde_json::to_value(info).unwrap();
+            let mut want = read.clone();
+            got.as_object_mut().unwrap().remove(field);
+            want.as_object_mut().unwrap().remove(field);
+            assert_eq!(got, want, "{field} = {form}");
+        }
+    }
+    for (field, form) in [
+        ("accounts", json!({})),
+        ("accounts", json!([{"balance": 1}])),
+        ("jars", json!("x")),
+        ("managedClients", json!(1)),
+        ("clientId", json!(null)),
+    ] {
+        let mut body = full.clone();
+        body[field] = form.clone();
+        assert!(
+            serde_json::from_value::<ClientInfo>(body).is_err(),
+            "{field} = {form}"
+        );
+    }
+}
+
+#[test]
+fn a_public_jar_needs_only_its_id() {
+    only_the_odd_field_is_lost::<monobank_personal::jar::Jar>(
+        &json!({
+            "jarId": "5BZHrPrJwr", "title": "Jar", "description": "text", "ownerName": "Іван М.",
+            "ownerIcon": "https://example.com/i.png", "amount": 50, "goal": 10_000_000,
+            "currency": 980, "closed": true
+        }),
+        &[
+            "title",
+            "description",
+            "ownerName",
+            "ownerIcon",
+            "amount",
+            "goal",
+            "currency",
+            "closed",
+        ],
+        &["jarId"],
+    );
+    only_the_odd_field_is_lost::<JarPage>(
+        &json!({
+            "name": "Jar", "description": "text", "avatar": "https://example.com/i.png",
+            "ownerName": "Іван М.", "jarAmount": 50, "jarGoal": 100, "currency": 980,
+            "jarStatus": "ACTIVE", "extJarId": "2zQL6sqnKgTYi7e69271YYWKTXTfMK8g",
+            "isTrusted": true
+        }),
+        &[
+            "name",
+            "description",
+            "avatar",
+            "ownerName",
+            "jarAmount",
+            "jarGoal",
+            "currency",
+            "jarStatus",
+            "extJarId",
+            "isTrusted",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn a_rate_needs_its_currencies_and_the_bank_key_its_id_and_key() {
+    only_the_odd_field_is_lost::<Rate>(
+        &json!({
+            "currencyCodeA": 840, "currencyCodeB": 980, "date": 1_552_392_228, "rateBuy": 27.0,
+            "rateSell": 27.2, "rateCross": 27.1
+        }),
+        &["date", "rateBuy", "rateSell", "rateCross"],
+        &["currencyCodeA", "currencyCodeB"],
+    );
+    only_the_odd_field_is_lost::<ServerKey>(
+        &json!({
+            "serverKeyId": "2626ff34473bb66260b930af946fa9641a06bcd4",
+            "serverPubKey": "BNDZP+AGoRC+ER1plDSUCHOw2/aBNIocmD2gS/v34/b0iQ1HBo+oS3/f402e3OXA5uCxakSjuxGMP6X0XP9VIUk=",
+            "serverTimeMsec": 1_755_509_467_397_i64
+        }),
+        &["serverTimeMsec"],
+        &["serverKeyId", "serverPubKey"],
+    );
+}
+
+/// The answer to a cancel too: the payment is cancelled by then.
+#[test]
+fn a_payment_status_needs_its_id_and_state() {
+    let full = json!({
+        "paymentId": ID, "externalId": "o-1", "status": "success", "amount": 15000, "ccy": 980,
+        "purpose": "Оплата", "receiver": {"type": "phone", "masked": "38050*****67"},
+        "legs": [{"maskedPan": "444111******1111", "amount": 15000, "status": "success"}],
+        "expiresAt": "2026-12-15T10:03:00Z", "modified": "2026-12-15T10:03:00Z"
+    });
+    let read = |body: &Value| {
+        finish(
+            calls::cancel_payment(&PaymentId::new(ID)).unwrap(),
+            &body.to_string(),
+        )
+    };
+    let status = read(&full).unwrap();
+    assert_eq!((status.amount, status.legs.len()), (Some(15000), 1));
+    for field in full.as_object().unwrap().keys() {
+        let required = ["paymentId", "status"].contains(&field.as_str());
+        for odd in [
+            json!(null),
+            json!({"a": 1}),
+            json!([1]),
+            json!(true),
+            json!(-1.5),
+        ] {
+            let mut body = full.clone();
+            body[field] = odd.clone();
+            assert_eq!(read(&body).is_err(), required, "{field} = {odd}");
+        }
+        let mut body = full.clone();
+        body.as_object_mut().unwrap().remove(field);
+        assert_eq!(read(&body).is_err(), required, "no {field}");
+    }
+    // One odd leg does not hide the others.
+    let mut body = full;
+    body["legs"][0]["amount"] = json!("x");
+    let status = read(&body).unwrap();
+    assert_eq!(status.legs[0].amount, None);
+    assert!(status.legs[0].masked_pan.is_some());
 }
 
 // Create payment: the payment is made by then, so its id comes back whatever the rest of
@@ -134,7 +429,7 @@ fn a_purpose_of_spaces_is_refused() {
     assert!(calls::create_payment(&order(" Оплата ")).is_ok());
 }
 
-// `null` is a missing field, except for ids and amounts.
+// `null` is a missing field, except for ids and what a statement row needs.
 
 #[test]
 fn null_in_client_info_reads_as_missing() {
@@ -164,21 +459,15 @@ fn null_in_client_info_reads_as_missing() {
     assert!(read.managed_clients[0].accounts.is_empty());
     assert_eq!(read.managed_clients[1].accounts.len(), 1);
 
-    // Ids and amounts stay required.
-    for pointer in [
-        "/clientId",
-        "/accounts/0/id",
-        "/accounts/0/balance",
-        "/jars/0/id",
-        "/jars/0/balance",
-    ] {
+    // Ids stay required.
+    for pointer in ["/clientId", "/accounts/0/id", "/jars/0/id"] {
         let mut body = full.clone();
         *body.pointer_mut(pointer).unwrap() = Value::Null;
         assert!(matches!(info(body), Err(Error::Decode(_))), "{pointer}");
     }
 }
 
-fn statement_row(field: &str, value: Value) -> Result<Vec<monobank_personal::StatementItem>> {
+fn statement_row(field: &str, value: Value) -> Result<Vec<StatementItem>> {
     let mut row = json!({"id": "ZuHWzqkKGVo=", "time": 1_554_466_347, "description": "Покупка",
         "mcc": 7997, "originalMcc": 7997, "hold": false, "amount": -95000,
         "operationAmount": -95000, "currencyCode": 980, "commissionRate": 0,
@@ -204,11 +493,7 @@ fn a_statement_row_reads_a_null_description_and_a_numeric_edrpou() {
     assert_eq!(rows[0].counter_edrpou.as_deref(), Some("0123456789"));
     let rows = statement_row("counterEdrpou", Value::Null).unwrap();
     assert_eq!(rows[0].counter_edrpou, None);
-    for (field, value) in [
-        ("counterEdrpou", json!([1])),
-        ("id", Value::Null),
-        ("amount", Value::Null),
-    ] {
+    for (field, value) in [("id", Value::Null), ("amount", Value::Null)] {
         assert!(
             matches!(statement_row(field, value), Err(Error::Decode(_))),
             "{field}"
@@ -323,11 +608,9 @@ fn null_in_a_public_jar_reads_as_missing() {
         nulls[field] = Value::Null;
     }
     assert_eq!(jar(nulls).unwrap(), read);
-    for field in ["jarId", "amount", "currency"] {
-        let mut body = bare.clone();
-        body[field] = Value::Null;
-        assert!(matches!(jar(body), Err(Error::Decode(_))), "{field}");
-    }
+    let mut body = bare;
+    body["jarId"] = Value::Null;
+    assert!(matches!(jar(body), Err(Error::Decode(_))));
 }
 
 #[test]

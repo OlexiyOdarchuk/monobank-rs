@@ -1259,8 +1259,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   the account's currency from the caller (`amount_in`), and cashback has no currency
   attached. `managedClients[].tin` is read as
   a string or a number (the spec's example is a number), and so is a row's `counterEdrpou`.
-  `null` reads as a missing field in client-info's texts and lists, a row's `description`, a
-  public jar's fields and a payment's `legs`; not for ids and amounts (#450). `Debug` masks client,
+  Which fields an answer must have (maintainer, 2026-12-30, for all APIs; #450): an answer to
+  a write its id and status, a statement row its `id`, `time`, `amount` and `currencyCode`,
+  and in the other models the id (a rate's two currencies, the bank key's id and key). Any
+  other field may be absent, `null` or of another form, and is then `None` (a text or a list of
+  cards empty, a flag of a public jar `false`): `crate::wire::readable`. The lists of accounts,
+  jars and managed clients read `null` as empty, but fail on another form, which would hide
+  accounts. `create_payment` goes further: a missing `status` does not lose the id. An
+  unreadable field is not reported as undocumented behaviour: a report of kind `unparsed`
+  says that the answer failed, and the format has no action for one that did not. `Debug` masks client,
   account, jar and send ids, IBANs (country + last 4), card masks (last 4), names
   (first letter), the webhook URL's path, the TIN, a statement row's description,
   comment, receipt number, invoice id, balance and counterparty, and a jar's title

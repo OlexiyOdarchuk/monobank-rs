@@ -718,7 +718,7 @@ fn window_request(request_id: &RequestId, account: &AccountId, from: i64, to: i6
 ///     # let _ = call;
 ///     let answer = Vec::new();
 ///     for row in pager.take(answer)? {
-///         println!("{} {}", row.time, row.operation_amount());
+///         println!("{} {}", row.time, row.amount);
 ///     }
 /// }
 /// # Ok(())

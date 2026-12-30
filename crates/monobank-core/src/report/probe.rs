@@ -655,6 +655,8 @@ impl<'de> MapAccess<'de> for Map<'_> {
         push(seg);
         let out = seed.deserialize(De { node });
         pop();
+        // An enum read from a copy of the value took no leaf here: the next field is none.
+        take_enum();
         out
     }
 

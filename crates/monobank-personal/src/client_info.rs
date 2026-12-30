@@ -185,21 +185,30 @@ monobank_core::string_enum! {
 pub struct ClientInfo {
     /// The client's id (`clientId`).
     pub client_id: ClientId,
-    /// The client's name (`name`): personal data.
+    /// The client's name (`name`): personal data. Empty if the answer has none.
+    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
     pub name: String,
     /// Where the bank sends the events of the client's accounts (`webHookUrl`), if a
     /// webhook is set. Set it with [`Client::set_webhook`](crate::Client::set_webhook),
     /// turn it off with [`Client::delete_webhook`](crate::Client::delete_webhook).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub web_hook_url: Option<String>,
     /// What the token may do (`permissions`), one letter per permission, such as
     /// `"psfj"`. The spec does not list the letters.
-    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
+    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
     pub permissions: String,
     /// Whether the client is 18 or older (`isAdult`). Absent without grant `A`, which
     /// does not mean the client is a minor. `false` means under 18 or a date of birth
     /// the bank does not know (corporate spec v261113).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub is_adult: Option<bool>,
     /// The client's accounts (`accounts`).
     #[serde(default, deserialize_with = "crate::wire::null_as_default")]
@@ -228,7 +237,7 @@ impl ClientInfo {
     pub fn accounts_by_currency(&self, currency: Currency) -> impl Iterator<Item = &Account> {
         self.accounts
             .iter()
-            .filter(move |account| account.currency_code == currency)
+            .filter(move |account| account.currency_code == Some(currency))
     }
 
     /// The client's own account with this IBAN, as the bank writes it (capital letters,
@@ -266,7 +275,10 @@ impl fmt::Debug for ClientInfo {
 /// An account of the client (an item of `accounts`), or of a managed client.
 ///
 /// Amounts are in minor units of [`currency_code`](Self::currency_code); the methods of
-/// the same names give them as [`Money`]. `Debug` masks the id, the IBAN and the card
+/// the same names give them as [`Money`]. Only the id is certain to be there: a field that
+/// the answer leaves out, or that cannot be read, is `None`, which is not zero.
+///
+/// `Debug` masks the id, the IBAN and the card
 /// numbers and hides the credit limit and cashback type. `Serialize` writes the SDK's JSON form.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -276,46 +288,78 @@ pub struct Account {
     pub id: AccountId,
     /// The id of the account's payment page (`sendId`); missing for the accounts of
     /// managed clients.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub send_id: Option<SendId>,
     /// The balance in minor units (`balance`); see [`balance()`](Self::balance).
-    pub balance: i64,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub balance: Option<i64>,
     /// The credit limit in minor units (`creditLimit`); see
     /// [`credit_limit()`](Self::credit_limit).
-    pub credit_limit: i64,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub credit_limit: Option<i64>,
     /// The kind of account (`type`).
-    #[serde(rename = "type")]
-    pub account_type: AccountType,
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account_type: Option<AccountType>,
     /// The currency of the account (`currencyCode`).
-    pub currency_code: Currency,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub currency_code: Option<Currency>,
     /// What cashback is paid in (`cashbackType`); missing for the accounts of managed
     /// clients.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cashback_type: Option<CashbackType>,
     /// The masked numbers of the account's cards (`maskedPan`); premium accounts can
     /// have more than one.
     #[serde(
         default,
-        deserialize_with = "crate::wire::null_as_default",
+        deserialize_with = "crate::wire::readable_or_default",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub masked_pan: Vec<MaskedPan>,
     /// The account's IBAN (`iban`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub iban: Option<Iban>,
 }
 
 impl Account {
-    /// The balance as [`Money`].
+    /// The balance as [`Money`]; `None` if the answer has no balance or no currency.
     #[must_use]
-    pub fn balance(&self) -> Money {
-        Money::new(self.balance, self.currency_code)
+    pub fn balance(&self) -> Option<Money> {
+        Some(Money::new(self.balance?, self.currency_code?))
     }
 
-    /// The credit limit as [`Money`].
+    /// The credit limit as [`Money`]; `None` if the answer has no limit or no currency.
     #[must_use]
-    pub fn credit_limit(&self) -> Money {
-        Money::new(self.credit_limit, self.currency_code)
+    pub fn credit_limit(&self) -> Option<Money> {
+        Some(Money::new(self.credit_limit?, self.currency_code?))
     }
 }
 
@@ -325,7 +369,7 @@ impl fmt::Debug for Account {
             .field("id", &self.id)
             .field("send_id", &self.send_id)
             .field("balance", &self.balance)
-            .field("credit_limit", &Redacted)
+            .field("credit_limit", &self.credit_limit.map(|_| Redacted))
             .field("account_type", &self.account_type)
             .field("currency_code", &self.currency_code)
             .field(
@@ -341,7 +385,7 @@ impl fmt::Debug for Account {
 /// One of the client's jars (an item of `jars`).
 ///
 /// Not the same as [`jar::Jar`](crate::jar::Jar), which is anyone's jar read without a
-/// token. Amounts are in minor units of [`currency_code`](Self::currency_code); the
+/// token. Only the id is certain to be there, as in an [`Account`]. Amounts are in minor units of [`currency_code`](Self::currency_code); the
 /// methods of the same names give them as [`Money`]. `Debug` masks the id and hides
 /// the title and the description (the owner's own text).
 /// `Serialize` writes the SDK's JSON form.
@@ -352,35 +396,53 @@ pub struct Jar {
     /// The jar's id (`id`).
     pub id: JarId,
     /// The id of the jar's payment page (`sendId`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub send_id: Option<SendId>,
     /// The name of the jar (`title`).
-    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
+    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
     pub title: String,
     /// The owner's text (`description`).
-    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
+    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
     pub description: String,
     /// The currency of the jar (`currencyCode`).
-    pub currency_code: Currency,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub currency_code: Option<Currency>,
     /// The balance in minor units (`balance`); see [`balance()`](Self::balance).
-    pub balance: i64,
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub balance: Option<i64>,
     /// The goal in minor units (`goal`), if the jar has one; see
     /// [`goal()`](Self::goal).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub goal: Option<i64>,
 }
 
 impl Jar {
-    /// The balance as [`Money`].
+    /// The balance as [`Money`]; `None` if the answer has no balance or no currency.
     #[must_use]
-    pub fn balance(&self) -> Money {
-        Money::new(self.balance, self.currency_code)
+    pub fn balance(&self) -> Option<Money> {
+        Some(Money::new(self.balance?, self.currency_code?))
     }
 
-    /// The goal as [`Money`], if the jar has one.
+    /// The goal as [`Money`]; `None` if the jar has none, or the answer no currency.
     #[must_use]
     pub fn goal(&self) -> Option<Money> {
-        self.goal.map(|goal| Money::new(goal, self.currency_code))
+        Some(Money::new(self.goal?, self.currency_code?))
     }
 }
 
@@ -420,7 +482,7 @@ pub struct ManagedClient {
     )]
     pub tin: Option<Tin>,
     /// The client's name (`name`): personal data.
-    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
+    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
     pub name: String,
     /// The accounts this client opened to the accountant (`accounts`), with no
     /// `sendId`, `cashbackType` or `maskedPan`.
@@ -439,22 +501,11 @@ impl fmt::Debug for ManagedClient {
     }
 }
 
-/// `tin` as a string, a number (as in the spec's example) or `null`.
+/// `tin` as a string or a number (as in the spec's example); anything else is `None`.
 fn tin_from_string_or_number<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Tin>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Wire {
-        Text(String),
-        Number(u64),
-    }
-    Ok(
-        Option::<Wire>::deserialize(deserializer)?.map(|wire| match wire {
-            Wire::Text(text) => Tin::new(text),
-            Wire::Number(number) => Tin::new(number.to_string()),
-        }),
-    )
+    Ok(crate::wire::text_or_number(deserializer)?.map(Tin::new))
 }
 
 #[cfg(test)]
@@ -476,7 +527,7 @@ mod tests {
         );
         assert_eq!(read(r#"{"clientId":"c","tin":null}"#), None);
         assert_eq!(read(r#"{"clientId":"c"}"#), None);
-        assert!(serde_json::from_str::<ManagedClient>(r#"{"clientId":"c","tin":-1}"#).is_err());
+        assert_eq!(read(r#"{"clientId":"c","tin":-1}"#), None);
     }
 
     #[test]
@@ -499,7 +550,7 @@ mod tests {
             r#"{"id":"a","balance":1,"creditLimit":0,"type":"madeup","currencyCode":980,"cashbackType":"Stars"}"#,
         )
         .unwrap();
-        assert_eq!(account.account_type.as_str(), "madeup");
+        assert_eq!(account.account_type.unwrap().as_str(), "madeup");
         assert_eq!(account.cashback_type.unwrap().as_str(), "Stars");
         assert_eq!(account.iban, None);
         assert!(account.masked_pan.is_empty());
@@ -526,7 +577,7 @@ mod tests {
                 r#"{{"id":"a","balance":1,"creditLimit":0,"type":"{wire}","currencyCode":980}}"#
             ))
             .unwrap();
-            assert_eq!(account.account_type, variant, "{wire}");
+            assert_eq!(account.account_type.as_ref(), Some(&variant), "{wire}");
             assert_eq!(variant.as_str(), wire);
             assert_eq!(AccountType::from(wire), variant);
         }

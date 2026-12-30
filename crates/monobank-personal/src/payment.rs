@@ -263,10 +263,10 @@ fn usable_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PaymentId, D:
 #[non_exhaustive]
 pub struct Payer {
     /// Card mask. The bank normally sends it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub masked_pan: Option<MaskedPan>,
     /// The bank's card type. The bank normally sends it.
-    #[serde(default, rename = "type")]
+    #[serde(default, rename = "type", deserialize_with = "crate::wire::readable")]
     pub card_type: Option<CardType>,
 }
 
@@ -276,7 +276,7 @@ pub struct Payer {
 #[non_exhaustive]
 pub struct ReceiverInfo {
     /// Display name, possibly a full company name for an IBAN.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub masked_name: Option<String>,
 }
 
@@ -289,13 +289,13 @@ pub struct ReceiverInfo {
 #[non_exhaustive]
 pub struct StatusReceiver {
     /// Which identifier was used. The bank normally sends it.
-    #[serde(default, rename = "type")]
+    #[serde(default, rename = "type", deserialize_with = "crate::wire::readable")]
     pub receiver_type: Option<ReceiverType>,
     /// Masked IBAN, card or phone.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub masked: Option<String>,
     /// Display name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub masked_name: Option<String>,
 }
 
@@ -308,14 +308,14 @@ pub struct StatusReceiver {
 #[non_exhaustive]
 pub struct PaymentLeg {
     /// Source card mask. The bank normally sends it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub masked_pan: Option<MaskedPan>,
     /// Minor units in [`PaymentStatus::ccy`]. The bank normally sends it; `None` means the
     /// answer left it out, not zero.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub amount: Option<i64>,
     /// State of this debit. The bank normally sends it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub status: Option<LegState>,
 }
 
@@ -334,31 +334,31 @@ pub struct PaymentStatus {
     /// The bank's payment id. Required.
     pub payment_id: PaymentId,
     /// Your identifier. The bank normally sends it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub external_id: Option<ExternalId>,
     /// Overall state. Required.
     pub status: PaymentState,
     /// Requested total in minor units of [`Self::ccy`], even when only partly paid. The bank
     /// normally sends it; `None` means the answer left it out, not zero.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub amount: Option<i64>,
     /// Payment currency. The bank normally sends it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub ccy: Option<Currency>,
     /// Payment purpose.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub purpose: Option<String>,
     /// Destination.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub receiver: Option<StatusReceiver>,
     /// Per-card debits.
-    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
+    #[serde(default, deserialize_with = "crate::wire::readable_or_default")]
     pub legs: Vec<PaymentLeg>,
     /// Confirmation deadline.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub expires_at: Option<Timestamp>,
     /// Last status update.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub modified: Option<Timestamp>,
 }
 

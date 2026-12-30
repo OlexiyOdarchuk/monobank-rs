@@ -62,7 +62,7 @@ async fn by_long_id_sends_get_and_decodes_the_answer() {
     assert_eq!(jar.title, "Підтримка розробника");
     assert_eq!(jar.description.as_deref(), Some("На гарний настрій."));
     assert_eq!(jar.owner_name, "Тарас Ш.");
-    assert_eq!(jar.amount(), Money::new(50, Currency::UAH));
+    assert_eq!(jar.amount(), Some(Money::new(50, Currency::UAH)));
     assert_eq!(jar.goal(), Some(Money::new(10_000_000, Currency::UAH)));
     assert!(!jar.closed);
 
@@ -233,7 +233,7 @@ async fn by_short_id_errors() {
 async fn an_answer_of_another_shape_is_a_decode_error() {
     let (_api, send, client) = setup().await;
     Mock::given(path("/api/handler"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"jarAmount":"many"}"#))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#""many""#))
         .mount(&send)
         .await;
     let err = client.by_short_id(&ShortJarId::new("a")).await.unwrap_err();

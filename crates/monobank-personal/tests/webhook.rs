@@ -732,10 +732,10 @@ async fn a_signed_body_the_sdk_cannot_parse_is_unparsed_and_an_unknown_type_is_k
         "not json".to_owned(),
         r#"{"type":"StatementItem","data":{}}"#.to_owned(),
         r#"{"data":{}}"#.to_owned(),
-        // A fractional amount, `mcc: null`, a field of another type.
+        // A fractional amount, `amount: null`, a needed field of another type.
         BODY.replace("-95000,\"operationAmount\"", "-95000.5,\"operationAmount\""),
-        BODY.replace("\"mcc\":7997", "\"mcc\":null"),
-        BODY.replace("\"hold\":false", "\"hold\":\"false\""),
+        BODY.replace("\"amount\":-95000", "\"amount\":null"),
+        BODY.replace("\"currencyCode\":980", "\"currencyCode\":true"),
     ] {
         let body = body.as_str();
         let delivery = receiver
@@ -792,7 +792,7 @@ async fn a_signed_body_the_sdk_cannot_parse_is_unparsed_and_an_unknown_type_is_k
 async fn an_unparsed_event_is_handled_once_answered_200_and_its_handler_error_is_500() {
     let server = bank(&key_one(), ID_ONE).await;
     let receiver = receiver(&server);
-    let body = BODY.replace("\"mcc\":7997", "\"mcc\":null");
+    let body = BODY.replace("\"amount\":-95000", "\"amount\":null");
     let body = body.as_str();
     let headers = signed(&key_one(), ID_ONE, body);
     let runs = AtomicUsize::new(0);
@@ -818,7 +818,7 @@ async fn an_unparsed_event_is_handled_once_answered_200_and_its_handler_error_is
                 assert_eq!(event.body(), body.as_bytes());
                 assert_eq!(
                     event.reason(),
-                    "data.statementItem.mcc: expected an integer, got null"
+                    "data.statementItem.amount: expected an integer, got null"
                 );
                 runs.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, std::convert::Infallible>(())
@@ -873,7 +873,7 @@ async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body()
     let now = jiff::Timestamp::now().as_second().to_string();
     let fresh = BODY
         .replace("1554466347", &now)
-        .replace("\"mcc\":7997", "\"mcc\":null");
+        .replace("\"amount\":-95000", "\"amount\":null");
     let receive = async |body: &str| {
         receiver
             .receive(&signed(&key_one(), ID_ONE, body), body.as_bytes())
@@ -936,7 +936,7 @@ async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body()
         .unwrap();
     assert_eq!(hooked.load(Ordering::SeqCst), 1);
     // Older than `max_event_age`, by the time in its body.
-    let old = BODY.replace("\"mcc\":7997", "\"mcc\":null");
+    let old = BODY.replace("\"amount\":-95000", "\"amount\":null");
     let delivery = receive(&old).await;
     assert!(
         matches!(&delivery, Delivery::Stale(WebhookEvent::Unparsed(_))),

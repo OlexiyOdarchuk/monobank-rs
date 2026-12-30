@@ -523,7 +523,9 @@ mod with_tokio {
     /// let client = Client::new(std::env::var("MONO_TOKEN").unwrap_or_default());
     /// let info = client.client_info().await?;
     /// for account in info.accounts_by_currency(Currency::UAH) {
-    ///     println!("{:?}: {}", account.account_type, account.balance());
+    ///     if let Some(balance) = account.balance() {
+    ///         println!("{:?}: {balance}", account.account_type);
+    ///     }
     /// }
     /// # Ok(())
     /// # }
@@ -659,7 +661,7 @@ mod with_tokio {
         ///     .statement(&AccountId::default_account(), week_ago, None)
         ///     .await?;
         /// for row in &rows {
-        ///     println!("{} {}", row.time, row.operation_amount());
+        ///     println!("{} {}", row.time, row.amount);
         /// }
         /// # Ok(())
         /// # }
@@ -745,7 +747,7 @@ mod with_tokio {
         /// let rows = client.statement_stream(&AccountId::default_account(), from, None);
         /// let mut rows = std::pin::pin!(rows);
         /// while let Some(row) = rows.try_next().await? {
-        ///     println!("{} {}", row.time, row.operation_amount());
+        ///     println!("{} {}", row.time, row.amount);
         /// }
         /// # Ok(())
         /// # }

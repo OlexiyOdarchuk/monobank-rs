@@ -86,7 +86,7 @@ async fn server_key_sends_get_bank_sync_and_decodes_the_spec_example() {
         key.key_id.as_str(),
         "2626ff34473bb66260b930af946fa9641a06bcd4"
     );
-    assert_eq!(key.server_time.as_millisecond(), 1_755_509_467_397);
+    assert_eq!(key.server_time.unwrap().as_millisecond(), 1_755_509_467_397);
     let point = key.public_key.to_sec1_bytes();
     assert_eq!(&point[..4], [0x04, 0xd0, 0xd9, 0x3f]);
 }
