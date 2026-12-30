@@ -12,6 +12,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::api::KeyId;
+use super::notice::{Notice, Notices};
 use super::registry::valid_target_id;
 use super::{Forward, MAX_QUEUED};
 
@@ -130,23 +131,13 @@ pub(crate) enum NoTurn {
     NoEpoch,
 }
 
-fn warn_idle(idle: &[(KeyId, u64)]) {
-    for (key, lost) in idle {
-        warn_dropped(key, *lost, "the mailbox had no pull for a day");
-    }
+fn idle_notices(idle: Vec<(KeyId, u64)>) -> impl Iterator<Item = Notice> {
+    idle.into_iter()
+        .map(|(key, lost)| dropped(key, lost, "the mailbox had no pull for a day"))
 }
 
-/// Events a mailbox dropped, for the `warn` event: never the key's personal data.
-fn warn_dropped(key: &KeyId, dropped: u64, why: &'static str) {
-    if dropped > 0 {
-        tracing::warn!(
-            key_id = key.as_str(),
-            dropped,
-            why,
-            "monobank relay: a mailbox dropped events; the device sees a gap in the \
-             sequence numbers"
-        );
-    }
+fn dropped(key: KeyId, dropped: u64, why: &'static str) -> Notice {
+    Notice::Mailbox { key, dropped, why }
 }
 
 #[derive(Default)]
@@ -289,11 +280,18 @@ impl Mailboxes {
     }
 
     /// Puts `forward` in the mailboxes of `keys` (those that have one), dropping the
-    /// oldest past [`MAX_QUEUED`] and past the byte cap, and wakes their pulls.
-    pub(crate) fn push(&self, keys: &[KeyId], forward: &Arc<Forward>, now: Instant) {
+    /// oldest past [`MAX_QUEUED`] and past the byte cap, and wakes their pulls. Returns
+    /// whether a mailbox got it; `notices` gets what was dropped.
+    pub(crate) fn push(
+        &self,
+        keys: &[KeyId],
+        forward: &Arc<Forward>,
+        now: Instant,
+        notices: &mut Notices,
+    ) -> bool {
         let mut state = lock(&self.state);
         if state.stopped {
-            return;
+            return false;
         }
         let idle = state.tidy(now);
         let mut woken = Vec::new();
@@ -319,16 +317,21 @@ impl Mailboxes {
         }
         let capped = state.enforce(self.cap);
         drop(state);
-        warn_idle(&idle);
-        for key in &full {
-            warn_dropped(key, 1, "the mailbox holds 1024 events");
-        }
-        for (key, lost) in &capped {
-            warn_dropped(key, *lost, "the mailboxes reached max_pull_bytes");
-        }
+        notices.add(idle_notices(idle));
+        notices.add(
+            full.into_iter()
+                .map(|key| dropped(key, 1, "the mailbox holds 1024 events")),
+        );
+        notices.add(
+            capped
+                .into_iter()
+                .map(|(key, lost)| dropped(key, lost, "the mailboxes reached max_pull_bytes")),
+        );
+        let stored = !woken.is_empty();
         for notify in woken {
             notify.notify_one();
         }
+        stored
     }
 
     /// Starts a pull of `key`, making its mailbox if it has none, with the epoch
@@ -346,7 +349,7 @@ impl Mailboxes {
         let idle = state.tidy(now);
         if !idle.is_empty() {
             drop(state);
-            warn_idle(&idle);
+            idle_notices(idle).for_each(Notice::write);
             state = lock(&self.state);
             if state.stopped {
                 return Err(NoTurn::Stopped);
@@ -396,16 +399,15 @@ impl Mailboxes {
     }
 
     /// Removes the mailbox of a key revoked or expired, waking its pull.
-    pub(crate) fn forget(&self, key: &KeyId) {
-        let gone = lock(&self.state).remove_box(key);
-        if let Some(mailbox) = gone {
-            warn_dropped(
-                key,
-                u64::try_from(mailbox.events.len()).unwrap_or(u64::MAX),
-                "the key was revoked or expired",
-            );
-            mailbox.notify.notify_one();
-        }
+    #[must_use = "the warning is written once no lock is held"]
+    pub(crate) fn forget(&self, key: &KeyId) -> Option<Notice> {
+        let mailbox = lock(&self.state).remove_box(key)?;
+        mailbox.notify.notify_one();
+        Some(dropped(
+            key.clone(),
+            u64::try_from(mailbox.events.len()).unwrap_or(u64::MAX),
+            "the key was revoked or expired",
+        ))
     }
 
     /// Whether [`stop`](Self::stop) was called.
@@ -522,11 +524,12 @@ impl PullTurn {
             state.release(forward);
         }
         drop(state);
-        warn_dropped(
-            &self.key,
+        dropped(
+            self.key.clone(),
             skipped,
             "the key's scope no longer lets them through",
-        );
+        )
+        .write();
         match found {
             Some((seq, forward)) => Step::Event(Cursor { epoch, seq }, forward),
             None => Step::Empty(Cursor { epoch, seq: last }),
@@ -634,7 +637,7 @@ mod tests {
     fn a_mailbox_starts_at_the_first_pull_and_keeps_an_event_until_a_later_cursor() {
         let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
         let now = Instant::now();
-        boxes.push(&[key(1)], &event("before"), now);
+        boxes.push(&[key(1)], &event("before"), now, &mut Notices::default());
         let turn = boxes.begin(&key(1), now, || Some(E1.to_owned())).unwrap();
         let step = turn.step(None, now, all);
         assert_eq!(
@@ -643,8 +646,8 @@ mod tests {
             "nothing from before the first pull"
         );
         drop(turn);
-        boxes.push(&[key(1)], &event("one"), now);
-        boxes.push(&[key(1)], &event("two"), now);
+        boxes.push(&[key(1)], &event("one"), now, &mut Notices::default());
+        boxes.push(&[key(1)], &event("two"), now, &mut Notices::default());
         let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
         let first = turn.step(None, now, all);
         assert_eq!(
@@ -674,7 +677,7 @@ mod tests {
         let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
         let now = Instant::now();
         drop(boxes.begin(&key(1), now, || Some(E1.to_owned())));
-        boxes.push(&[key(1)], &event("one"), now);
+        boxes.push(&[key(1)], &event("one"), now, &mut Notices::default());
         let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
         let step = turn.step(Some(&Cursor::new(E2, 99)), now, all);
         assert_eq!(
@@ -711,7 +714,12 @@ mod tests {
         let now = Instant::now();
         drop(boxes.begin(&key(1), now, || Some(E1.to_owned())));
         for n in 1..=MAX_QUEUED + 2 {
-            boxes.push(&[key(1)], &event(&n.to_string()), now);
+            boxes.push(
+                &[key(1)],
+                &event(&n.to_string()),
+                now,
+                &mut Notices::default(),
+            );
         }
         assert_eq!(boxes.dropped(&key(1)), 2);
         let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
@@ -732,13 +740,13 @@ mod tests {
             }));
         }
         let shared = event("abcd");
-        boxes.push(&[key(1), key(2)], &shared, now);
+        boxes.push(&[key(1), key(2)], &shared, now, &mut Notices::default());
         assert_eq!(boxes.total(), 4, "one body in two mailboxes counts once");
-        boxes.push(&[key(1)], &event("efgh"), now);
+        boxes.push(&[key(1)], &event("efgh"), now, &mut Notices::default());
         assert_eq!(boxes.total(), 8);
         // 11 bytes: key 1 holds 8, the most, and loses the shared body, which frees
         // nothing as key 2 holds it too; then key 2 holds the most (7) and loses it.
-        boxes.push(&[key(2)], &event("ijk"), now);
+        boxes.push(&[key(2)], &event("ijk"), now, &mut Notices::default());
         assert_eq!(boxes.dropped(&key(1)), 1);
         assert_eq!(boxes.dropped(&key(2)), 1);
         assert_eq!(boxes.total(), 7, "efgh and ijk");
@@ -751,8 +759,8 @@ mod tests {
         let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
         let now = Instant::now();
         drop(boxes.begin(&key(1), now, || Some(E1.to_owned())));
-        boxes.push(&[key(1)], &event("no"), now);
-        boxes.push(&[key(1)], &event("yes"), now);
+        boxes.push(&[key(1)], &event("no"), now, &mut Notices::default());
+        boxes.push(&[key(1)], &event("yes"), now, &mut Notices::default());
         let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
         let step = turn.step(None, now, |forward| forward.body == b"yes");
         assert_eq!(
@@ -767,11 +775,16 @@ mod tests {
         let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
         let now = Instant::now();
         drop(boxes.begin(&key(1), now, || Some(E1.to_owned())));
-        boxes.push(&[key(1)], &event("one"), now);
+        boxes.push(&[key(1)], &event("one"), now, &mut Notices::default());
         let later = now + MAILBOX_IDLE - Duration::from_secs(1);
         drop(boxes.begin(&key(1), later, || unreachable!()));
         let much_later = later + MAILBOX_IDLE;
-        boxes.push(&[key(1)], &event("lost"), much_later);
+        boxes.push(
+            &[key(1)],
+            &event("lost"),
+            much_later,
+            &mut Notices::default(),
+        );
         assert!(!boxes.any());
         assert_eq!(boxes.total(), 0);
         let turn = boxes
@@ -790,16 +803,16 @@ mod tests {
         let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
         let now = Instant::now();
         let turn = boxes.begin(&key(1), now, || Some(E1.to_owned())).unwrap();
-        boxes.forget(&key(1));
+        let _ = boxes.forget(&key(1));
         assert!(matches!(turn.step(None, now, all), Step::Gone));
         // A new mailbox of the key is not the old pull's, nor freed by it.
         let again = boxes.begin(&key(1), now, || Some(E2.to_owned())).unwrap();
         drop(turn);
         assert!(boxes.begin(&key(1), now, || unreachable!()).is_err());
-        boxes.push(&[key(1)], &event("one"), now);
+        boxes.push(&[key(1)], &event("one"), now, &mut Notices::default());
         assert_eq!(boxes.stop(), 1);
         assert!(matches!(again.step(None, now, all), Step::Stopped));
-        boxes.push(&[key(1)], &event("late"), now);
+        boxes.push(&[key(1)], &event("late"), now, &mut Notices::default());
         assert_eq!(boxes.total(), 0);
         assert_eq!(
             boxes.begin(&key(2), now, || Some(E1.to_owned())).err(),
@@ -917,7 +930,7 @@ mod tests {
                     }
                     Op::Push(keys, len) => {
                         let keys: Vec<KeyId> = keys.into_iter().map(key).collect();
-                        boxes.push(&keys, &event(&"x".repeat(len)), now);
+                        boxes.push(&keys, &event(&"x".repeat(len)), now, &mut Notices::default());
                         let total = check(&boxes);
                         proptest::prop_assert!(total <= cap, "{total} > {cap}");
                     }
@@ -936,7 +949,7 @@ mod tests {
                         }
                     }
                     Op::Forget(k) => {
-                        boxes.forget(&key(k));
+                        let _ = boxes.forget(&key(k));
                         seen.remove(&k);
                     }
                     Op::Idle => {

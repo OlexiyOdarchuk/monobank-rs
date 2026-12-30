@@ -106,6 +106,10 @@
 //! - At most 4 deliveries in flight per target ([`MAX_IN_FLIGHT`]), in no particular
 //!   order (the bank promises none either), and at most 1024 waiting
 //!   ([`MAX_QUEUED`]); past that the oldest is dropped.
+//! - What a target has not accepted when it is removed or paused, or its URL is replaced,
+//!   is dropped, with a `warn` event: the target's id and the number.
+//! - An event no target and no device wants when it comes is finished: a target
+//!   registered later does not get it.
 //! - Redirects are never followed, and the proxies of the environment (`HTTP_PROXY`,
 //!   `HTTPS_PROXY`) are never used.
 //! - Targets are trusted (they are in your code): any address, `https`, or plain `http`
@@ -334,6 +338,7 @@ pub(crate) fn fuzz_cursor(text: &str) -> Option<String> {
 mod deliver;
 mod filter;
 mod mailbox;
+mod notice;
 mod raw;
 mod registry;
 #[cfg(test)]
@@ -368,6 +373,7 @@ pub use registry::{TargetId, TargetOwner};
 
 pub(crate) use self::deliver::Sender;
 use self::mailbox::Mailboxes;
+use self::notice::{Notice, Notices};
 pub(crate) use self::raw::RawEvent;
 pub(crate) use self::raw::{body_text, event_time};
 pub(crate) use self::registry::Registration;
@@ -660,26 +666,29 @@ impl Target {
     }
 
     /// Queues a job at the end, dropping the oldest waiting one when the queue is full.
-    fn push(&self, state: &mut TargetState, mut job: Job) {
+    #[must_use = "the warning is written once no lock is held"]
+    fn push(&self, state: &mut TargetState, mut job: Job) -> Option<Notice> {
         job.place = state.next_place;
         state.next_place = state.next_place.saturating_add(1);
-        self.put_back(state, job);
+        self.put_back(state, job)
     }
 
     /// Puts a job taken from the queue back in its place, dropping the oldest waiting one
     /// (which may be this one) when the queue got full meanwhile.
-    fn put_back(&self, state: &mut TargetState, job: Job) {
+    #[must_use = "the warning is written once no lock is held"]
+    fn put_back(&self, state: &mut TargetState, job: Job) -> Option<Notice> {
         let at = state
             .waiting
             .partition_point(|other| other.place < job.place);
         state.waiting.insert(at, job);
-        if state.waiting.len() > MAX_QUEUED && state.waiting.pop_front().is_some() {
-            state.dropped += 1;
-            tracing::warn!(
-                host = self.url.host(),
-                "monobank relay: the queue of a target is full; its oldest delivery was dropped"
-            );
+        if state.waiting.len() <= MAX_QUEUED {
+            return None;
         }
+        state.waiting.pop_front()?;
+        state.dropped += 1;
+        Some(Notice::QueueFull {
+            host: self.url.host().to_owned(),
+        })
     }
 
     /// Whether a static target's choice made in code wants `event` (the body as the SDK
@@ -695,35 +704,24 @@ impl Target {
         }
     }
 
-    /// Drops what it has queued, with one `warn`. A target that is removed gets nothing
+    /// Drops what it has queued; the warning says how much. A target that is removed gets nothing
     /// more, and its task ends once nothing is in flight; a paused one gets events again
     /// after [`reopen`](Self::reopen).
-    pub(crate) fn close(&self, removed: bool) {
+    #[must_use = "the warning is written once no lock is held"]
+    pub(crate) fn close(&self, removed: bool) -> Option<Notice> {
         let mut state = self.lock();
         state.removed = state.removed || removed;
         state.paused = true;
-        let lost = state.waiting.len();
+        let lost = u64::try_from(state.waiting.len()).unwrap_or(u64::MAX);
         state.waiting.clear();
-        state.dropped += u64::try_from(lost).unwrap_or(u64::MAX);
+        state.dropped += lost;
         drop(state);
         self.wake.notify_one();
-        if lost == 0 {
-            return;
-        }
-        if removed {
-            tracing::warn!(
-                target_id = self.id.as_str(),
-                lost,
-                "monobank relay: a target was removed, or its key revoked or expired; its \
-                 queued deliveries were dropped"
-            );
-        } else {
-            tracing::warn!(
-                target_id = self.id.as_str(),
-                lost,
-                "monobank relay: a target was paused; its queued deliveries were dropped"
-            );
-        }
+        (lost > 0).then(|| Notice::TargetGone {
+            id: self.id.clone(),
+            removed,
+            lost,
+        })
     }
 
     pub(crate) fn reopen(&self) {
@@ -738,18 +736,17 @@ impl Target {
     }
 
     /// The save of a removal failed: sends again what it queued meanwhile.
-    pub(crate) fn release(&self) {
+    #[must_use = "the warning is written once no lock is held"]
+    pub(crate) fn release(&self) -> Option<Notice> {
         let mut state = self.lock();
-        if state.held == 0 {
-            // A release with no hold is a bug in the relay: say so, and send on.
-            tracing::warn!(
-                host = self.url.host(),
-                "monobank relay: a target was released that was not held"
-            );
-        }
+        let held = state.held > 0;
         state.held = state.held.saturating_sub(1);
         drop(state);
         self.wake.notify_one();
+        // A release with no hold is a bug in the relay: say so, and send on.
+        (!held).then(|| Notice::NotHeld {
+            host: self.url.host().to_owned(),
+        })
     }
 
     /// Forgets since when it has failed.
@@ -1083,8 +1080,9 @@ impl Relay {
             let lost = state.waiting.len() + state.in_flight;
             state.waiting.clear();
             state.in_flight = 0;
+            state.dropped += u64::try_from(lost).unwrap_or(u64::MAX);
+            drop(state);
             if lost > 0 {
-                state.dropped += u64::try_from(lost).unwrap_or(u64::MAX);
                 tracing::warn!(
                     host = target.url.host(),
                     lost,
@@ -1214,20 +1212,20 @@ impl Relay {
         }
         // Picked and queued in one step: a target replaced meanwhile is either still
         // there and gets the event, or gone, and the new one gets it.
+        let mut notices = Notices::default();
         let queued = self.with_wanted(&raw, &refused, |targets, pulls| {
             let mut queued = false;
             for target in targets {
-                queued |= self.enqueue(target, &forward, &runtime);
+                queued |= self.enqueue(target, &forward, &runtime, &mut notices);
             }
-            if let Some((mailboxes, keys)) = pulls
-                && !keys.is_empty()
-            {
-                mailboxes.push(keys, &forward, Instant::now());
-                queued = true;
+            if let Some((mailboxes, keys)) = pulls {
+                queued |= mailboxes.push(keys, &forward, Instant::now(), &mut notices);
             }
             queued
         });
         drop(gate);
+        // Written now that nothing is locked.
+        drop(notices);
         if queued {
             record.confirm().await;
         } else {
@@ -1239,7 +1237,13 @@ impl Relay {
     }
 
     /// Queues `forward` for `target`; whether it did.
-    fn enqueue(&self, target: &Arc<Target>, forward: &Arc<Forward>, runtime: &Handle) -> bool {
+    fn enqueue(
+        &self,
+        target: &Arc<Target>,
+        forward: &Arc<Forward>,
+        runtime: &Handle,
+        notices: &mut Notices,
+    ) -> bool {
         let Some(sender) = target.sender.as_ref().or(self.sender.as_ref()) else {
             return false;
         };
@@ -1253,7 +1257,7 @@ impl Relay {
         if state.removed || state.paused {
             return false;
         }
-        target.push(&mut state, job);
+        notices.add(target.push(&mut state, job));
         // A task whose runtime went away (or that ended) is started again.
         if state.worker.as_ref().is_none_or(JoinHandle::is_finished) {
             state.worker = Some(runtime.spawn(deliver::run(

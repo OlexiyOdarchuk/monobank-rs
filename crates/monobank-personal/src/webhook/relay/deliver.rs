@@ -14,6 +14,7 @@ use tokio::time::Instant;
 
 use super::address::forbidden_socket;
 use super::api::{Gets, Registry};
+use super::notice::Notice;
 use super::{
     DELIVERY_TIMEOUT, Forward, HOPS_HEADER, Job, MAX_IN_FLIGHT, RELAY_USER_AGENT, RETRY_DELAYS,
     Stop, Target, TargetUrl,
@@ -296,9 +297,11 @@ async fn post(client: &reqwest::Client, url: &TargetUrl, forward: &Forward) -> O
 
 /// What [`attempt`] did.
 #[derive(Clone, Copy)]
-enum Attempted {
+pub(super) enum Attempted {
     Made(Outcome),
-    /// The target no longer gets the event: dropped.
+    /// The target was removed or paused: dropped.
+    Gone,
+    /// The target's filter, or its key's scope, no longer lets the event through: dropped.
     Skipped,
     /// The target's key has expired: queued again, not sent. [`run`] has the target
     /// removed, unless a new expiry is on its way.
@@ -310,7 +313,7 @@ enum Attempted {
 /// Makes one attempt of `job`, unless the target no longer gets its event (a retry may
 /// be due after the key was revoked or the target changed) or it was held since the job
 /// was taken. A hold starts nothing new; an attempt already sending is not stopped.
-async fn attempt(
+pub(super) async fn attempt(
     sender: Sender,
     target: Arc<Target>,
     registry: Option<Registry>,
@@ -322,6 +325,7 @@ async fn attempt(
     if let Some(registry) = &registry {
         match registry.still_gets(&target, &job.forward.body) {
             Gets::Yes => {}
+            Gets::Gone => return (job, Attempted::Gone),
             Gets::No => return (job, Attempted::Skipped),
             Gets::KeyExpired => return (job, Attempted::Expired),
         }
@@ -382,15 +386,9 @@ pub(crate) async fn run(
         let wait = select(woken, due);
         if in_flight.is_empty() {
             wait.await;
-        } else if let Either::Left((mut ended, _)) = select(in_flight.next(), wait).await {
-            let mut expired = false;
-            // All that have ended, so that the jobs taken together after the key expired
-            // are back in the queue before it is dropped, and counted with it.
-            while let Some((job, attempted)) = ended {
-                expired |= matches!(attempted, Attempted::Expired);
-                finish(&target, registry.as_ref(), job, attempted);
-                ended = in_flight.next().now_or_never().flatten();
-            }
+        } else if let Either::Left((Some(first), _)) = select(in_flight.next(), wait).await {
+            let more = || in_flight.next().now_or_never().flatten();
+            let expired = settle(&target, registry.as_ref(), first, more);
             if expired && let Some(registry) = &registry {
                 // In a task of its own: it may have to wait for a change being saved.
                 tokio::spawn(Arc::clone(registry).remove_expired(&target));
@@ -399,10 +397,40 @@ pub(crate) async fn run(
     }
 }
 
+/// [`finish`]es the attempts that have ended: `first`, and those `more` gives. All of
+/// them, so that the jobs taken together after the key expired are back in the queue
+/// before it is dropped, and counted with it. One warning says how many were lost because
+/// the target was removed or paused. Returns whether the key has expired.
+pub(super) fn settle(
+    target: &Arc<Target>,
+    registry: Option<&Registry>,
+    first: (Job, Attempted),
+    more: impl FnMut() -> Option<(Job, Attempted)>,
+) -> bool {
+    let mut expired = false;
+    let mut lost = 0;
+    for (job, attempted) in std::iter::once(first).chain(std::iter::from_fn(more)) {
+        expired |= matches!(attempted, Attempted::Expired);
+        lost += u64::from(finish(target, registry, job, attempted));
+    }
+    if lost > 0 {
+        let removed = target.lock().removed;
+        let id = target.id().clone();
+        Notice::TargetGone { id, removed, lost }.write();
+    }
+    expired
+}
+
 /// Records what came of an attempt: done, queued again for later, or dropped. For a
 /// target registered over HTTP or adopted, also its health: it is removed once every
-/// delivery failed for longer than the failure TTL.
-fn finish(target: &Arc<Target>, registry: Option<&Registry>, mut job: Job, attempted: Attempted) {
+/// delivery failed for longer than the failure TTL. Returns whether the job was dropped
+/// because the target was removed or paused, which [`settle`] says in one warning.
+fn finish(
+    target: &Arc<Target>,
+    registry: Option<&Registry>,
+    mut job: Job,
+    attempted: Attempted,
+) -> bool {
     let outcome = match attempted {
         Attempted::Made(outcome) => outcome,
         Attempted::Skipped => {
@@ -414,23 +442,28 @@ fn finish(target: &Arc<Target>, registry: Option<&Registry>, mut job: Job, attem
                 target_id = target.id().as_str(),
                 "monobank relay: a delivery was dropped: its target no longer gets the event"
             );
-            return;
+            return false;
+        }
+        Attempted::Gone => {
+            let mut state = target.lock();
+            state.in_flight = state.in_flight.saturating_sub(1);
+            state.dropped += 1;
+            return true;
         }
         Attempted::Held | Attempted::Expired => {
             let mut state = target.lock();
             state.in_flight = state.in_flight.saturating_sub(1);
-            if !state.removed && !state.paused {
-                // Ahead of what came during the hold.
-                target.put_back(&mut state, job);
-            } else {
+            if state.removed || state.paused {
                 state.dropped += 1;
-                drop(state);
-                tracing::debug!(
-                    target_id = target.id().as_str(),
-                    "monobank relay: a delivery was dropped: its target was removed or paused"
-                );
+                return true;
             }
-            return;
+            // Ahead of what came during the hold.
+            let full = target.put_back(&mut state, job);
+            drop(state);
+            if let Some(full) = full {
+                full.write();
+            }
+            return false;
         }
     };
     let registered = registry.filter(|_| target.is_registered());
@@ -449,6 +482,7 @@ fn finish(target: &Arc<Target>, registry: Option<&Registry>, mut job: Job, attem
     // The attempt is over: the count is right even if the task ends before its next
     // turn of the loop.
     state.in_flight = state.in_flight.saturating_sub(1);
+    let (mut gone, mut full) = (false, None);
     let failure = match outcome {
         Outcome::Delivered => {
             state.delivered += 1;
@@ -456,6 +490,7 @@ fn finish(target: &Arc<Target>, registry: Option<&Registry>, mut job: Job, attem
         }
         Outcome::Retry(_) | Outcome::Refused(_) if state.removed || state.paused => {
             state.dropped += 1;
+            gone = true;
             None
         }
         Outcome::Retry(failure) => {
@@ -465,36 +500,34 @@ fn finish(target: &Arc<Target>, registry: Option<&Registry>, mut job: Job, attem
             match delay {
                 Some(delay) => {
                     job.not_before = Instant::now() + *delay;
-                    target.push(&mut state, job);
-                    return after(target, registered, remove, health_changed, state);
+                    full = target.push(&mut state, job);
+                    None
                 }
-                None => Some(failure),
+                None => Some((failure, job.attempts)),
             }
         }
-        Outcome::Refused(failure) => Some(failure),
+        Outcome::Refused(failure) => Some((failure, job.attempts)),
     };
-    if let Some(failure) = failure {
-        state.dropped += 1;
+    state.dropped += u64::from(failure.is_some());
+    drop(state);
+    if let Some(full) = full {
+        full.write();
+    }
+    if let Some((failure, attempts)) = failure {
         tracing::warn!(
             host = target.url.host(),
-            attempts = job.attempts,
+            attempts,
             reason = %failure,
             "monobank relay: an event was dropped for a target"
         );
     }
-    after(target, registered, remove, health_changed, state);
+    after(target, registered, remove, health_changed);
+    gone
 }
 
-/// What an attempt leaves to do once the target's lock is free: remove a target that
-/// keeps failing, or save that its health changed.
-fn after(
-    target: &Arc<Target>,
-    registry: Option<&Registry>,
-    remove: bool,
-    health_changed: bool,
-    state: std::sync::MutexGuard<'_, super::TargetState>,
-) {
-    drop(state);
+/// What an attempt leaves to do: remove a target that keeps failing, or save that its
+/// health changed.
+fn after(target: &Arc<Target>, registry: Option<&Registry>, remove: bool, health_changed: bool) {
     let Some(registry) = registry else {
         return;
     };
@@ -612,7 +645,11 @@ pub(super) mod tests {
         let url = TargetUrl::parse("https://hook.example/a", false).unwrap();
         let target = Arc::new(Target::new(url, Rule::Filter(Filter::default())));
         for body in bodies {
-            target.push(&mut target.lock(), job(body.as_bytes()));
+            assert!(
+                target
+                    .push(&mut target.lock(), job(body.as_bytes()))
+                    .is_none()
+            );
         }
         target
     }
@@ -635,7 +672,11 @@ pub(super) mod tests {
         let target = target_with((0..2).map(|n| n.to_string()));
         let taken = [take(&target), take(&target)];
         for n in 2..MAX_QUEUED + 1 {
-            target.push(&mut target.lock(), job(n.to_string().as_bytes()));
+            assert!(
+                target
+                    .push(&mut target.lock(), job(n.to_string().as_bytes()))
+                    .is_none()
+            );
         }
         for job in taken {
             finish(&target, None, job, Attempted::Held);
@@ -673,7 +714,7 @@ pub(super) mod tests {
     }
 
     /// Lets the tasks run: on the paused clock time moves on once they all wait.
-    async fn settle() {
+    async fn rest() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 
@@ -683,17 +724,21 @@ pub(super) mod tests {
             // Five: four in flight, one waiting.
             let target = target_with((0..5).map(|n| n.to_string()));
             let (task, gate) = spawn_run(&target, outcome);
-            settle().await;
+            rest().await;
             assert_eq!(target.counters(), (1, 4, 0, 0));
-            target.close(true);
+            let lines = Lines::default();
+            let _guard = tracing::subscriber::set_default(lines.clone());
+            target.close(true).expect("one waits").write();
             gate.add_permits(3);
-            settle().await;
+            rest().await;
             assert!(!task.is_finished(), "one is in flight");
             gate.add_permits(1);
-            settle().await;
+            rest().await;
             assert!(task.is_finished(), "{outcome:?}");
             let (waiting, in_flight, delivered, dropped) = target.counters();
             assert_eq!((waiting, in_flight, delivered + dropped), (0, 0, 5));
+            // Also those that failed after the removal.
+            assert_eq!(lost(&lines), dropped, "{lines:?}");
         }
     }
 
@@ -702,18 +747,18 @@ pub(super) mod tests {
         let held = target_with(["1".to_owned()]);
         held.hold();
         let (task, _gate) = spawn_run(&held, Outcome::Delivered);
-        settle().await;
-        held.close(true);
-        settle().await;
+        rest().await;
+        let _ = held.close(true);
+        rest().await;
         assert!(task.is_finished(), "under a hold");
 
         let retrying = target_with(["1".to_owned()]);
         let (task, gate) = spawn_run(&retrying, Outcome::Retry(super::Failure::Timeout));
         gate.add_permits(1);
-        settle().await;
+        rest().await;
         assert_eq!(retrying.counters(), (1, 0, 0, 0), "a retry waits");
-        retrying.close(true);
-        settle().await;
+        let _ = retrying.close(true);
+        rest().await;
         assert!(task.is_finished(), "with a retry pending");
         assert_eq!(retrying.counters(), (0, 0, 0, 1));
     }
@@ -723,20 +768,20 @@ pub(super) mod tests {
         let target = target_with(["1".to_owned()]);
         let (task, gate) = spawn_run(&target, Outcome::Delivered);
         gate.add_permits(2);
-        settle().await;
-        target.close(false);
-        settle().await;
+        rest().await;
+        let _ = target.close(false);
+        rest().await;
         assert!(!task.is_finished());
         target.reopen();
-        target.push(&mut target.lock(), job(b"2"));
+        assert!(target.push(&mut target.lock(), job(b"2")).is_none());
         target.wake.notify_one();
-        settle().await;
+        rest().await;
         assert_eq!(target.counters(), (0, 0, 2, 0));
         task.abort();
     }
 
     /// Collects events as lines of text.
-    #[derive(Clone, Default)]
+    #[derive(Clone, Default, Debug)]
     pub(crate) struct Lines(pub(crate) Arc<std::sync::Mutex<Vec<String>>>);
 
     struct Line(String);
@@ -746,6 +791,26 @@ pub(super) mod tests {
             use std::fmt::Write as _;
             write!(self.0, " {}={value:?}", field.name()).unwrap();
         }
+    }
+
+    /// An event as text: the level, then the fields and the message.
+    pub(crate) fn line(event: &tracing::Event<'_>) -> String {
+        let mut line = Line(event.metadata().level().to_string());
+        event.record(&mut line);
+        line.0
+    }
+
+    /// The sum of `lost` over the warnings.
+    pub(crate) fn lost(lines: &Lines) -> u64 {
+        let lines = lines.0.lock().unwrap();
+        lines
+            .iter()
+            .filter(|line| line.starts_with("WARN"))
+            .filter_map(|line| {
+                let number = line.split_once("lost=")?.1.split(' ').next()?;
+                number.parse::<u64>().ok()
+            })
+            .sum()
     }
 
     impl tracing::Subscriber for Lines {
@@ -758,9 +823,7 @@ pub(super) mod tests {
         fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
         fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
         fn event(&self, event: &tracing::Event<'_>) {
-            let mut line = Line(event.metadata().level().to_string());
-            event.record(&mut line);
-            self.0.lock().unwrap().push(line.0);
+            self.0.lock().unwrap().push(line(event));
         }
         fn enter(&self, _: &tracing::span::Id) {}
         fn exit(&self, _: &tracing::span::Id) {}
@@ -772,9 +835,9 @@ pub(super) mod tests {
             let target = target_with((0..3).map(|n| format!("PRIVATE-{n}")));
             let lines = Lines::default();
             tracing::subscriber::with_default(lines.clone(), || {
-                target.close(removed);
+                target.close(removed).expect("a warning").write();
                 // Nothing is left to drop, and nothing to say.
-                target.close(removed);
+                assert!(target.close(removed).is_none());
             });
             let lines = lines.0.lock().unwrap().clone();
             assert_eq!(lines.len(), 1, "{lines:?}");
@@ -817,7 +880,7 @@ pub(super) mod tests {
             assert_eq!(order, [&b"taken"[..], b"later"], "back at the head");
         }
         assert!(sent.lock().unwrap().is_empty(), "nothing sent while held");
-        target.release();
+        assert!(target.release().is_none());
         let worker = tokio::spawn(run(
             Arc::clone(&target),
             sender,

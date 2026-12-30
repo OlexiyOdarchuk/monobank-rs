@@ -274,11 +274,21 @@ async fn a_full_queue_drops_its_oldest_delivery() {
     // Four go in flight first, then the queue fills up and five more push out the
     // oldest five.
     for _ in 0..4 {
-        relay.enqueue(&relay.statics[0].target, &forward, &runtime);
+        relay.enqueue(
+            &relay.statics[0].target,
+            &forward,
+            &runtime,
+            &mut Notices::default(),
+        );
     }
     settle(Duration::from_secs(1)).await;
     for _ in 0..MAX_QUEUED + 5 {
-        relay.enqueue(&relay.statics[0].target, &forward, &runtime);
+        relay.enqueue(
+            &relay.statics[0].target,
+            &forward,
+            &runtime,
+            &mut Notices::default(),
+        );
     }
     let status = &relay.targets()[0];
     assert_eq!(

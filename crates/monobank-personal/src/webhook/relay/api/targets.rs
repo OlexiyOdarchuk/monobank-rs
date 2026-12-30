@@ -373,7 +373,7 @@ impl KeyStore {
         });
         for before in &map.targets {
             if !listed(&next, before) {
-                before.target.close(true);
+                map.notices.add(before.target.close(true));
             }
         }
         for registration in &next {
@@ -398,7 +398,9 @@ impl KeyStore {
                 .find(|before| Arc::ptr_eq(&before.target, &registration.target))
                 .map(Registration::off);
             match (registration.off(), was_off) {
-                (true, Some(false) | None) => registration.target.close(false),
+                (true, Some(false) | None) => {
+                    map.notices.add(registration.target.close(false));
+                }
                 (false, Some(true)) => registration.target.reopen(),
                 _ => {}
             }
@@ -470,7 +472,7 @@ impl KeyStore {
             .iter()
             .find(|registration| Arc::ptr_eq(&registration.target, target))
         else {
-            return Gets::No;
+            return Gets::Gone;
         };
         let key = registration.owner.key();
         if key
@@ -478,6 +480,8 @@ impl KeyStore {
             .is_some_and(|key| key.expired(now))
         {
             Gets::KeyExpired
+        } else if registration.off() {
+            Gets::Gone
         } else if Self::passes(&map, registration, &raw, now) {
             Gets::Yes
         } else {
@@ -637,9 +641,10 @@ impl KeyStore {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gets {
     Yes,
-    /// It is gone or paused, or its filter or its key's scope does not let the event
-    /// through.
+    /// Its filter or its key's scope does not let the event through.
     No,
+    /// It was removed or paused.
+    Gone,
     /// Its key has expired. The target is there until the next change, or
     /// [`KeyStore::remove_expired`].
     KeyExpired,
@@ -684,7 +689,9 @@ impl Held {
 impl Drop for Held {
     fn drop(&mut self) {
         for target in &self.0 {
-            target.release();
+            if let Some(notice) = target.release() {
+                notice.write();
+            }
         }
     }
 }

@@ -18,6 +18,7 @@ use tokio::runtime::Handle;
 
 use super::super::filter::{Filter, FilterError};
 use super::super::mailbox::Mailboxes;
+use super::super::notice::Notices;
 use super::super::{Registration, TargetOwner};
 use super::state::{self, StateKey, StoredTarget, WriteError, Writer};
 use super::targets::TargetRules;
@@ -529,6 +530,8 @@ pub(super) struct KeyMap {
     pub(super) targets: Vec<Registration>,
     /// The mailboxes of devices that pull, one per key: removed with their key.
     pub(super) mailboxes: Arc<Mailboxes>,
+    /// Warnings of the change being made, written once the map is unlocked.
+    pub(super) notices: Notices,
 }
 
 impl KeyMap {
@@ -552,11 +555,12 @@ impl KeyMap {
 
     /// Removes the targets of a key that is gone, and drops what they queued.
     pub(super) fn forget_targets(&mut self, id: &KeyId) {
-        self.mailboxes.forget(id);
+        self.notices.add(self.mailboxes.forget(id));
+        let notices = &mut self.notices;
         self.targets.retain(|registration| {
             let of_key = registration.owner.key() == Some(id);
             if of_key {
-                registration.target.close(true);
+                notices.add(registration.target.close(true));
             }
             !of_key
         });
@@ -580,13 +584,13 @@ impl KeyMap {
     }
 
     /// Holds or releases the targets of the key `id`.
-    fn hold_targets(&self, id: &KeyId, hold: bool) {
+    fn hold_targets(&mut self, id: &KeyId, hold: bool) {
         for registration in &self.targets {
             if registration.owner.key() == Some(id) {
                 if hold {
                     registration.target.hold();
                 } else {
-                    registration.target.release();
+                    self.notices.add(registration.target.release());
                 }
             }
         }
@@ -599,6 +603,34 @@ impl KeyMap {
             TargetOwner::Key(id) => self.keys.get(id).is_some_and(|key| !key.expired(now)),
             _ => true,
         }
+    }
+}
+
+/// The keys and targets, locked for a change. The warnings of the change are written once
+/// the lock is free.
+pub(super) struct MapWrite<'a> {
+    map: RwLockWriteGuard<'a, KeyMap>,
+    /// After `map`: fields are dropped in order.
+    notices: Notices,
+}
+
+impl std::ops::Deref for MapWrite<'_> {
+    type Target = KeyMap;
+
+    fn deref(&self) -> &KeyMap {
+        &self.map
+    }
+}
+
+impl std::ops::DerefMut for MapWrite<'_> {
+    fn deref_mut(&mut self) -> &mut KeyMap {
+        &mut self.map
+    }
+}
+
+impl Drop for MapWrite<'_> {
+    fn drop(&mut self) {
+        self.notices.take(&mut self.map.notices);
     }
 }
 
@@ -647,6 +679,7 @@ impl KeyStore {
                 revoked: HashMap::new(),
                 targets: Vec::new(),
                 mailboxes: Arc::new(Mailboxes::new(rules.max_pull_bytes)),
+                notices: Notices::default(),
             }),
             changing: Arc::new(tokio::sync::Mutex::new(())),
             file,
@@ -697,8 +730,11 @@ impl KeyStore {
         self.map.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn write(&self) -> RwLockWriteGuard<'_, KeyMap> {
-        self.map.write().unwrap_or_else(PoisonError::into_inner)
+    pub(super) fn write(&self) -> MapWrite<'_> {
+        MapWrite {
+            map: self.map.write().unwrap_or_else(PoisonError::into_inner),
+            notices: Notices::default(),
+        }
     }
 
     /// The key `value` (in the relay-key form, with this id) when the relay holds it and
