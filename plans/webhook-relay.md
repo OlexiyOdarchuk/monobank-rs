@@ -181,6 +181,32 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
   `createdAt`, `lastUsedAt`.
 - Issued, changed and revoked by the owner or admin, in code or over `/relay/v1/keys`.
   Revoking or expiring a key removes its targets and drops their queued deliveries.
+- **Hold, then release** (#352; agreed with go-monobank-sdk #475, decided by
+  recommendation while the owner was away, 2026-12-24): while a revocation or a target
+  removal is being saved to the state file, the key's targets and mailbox (or the
+  removed target) keep queueing as before, with every bound in force, but nothing is
+  sent or handed out. If the save commits, what they queued is dropped and counted as
+  before; if it fails (an error or a panic), the key or target is back and its queue is
+  delivered as if nothing had happened, so a failed save loses no event and needs no gap.
+  - The key is refused at once, a new pull included. A pull that was already waiting goes
+    on waiting and gets no event (2026-12-30, agreed with the Go side): once the
+    revocation is saved it wakes with `403 FORBIDDEN`; if the save fails it is served as
+    if nothing had happened; if its own `wait` ends during the save, it ends with the
+    usual `204`, whose cursor covers no event that came during the save.
+  - A target whose slot gets another URL is replaced, not removed, and is not held
+    (2026-12-30): the old URL gets events until the save commits, and goes on if it
+    fails. Held, it would lose what comes during a save that succeeds: the old URL would
+    drop it, and the new one gets only what comes after. What the old target still has
+    queued at the commit (a retry) is dropped with it, as before.
+  - A hold starts nothing new: an attempt already sending when it begins is not stopped,
+    and a job taken just before it goes back to its place in the queue, ahead of what came
+    later. The queue's bound counts it: if the queue got full meanwhile, the oldest is
+    dropped and counted.
+  - A target the key adds while its revocation waits is held too.
+  - Where holding is impossible on some path, the fallback is a visible gap (the sequence
+    advances for each skipped event). No path in the Rust relay needs it: whether an event
+    is queued is decided by the same two checks for targets and mailboxes
+    (`KeyMap::queues`, `held_or_revoking`), and both hold a key being revoked.
 - Rotation: issue a new key, switch the program, revoke the old one.
 
 ### Admin secret
@@ -458,7 +484,8 @@ the ones the first draft left open decided by recommendation while the owner was
   `max_event_age`, the relay's record), then the key's scope (scope only in 1.0). At most
   1024 events; past that the oldest is dropped and counted. An event is checked against
   the scope as it is when pulled; one that no longer passes is skipped and counted. The
-  mailbox is removed at once when its key is revoked; when the key expires, at the next
+  mailbox is removed once its key's revocation is saved (until then it keeps queueing and
+  hands out nothing, and after a failed save it is kept); when the key expires, at the next
   `drop_expired` or the 24 h tidy, and nothing reaches it meanwhile; and when it has not
   pulled for 24 h (checked on the next event or pull, no timer). In memory only. It is not a
   target: not in `/relay/v1/targets`, not counted in `max_targets`.
@@ -497,8 +524,10 @@ the ones the first draft left open decided by recommendation while the owner was
 - **`409 PULL_IN_PROGRESS`** ("the key already has a pull waiting"), `Retry-After: 1`:
   the key has a pull waiting; the first one wins. A pull whose client goes away frees
   the place (Rust: the request's future is dropped; Go: its context ends).
-- A waiting pull wakes with `200` on a new event. A revocation wakes it at once, after
-  the state file is written: `403 FORBIDDEN` ("the credential is not accepted"). A key
+- A waiting pull wakes with `200` on a new event. A revocation wakes it once the state
+  file is written: `403 FORBIDDEN` ("the credential is not accepted"). While it is being
+  written the pull waits on and gets no event, and after a failed write it goes on as
+  before (see "Hold, then release"). A key
   that expires during the wait gets the same `403` when the wait ends (at most `wait`
   seconds, or sooner when expired keys are dropped, a revocation or shutdown wakes it).
   Shutdown answers `503 SHUTTING_DOWN`; after it every pull is `503`, and what the
@@ -752,6 +781,7 @@ bodies, tokens, keys, key names or client addresses.
 | Many bad credentials from one address | `429 RATE_LIMITED`; the bank is not called |
 | An old event replayed to the ingress | `200`, not processed, not relayed |
 | `adopt_existing` cannot reach the old URL | Error, the bank's webhook unchanged |
+| A revocation or target removal cannot be saved | `500`, the change undone; events that came meanwhile are delivered then |
 | Hop limit reached | Processed locally, not relayed |
 | Shutting down | `503 SHUTTING_DOWN`; queued deliveries drained up to the timeout |
 

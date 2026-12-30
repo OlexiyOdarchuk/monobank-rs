@@ -135,6 +135,15 @@ let client = PublicClient::builder()
     .build()?;
 ```
 
+## Naming your application
+
+`user_agent("myshop/2.1")` on any client builder makes the header
+`myshop/2.1 monobank-rs/<version>`, so the bank's support can tell your calls apart. Visible
+ASCII and spaces only: `build()` refuses anything else, or an empty value, with
+`InvalidRequest`. It goes to the bank: no secrets or personal data. The personal webhook
+receiver fetches the bank's key with its own client: to name the application there too, give
+`Receiver::builder().key_client(..)` a `PublicClient` built with `user_agent`.
+
 ## Bank limits
 
 | Call | Limit | Source |

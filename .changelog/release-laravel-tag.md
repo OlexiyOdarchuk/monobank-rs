@@ -1,0 +1,1 @@
+- Release: publish `monobank-laravel` separately with a `monobank-laravel-vX.Y.Z` tag.
