@@ -9,6 +9,15 @@
 use super::TargetId;
 use super::api::KeyId;
 
+/// What no longer lets a queued delivery through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusedBy {
+    /// The target's own filter.
+    Filter,
+    /// The scope of the target's key.
+    Key,
+}
+
 /// One warning: ids, hosts and numbers only, never a URL's path, a body or a key.
 #[derive(Debug)]
 #[must_use = "write it once the locks of deliveries are free"]
@@ -17,6 +26,12 @@ pub(crate) enum Notice {
     TargetGone {
         id: TargetId,
         removed: bool,
+        lost: u64,
+    },
+    /// Deliveries that a changed filter, or key scope, refused when they were due.
+    Refused {
+        id: TargetId,
+        by: RefusedBy,
         lost: u64,
     },
     /// The oldest delivery pushed out of a full queue.
@@ -49,6 +64,16 @@ impl Notice {
                 target_id = id.as_str(),
                 lost,
                 "monobank relay: a target was paused; its undelivered events were dropped"
+            ),
+            Self::Refused { id, by, lost } => tracing::warn!(
+                target_id = id.as_str(),
+                reason = match by {
+                    RefusedBy::Filter => "the target's filter",
+                    RefusedBy::Key => "the key's permissions",
+                },
+                lost,
+                "monobank relay: queued deliveries were dropped: they no longer pass what was \
+                 changed since"
             ),
             Self::QueueFull { host } => tracing::warn!(
                 host,
