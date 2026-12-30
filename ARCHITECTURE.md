@@ -195,7 +195,7 @@ its breaking release would be ours too. So the public API names only crates that
 
 | Crate | Where it is public | Why it may be |
 |---|---|---|
-| `http` 1 | `HeaderMap` and `StatusCode` in webhook receivers; with core's `std` feature, `From`/`PartialEq` between core's `Method`, `StatusCode`, `HeaderName`, `HeaderValue`, `Headers` and `http`'s. Errors, `ApiRequest` and `Call` use core's own types since #162, so the pure layer builds `no_std` | The common vocabulary of Rust HTTP; 1.x since 2023. |
+| `http` 1 | `HeaderMap` and `StatusCode` in webhook receivers; `http::Response<Vec<u8>>` from the business `IssuedToken::response`; with core's `std` feature, `From`/`PartialEq` between core's `Method`, `StatusCode`, `HeaderName`, `HeaderValue`, `Headers` and `http`'s. Errors, `ApiRequest` and `Call` use core's own types since #162, so the pure layer builds `no_std` | The common vocabulary of Rust HTTP; 1.x since 2023. |
 | `bytes` 1 | `Bytes` of the installment PDF documents (async client only, `tokio` feature) and of the personal relay API's answers (`http::Response<Bytes>`) | 1.x; what HTTP bodies are made of. |
 | `serde` 1, `serde_json` 1 | `Serialize`/`Deserialize` of the models, `Value` in a few | 1.x; users interoperate with serde anyway. |
 | `jiff` 1 | `Timestamp`, `civil::Date`, `civil::DateTime` (installment); each API crate re-exports the ones its API uses (#297) | 1.x; time in the API. |
@@ -1703,7 +1703,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `into_actix_resource` (actix-web, #299) add 405, 413 and 408 (and actix-web a JSON
   400, reported, for a header it gives that `http` 1 refuses), and both build their
   answers with the same private functions (`answer`, `method_not_allowed`), so the
-  statuses, headers and bodies cannot drift; the same tests run on both. A host that
+  statuses, headers and bodies cannot drift; the same tests run on both.
+  `IssuedToken::response()` is the only place the 200 is built: axum, actix-web and the
+  Laravel route all answer with it, and so can a user's handler.
+  `TokenCredentials::problem()` says why a pair would be refused, as a non-exhaustive
+  `CredentialsProblem` (`EmptyLogin`, `EmptySecret`, `ShortSecret`); `build` and Laravel's
+  start both use it, so the rules are in one place. The build error itself carries only
+  text (#345): typed data in it needed a boxed detail in core's `InvalidRequest`, which
+  cost that type its `Clone` and printed the reason twice in an error chain, while the
+  caller already holds each pair next to its variable names and needs no index. A host that
   reads the body itself (the axum router, the Laravel route, the actix-web resource, a
   user's handler) reports the 413 and 408 it makes before `issue` runs with
   `refuse_too_large` and `refuse_incomplete_body` (#322), so `on_rejected` and the log
