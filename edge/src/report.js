@@ -6,15 +6,26 @@
 // issue's title and body are then written here from the checked parts, so no text from the
 // request reaches GitHub as it came. One signature, sha256("v1|kind|where|expected|got|
 // action") computed here, opens one issue in the repository of the SDK that sent it, with
-// the labels "undocumented behaviour" and "autoreport". A later report of the same
-// signature counts: the issue's body is rewritten with the counter and the SDK versions, at
-// most once an hour per issue, and no comment is added. At most 5 new issues a day across
-// both repositories; a report over the cap, or one GitHub failed, waits in KV and the hourly
-// cron opens it.
+// the labels "undocumented behaviour" and "autoreport". A later report of the same signature
+// on another day or from another SDK version is written into the issue's body; no comment is
+// added.
 //
-// Stored (KV binding REPORTS): per `repo|signature`, the checked report, the counter, the
-// versions, the issue number and the days; per UTC day, the count of issues opened. No IP
-// and no other identifier: the per-IP limit lives only in this isolate's memory.
+// A request only checks the report and stores it. The hourly cron is the only place that asks
+// GitHub for anything, because KV has no atomic counter and many apps report the same change
+// of the bank in the same minute. It opens at most 5 new issues a UTC day across both
+// repositories; the rest wait.
+//
+// Stored (KV binding REPORTS). An entry is the checked report, its signature, the SDK versions
+// and the days. No IP and no other identifier: the per-sender limit lives only in this
+// isolate's memory.
+//
+//   pending|NN     an entry that waits for its issue; NN is one of 100 places
+//   REPO|SIGNATURE an entry with its issue's number; written by the cron only
+//   again|...      what was reported since the issue's body was written
+//   asked|...      an entry GitHub was asked to open, with no answer that says it did or did
+//                  not: never asked again, a person looks (edge/README.md)
+//   day|DATE       the places of the day's 5 that are taken
+//   turn           the run of the cron whose turn it is
 //
 // Needs the secret GITHUB_TOKEN (fine-grained, Issues: write on the two repositories only)
 // and the KV binding REPORTS. Without either, the endpoint answers 503 (edge/README.md).
@@ -34,12 +45,29 @@ export const LABELS = ['undocumented behaviour', 'autoreport'];
 
 const MAX_PAYLOAD = 16 * 1024;
 export const DAILY_CAP = 5;
-const HOUR = 3600 * 1000;
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
 // A sender's reports in one isolate per hour. The SDKs send at most 20 an hour each.
 export const PER_IP_HOURLY = 30;
 const MAX_IPS = 10000;
 const MAX_VERSIONS = 20;
 const GITHUB = 'https://api.github.com';
+const GITHUB_TIMEOUT = 10 * SECOND;
+
+// The places of the queue, and how many of them a signature may take: a fixed set of keys
+// limits the queue with no counter.
+export const MAX_WAITING = 100;
+const PLACES_TRIED = 4;
+// What one run of the cron does at most, to stay far below the free plan's 50 requests, 1000
+// KV operations and 10 ms of CPU.
+const MAX_LOADED = 25;
+const MAX_UPDATES = 4; // for each repository
+// A KV write is seen everywhere after about a minute. A run writes its name, waits three and
+// goes on only if the name is still its own (`takeTurn`).
+const SETTLE = 3 * MINUTE;
+const RUN_TIME = 14 * MINUTE; // Cloudflare stops a run of the cron after 15
+const TURN_LASTS = 30 * MINUTE;
 
 const KINDS = ['unknown-value', 'unparsed', 'unexpected-status', 'new-field'];
 
@@ -108,7 +136,8 @@ const FIRST_DAY = '2026-01-01';
 const WHERE_SET = new Set(WHERE);
 const NAMES = new Set(FIELDS);
 const NAME = /^[A-Za-z0-9_]{1,64}$/;
-const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+// At most 4 digits a part: a version cannot carry a longer number into an issue.
+const SEMVER = /^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/;
 
 // --- checking -----------------------------------------------------------------------------
 
@@ -242,7 +271,7 @@ export function check(text, now = Date.now()) {
   const name = report.sdk.slice(0, space);
   const version = report.sdk.slice(space + 1);
   // 0.0.0 is no release: monobank-rs's version between releases.
-  if (space < 0 || !Object.hasOwn(REPOS, name) || version.length > 64 || !SEMVER.test(version) || version === '0.0.0') fail('sdk');
+  if (space < 0 || !Object.hasOwn(REPOS, name) || !SEMVER.test(version) || version === '0.0.0') fail('sdk');
 
   keys(report.platform, 'platform', ['os', 'arch']);
   oneOf(report.platform.os, OS, 'platform');
@@ -376,10 +405,10 @@ function shapeText(report) {
   ].join('\n');
 }
 
-// The issue's body, in the layout of the form `undocumented.yml`, and the counter.
+// The issue's body, in the layout of the form `undocumented.yml`, with the days and versions.
 export function body(entry) {
   const { report } = entry;
-  const times = entry.count === 1 ? 'once' : `${entry.count} times`;
+  const when = entry.days === 1 ? `on ${entry.first}` : `on ${entry.days} days, first on ${entry.first}, last on ${entry.last}`;
   return [
     '<!-- Opened by the autoreport endpoint at monobank.ishawyha.dev. Every word below comes from the closed vocabulary of monobank-rs #127; no text from the report is copied. -->',
     '',
@@ -411,7 +440,7 @@ export function body(entry) {
     '',
     '### Reports',
     '',
-    `Reported ${times}, first on ${entry.first}, last on ${entry.last}.`,
+    `Reported ${when}.`,
     '',
     `SDK versions: ${entry.versions.join(', ')}.`,
     '',
@@ -420,31 +449,46 @@ export function body(entry) {
   ].join('\n');
 }
 
-// --- storage and GitHub ---------------------------------------------------------------------
+// --- GitHub ---------------------------------------------------------------------------------
 
+// The answer's status, 0 when none came in time, and for a new issue its number.
 async function github(env, method, path, payload) {
-  const response = await fetch(`${GITHUB}${path}`, {
-    method,
-    headers: {
-      accept: 'application/vnd.github+json',
-      authorization: `Bearer ${env.GITHUB_TOKEN}`,
-      'content-type': 'application/json',
-      'user-agent': 'monobank-autoreport',
-      'x-github-api-version': '2022-11-28',
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) return null;
-  return response.json();
+  try {
+    const response = await fetch(`${GITHUB}${path}`, {
+      method,
+      headers: {
+        accept: 'application/vnd.github+json',
+        authorization: `Bearer ${env.GITHUB_TOKEN}`,
+        'content-type': 'application/json',
+        'user-agent': 'monobank-autoreport',
+        'x-github-api-version': '2022-11-28',
+      },
+      body: payload && JSON.stringify(payload),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT),
+    });
+    if (method === 'POST' && response.ok) return { status: response.status, number: (await response.json()).number };
+    await response.body?.cancel();
+    return { status: response.status };
+  } catch {
+    return { status: 0 };
+  }
 }
+
+// GitHub did nothing, and may do it later: the token, its rights or the rate limit.
+function refused(status) {
+  return [401, 403, 404, 410, 429].includes(status) || (status >= 300 && status < 400);
+}
+
+// --- what KV holds --------------------------------------------------------------------------
 
 async function load(env, key) {
   const text = await env.REPORTS.get(key);
   return text === null ? null : JSON.parse(text);
 }
 
-async function store(env, key, value) {
-  await env.REPORTS.put(key, JSON.stringify(value));
+async function store(env, key, value, options) {
+  await env.REPORTS.put(key, JSON.stringify(value), options);
 }
 
 // SDK names in order, then their versions by number (1.9.0 before 1.10.0).
@@ -458,86 +502,227 @@ function byVersion(a, b) {
   return 0;
 }
 
-function pendingKey(key) {
-  return `pending|${key}`;
+function withVersions(have, more) {
+  return [...have, ...more.filter((v) => !have.includes(v))].slice(0, MAX_VERSIONS).sort(byVersion);
 }
 
-// Opens the entry's issue if today's cap allows; true when it did.
-async function open(env, key, entry, now) {
-  const capKey = `day|${day(now)}`;
-  const opened = Number((await env.REPORTS.get(capKey)) ?? 0);
-  if (opened >= DAILY_CAP) return false;
-  const issue = await github(env, 'POST', `/repos/${entry.repo}/issues`, { title: title(entry.report), body: body(entry), labels: LABELS });
-  if (!issue || !Number.isInteger(issue.number)) return false;
-  // Kept two days, so the counter of the day outlives its day in every time zone.
-  await env.REPORTS.put(capKey, String(opened + 1), { expirationTtl: 2 * 24 * 3600 });
-  entry.issue = issue.number;
-  entry.patched = now;
-  await store(env, key, entry);
-  await env.REPORTS.delete(pendingKey(key));
+// `seen` ({ days, last, versions }) with a report of `today` added, or null when it tells
+// nothing new: only the first report of a day and a new version are worth a write.
+function noted(seen, sdk, today) {
+  const later = today > seen.last;
+  const versions = withVersions(seen.versions, [sdk]);
+  if (!later && versions.length === seen.versions.length) return null;
+  return { ...seen, days: seen.days + (later ? 1 : 0), last: later ? today : seen.last, versions };
+}
+
+// The places of the queue a signature may take.
+function placesOf(sig) {
+  const places = Array.from({ length: PLACES_TRIED }, (_, i) => parseInt(sig.slice(i * 8, i * 8 + 8), 16) % MAX_WAITING);
+  return [...new Set(places)].map((n) => `pending|${String(n).padStart(2, '0')}`);
+}
+
+// Stores a checked report. False when the queue has no place for it.
+async function keep(env, key, sig, repo, report, today) {
+  const [entry, asked] = await Promise.all([load(env, key), env.REPORTS.get(`asked|${key}`)]);
+  if (entry !== null) {
+    const again = await load(env, `again|${key}`);
+    const next = noted(again ?? { days: 0, last: entry.last, versions: entry.versions }, report.sdk, today);
+    if (next) await store(env, `again|${key}`, next);
+    return true;
+  }
+  if (asked !== null) return true;
+
+  const places = placesOf(sig);
+  const held = await Promise.all(places.map((place) => env.REPORTS.getWithMetadata(place)));
+  const mine = held.findIndex((h) => h.value !== null && h.metadata?.key === key);
+  if (mine >= 0) {
+    const waiting = JSON.parse(held[mine].value);
+    const next = noted(waiting, report.sdk, today);
+    if (next) await store(env, places[mine], next, { metadata: { key, first: next.first } });
+    return true;
+  }
+  const free = held.findIndex((h) => h.value === null);
+  if (free < 0) return false;
+  const fresh = { repo, signature: sig, report, days: 1, first: today, last: today, versions: [report.sdk] };
+  await store(env, places[free], fresh, { metadata: { key, first: today } });
   return true;
 }
 
-// Takes a checked report: counts it, opens its issue or updates the counter in it.
-export async function record(env, report, now = Date.now()) {
+// What this isolate stored today, or saw stored: a repeat needs neither a read nor a write.
+const known = new Set();
+const MAX_KNOWN = 5000;
+
+async function record(env, report, now) {
   const sig = await signature(report);
   const repo = REPOS[report.sdk.split(' ')[0]];
   const key = `${repo}|${sig}`;
   const today = day(now);
-  let entry = await load(env, key);
-  if (entry === null) {
-    entry = { repo, signature: sig, report, count: 1, versions: [report.sdk], first: today, last: today, issue: null, patched: 0 };
-    await store(env, key, entry);
-    await env.REPORTS.put(pendingKey(key), '1');
-    return (await open(env, key, entry, now)) ? 'opened' : 'queued';
+  const memo = `${today}|${key}|${report.sdk}`;
+  if (known.has(memo)) return true;
+  if (known.size >= MAX_KNOWN) known.clear();
+  known.add(memo);
+  let kept = false;
+  try {
+    kept = await keep(env, key, sig, repo, report, today);
+  } finally {
+    if (!kept) known.delete(memo);
   }
-  entry.count += 1;
-  entry.last = today;
-  if (!entry.versions.includes(report.sdk) && entry.versions.length < MAX_VERSIONS) {
-    entry.versions = [...entry.versions, report.sdk].sort(byVersion);
-  }
-  if (entry.issue === null) {
-    await store(env, key, entry);
-    return (await open(env, key, entry, now)) ? 'opened' : 'queued';
-  }
-  if (now - entry.patched >= HOUR) {
-    const updated = await github(env, 'PATCH', `/repos/${repo}/issues/${entry.issue}`, { body: body(entry) });
-    if (updated) entry.patched = now;
-  }
-  await store(env, key, entry);
-  return 'counted';
-}
-
-// The cron: opens the reports that waited for the cap, oldest first, as today's cap allows.
-export async function openPending(env, now = Date.now()) {
-  if (!configured(env)) return 0;
-  let opened = 0;
-  let cursor;
-  const waiting = [];
-  do {
-    const page = await env.REPORTS.list({ prefix: 'pending|', cursor });
-    waiting.push(...page.keys.map((k) => k.name.slice('pending|'.length)));
-    cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor);
-  const entries = [];
-  for (const key of waiting) {
-    const entry = await load(env, key);
-    if (entry === null || entry.issue !== null) {
-      await env.REPORTS.delete(pendingKey(key));
-    } else {
-      entries.push([key, entry]);
-    }
-  }
-  entries.sort((a, b) => (a[1].first < b[1].first ? -1 : a[1].first > b[1].first ? 1 : 0));
-  for (const [key, entry] of entries) {
-    if (!(await open(env, key, entry, now))) break;
-    opened++;
-  }
-  return opened;
+  return kept;
 }
 
 function configured(env) {
   return Boolean(env.REPORTS && env.GITHUB_TOKEN);
+}
+
+// --- the cron -------------------------------------------------------------------------------
+
+// The reports that wait, the oldest first, from the list alone.
+async function waitingOnes(env) {
+  const waiting = [];
+  let cursor;
+  do {
+    const page = await env.REPORTS.list({ prefix: 'pending|', cursor });
+    for (const { name, metadata } of page.keys) if (metadata) waiting.push({ place: name, ...metadata });
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  const order = (w) => `${w.first} ${w.place}`;
+  return waiting.sort((a, b) => (order(a) < order(b) ? -1 : 1));
+}
+
+async function takenToday(env, today) {
+  const text = await env.REPORTS.get(`day|${today}`);
+  const taken = Number(text ?? 0);
+  return Number.isInteger(taken) && taken >= 0 ? taken : DAILY_CAP;
+}
+
+async function take(env, today, taken) {
+  // Two days: the counter outlives its day.
+  await env.REPORTS.put(`day|${today}`, String(taken), { expirationTtl: (2 * 24 * HOUR) / SECOND });
+}
+
+// Whether this run may go on: of the runs that overlap, one does. Each writes its name, waits
+// until the write of every other that saw no name must be visible, and looks whose name is
+// there. The name stays, so that a run that starts later sees it.
+async function takeTurn(env, clock, sleep) {
+  const began = clock();
+  if ((await env.REPORTS.get('turn')) !== null) return false;
+  const name = crypto.randomUUID();
+  await env.REPORTS.put('turn', name, { expirationTtl: TURN_LASTS / SECOND });
+  // A write this slow may land after another run has looked.
+  if (clock() - began > 10 * SECOND) return false;
+  await sleep(SETTLE);
+  return (await env.REPORTS.get('turn')) === name;
+}
+
+// The entries to open, at most `free` for a repository, so that one that refuses leaves the
+// other its places. What GitHub was asked for already leaves the queue.
+async function choose(env, waiting, free) {
+  const chosen = [];
+  const keys = new Set();
+  const count = {};
+  let loaded = 0;
+  for (const { place, key } of waiting) {
+    const [repo] = key.split('|');
+    if ((count[repo] ?? 0) >= free || keys.has(key)) continue;
+    if (loaded++ >= MAX_LOADED) break;
+    const [done, asked] = await Promise.all([env.REPORTS.get(key), env.REPORTS.get(`asked|${key}`)]);
+    if (done !== null) {
+      if (asked !== null) await env.REPORTS.delete(`asked|${key}`);
+      await env.REPORTS.delete(place);
+      continue;
+    }
+    const entry = asked === null ? await load(env, place) : null;
+    if (entry === null) {
+      await env.REPORTS.delete(place);
+      continue;
+    }
+    keys.add(key);
+    count[repo] = (count[repo] ?? 0) + 1;
+    chosen.push({ place, key, entry });
+  }
+  return chosen;
+}
+
+// Opens issues as the day allows. Every step is written before it is taken, so that a run
+// that stops anywhere leaves at worst an issue that was not opened: the places of the day
+// first, then `asked|` before the request, and the issue's number after it.
+async function openIssues(env, waiting, clock, sleep, timeLeft) {
+  const today = day(clock());
+  const taken = await takenToday(env, today);
+  if (taken >= DAILY_CAP) return;
+  let chosen = await choose(env, waiting, DAILY_CAP - taken);
+  // Asked first for nothing: a GitHub that is down or refuses the token costs no place.
+  for (const repo of new Set(chosen.map((c) => c.entry.repo))) {
+    const { status } = await github(env, 'GET', `/repos/${repo}`);
+    if (status !== 200) chosen = chosen.filter((c) => c.entry.repo !== repo);
+  }
+  const places = Math.min(DAILY_CAP - taken, chosen.length);
+  if (places === 0) return;
+  await take(env, today, taken + places);
+
+  let used = 0;
+  const refusing = new Set();
+  for (const { place, key, entry } of chosen) {
+    // Not near midnight: the issue must be of the day whose place it takes.
+    if (used === places || !timeLeft() || day(clock() + MINUTE) !== today) break;
+    if (refusing.has(entry.repo)) continue;
+    await store(env, `asked|${key}`, entry);
+    used += 1;
+    const { status, number } = await github(env, 'POST', `/repos/${entry.repo}/issues`, { title: title(entry.report), body: body(entry), labels: LABELS });
+    if (refused(status)) {
+      await env.REPORTS.delete(`asked|${key}`);
+      used -= 1;
+      refusing.add(entry.repo);
+      continue;
+    }
+    if (Number.isInteger(number)) {
+      await store(env, key, { ...entry, issue: number });
+      await env.REPORTS.delete(`asked|${key}`);
+    }
+    await env.REPORTS.delete(place);
+    // No clear answer: the next request may end the same way, and each needs a person.
+    if (!Number.isInteger(number) && status !== 422) break;
+  }
+  if (used < places) {
+    await sleep(2 * SECOND); // one write a second for a key
+    await take(env, today, taken + used);
+  }
+}
+
+// Writes the later days and versions into the bodies of a repository's issues, open and closed
+// alike.
+async function updateIssues(env, names, timeLeft) {
+  for (const name of names) {
+    if (!timeLeft()) return;
+    const key = name.slice('again|'.length);
+    const [entry, again] = await Promise.all([load(env, key), load(env, name)]);
+    if (entry !== null && again !== null) {
+      const next = {
+        ...entry,
+        days: entry.days + (again.last > entry.last ? again.days : 0),
+        last: again.last > entry.last ? again.last : entry.last,
+        versions: withVersions(entry.versions, again.versions),
+      };
+      const { status } = await github(env, 'PATCH', `/repos/${entry.repo}/issues/${entry.issue}`, { body: body(next) });
+      // Tried again next hour, unless the issue is gone or moved.
+      if (status === 0 || status >= 500 || [401, 403, 429].includes(status)) return;
+      await store(env, key, next);
+    }
+    await env.REPORTS.delete(name);
+  }
+}
+
+// One run of the hourly cron. `clock` and `sleep` are the tests' to replace.
+export async function hourly(env, { clock = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) } = {}) {
+  if (!configured(env)) return;
+  const started = clock();
+  const timeLeft = () => clock() - started < RUN_TIME;
+  const waiting = (await takenToday(env, day(started))) < DAILY_CAP ? await waitingOnes(env) : [];
+  const again = await Promise.all(Object.values(REPOS).map((repo) => env.REPORTS.list({ prefix: `again|${repo}|`, limit: MAX_UPDATES })));
+  if (waiting.length === 0 && again.every((page) => page.keys.length === 0)) return;
+  if (!(await takeTurn(env, clock, sleep))) return;
+  if (waiting.length > 0) await openIssues(env, waiting, clock, sleep, timeLeft);
+  for (const page of again) await updateIssues(env, page.keys.map((k) => k.name), timeLeft);
 }
 
 // --- the endpoint ---------------------------------------------------------------------------
@@ -546,8 +731,17 @@ function configured(env) {
 // is.
 const senders = new Map();
 
-function limited(ip, now) {
-  if (!ip) return false;
+// An IPv6 network of one sender is a /64: its first four groups stand for it.
+function senderOf(ip) {
+  if (!ip.includes(':')) return ip;
+  const [head, tail] = ip.split('::').map((half) => (half === '' ? [] : half.split(':')));
+  const groups = tail ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail] : head;
+  return groups.slice(0, 4).map((g) => parseInt(g, 16)).join(':');
+}
+
+function limited(address, now) {
+  if (!address) return false;
+  const ip = senderOf(address);
   let seen = senders.get(ip);
   if (!seen || now - seen.since >= HOUR) {
     if (senders.size >= MAX_IPS) senders.clear();
@@ -558,8 +752,10 @@ function limited(ip, now) {
   return seen.count > PER_IP_HOURLY;
 }
 
-export function forgetSenders() {
+// A new isolate, for the tests.
+export function forget() {
   senders.clear();
+  known.clear();
 }
 
 function answer(status, text, extra = {}) {
@@ -613,6 +809,7 @@ export async function handleReport(request, env, now = Date.now()) {
     if (error instanceof Invalid) return answer(400, `Rejected: ${error.field} is outside the shared vocabulary`);
     return answer(400, 'Rejected: payload is outside the shared vocabulary');
   }
-  const outcome = await record(env, report, now);
-  return answer(202, outcome);
+  // The SDKs send a report once and only log the answer, so a refusal says what happened.
+  if (!(await record(env, report, now))) return answer(503, 'Too many reports are waiting', { 'retry-after': '86400' });
+  return answer(202, 'Accepted');
 }

@@ -2347,16 +2347,16 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   `monobank.ishawyha.dev`, so nothing is served twice.
 - `POST /report/v1` (`edge/src/report.js`, #127) takes the SDKs' reports of
   undocumented behaviour: every part checked against the closed vocabulary (400
-  otherwise), the signature computed by the Worker, KV entries keyed `repo|signature`
-  (no IP or other identifier stored; a per-sender limit in memory), one issue per
-  signature opened with a fine-grained token (Issues: write on the two repositories
-  only, a Worker secret), labels `undocumented behaviour` and `autoreport`, title and body
-  written from the checked parts; repeats rewrite a counter in the body (at most once an
-  hour, never a comment); at most 5 new issues a day, the rest (and those GitHub failed)
-  opened by an hourly cron.
-  KV is eventually consistent: two first reports of one signature in the same second could
-  open two issues, accepted at this volume. Without the token or the KV binding it answers
-  503.
+  otherwise), the signature computed by the Worker, no IP or other identifier stored, a
+  per-sender limit in the memory of each running instance. A request only stores the report;
+  an hourly cron is the only place that asks GitHub for anything, because KV has no atomic
+  counter. It opens one issue per signature with a fine-grained token (Issues: write on the
+  two repositories only, a Worker secret), labels `undocumented behaviour` and `autoreport`,
+  title and body written from the checked parts, at most 5 new issues a UTC day; repeats
+  rewrite the days and versions in the body, never a comment. When a run cannot tell whether
+  an issue was opened, it leaves the report for a person rather than ask twice. At most 100
+  reports wait; past that, and without the token or the KV binding, the answer is 503. The
+  steps and the failures are in `plans/autoreport.md`.
 - The maintainer deploys the Worker by hand from `edge/` with wrangler. CI runs only its
   tests (`.github/workflows/edge.yml`); no Cloudflare token or other secret is in either
   repository (the report endpoint's GitHub token lives only in the Worker's secrets). Deploy, the Go switch and rollback: `edge/README.md`.
