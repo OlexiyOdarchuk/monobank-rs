@@ -832,6 +832,14 @@ fn a_field_that_describes_a_person_has_nothing_of_its_value_in_a_report() {
         }
         assert_eq!(super::validate::check(&report), Ok(()), "{path}");
     }
+    // The sender's check holds back such a field with a class and a length, and any other
+    // field without them.
+    let mut told = report("type");
+    told.path = "gender".to_owned();
+    assert_eq!(super::validate::check(&told), Err("got"));
+    let mut untold = report("gender");
+    untold.path = "type".to_owned();
+    assert_eq!(super::validate::check(&untold), Err("got"));
     // Any other field, a name that only ends alike included, keeps the class and length.
     for path in ["type", "genderKind", "accounts.transgender", "gender.type"] {
         let report = report(path);
