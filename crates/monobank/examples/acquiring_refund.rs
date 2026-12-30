@@ -12,9 +12,9 @@
 //! cargo run -p monobank --features acquiring --example acquiring_refund -- pos 060189181768 2500
 //! ```
 //!
-//! The refund id is yours (keep it with the order): once the invoice lists it, a rerun
-//! with the same id does not refund again. After a lost answer do not rerun until the
-//! webhook or the invoice has shown what happened. The amount is in kopiykas; without it
+//! The refund id is yours (keep it with the order); the program adds the attempt's number
+//! to it. It keeps no records, so after a lost answer do not rerun until the webhook or the
+//! invoice has shown what happened. The amount is in kopiykas; without it
 //! the whole payment is refunded. With the shop's own token in `MONO_ACQUIRING_TOKEN` the
 //! refund is real money going back to a card, so the program also needs
 //! `MONO_ALLOW_REFUND=yes-refund-real-money`; without it it stops before reading the
@@ -62,29 +62,32 @@ fn client(var: impl Fn(&str) -> Option<String>) -> Result<Client, String> {
 // endregion
 
 // region: plan
-/// The refund to ask for: the whole payment, or `asked` kopiykas of it. `ext_ref` is
-/// your id of the refund, kept in your records before sending. An id the invoice's
-/// refunds list was taken by the bank, so it is not sent again. `sent` is every attempt
-/// recorded for this invoice: nothing is sent while one of them is unexplained.
+/// The request for a new attempt of `refund` (your id of it): the whole payment, or `asked`
+/// kopiykas of it. `ext_ref` is new for every attempt. `sent` is every attempt recorded for
+/// this invoice, of this refund and of others.
 fn plan(
     invoice: &Invoice,
     asked: Option<i64>,
+    refund: &str,
     ext_ref: &str,
     sent: &[Sent<'_>],
 ) -> Result<CancelRequest, String> {
-    if ext_ref.trim().is_empty() {
-        return Err("give the refund an id of your own".to_owned());
+    if refund.trim().is_empty() || ext_ref.trim().is_empty() {
+        return Err("give the refund and its attempt ids of your own".to_owned());
     }
-    let mut listed = (invoice.cancel_list.iter())
-        .filter(|entry| entry.ext_ref.as_deref() == Some(ext_ref))
-        .map(|entry| &entry.status)
-        .peekable();
-    if listed.peek().is_some() {
-        return Err(if listed.any(|status| *status == CancelStatus::Success) {
-            format!("refund {ext_ref} is done: never send it again")
-        } else {
-            format!("refund {ext_ref} is already in the invoice: a new one needs a new id")
-        });
+    // Any attempt that went through is the whole refund, also one whose answer was lost.
+    if sent
+        .iter()
+        .any(|attempt| attempt.refund == refund && attempt.went_through(invoice))
+    {
+        return Err(format!("refund {refund} is done: never send it again"));
+    }
+    if find_refund(invoice, ext_ref).is_some()
+        || sent.iter().any(|attempt| attempt.ext_ref == ext_ref)
+    {
+        return Err(format!(
+            "{ext_ref} was already sent: a new attempt needs a new id"
+        ));
     }
     if invoice.status != InvoiceStatus::Success {
         return Err(format!(
@@ -99,9 +102,11 @@ fn plan(
     {
         return Err("a refund of this invoice is still processing: wait for it".to_owned());
     }
-    if let Some(open) = unexplained(invoice, sent) {
+    // What is left is not known while the outcome of any attempt is not.
+    if let Some(open) = sent.iter().find(|attempt| attempt.is_open(invoice)) {
         return Err(format!(
-            "not known if refund {open} was made: send nothing, read the invoice later"
+            "not known how {} ended: send nothing, read the invoice later",
+            open.ext_ref
         ));
     }
     // What is left after earlier refunds.
@@ -122,37 +127,37 @@ fn plan(
 // endregion
 
 // region: resend
-/// One sending of a refund, from your records: kept for every attempt, not for every
-/// `ext_ref`, as two may have the same one.
+/// One attempt of a refund, from your records: stored before sending, its answer after.
 struct Sent<'a> {
+    /// Your id of the refund: all its attempts have the same one.
+    refund: &'a str,
+    /// The attempt's own id, never used twice, so an entry in `cancel_list` belongs to one
+    /// attempt.
     ext_ref: &'a str,
     /// The HTTP status of its answer; `None` if none came.
     answer: Option<u16>,
 }
 
+impl Sent<'_> {
+    fn went_through(&self, invoice: &Invoice) -> bool {
+        find_refund(invoice, self.ext_ref)
+            .is_some_and(|entry| entry.status == CancelStatus::Success)
+    }
+
+    /// Nothing says how it ended: it is not in `cancel_list` as `success` or `failure`, and
+    /// was not refused.
+    fn is_open(&self, invoice: &Invoice) -> bool {
+        match find_refund(invoice, self.ext_ref).map(|entry| &entry.status) {
+            Some(CancelStatus::Success | CancelStatus::Failure) => false,
+            Some(_) => true,
+            None => !refused(self.answer),
+        }
+    }
+}
+
 /// A definite refusal of this very attempt: 408 and 429 say nothing about the refund.
 fn refused(answer: Option<u16>) -> bool {
     answer.is_some_and(|status| (400..500).contains(&status) && ![408, 429].contains(&status))
-}
-
-/// The id of a refund with an attempt that nothing explains: neither its own refusal nor a
-/// finished entry in the invoice's `cancel_list`. One entry explains one attempt.
-fn unexplained<'a>(invoice: &Invoice, sent: &[Sent<'a>]) -> Option<&'a str> {
-    sent.iter().map(|attempt| attempt.ext_ref).find(|ext_ref| {
-        let open = sent
-            .iter()
-            .filter(|attempt| attempt.ext_ref == *ext_ref && !refused(attempt.answer))
-            .count();
-        let finished = invoice
-            .cancel_list
-            .iter()
-            .filter(|entry| {
-                entry.ext_ref.as_deref() == Some(*ext_ref)
-                    && matches!(entry.status, CancelStatus::Failure | CancelStatus::Success)
-            })
-            .count();
-        open > finished
-    })
 }
 // endregion
 
@@ -194,18 +199,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
 async fn refund(
     client: &Client,
     id: InvoiceId,
-    ext_ref: &str,
+    refund: &str,
     asked: Option<i64>,
 ) -> Result<(), Box<dyn Error>> {
     // region: refund
     let invoice = client.invoice_status(&id).await?;
-    // `ext_ref` is your id of this refund (such as `order-7-refund-1`). Your shop reads
+    // `refund` is your id of this refund (such as `order-7-refund-1`). Your shop reads
     // `sent`, every attempt for this invoice, from its records. This program keeps none, so
     // do not rerun it after a lost answer.
     let sent: &[Sent<'_>] = &[];
-    let request = plan(&invoice, asked, ext_ref, sent)?;
+    let earlier = sent.iter().filter(|attempt| attempt.refund == refund);
+    let ext_ref = format!("{refund}-{}", earlier.count() + 1);
+    let request = plan(&invoice, asked, refund, &ext_ref, sent)?;
     // Your shop records the attempt here, before sending, and its answer after.
-    println!("asking for refund {ext_ref}");
+    println!("asking for refund {refund}, attempt {ext_ref}");
     let accepted = match client.cancel_invoice(&request).await {
         Ok(accepted) => accepted,
         Err(error) => {
@@ -214,7 +221,7 @@ async fn refund(
                 _ => None,
             };
             println!(
-                "refund {ext_ref}: {}",
+                "{ext_ref}: {}",
                 if refused(answer) {
                     "this attempt was refused"
                 } else {
@@ -224,14 +231,14 @@ async fn refund(
             return Err(error.into());
         }
     };
-    println!("refund {ext_ref}: {}", accepted.status);
+    println!("{ext_ref}: {}", accepted.status);
     // endregion
 
     // region: follow
     // The answer says the refund was accepted; the invoice's refunds say how it ended.
     for _ in 0..24 {
         let invoice = client.invoice_status(&id).await?;
-        match find_refund(&invoice, ext_ref).map(|refund| &refund.status) {
+        match find_refund(&invoice, &ext_ref).map(|refund| &refund.status) {
             Some(CancelStatus::Success) => {
                 println!("refunded; the invoice is now {}", invoice.status);
                 return Ok(());
@@ -325,18 +332,18 @@ mod tests {
     #[test]
     fn a_paid_invoice_without_refunds_is_refunded_whole_or_in_part() {
         let paid = invoice("success", 10000, &serde_json::json!([]));
-        let whole = body(&plan(&paid, None, "r1", &[]).unwrap());
+        let whole = body(&plan(&paid, None, "r1", "a1", &[]).unwrap());
         assert_eq!(whole["invoiceId"], "p2_9ZgpZVsl3");
-        assert_eq!(whole["extRef"], "r1");
+        assert_eq!(whole["extRef"], "a1");
         assert!(whole.get("amount").is_none(), "{whole}");
         // Asking for all of it is the whole refund too.
         assert!(
-            body(&plan(&paid, Some(10000), "r1", &[]).unwrap())
+            body(&plan(&paid, Some(10000), "r1", "a1", &[]).unwrap())
                 .get("amount")
                 .is_none()
         );
         assert_eq!(
-            body(&plan(&paid, Some(2500), "r1", &[]).unwrap())["amount"],
+            body(&plan(&paid, Some(2500), "r1", "a1", &[]).unwrap())["amount"],
             2500
         );
     }
@@ -349,14 +356,14 @@ mod tests {
             &serde_json::json!([refund("success", 2500, "r1")]),
         );
         assert_eq!(
-            body(&plan(&partly, None, "r2", &[]).unwrap())["amount"],
+            body(&plan(&partly, None, "r2", "a1", &[]).unwrap())["amount"],
             7500
         );
         assert_eq!(
-            body(&plan(&partly, Some(1000), "r2", &[]).unwrap())["amount"],
+            body(&plan(&partly, Some(1000), "r2", "a1", &[]).unwrap())["amount"],
             1000
         );
-        assert!(plan(&partly, Some(7501), "r2", &[]).is_err());
+        assert!(plan(&partly, Some(7501), "r2", "a1", &[]).is_err());
     }
 
     #[test]
@@ -366,7 +373,7 @@ mod tests {
             10000,
             &serde_json::json!([refund("processing", 2500, "r1")]),
         );
-        assert!(plan(&busy, Some(100), "r2", &[]).is_err());
+        assert!(plan(&busy, Some(100), "r2", "a1", &[]).is_err());
         for status in [
             "created",
             "processing",
@@ -376,106 +383,114 @@ mod tests {
             "reversed",
         ] {
             let other = invoice(status, 10000, &serde_json::json!([]));
-            assert!(plan(&other, None, "r1", &[]).is_err(), "{status}");
+            assert!(plan(&other, None, "r1", "a1", &[]).is_err(), "{status}");
         }
         let paid = invoice("success", 10000, &serde_json::json!([]));
-        assert!(plan(&paid, Some(0), "r1", &[]).is_err());
-        assert!(plan(&paid, Some(-5), "r1", &[]).is_err());
+        assert!(plan(&paid, Some(0), "r1", "a1", &[]).is_err());
+        assert!(plan(&paid, Some(-5), "r1", "a1", &[]).is_err());
+    }
+
+    /// What `plan` says to attempt `ext_ref` of `refund`, after the attempts `sent`
+    /// (refund, its attempt, the answer), with the entries `listed` (attempt, status).
+    fn after(
+        sent: &[(&str, &str, Option<u16>)],
+        listed: &[(&str, &str)],
+        refund_id: &str,
+        ext_ref: &str,
+    ) -> Result<CancelRequest, String> {
+        let sent: Vec<Sent<'_>> = sent
+            .iter()
+            .map(|(refund, ext_ref, answer)| Sent {
+                refund,
+                ext_ref,
+                answer: *answer,
+            })
+            .collect();
+        let listed: Vec<_> = listed
+            .iter()
+            .map(|(ext_ref, status)| refund(status, 100, ext_ref))
+            .collect();
+        let invoice = invoice("success", 5000, &serde_json::json!(listed));
+        plan(&invoice, Some(100), refund_id, ext_ref, &sent)
     }
 
     #[test]
-    fn a_rerun_with_the_same_refund_id_is_refused() {
-        // The first run's answer was lost, but the bank made the refund: a rerun with the
-        // same id must not refund again.
-        let refunded = invoice(
-            "success",
-            7500,
-            &serde_json::json!([refund("success", 2500, "order-7-refund-1")]),
-        );
-        let done = "refund order-7-refund-1 is done";
-        for sent in [None, Some(200), Some(400), Some(500)] {
-            let sent = [Sent {
-                ext_ref: "order-7-refund-1",
-                answer: sent,
-            }];
-            let text = plan(&refunded, Some(2500), "order-7-refund-1", &sent).unwrap_err();
-            assert!(text.contains(done), "{text}");
+    fn a_refund_with_any_attempt_that_went_through_is_done() {
+        // The answer to a1 was lost, then the invoice listed it as made.
+        for answer in [None, Some(200), Some(400), Some(500)] {
+            let sent = [("A", "a1", answer)];
+            let listed = [("a1", "success")];
+            for id in ["a2", "a1"] {
+                let text = after(&sent, &listed, "A", id).unwrap_err();
+                assert!(text.contains("refund A is done"), "{text}");
+            }
+            // Another partial refund, of what is left.
+            assert!(after(&sent, &listed, "B", "b1").is_ok());
         }
-        // Done even if another attempt with the same id failed first.
-        let both = invoice(
-            "success",
-            7500,
-            &serde_json::json!([
-                refund("failure", 2500, "order-7-refund-1"),
-                refund("success", 2500, "order-7-refund-1"),
-            ]),
+        // Whichever attempt it was.
+        let sent = [("A", "a1", Some(400)), ("A", "a2", None)];
+        let text = after(&sent, &[("a2", "success")], "A", "a3").unwrap_err();
+        assert!(text.contains("refund A is done"), "{text}");
+        let text = after(
+            &[("A", "a1", None), sent[0]],
+            &[("a1", "success")],
+            "A",
+            "a3",
         );
-        let text = plan(&both, Some(2500), "order-7-refund-1", &[]).unwrap_err();
-        assert!(text.contains(done), "{text}");
-        // Refused too after the bank refused it: read why, then choose a new id.
-        let refused = invoice(
-            "success",
-            10000,
-            &serde_json::json!([refund("failure", 2500, "order-7-refund-1")]),
-        );
-        let text = plan(&refused, Some(2500), "order-7-refund-1", &[]).unwrap_err();
-        assert!(text.contains("new id"), "{text}");
-        assert!(plan(&refused, Some(2500), "order-7-refund-2", &[]).is_ok());
-        // A new id is a new refund.
-        assert!(plan(&refunded, Some(2500), "order-7-refund-2", &[]).is_ok());
+        assert!(text.unwrap_err().contains("refund A is done"));
     }
 
     #[test]
-    fn a_refund_is_sent_only_when_every_earlier_attempt_is_explained() {
-        // Whether a refund `r3` may be sent after these attempts, with these entries.
-        let may = |sent: &[(&'static str, Option<u16>)], listed: &[(&str, &str)]| {
-            let sent: Vec<Sent<'_>> = sent
-                .iter()
-                .map(|(ext_ref, answer)| Sent {
-                    ext_ref,
-                    answer: *answer,
-                })
-                .collect();
-            let listed: Vec<_> = listed
-                .iter()
-                .map(|(ext_ref, status)| refund(status, 100, ext_ref))
-                .collect();
-            let invoice = invoice("success", 5000, &serde_json::json!(listed));
-            plan(&invoice, Some(100), "r3", &sent).is_ok()
+    fn a_refund_is_sent_only_when_every_earlier_attempt_failed() {
+        // The next attempt of the same refund, and another refund, need the same.
+        let may = |sent: &[(&str, &str, Option<u16>)], listed: &[(&str, &str)]| {
+            let same = after(sent, listed, "A", "a9").is_ok();
+            assert_eq!(same, after(sent, listed, "B", "b1").is_ok());
+            same
         };
         assert!(may(&[], &[]));
-        // Its own definite refusal, even with the same id.
         for refusal in [400, 401, 403, 404, 422, 499] {
-            assert!(may(&[("r1", Some(refusal))], &[]), "{refusal}");
-            assert!(may(&[("r3", Some(refusal))], &[]), "{refusal}");
+            assert!(may(&[("A", "a1", Some(refusal))], &[]), "{refusal}");
+            let processing = [("a1", "processing")];
+            assert!(!may(&[("A", "a1", Some(refusal))], &processing));
         }
         // No answer, or one that does not say.
         for open in [None, Some(200), Some(408), Some(429), Some(500), Some(504)] {
-            assert!(!may(&[("r1", open)], &[]), "{open:?}");
-            assert!(!may(&[("r3", open)], &[]), "{open:?}");
-            assert!(may(&[("r1", open)], &[("r1", "failure")]), "{open:?}");
-            // Done; `r3` is another partial refund, of what is left.
-            assert!(may(&[("r1", open)], &[("r1", "success")]), "{open:?}");
-            assert!(!may(&[("r1", open)], &[("r1", "processing")]), "{open:?}");
-            // Another refund's entry explains nothing.
-            assert!(!may(&[("r1", open)], &[("r2", "failure")]), "{open:?}");
+            let sent = [("A", "a1", open)];
+            assert!(!may(&sent, &[]), "{open:?}");
+            assert!(may(&sent, &[("a1", "failure")]), "{open:?}");
+            assert!(!may(&sent, &[("a1", "processing")]), "{open:?}");
+            assert!(!may(&sent, &[("a1", "a-status-from-the-future")]));
+            // Another attempt's entry explains nothing.
+            assert!(!may(&sent, &[("a2", "failure")]), "{open:?}");
         }
-        // Refused, then sent again with the same id, and that answer was lost.
-        assert!(!may(&[("r3", Some(400)), ("r3", None)], &[]));
-        assert!(!may(&[("r1", None), ("r1", Some(400))], &[]));
-        // One entry explains one attempt.
-        assert!(!may(&[("r1", None), ("r1", None)], &[("r1", "failure")]));
-        let both = [("r1", "failure"), ("r1", "failure")];
-        assert!(may(&[("r1", None), ("r1", None)], &both));
-        // All the attempts count, not only the last.
-        assert!(!may(&[("r1", None), ("r2", Some(400))], &[]));
+        // a1 was refused and is listed too; the answer to a2 was lost.
+        let sent = [("A", "a1", Some(400)), ("A", "a2", None)];
+        assert!(!may(&sent, &[("a1", "failure")]));
+        assert!(may(&sent, &[("a2", "failure")]));
+        // Every attempt counts, not only the last.
+        assert!(!may(&[("A", "a1", None), ("A", "a2", Some(400))], &[]));
+    }
+
+    #[test]
+    fn an_attempt_id_is_never_used_twice() {
+        let refused = [("A", "a1", Some(400))];
+        let text = after(&refused, &[], "A", "a1").unwrap_err();
+        assert!(text.contains("new id"), "{text}");
+        assert!(after(&refused, &[], "B", "a1").is_err());
+        assert!(after(&refused, &[], "A", "a2").is_ok());
+        // Listed by the bank but missing in the records.
+        assert!(after(&[], &[("a1", "failure")], "A", "a1").is_err());
+        assert!(after(&[], &[("a1", "success")], "A", "a1").is_err());
     }
 
     #[test]
     fn a_blank_refund_id_is_refused() {
         let paid = invoice("success", 10000, &serde_json::json!([]));
-        assert!(plan(&paid, None, "", &[]).is_err());
-        assert!(plan(&paid, None, "  ", &[]).is_err());
+        for blank in ["", "  "] {
+            assert!(plan(&paid, None, blank, "a1", &[]).is_err());
+            assert!(plan(&paid, None, "A", blank, &[]).is_err());
+        }
     }
 
     #[test]

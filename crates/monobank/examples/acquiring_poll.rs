@@ -34,9 +34,10 @@ enum Next {
     Ship,
     /// The money is blocked on the card: capture it or release it (the holds guide).
     CaptureOrRelease,
-    /// Not paid in time, or the payment failed: the order can be paid again.
+    /// Not paid in time, or the payment failed: the order can be paid again. The bank does
+    /// not say whether a failed invoice still can be paid too, so remove it first.
     Reopen,
-    /// Paid and then refunded in full.
+    /// The payment went back after it succeeded; `cancel_list` says how much of it.
     Refunded,
     /// Still unpaid when the wait ended: take the invoice away, so that nobody pays an
     /// order the shop gave up on.
@@ -98,7 +99,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     match next_step(&outcome) {
         Next::Remove if made_here => {
             client.remove_invoice(&invoice).await?;
-            println!("{invoice}: not paid in time, removed");
+            // Read again: the buyer may have paid just before.
+            let now = client.invoice_status(&invoice).await?;
+            println!("{invoice}: removed; the bank says: {}", now.status);
         }
         Next::Remove => println!("{invoice}: not paid in time; not made here, so left as it is"),
         next => println!("{invoice}: {next:?}"),

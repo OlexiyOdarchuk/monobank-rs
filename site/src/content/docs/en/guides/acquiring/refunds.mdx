@@ -51,14 +51,17 @@ before sending. `ext_ref` is your own id of the refund, which comes back in the 
 <Example example="monobank/acquiring_refund#refund" />
 
 `cancel_invoice` is sent once: whatever the `RetryPolicy`, the SDK never repeats a refund
-that may have reached the bank. Give each refund your own `ext_ref`, and record every
-attempt, not only the `ext_ref`: before sending, and its answer after. Then:
+that may have reached the bank. Record every attempt before sending: your own id of the
+refund and an `ext_ref` that is new for each attempt. Add its answer after. Then:
 
-- A `success` entry with this `ext_ref` in the invoice's `cancel_list` means that this
-  refund is done: never send it again. Another partial refund has its own `ext_ref`.
-- Send nothing while the outcome of any recorded attempt is unknown or `processing`. An
-  attempt failed if its own answer was a 4xx other than 408 and 429, or if `cancel_list`
-  has a `failure` entry for it. One entry stands for one attempt.
+- A `success` entry in the invoice's `cancel_list` with the `ext_ref` of any attempt means
+  that this refund is done: never send it again.
+- Send nothing, not even another partial refund, while the outcome of any attempt recorded
+  for the invoice is unknown or `processing`: you do not know what is left. An attempt
+  failed if its own answer was a 4xx other than 408 and 429, or if `cancel_list` has it as
+  `failure`.
+- A new `ext_ref` does not make a repeat safe: the bank documents no protection from
+  duplicates by it. The danger is to send the same debt again as a new refund of your own.
 - If an attempt stays unknown (after a 500, for example), a person checks the web cabinet
   or asks the bank's support before anything is sent again.
 

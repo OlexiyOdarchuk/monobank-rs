@@ -55,8 +55,9 @@ In a shop the webhook with status `hold` says the same; the poll is for the exam
   released. The amount must be above 0: to take nothing, release the hold instead.
 - With a connected cash register, a capture of less than the payment needs the
   goods of the receipt: `FinalizeRequest::item(FiscalItem::new(...))`.
-- Both calls are sent once. After [a lost answer](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt), read the
-  invoice before trying again: the capture or the release may have been accepted.
+- Both calls are sent once. After
+  [a lost answer](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt),
+  read the invoice before trying again: the capture or the release may have been accepted.
 
 ## 4. See it done
 

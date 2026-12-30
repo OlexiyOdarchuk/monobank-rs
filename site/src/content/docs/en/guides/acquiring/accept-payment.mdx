@@ -82,11 +82,11 @@ Give every attempt to pay an order a new `reference` (the docs leave its value t
 merchant), store it before sending, and keep all the attempts with the order.
 
 **Close the earlier attempts first.** An invoice is closed when `invoice_status` says
-`failure` or `expired`, or `reversed` with successful `cancel_list` entries that add up to
-the whole amount (the bank does not say whether a partial refund gives this status too).
-One in `created` can still be paid: call `remove_invoice`, read it again, and go on only if
-it is not `processing`, `hold` or `success`. Do the same with a `failure` invoice whose
-page the buyer has: the bank does not document whether it can still be paid.
+`expired`, or `reversed` with successful `cancel_list` entries that add up to the whole
+amount (the bank does not say whether a partial refund gives this status too). One in
+`created` can still be paid, and the bank does not document whether a `failure` one can.
+Call `remove_invoice` for `created`, and for `failure` if the buyer has its page. Read the
+invoice again, and go on only if it still says `created` or `failure`, or is closed.
 
 <Example example="monobank/acquiring_axum#again" />
 

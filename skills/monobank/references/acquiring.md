@@ -47,17 +47,20 @@ unknown, not failed. Rules in full:
 <https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt>
 (payments) and <https://monobank.ishawyha.dev/rust/en/guides/acquiring/refunds/> (refunds).
 
-- New payment for an order: only when every earlier invoice is `failure` or `expired`, is
-  `reversed` with successful `cancel_list` entries adding up to the whole amount, or was
-  removed and then read as not `processing`, `hold` or `success`. `created` can still be
-  paid; remove a `failure` one too if the buyer has its page. Use a new `reference` per attempt, stored before sending.
+- New payment for an order: only when every earlier invoice is closed: `expired`, or
+  `reversed` with successful `cancel_list` entries adding up to the whole amount. `created`
+  can still be paid, and `failure` perhaps: `remove_invoice` first (`failure` only if the
+  buyer has its page), then read again. Use a new `reference` per attempt, stored before
+  sending.
 - Lost answer to a payment: look for its `reference` in the statement; `success` is paid, a
   `failure` row counts only if that `reference` was sent once; no row or a failed read
   means do not charge again, look later. For a QR desk read `qr_details` and its invoice
   before the statement.
-- Refund: record every attempt and its answer. A `success` entry with that `ext_ref` in the
-  invoice's `cancel_list` means done, never send it again; send nothing while any attempt
-  has neither its own 4xx (not 408 or 429) nor its own finished entry.
+- Refund: before sending, record every attempt with the shop's id of the refund and a new
+  `ext_ref`. A `success` entry in the invoice's `cancel_list` for any attempt means that
+  refund is done, never send it again. Send nothing while any attempt for the invoice is
+  open: not refused by its own 4xx (not 408 or 429) and not listed as `success` or
+  `failure`. A new `ext_ref` does not make a repeat safe.
 - Still unknown: a person checks the web cabinet or asks the bank's support before anything
   is sent again. Only a lost `create_invoice` without `qr_id` may simply be made anew, never
   `wallet_payment`, `payment_direct` or `sync_payment`: they charge at once.
@@ -211,13 +214,15 @@ match settle(invoice.amount, &ORDER, &missing)? {
 <!-- example: monobank/acquiring_refund#refund -->
 ```rust
 let invoice = client.invoice_status(&id).await?;
-// `ext_ref` is your id of this refund (such as `order-7-refund-1`). Your shop reads
+// `refund` is your id of this refund (such as `order-7-refund-1`). Your shop reads
 // `sent`, every attempt for this invoice, from its records. This program keeps none, so
 // do not rerun it after a lost answer.
 let sent: &[Sent<'_>] = &[];
-let request = plan(&invoice, asked, ext_ref, sent)?;
+let earlier = sent.iter().filter(|attempt| attempt.refund == refund);
+let ext_ref = format!("{refund}-{}", earlier.count() + 1);
+let request = plan(&invoice, asked, refund, &ext_ref, sent)?;
 // Your shop records the attempt here, before sending, and its answer after.
-println!("asking for refund {ext_ref}");
+println!("asking for refund {refund}, attempt {ext_ref}");
 let accepted = match client.cancel_invoice(&request).await {
     Ok(accepted) => accepted,
     Err(error) => {
@@ -226,7 +231,7 @@ let accepted = match client.cancel_invoice(&request).await {
             _ => None,
         };
         println!(
-            "refund {ext_ref}: {}",
+            "{ext_ref}: {}",
             if refused(answer) {
                 "this attempt was refused"
             } else {
@@ -236,7 +241,7 @@ let accepted = match client.cancel_invoice(&request).await {
         return Err(error.into());
     }
 };
-println!("refund {ext_ref}: {}", accepted.status);
+println!("{ext_ref}: {}", accepted.status);
 ```
 
 ## Saved cards and subscriptions
@@ -249,8 +254,8 @@ charges the card; treat it as a secret.
 ```rust
 let cards = client.wallet(wallet).await?;
 let card = cards.first().ok_or("the wallet has no cards")?;
-// `reference` is your order number, saved with the order before sending: after a
-// lost answer there is no invoice id, only this.
+// `reference` is new for every attempt and saved with the order before sending: after
+// a lost answer there is no invoice id, only this.
 let request = WalletPaymentRequest::new(
     WalletPaymentSource::Card(card.card_token.clone()),
     Money::new(amount, Currency::UAH),
@@ -261,7 +266,7 @@ let request = WalletPaymentRequest::new(
 // Your webhook receiver (its path has a secret segment): after a lost answer the
 // webhook still says how the payment ended.
 .webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
-println!("charging order {reference}");
+println!("charging {reference}");
 // Sent once: a repeat could charge twice. After a lost answer (no answer, 408, 429 or
 // 5xx) wait for the webhook and look for `reference` in the statement (`find_order`).
 let result = client.wallet_payment(&request).await?;
@@ -322,7 +327,7 @@ let signing_key = MonopaySigningKey::from_pem_file(pem)?;
 let mut bytes = [0_u8; 16];
 getrandom::fill(&mut bytes)?;
 let id = request_id(bytes);
-// Your order number; here made from the request id.
+// Your reference, new for every attempt; here made from the request id.
 let order = id.split('-').next().unwrap_or_default();
 let payload = order_payload(amount, &format!("order-{order}"))?;
 let signed = signing_key.sign_order(id.as_str(), &payload)?;

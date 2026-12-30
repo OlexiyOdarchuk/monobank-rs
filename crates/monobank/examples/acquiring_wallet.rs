@@ -6,17 +6,17 @@
 //! export MONO_ACQUIRING_TEST_TOKEN=...   # a test token from https://api.monobank.ua/
 //! cargo run -p monobank --features acquiring --example acquiring_wallet -- save buyer-1042
 //! cargo run -p monobank --features acquiring --example acquiring_wallet -- list buyer-1042
-//! cargo run -p monobank --features acquiring --example acquiring_wallet -- charge buyer-1042 order-1043 4200
-//! cargo run -p monobank --features acquiring --example acquiring_wallet -- find order-1043
+//! cargo run -p monobank --features acquiring --example acquiring_wallet -- charge buyer-1042 order-1043-1 4200
+//! cargo run -p monobank --features acquiring --example acquiring_wallet -- find order-1043-1
 //! cargo run -p monobank --features acquiring --example acquiring_wallet -- delete buyer-1042
 //! ```
 //!
 //! `save` makes a card verification invoice (amount 0) that saves the card into the
 //! wallet you name, prints its page and waits until the buyer has entered the card; then
 //! it prints the wallet id to keep, which the bank may change. The other commands take
-//! that wallet id; `charge` also takes your order number, one per order, which goes to
-//! the bank as the payment's `reference`. `find` looks an order up in the statement by
-//! it, for a charge whose answer was lost. Saving cards is off until monobank's support
+//! that wallet id; `charge` also takes your `reference`, new for every attempt to
+//! pay an order. `find` looks the attempt up in the statement by it, if the charge's answer
+//! was lost. Saving cards is off until monobank's support
 //! turns it on for a merchant. The client is built with `Mode::Test` and the program
 //! reads no other token, so `charge` takes no money.
 
@@ -158,7 +158,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .map_err(|_| format!("set {TOKEN_VAR} to a test token from api.monobank.ua"))?;
     let client = Client::builder(token).mode(Mode::Test).build()?;
     if args.iter().any(|arg| arg.trim().is_empty()) {
-        return Err("a blank wallet id or order number".into());
+        return Err("a blank wallet id or reference".into());
     }
     match args.as_slice() {
         [command, wallet] if command == "save" => {
@@ -181,7 +181,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             delete(&client, &WalletId::new(wallet.as_str())).await
         }
         _ => Err("usage: acquiring_wallet save|list|delete <wallet> \
-                  | charge <wallet> <order number> <kopiykas> | find <order number>"
+                  | charge <wallet> <reference> <kopiykas> | find <reference>"
             .into()),
     }
 }
@@ -245,8 +245,8 @@ async fn charge(
     // region: charge
     let cards = client.wallet(wallet).await?;
     let card = cards.first().ok_or("the wallet has no cards")?;
-    // `reference` is your order number, saved with the order before sending: after a
-    // lost answer there is no invoice id, only this.
+    // `reference` is new for every attempt and saved with the order before sending: after
+    // a lost answer there is no invoice id, only this.
     let request = WalletPaymentRequest::new(
         WalletPaymentSource::Card(card.card_token.clone()),
         Money::new(amount, Currency::UAH),
@@ -257,7 +257,7 @@ async fn charge(
     // Your webhook receiver (its path has a secret segment): after a lost answer the
     // webhook still says how the payment ended.
     .webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
-    println!("charging order {reference}");
+    println!("charging {reference}");
     // Sent once: a repeat could charge twice. After a lost answer (no answer, 408, 429 or
     // 5xx) wait for the webhook and look for `reference` in the statement (`find_order`).
     let result = client.wallet_payment(&request).await?;
@@ -276,7 +276,7 @@ async fn find(client: &Client, reference: &str) -> Result<(), Box<dyn Error>> {
     // The last three days: enough for a charge whose answer was just lost.
     let since = Timestamp::now() - SignedDuration::from_hours(3 * 24);
     let statement = client.statement(&StatementQuery::since(since)).await?;
-    println!("order {reference}: {:?}", find_order(&statement, reference));
+    println!("{reference}: {:?}", find_order(&statement, reference));
     // endregion
     Ok(())
 }
