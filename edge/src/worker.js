@@ -12,7 +12,7 @@
 // Every response gets the same security headers. Plain JavaScript with no dependencies.
 // Deployed by hand (edge/README.md).
 
-import { REPORT_PATH, handleReport, openPending } from './report.js';
+import { REPORT_PATH, handleReport, hourly } from './report.js';
 
 const SECTIONS = {
   rust: { upstreamVar: 'RUST_UPSTREAM', fallback: 'https://olexiyodarchuk.github.io/monobank-rs/' },
@@ -116,10 +116,10 @@ export default {
     return secure(response);
   },
 
-  // The hourly cron (wrangler.toml): opens the reports that waited, for the cap of new
-  // issues or because GitHub failed.
-  async scheduled(controller, env, ctx) {
-    ctx.waitUntil(openPending(env ?? {}));
+  // The hourly cron (wrangler.toml): opens and updates the issues of the stored reports. An
+  // error is left to Cloudflare, which counts the run as failed.
+  async scheduled(controller, env) {
+    await hourly(env ?? {});
   },
 };
 
