@@ -2,9 +2,7 @@
 
 use alloc::borrow::Cow;
 
-#[cfg(feature = "std")]
-use monobank_core::ensure_explicit_host;
-use monobank_core::{Error, InvalidRequest, Result};
+use monobank_core::{Error, InvalidRequest, Result, ensure_url_as_written};
 
 use crate::prelude::*;
 
@@ -14,8 +12,9 @@ pub(crate) fn invalid(message: impl Into<Cow<'static, str>>) -> Error {
 
 /// A URL the bank sends something to, or sends the client to: absolute, with a host,
 /// without a user name, password or fragment, `https` (plain `http` only to this
-/// machine, for local tests). A query is allowed. Messages never quote the URL, which
-/// often holds a secret.
+/// machine, for local tests). A query is allowed. It is sent as written, so what the
+/// parser would correct or drop is refused ([`ensure_url_as_written`]). Messages never
+/// quote the URL, which often holds a secret.
 ///
 /// With `std` the URL goes through `url`'s parser, as the transports read URLs.
 /// Without it (a device; `url` does not build for every chip), [`url_text`] checks the
@@ -23,19 +22,11 @@ pub(crate) fn invalid(message: impl Into<Cow<'static, str>>) -> Error {
 #[cfg(feature = "std")]
 pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
     // Before parsing, which would make a host of the path in `https:/path`.
-    ensure_explicit_host(url, what)?;
+    ensure_url_as_written(url, what)?;
     let parsed =
         url::Url::parse(url).map_err(|_| invalid(format!("{what} is not a valid absolute URL")))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
         return Err(invalid(format!("{what} must be https, with a host")));
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(invalid(format!(
-            "{what} must not contain a user name or password"
-        )));
-    }
-    if parsed.fragment().is_some() {
-        return Err(invalid(format!("{what} must not have a fragment")));
     }
     // As the transports' `ensure_secure_url`, which needs a front-end: plain `http`
     // only to this machine.
@@ -58,8 +49,7 @@ pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
 }
 
 /// The rules of [`url`] checked on the text, without a URL parser (`url` does not
-/// build for every chip). Stricter where the parser would repair the text: spaces and
-/// control characters anywhere are refused, not trimmed. The host is letters, digits,
+/// build for every chip). The host is letters, digits,
 /// `-` and `.` in labels that are not empty and do not start or end with `-`, four decimal numbers of 255 or less, or an IPv6
 /// literal in brackets; an internationalized host (a label starting `xn--`) is refused,
 /// as its punycode cannot be checked here.
@@ -67,9 +57,7 @@ pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
 pub(crate) fn url_text(url: &str, what: &'static str) -> Result<()> {
     let not_a_url = || invalid(format!("{what} is not a valid absolute URL"));
     let not_https = || invalid(format!("{what} must be https, with a host"));
-    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(not_a_url());
-    }
+    ensure_url_as_written(url, what)?;
     let (scheme, rest) = url.split_once("://").ok_or_else(not_a_url)?;
     let plain = if scheme.eq_ignore_ascii_case("https") {
         false
@@ -78,16 +66,8 @@ pub(crate) fn url_text(url: &str, what: &'static str) -> Result<()> {
     } else {
         return Err(not_https());
     };
-    if url.contains('#') {
-        return Err(invalid(format!("{what} must not have a fragment")));
-    }
     let end = rest.find(['/', '?']).unwrap_or(rest.len());
     let authority = rest.get(..end).unwrap_or_default();
-    if authority.contains('@') {
-        return Err(invalid(format!(
-            "{what} must not contain a user name or password"
-        )));
-    }
     let (host, literal) = host_of(authority).ok_or_else(not_a_url)?;
     if host.is_empty() {
         return Err(not_https());
@@ -398,6 +378,37 @@ mod tests {
     const TAILS: [&str; 4] = ["", "/", "/cb?x=1", "?x"];
     #[cfg(feature = "std")]
     const SCHEMES: [&str; 3] = ["https://", "http://", "HTTPS://"];
+
+    /// What the parser would correct or drop is refused: the bank gets the text, not
+    /// what was parsed from it. Both checks, with a parser and without one.
+    #[test]
+    fn a_url_the_parser_would_change_is_refused() {
+        for bad in [
+            "https:example.com/s3cret",
+            "https:///example.com/s3cret",
+            "https:\\\\example.com\\s3cret",
+            "https://example.com\\s3cret",
+            "https://example.com/a\\s3cret",
+            " https://example.com/s3cret",
+            "https://example.com/s3cret ",
+            "https://example.com/s3 cret",
+            "https://example.com/s3\tcret",
+            "https://example.com/s3\ncret",
+            "https://example.com/s3cret\r\n",
+            "https://@example.com/s3cret",
+            "https://example.com/s3cret%zz",
+            "https://example.com/s3cret#",
+        ] {
+            for result in [url(bad, "u"), url_text(bad, "u")] {
+                let error = result.expect_err(bad);
+                assert!(matches!(error, Error::InvalidRequest(_)), "{bad:?}");
+                assert!(
+                    !format!("{error} {error:?}").contains("s3"),
+                    "{bad:?}: {error}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_url_without_two_slashes_is_refused_unquoted() {

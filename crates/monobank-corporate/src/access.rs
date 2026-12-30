@@ -54,7 +54,8 @@ impl fmt::Debug for RequestId {
 /// - [`Permission::Jars`] needs [`send_ids`](Self::send_ids), and send ids need
 ///   [`Permission::Jars`]; each is `jar/...` and given once;
 /// - the [`callback`](Self::callback) URL is `https` (plain `http` only to this
-///   machine), with a host, without user name, password or fragment.
+///   machine), with a host, without user name, password or fragment. It is sent as
+///   written, so spaces, line breaks, backslashes and `https:host` are refused too.
 ///
 /// ```
 /// use monobank_corporate::{AccessRequest, Permission};
@@ -165,7 +166,7 @@ impl AccessRequest {
         }
         for (i, id) in self.send_ids.iter().enumerate() {
             let rest = id.as_str().strip_prefix("jar/").unwrap_or_default();
-            if rest.trim().is_empty() || rest.contains('/') {
+            if monobank_core::is_blank(rest) || rest.contains('/') {
                 return Err(invalid("a sendId must look like jar/XXXXXXXXXX"));
             }
             if self.send_ids.iter().take(i).any(|other| other == id) {

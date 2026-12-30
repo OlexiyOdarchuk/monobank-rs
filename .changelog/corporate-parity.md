@@ -18,3 +18,6 @@
 - monobank-corporate: `grants_stream` (blocking: `grants_iter`, pure:
   `calls::GrantsPager`) walks all pages of grants and stops with an error when the bank
   repeats a cursor.
+- monobank-corporate: webhook, callback, redirect and document URLs with anything the
+  URL parser would correct or drop (`https:host`, backslashes, spaces, line breaks, an
+  empty user name, a broken `%` escape) are refused before sending.

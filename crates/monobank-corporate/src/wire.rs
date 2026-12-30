@@ -55,7 +55,7 @@ where
     T: From<String>,
 {
     let text = String::deserialize(deserializer)?;
-    if text.trim().is_empty() {
+    if monobank_core::is_blank(&text) {
         return Err(de::Error::custom("a blank id, link or status"));
     }
     Ok(T::from(text))

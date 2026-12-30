@@ -122,7 +122,8 @@ monobank_core::endpoints! {
     /// ([`webhook`](crate::webhook#the-banks-test-post)). Receive the events with
     /// [`webhook::Receiver`](crate::webhook::Receiver). `url` must be `https` (plain
     /// `http` only to this machine), with a host, without user name, password or
-    /// fragment; a query is allowed. To remove the webhook, use
+    /// fragment; a query is allowed. It is sent as written, so spaces, line breaks,
+    /// backslashes and `https:host` are refused too. To remove the webhook, use
     /// [`delete_webhook`](Self::delete_webhook): an empty `url` is refused here. Like
     /// [`settings`](Self::settings), the call sends no `X-Request-Id`. Not repeated.
     ///
