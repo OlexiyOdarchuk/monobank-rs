@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::common::{ExternalReference, Iban, PaymentId, invalid, require_text, text_or_number};
+use crate::common::{
+    ExternalReference, Iban, PaymentId, invalid, null_as_default, require_text, text_or_number,
+};
 #[cfg(feature = "tokio")]
 use crate::pages;
 use crate::pages::{STATEMENT_PAGE_ROWS, STATEMENT_ROUTE};
@@ -109,7 +111,7 @@ pub struct StatementItem {
     )]
     pub completed_time: Option<Timestamp>,
     /// The purpose of the payment (`description`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub description: String,
     /// The amount in minor units of the account's currency (`amount`): negative for
     /// money out. See [`amount()`](Self::amount).
@@ -140,7 +142,7 @@ pub struct StatementItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter_name: Option<String>,
     /// Whether this is a reversal (`reverse`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub reverse: bool,
     /// Where the operation is (`status`); `None` if the bank leaves it out (the spec
     /// marks no field required).

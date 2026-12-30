@@ -15,9 +15,9 @@ use crate::auth::{Authorizer, SignableRequest};
 use crate::call::Call;
 use crate::error::{Error, Result};
 use crate::front::{
-    CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large, answer,
-    check_proxy_url, checked_base_url, judge, request_headers, request_span, request_url,
-    transport_failure, url_origin, user_agent_value,
+    CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat, announced_too_large, answer,
+    check_proxy_url, checked_base_url, judge, may_have_arrived, repeat_says, request_headers,
+    request_span, request_url, transport_failure, url_origin, user_agent_value,
 };
 use crate::limit::{BlockingRateLimiter, RateLimitContext};
 use crate::request::ApiRequest;
@@ -144,6 +144,8 @@ impl Transport {
         };
         let body = request.body_bytes().unwrap_or_default();
 
+        // Whether an earlier attempt may have reached the bank: a later 404 then says less.
+        let mut went_out = false;
         run_blocking(&inner.retry, admit, |attempt| {
             span.record("attempt", attempt);
             let mut attempt_headers = headers.clone();
@@ -181,10 +183,9 @@ impl Transport {
             let response = match sent {
                 Ok(Ok(response)) => response,
                 Ok(Err(e)) => {
-                    return transport_failure(
-                        TransportError::from_ureq(e, replay_safe),
-                        replay_safe,
-                    );
+                    let error = TransportError::from_ureq(e, replay_safe);
+                    went_out |= !error.is_connect();
+                    return transport_failure(error, replay_safe);
                 }
                 Err(_) => {
                     return Attempt::Done(Err(Error::invalid("the request could not be built")));
@@ -199,20 +200,34 @@ impl Transport {
             }
             let read = match read_capped(response_body.as_reader(), request.read_limit(status)) {
                 Ok(read) => read,
+                // A 404 to a repeated delete says all there is to say without its body.
+                Err(_) if went_out && repeat_says(request, status) => CappedBody {
+                    body: Vec::new(),
+                    exceeded: true,
+                },
                 // The answer began: the host has the request, so it is not repeated.
                 Err(e) => {
-                    return Attempt::Done(Err(Error::Transport(TransportError::from_ureq_body(e))));
+                    let mut error = TransportError::from_ureq_body(e);
+                    if let Some(note) = request.note_for(status) {
+                        error = error.with_note(note);
+                    }
+                    return Attempt::Done(Err(Error::Transport(error)));
                 }
             };
             span.record("status", status.as_u16());
-            match judge(
+            let mut verdict = judge(
                 request,
                 status,
                 &response_headers,
                 &read.body,
                 read.exceeded,
                 Some(jiff::Timestamp::now()),
-            ) {
+            );
+            if went_out {
+                verdict = after_repeat(request, status, &read.body, !read.exceeded, verdict);
+            }
+            went_out |= may_have_arrived(status);
+            match verdict {
                 Verdict::Expected => Attempt::Done(Ok((status, response_headers, read.body))),
                 Verdict::TooLarge(error) => Attempt::Done(Err(error)),
                 Verdict::Retry {
