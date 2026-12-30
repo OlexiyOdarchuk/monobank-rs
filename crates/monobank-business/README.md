@@ -8,7 +8,8 @@ corp-api monobank для юридичних осіб і ФОП: рахунки �
 `webhook::Receiver` перевіряє підпис, токен і час події та розрізняє статуси
 одного платежу. З feature `axum` доступний `into_router`, з feature `actix-web`
 `into_actix_resource`. З feature `blocking` є блокувальний клієнт
-`blocking::Client` (ureq, без tokio і reqwest), а без типових features (`std`, `tokio`, `rustls`)
+`blocking::Client` (ureq; без tokio і reqwest, якщо вказати
+`default-features = false, features = ["blocking", "rustls"]`), а без типових features (`std`, `tokio`, `rustls`)
 крейт стає `no_std` + `alloc`: моделі, чисті виклики `calls` і `calls::StatementPager`
 для пристрою. Поведінку перевірено
 за специфікацією 1.0.2, перевірка з банком ще попереду.
@@ -33,5 +34,5 @@ API monobank. Більшість користувачів натомість з�
 прочитати, статус помилки, якого немає в специфікації, нове поле) SDK один раз пише в
 журнал на рівні `warn` із посиланням на заповнений issue. Увімкніть feature `autoreport`
 у кінцевому застосунку, щоб такі звіти надсилалися самі: лише назви й типи JSON, ніколи
-не значення. Докладно:
+не значення. Так робить лише асинхронний клієнт, блокувальний нічого не повідомляє. Докладно:
 [Звіти про незадокументовану поведінку](https://github.com/OlexiyOdarchuk/monobank-rs#звіти-про-незадокументовану-поведінку).
