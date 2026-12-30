@@ -1,19 +1,23 @@
 //! The company's accounts and their balances.
 
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, Result};
+use monobank_core::{ApiRequest, endpoints};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{AmountError, DecimalAmount, Iban, invalid, require_text};
+use crate::prelude::*;
 
 const ACCOUNTS: &str = "/ext/v1/accounts";
 const ACCOUNT: &str = "/ext/v1/accounts/{IBAN}";
 const BALANCES: &str = "/ext/v1/accounts/{iban}/balances";
 
-/// One of the company's accounts (`Account`), from [`Client::accounts`] and
-/// [`Client::account`].
+/// One of the company's accounts (`Account`), from [`Client::accounts`](crate::LinkClient::accounts) and
+/// [`Client::account`](crate::LinkClient::account).
 ///
 /// `Debug` shows the IBAN as its country and last 4 characters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,13 +41,13 @@ impl Account {
     /// [`AmountError`]: the currency is not in the SDK's ISO 4217 table (its decimals
     /// are unknown), or the balance has more decimals than the currency or does not fit
     /// `i64` minor units.
-    pub fn balance_money(&self) -> std::result::Result<Money, AmountError> {
+    pub fn balance_money(&self) -> Result<Money, AmountError> {
         self.balance.to_money(self.currency)
     }
 }
 
 /// The balance of an account at the end of one day (`BalancesResponse`), from
-/// [`Client::account_balances`].
+/// [`Client::account_balances`](crate::LinkClient::account_balances).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -68,12 +72,18 @@ impl DailyBalance {
     /// # Errors
     ///
     /// As [`Account::balance_money`].
-    pub fn balance_in(&self, currency: Currency) -> std::result::Result<Money, AmountError> {
+    pub fn balance_in(&self, currency: Currency) -> Result<Money, AmountError> {
         self.balance.to_money(currency)
     }
 }
 
-impl Client {
+endpoints! {
+    /// The pure forms of the accounts endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod accounts_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// Every account of the company, one row per account (a company may hold several in
     /// one currency).
     ///
@@ -95,19 +105,21 @@ impl Client {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = monobank_business::Client::new("token");
-    /// for account in client.accounts().await? {
-    ///     println!("{}", account.balance_money()?);
-    /// }
+    /// ```
+    /// use monobank_business::calls;
+    ///
+    /// # fn main() -> monobank_business::Result<()> {
+    /// // The async client sends it: `for account in client.accounts().await? { .. }`, and
+    /// // `account.balance_money()?` reads each balance.
+    /// let call = calls::accounts()?;
+    /// assert_eq!(call.request().path_and_query()?, "/ext/v1/accounts");
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/ext/v1/accounts")]
     #[doc(alias = "get-all-accounts")]
-    pub async fn accounts(&self) -> Result<Vec<Account>> {
-        self.send(ApiRequest::get(ACCOUNTS)).await
+    pub fn accounts(&self) -> Vec<Account> {
+        ApiRequest::get(ACCOUNTS)
     }
 
     /// One account by its IBAN.
@@ -121,16 +133,15 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 404 for an IBAN that is not the company's;
-    ///   otherwise as [`accounts`](Self::accounts).
+    ///   otherwise as [`accounts`](crate::LinkClient::accounts).
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `iban` is empty;
     ///   nothing was sent.
-    /// - As [`accounts`](Self::accounts).
+    /// - As [`accounts`](crate::LinkClient::accounts).
     #[doc(alias = "/ext/v1/accounts/{IBAN}")]
     #[doc(alias = "get-account")]
-    pub async fn account(&self, iban: &Iban) -> Result<Account> {
+    pub fn account(&self, iban: &Iban) -> Account {
         require_text(iban.as_str(), "the IBAN is empty")?;
-        self.send(ApiRequest::get(ACCOUNT).param("IBAN", iban.as_str()))
-            .await
+        ApiRequest::get(ACCOUNT).param("IBAN", iban.as_str())
     }
 
     /// The account's balance at the end of each day from `from` to `to`, both
@@ -146,43 +157,41 @@ impl Client {
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `iban` is empty or
     ///   `to` is before `from`; nothing was sent.
-    /// - As [`account`](Self::account).
+    /// - As [`account`](crate::LinkClient::account).
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use jiff::civil::date;
-    /// use monobank_business::{Client, Iban};
+    /// use monobank_business::{Iban, calls};
     ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::new("token");
+    /// # fn main() -> monobank_business::Result<()> {
     /// let iban = Iban::new("UA293220010000026002700000002");
-    /// let account = client.account(&iban).await?;
-    /// for day in client
-    ///     .account_balances(&iban, date(2025, 1, 1), date(2025, 1, 31))
-    ///     .await?
-    /// {
-    ///     println!("{} {} final: {}", day.date, day.balance_in(account.currency)?, day.is_final);
-    /// }
+    /// // The async client: `client.account_balances(&iban, from, to).await?`, then
+    /// // `day.balance_in(account.currency)?` for each day (`account` from `client.account`).
+    /// let call = calls::account_balances(&iban, date(2025, 1, 1), date(2025, 1, 31))?;
+    /// assert_eq!(
+    ///     call.request().query_string().as_deref(),
+    ///     Some("dateFrom=2025-01-01&dateTo=2025-01-31")
+    /// );
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/ext/v1/accounts/{iban}/balances")]
     #[doc(alias = "get-account-balances")]
-    pub async fn account_balances(
+    pub fn account_balances(
         &self,
         iban: &Iban,
         from: Date,
         to: Date,
-    ) -> Result<Vec<DailyBalance>> {
+    ) -> Vec<DailyBalance> {
         require_text(iban.as_str(), "the IBAN is empty")?;
         if to < from {
             return Err(invalid("the balance period ends before it starts"));
         }
-        let request = ApiRequest::get(BALANCES)
+        ApiRequest::get(BALANCES)
             .param("iban", iban.as_str())
             .query("dateFrom", from.to_string())
-            .query("dateTo", to.to_string());
-        self.send(request).await
+            .query("dateTo", to.to_string())
     }
 }

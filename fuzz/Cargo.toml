@@ -16,7 +16,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
-# Our crates without TLS: the targets do no I/O.
+# Our crates without TLS: the targets do no I/O. A crate with a `tokio` feature gets it:
+# its webhook receivers and callback checks are behind it.
 monobank-core = { path = "../crates/monobank-core", default-features = false, features = ["std", "tokio"] }
 # `tokio`: the relay's parsers (`webhook::relay`, `__fuzz`) exist only with it.
 monobank-personal = { path = "../crates/monobank-personal", default-features = false, features = ["tokio"] }
@@ -24,7 +25,7 @@ monobank-personal = { path = "../crates/monobank-personal", default-features = f
 monobank-acquiring = { path = "../crates/monobank-acquiring", default-features = false, features = ["std"] }
 monobank-installment = { path = "../crates/monobank-installment", default-features = false }
 monobank-corporate = { path = "../crates/monobank-corporate", default-features = false }
-monobank-business = { path = "../crates/monobank-business", default-features = false }
+monobank-business = { path = "../crates/monobank-business", default-features = false, features = ["tokio"] }
 # What the targets sign and check with; all already in the SDK's tree.
 serde = "1"
 serde_json = "1"
