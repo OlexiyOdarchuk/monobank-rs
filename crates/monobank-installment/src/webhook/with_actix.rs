@@ -11,9 +11,9 @@ use super::Receiver;
 use crate::order::OrderStateInfo;
 
 impl Receiver {
-    /// A ready [`actix_web::Resource`] for the callback URL at `path`: GET (and HEAD)
-    /// answers 200, POST runs [`handle`](Self::handle) with `handler`, other methods
-    /// get 405. It answers as `into_router` (feature `axum`) does.
+    /// A ready [`actix_web::Resource`] for the callback URL at `path`: POST runs
+    /// [`handle`](Self::handle) with `handler`; other methods, `GET` and `HEAD` too,
+    /// get 405 with `Allow: POST`. It answers as `into_router` (feature `axum`) does.
     ///
     /// Give `result_callback` the same URL. The resource matches `path` but not the
     /// path with a trailing slash. Bodies over
@@ -106,9 +106,7 @@ impl Receiver {
             }
         };
         web::resource(path)
-            .route(web::get().to(async || accepted()))
-            .route(web::head().to(async || accepted()))
             .route(web::post().to(post))
-            .default_service(not_allowed("GET,HEAD,POST"))
+            .default_service(not_allowed("POST"))
     }
 }

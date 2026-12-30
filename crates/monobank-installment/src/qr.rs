@@ -40,8 +40,9 @@ use crate::client::Client;
 #[cfg(not(feature = "tokio"))]
 #[allow(unused_imports, reason = "only doc links use it")]
 use crate::LinkClient as Client;
-use crate::common::{OrderId, QrId, StoreOrderId, UrlOrigin, require_id};
+use crate::common::{OrderId, QrId, StoreOrderId, UrlOrigin, not_blank, require_id};
 use crate::order::Product;
+use crate::order::acting;
 use crate::prelude::*;
 
 const CART: &str = "/api/v1/qr/cart";
@@ -138,6 +139,7 @@ fn is_uuid(text: &str) -> bool {
 pub struct QrCart {
     /// The cart's id (`id`), which is also the id of the order made when the buyer
     /// scans the code: use it with [`Client::order_state`] and to match callbacks.
+    #[serde(deserialize_with = "not_blank")]
     pub id: OrderId,
 }
 
@@ -160,25 +162,30 @@ monobank_core::endpoints! {
     ///
     /// The [module docs](crate::qr) have the flow. Sent once, never repeated: a second
     /// request with the same `store_order_id` is refused with 409. After
-    /// [`Error::Transport`](crate::Error::Transport), poll
-    /// [`order_state`](crate::LinkClient::order_state) or cancel the cart and make a new one with a
-    /// new `store_order_id`.
+    /// [`Error::Transport`](crate::Error::Transport) there is no id to poll
+    /// [`order_state`](crate::LinkClient::order_state) with: cancel the cart
+    /// ([`cancel_qr_cart`](crate::LinkClient::cancel_qr_cart)) and make a new one with
+    /// a new `store_order_id`. If the buyer scanned before that, the callback brings
+    /// the order's id.
     ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (a field is wrong, or the QR code is not
     ///   your store's); 401 (the signature is wrong); 403 (the bank switched the store
     ///   off); 409 (the code already has a cart, or the `store_order_id` was used
-    ///   before); 500.
+    ///   before); 500. After a 408, a 429, a 5xx, or a success other than 201, the
+    ///   cart may exist (the error's text says so): cancel it with
+    ///   [`cancel_qr_cart`](crate::LinkClient::cancel_qr_cart) and make a new one with
+    ///   a new `store_order_id`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
     ///   QR id, store order id or callback URL, a store order id that is not a UUID
     ///   (`format: uuid`: 8-4-4-4-12 hexadecimal digits, not the nil UUID), no
     ///   products, or a product with an empty name, count 0, count over `i32::MAX` or a
     ///   price that is not a positive number of hryvnias.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the cart may exist.
-    /// - [`Error::Decode`](crate::Error::Decode),
+    /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the cart exists
-    ///   but its id could not be read.
+    ///   but its id could not be read or is blank.
     ///
     /// # Examples
     ///
@@ -205,9 +212,14 @@ monobank_core::endpoints! {
     #[doc(alias = "createQrCart")]
     pub fn create_qr_cart(&self, request: &QrCartRequest) -> QrCart {
         request.check()?;
-        ApiRequest::post(CART)
-            .json(request)?
-            .expect(&[StatusCode::CREATED])
+        acting(
+            ApiRequest::post(CART)
+                .json(request)?
+                .expect(&[StatusCode::CREATED]),
+            "the QR cart may have been created, and its state cannot be read without an \
+             id: cancel it with cancel_qr_cart, then make a new one with a new \
+             store_order_id",
+        )
     }
 
     /// Clears the cart of a QR code and frees the code for a new cart.

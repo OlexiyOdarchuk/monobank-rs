@@ -272,6 +272,29 @@ impl<T> Call<T> {
         }
     }
 
+    /// The same call with `note` added to the text of its decode error: for a call
+    /// that changes something, whose caller must know that it may have been done
+    /// although the answer cannot be read.
+    #[doc(hidden)]
+    pub fn with_decode_note(self, note: &'static str) -> Self
+    where
+        T: 'static,
+    {
+        let parse = self.parse;
+        Call {
+            request: self.request,
+            parse: Box::new(move |answer: &Answer<'_>, now| {
+                parse(answer, now).map_err(|error| match error {
+                    Error::Decode(error) => Error::Decode(error.with_note(note)),
+                    other => other,
+                })
+            }),
+            reads_answer: self.reads_answer,
+            #[cfg(feature = "tokio")]
+            model: self.model,
+        }
+    }
+
     /// Reads `answer`: an expected status goes through the call's parse step, any other
     /// becomes [`Error::Api`] (see [`ApiRequest::error`] for `now`).
     ///
@@ -283,7 +306,7 @@ impl<T> Call<T> {
         if !self.request.expects(answer.status()) {
             return Err(Error::Api(self.request.error(answer, now)));
         }
-        (self.parse)(answer, now)
+        self.parse_at(answer, now)
     }
 
     /// Runs the parse step on `answer` without looking at its status: for a front-end
@@ -293,14 +316,13 @@ impl<T> Call<T> {
     ///
     /// [`Error::Decode`] for a body that is not the call's answer.
     pub fn parse(self, answer: &Answer<'_>) -> Result<T> {
-        (self.parse)(answer, None)
+        self.parse_at(answer, None)
     }
 
     /// As [`parse`](Self::parse), with the time a front-end read the answer at, for a
     /// parse step of [`new_at`](Self::new_at).
-    #[cfg(feature = "blocking")]
     pub(crate) fn parse_at(self, answer: &Answer<'_>, now: Option<jiff::Timestamp>) -> Result<T> {
-        (self.parse)(answer, now)
+        self.request.noted((self.parse)(answer, now))
     }
 
     /// Whether the call reads the body of a success.
@@ -747,6 +769,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+    use crate::request::RetryClass;
     use crate::wire::HeaderValue;
 
     #[derive(Debug, PartialEq, Deserialize)]
@@ -834,6 +857,59 @@ mod tests {
         assert_eq!(e.status(), StatusCode::OK);
         assert_eq!(*e.method(), Method::GET);
         assert_eq!(e.body(), r#"{"nom":"A"}"#);
+    }
+
+    /// The error text of `request` answered with `status` and a body of another shape.
+    fn told(request: ApiRequest, status: u16) -> alloc::string::String {
+        let h = Headers::new();
+        let call: Call<Info> = Call::json(request);
+        let error = call
+            .finish(&answer(status, &h, br#"{"nom":"A"}"#), None)
+            .unwrap_err();
+        alloc::format!("{error}")
+    }
+
+    #[test]
+    fn a_change_left_unknown_says_so() {
+        const DONE: &str = "may have been done";
+        // Unmarked: every class but `Safe`. Marked: a `Safe` one too.
+        let writes = [
+            ApiRequest::post("/x"),
+            ApiRequest::delete("/x"),
+            ApiRequest::delete("/x")
+                .retry(RetryClass::Safe)
+                .changes_state(None),
+        ];
+        let reads = [
+            ApiRequest::get("/x"),
+            ApiRequest::post("/x").retry(RetryClass::Safe),
+        ];
+        // 200 does not decode; 201 is a success not expected.
+        for status in [200, 201, 408, 429, 500, 503] {
+            for write in &writes {
+                assert!(told(write.clone(), status).contains(DONE), "{status}");
+            }
+            for read in &reads {
+                assert!(!told(read.clone(), status).contains(DONE), "{status}");
+            }
+        }
+        for status in [400, 401, 403, 404, 409] {
+            for write in &writes {
+                assert!(!told(write.clone(), status).contains(DONE), "{status}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_words_are_the_calls_own_or_fit_its_key() {
+        let keyed = ApiRequest::post("/x").idempotency_key("abc".parse().unwrap());
+        for status in [200, 502] {
+            let text = told(keyed.clone(), status);
+            assert!(text.contains("same idempotency key"), "{text}");
+            let own = told(ApiRequest::post("/x").changes_state("ask for it"), status);
+            assert!(own.ends_with("; ask for it"), "{own}");
+            assert!(!own.contains("may have been done"), "{own}");
+        }
     }
 
     #[test]

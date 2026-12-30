@@ -46,8 +46,13 @@ pub struct TransportError {
     kind: Kind,
     /// The expected status that arrived before the body broke off.
     status: Option<StatusCode>,
+    /// The outcome of a call that changes something is unknown: what to say about it.
+    /// Boxed, as `Error` stays small.
+    note: Option<Box<Note>>,
     source: Option<Source>,
 }
+
+struct Note(&'static str);
 
 /// What failed. Flags rather than one value: a connect that timed out is both.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -56,8 +61,6 @@ struct Kind {
     connect: bool,
     request: bool,
     body: bool,
-    /// With `body`: the call may have changed something at the bank.
-    write: bool,
     /// The SDK's own HTTP client could not be built; nothing was sent.
     setup: bool,
     /// The answer came from another URL than the request: not read.
@@ -85,7 +88,7 @@ impl TransportError {
 
     /// A success status to a write came, its body did not.
     fn answered_write(&self) -> bool {
-        self.kind.body && self.kind.write
+        self.kind.body && self.note.is_some()
     }
 
     /// No connection was made: the name did not resolve, the host refused or did not
@@ -122,6 +125,14 @@ impl TransportError {
         self.kind.body
     }
 
+    /// Marks a call that changes something and whose outcome is unknown: `note` ends the
+    /// text.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.note = Some(Box::new(Note(note)));
+        self
+    }
+
     /// Whether a front-end may repeat the request after this failure; `replay_safe`
     /// is [`ApiRequest::is_replay_safe`](crate::ApiRequest::is_replay_safe). Internal
     /// to the SDK's front-ends: the rules may change.
@@ -147,7 +158,6 @@ impl TransportError {
             // reqwest's `is_body` here is about the request's body: still sending.
             request: error.is_request() || error.is_body(),
             body: false,
-            write: false,
             setup: error.is_builder(),
             redirected: error.is_redirect(),
             // Building the request or the client, a redirect, a status turned into an
@@ -161,6 +171,7 @@ impl TransportError {
         Self {
             kind,
             status: None,
+            note: None,
             source: Some(Box::new(error.without_url())),
         }
     }
@@ -168,9 +179,8 @@ impl TransportError {
     /// The status that arrived before the body broke off, and whether the call may have
     /// changed something at the bank.
     #[cfg(any(feature = "tokio", feature = "blocking"))]
-    pub(crate) fn after_status(mut self, status: StatusCode, write: bool) -> Self {
+    pub(crate) fn after_status(mut self, status: StatusCode) -> Self {
         self.status = Some(status);
-        self.kind.write = write;
         self
     }
 
@@ -186,6 +196,7 @@ impl TransportError {
                 ..Kind::default()
             },
             status: None,
+            note: None,
             source: Some(Box::new(error.without_url())),
         }
     }
@@ -289,6 +300,7 @@ impl TransportError {
         Self {
             kind,
             status: None,
+            note: None,
             source,
         }
     }
@@ -323,6 +335,7 @@ impl TransportError {
                 ..Kind::default()
             },
             status: None,
+            note: None,
             source: Some(Box::new(error)),
         }
     }
@@ -337,6 +350,7 @@ impl TransportError {
                 ..Kind::default()
             },
             status: None,
+            note: None,
             source: None,
         }
     }
@@ -352,6 +366,7 @@ impl TransportError {
                 ..Kind::default()
             },
             status: None,
+            note: None,
             source: None,
         }
     }
@@ -363,11 +378,7 @@ impl TransportError {
             "reading the body of the answer timed out"
         } else {
             "the connection broke while the body of the answer was read"
-        })?;
-        if self.answered_write() {
-            f.write_str(": the operation may have been done, so check it before you repeat it")?;
-        }
-        Ok(())
+        })
     }
 
     fn message(&self) -> &'static str {
@@ -398,9 +409,13 @@ impl TransportError {
 impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.status {
-            Some(status) => self.fmt_answered(status, f),
-            None => f.write_str(self.message()),
+            Some(status) => self.fmt_answered(status, f)?,
+            None => f.write_str(self.message())?,
         }
+        if let Some(note) = &self.note {
+            write!(f, "; {}", note.0)?;
+        }
+        Ok(())
     }
 }
 
@@ -537,6 +552,7 @@ mod tests {
                 ..Kind::default()
             },
             status: None,
+            note: None,
             source: None,
         };
         assert!(!error.is_retryable(false));

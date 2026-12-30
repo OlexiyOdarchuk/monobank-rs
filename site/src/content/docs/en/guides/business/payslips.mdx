@@ -27,7 +27,7 @@ MONO_BUSINESS_TOKEN=... MONO_ALLOW_PAYSLIPS=yes-change-real-payslips \
     cargo run -p monobank --example business_payslips --features business -- send 2026-01
 ```
 
-A month is a `Period`: `"2026-01".parse()`, `Period::new(2026, 1)`, or `Period::from(date)`
+A month is a `Period`: `"2026-01".parse()`, `Period::new(2026, 1)`, or `Period::try_from(date)`
 from a `jiff` date. On the wire it is `YYYY-MM`.
 
 ## 1. Upload
@@ -61,7 +61,10 @@ from a file, one payslip line per line of the file:
 
 The SDK does not repeat the call itself: there is no idempotency key here. A repeat of
 the same upload updates the same employees with the same data, so after
-`Error::Transport` or a 5xx you may send it again, or check the status first.
+`Error::Transport` or a 5xx you may send it again, or check the status first. When the
+answer to an upload or a send breaks off or cannot be read, the error's text says the
+action may have been done. The `period` of these answers is `None` if the bank wrote no
+readable month.
 
 ## 2. Check the status
 
@@ -106,8 +109,10 @@ reaches errors or logs.
 - `Client::delete_payslip_import(period)`, `DELETE /ext/v1/payslip-imports?period=YYYY-MM`:
   the whole month with every payslip. It cannot be undone.
 
-Both are sent once: had the bank deleted and a proxy answered 502, a repeat would get 404
-for a delete that worked. After an error, check the status.
+Both are repeated after a lost connection, 429 and a temporary 5xx. For the import, a 404 on
+a repeat is success. For the list of payslips a 404 stays an error, and after an earlier
+attempt its text says the outcome is unknown: check the status. A 429 does not count as an
+attempt.
 
 ## Errors
 

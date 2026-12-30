@@ -125,7 +125,7 @@ async fn balances_send_the_dates() {
         query(&request),
         pairs(&[("dateFrom", "2026-01-01"), ("dateTo", "2026-01-31")])
     );
-    assert_eq!(days[0].date, date(2026, 1, 15));
+    assert_eq!(days[0].date, Some(date(2026, 1, 15)));
     assert!(!days[0].is_final);
     assert_eq!(
         days[0].balance_in(Currency::UAH).unwrap(),

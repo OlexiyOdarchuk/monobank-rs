@@ -293,6 +293,7 @@ struct DecodeErrorInner {
     status: StatusCode,
     source: serde_json::Error,
     body: String,
+    note: Option<&'static str>,
 }
 
 impl DecodeError {
@@ -312,7 +313,22 @@ impl DecodeError {
             status: status.into(),
             source,
             body: truncated_text(body),
+            note: None,
         }))
+    }
+
+    /// Whether a note was added.
+    pub(crate) fn has_note(&self) -> bool {
+        self.0.note.is_some()
+    }
+
+    /// Adds `note` to the error's text: what the caller should know although the
+    /// answer was not read. Never a value from the body.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
+        self
     }
 
     /// The HTTP method of the request.
@@ -379,13 +395,17 @@ impl fmt::Display for DecodeError {
         };
         write!(
             f,
-            "the answer of monobank to {} {} (HTTP {}) {what}, at line {}, column {}",
-            e.method,
-            e.route,
-            e.status,
-            self.line(),
-            self.column()
-        )
+            "the answer of monobank to {} {} (HTTP {}) {what}",
+            e.method, e.route, e.status
+        )?;
+        // A refusal by the SDK's own rules has no place in the body.
+        if self.line() > 0 {
+            write!(f, ", at line {}, column {}", self.line(), self.column())?;
+        }
+        if let Some(note) = e.note {
+            write!(f, "; {note}")?;
+        }
+        Ok(())
     }
 }
 
@@ -400,6 +420,7 @@ impl fmt::Debug for DecodeError {
             .field("line", &self.line())
             .field("column", &self.column())
             .field("body", &Omitted(e.body.len()))
+            .field("note", &e.note)
             .finish()
     }
 }
@@ -426,10 +447,16 @@ struct ResponseTooLargeInner {
     route: &'static str,
     status: StatusCode,
     limit: usize,
-    write: bool,
+    note: Option<&'static str>,
 }
 
 impl ResponseTooLarge {
+    /// Adds `note` to the error's text, as [`DecodeError::with_note`].
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
+        self
+    }
+
     /// An answer to `method route` with `status` that went past `limit` bytes.
     #[doc(hidden)]
     #[must_use]
@@ -439,14 +466,8 @@ impl ResponseTooLarge {
             route,
             status,
             limit,
-            write: false,
+            note: None,
         }))
-    }
-
-    /// The call may have changed something, which the text then says.
-    pub(crate) fn after_write(mut self) -> Self {
-        self.0.write = true;
-        self
     }
 
     /// The HTTP method of the request.
@@ -483,8 +504,8 @@ impl fmt::Display for ResponseTooLarge {
              the SDK stopped reading it",
             e.method, e.route, e.status, e.limit
         )?;
-        if e.write {
-            f.write_str(": the operation may have been done, so check it before you repeat it")?;
+        if let Some(note) = e.note {
+            write!(f, "; {note}")?;
         }
         Ok(())
     }
@@ -555,6 +576,8 @@ struct ApiErrorInner {
     body: String,
     html: bool,
     edge_block: bool,
+    /// What the SDK knows beyond the answer, added to `Display`.
+    note: Option<&'static str>,
 }
 
 impl ApiError {
@@ -612,7 +635,14 @@ impl ApiError {
             body: truncated_text(body),
             html,
             edge_block,
+            note: None,
         }))
+    }
+
+    /// Adds `note` to the error's text, as [`DecodeError::with_note`].
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
+        self
     }
 
     /// [`from_answer`](Self::from_answer) for the async front-end and the API crates'
@@ -803,10 +833,14 @@ impl fmt::Display for ApiError {
             // Visible ASCII, spaces and tabs only, so cut anywhere.
             Some(id) if !id.is_empty() => {
                 let shown = id.get(..MAX_SHOWN_TRACE_ID).unwrap_or(id);
-                write!(f, " (trace id {})", Escaped(shown))
+                write!(f, " (trace id {})", Escaped(shown))?;
             }
-            _ => Ok(()),
+            _ => {}
         }
+        if let Some(note) = e.note {
+            write!(f, "; {note}")?;
+        }
+        Ok(())
     }
 }
 
@@ -885,6 +919,7 @@ impl fmt::Debug for ApiError {
             .field("trace_id", &e.trace_id)
             .field("retry_after", &e.retry_after)
             .field("body", &Omitted(e.body.len()))
+            .field("note", &e.note)
             .finish()
     }
 }
