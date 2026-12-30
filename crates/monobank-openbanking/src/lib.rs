@@ -109,10 +109,9 @@
 //! not say how the bank enforces it, and the account calls give the consent id to the
 //! client's rate limiter as its key, so
 //! `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` paces each consent of 4
-//! calls a day.
-//! Repeated reads may count too: an account call makes up to 3 attempts by default, and
-//! the spec does not say whether each one is counted. Leave room in the budget for them,
-//! or turn repeats off with [`RetryPolicy::none`].
+//! calls a day. Use [`RetryPolicy::none`] beside it: the client's repeats wait for the
+//! limiter too, so with retries one failed read could hold the call for 12 hours. The
+//! spec does not say which calls the bank counts: repeated reads may count too.
 //!
 //! # Errors
 //!

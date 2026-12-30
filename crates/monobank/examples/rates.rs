@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use monobank::personal::{PublicClient, Rates};
-use monobank::{Currency, IntervalLimiter, Money};
+use monobank::{Currency, IntervalLimiter, Money, RetryPolicy};
 use tokio::sync::watch;
 
 // region: cache
@@ -135,7 +135,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
     // region: limiter
     // A safety net on top of the cache: if some loop asks too often, the client waits
     // instead of the bank answering HTTP 429 (and, for a flood, blocking the address).
+    // No repeats: they would wait for the limiter too, 5 minutes each.
     let client = PublicClient::builder()
+        .retry(RetryPolicy::none())
         .rate_limiter(IntervalLimiter::new(Duration::from_secs(5 * 60)))
         .build()?;
     // endregion

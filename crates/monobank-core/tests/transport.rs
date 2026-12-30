@@ -599,7 +599,7 @@ async fn decode_error_keeps_the_body() {
 }
 
 #[tokio::test]
-async fn limiter_is_asked_once_per_call() {
+async fn limiter_is_asked_before_every_attempt() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(503))
@@ -621,8 +621,147 @@ async fn limiter_is_asked_once_per_call() {
         .await
         .unwrap();
     assert_eq!(requests(&server).await, 3);
+    assert_eq!(limiter.0.load(Ordering::SeqCst), 3);
+    // The same method, route and key for every attempt of a call.
+    assert_eq!(*limiter.1.lock().unwrap(), [r#"GET /x Some("acc-1")"#; 3]);
+}
+
+#[tokio::test]
+async fn limiter_is_asked_once_for_a_call_that_is_not_repeated() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let limiter = Arc::new(CountingLimiter::default());
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(server.uri())
+        .retry(fast_retries())
+        .rate_limiter(Arc::clone(&limiter))
+        .build()
+        .unwrap();
+    t.execute::<ClientInfo>(ApiRequest::post("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_eq!(requests(&server).await, 1);
     assert_eq!(limiter.0.load(Ordering::SeqCst), 1);
-    assert_eq!(*limiter.1.lock().unwrap(), [r#"GET /x Some("acc-1")"#]);
+}
+
+#[tokio::test]
+async fn a_repeat_keeps_the_interval_of_the_limiter() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    let interval = Duration::from_millis(200);
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(server.uri())
+        .retry(fast_retries())
+        .rate_limiter(monobank_core::IntervalLimiter::new(interval))
+        .build()
+        .unwrap();
+    let started = Instant::now();
+    t.execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_eq!(requests(&server).await, 3);
+    assert!(started.elapsed() >= interval * 2, "{:?}", started.elapsed());
+}
+
+/// Lets the first request through; then its store is down.
+#[derive(Default)]
+struct FailsOnRepeat(AtomicUsize);
+
+impl RateLimiter for FailsOnRepeat {
+    fn acquire<'a>(
+        &'a self,
+        call: RateLimitContext<'a>,
+    ) -> BoxFuture<'a, monobank_core::Result<()>> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            Box::pin(async { Ok(()) })
+        } else {
+            FailingLimiter.acquire(call)
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_limiter_that_fails_on_a_repeat_gives_the_banks_answer() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(server.uri())
+        .retry(fast_retries())
+        .rate_limiter(FailsOnRepeat::default())
+        .build()
+        .unwrap();
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    // Not `RateLimiter`, which says that nothing was sent.
+    let Error::Api(e) = err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(e.status().as_u16(), 503);
+    assert_eq!(requests(&server).await, 1);
+}
+
+/// Writes to one log when the limiter is asked and when a request is signed.
+#[derive(Clone, Default)]
+struct OneLog(Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+impl OneLog {
+    fn write(&self, what: &'static str) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(what);
+    }
+}
+
+impl Authorizer for OneLog {
+    fn authorize(&self, _: &mut SignableRequest<'_>) -> monobank_core::Result<()> {
+        self.write("sign");
+        Ok(())
+    }
+}
+
+impl RateLimiter for OneLog {
+    fn acquire<'a>(&'a self, _: RateLimitContext<'a>) -> BoxFuture<'a, monobank_core::Result<()>> {
+        let log = self.clone();
+        Box::pin(async move {
+            // Written when the wait is over.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            log.write("limit");
+            Ok(())
+        })
+    }
+}
+
+/// However long the limiter waits, the signature is made after it: it covers the time.
+#[tokio::test]
+async fn every_attempt_is_signed_after_the_limiter() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let log = OneLog::default();
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(server.uri())
+        .retry(fast_retries().max_attempts(2))
+        .rate_limiter(log.clone())
+        .build()
+        .unwrap();
+    t.execute::<ClientInfo>(ApiRequest::get("/x"), &log)
+        .await
+        .unwrap_err();
+    assert_eq!(*log.0.lock().unwrap(), ["limit", "sign", "limit", "sign"]);
 }
 
 /// Its store is down.
@@ -1505,6 +1644,12 @@ async fn a_body_cut_short_is_a_body_error_and_is_not_repeated() {
 #[tokio::test]
 async fn a_copy_without_the_rate_limiter_skips_only_the_limiter() {
     let server = MockServer::start().await;
+    // The copy's call is repeated once: its repeat asks no limiter either.
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"ok"}"#))
         .mount(&server)
@@ -1512,6 +1657,7 @@ async fn a_copy_without_the_rate_limiter_skips_only_the_limiter() {
     let limiter = Arc::new(CountingLimiter::default());
     let t = Transport::builder("https://api.monobank.ua")
         .base_url(server.uri())
+        .retry(fast_retries())
         .rate_limiter(Arc::clone(&limiter))
         .user_agent("myshop/2.1")
         .build()
@@ -1537,7 +1683,7 @@ async fn a_copy_without_the_rate_limiter_skips_only_the_limiter() {
     // Both name the application, the copy too.
     assert_eq!(
         user_agents(&server).await,
-        [named_user_agent(), named_user_agent()]
+        [named_user_agent(), named_user_agent(), named_user_agent()]
     );
     assert!(format!("{free:?}").contains("rate_limiter: false"));
 }

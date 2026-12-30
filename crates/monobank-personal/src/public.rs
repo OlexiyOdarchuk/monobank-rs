@@ -185,6 +185,14 @@ mod with_tokio {
             }
         }
 
+        /// The same client without its rate limiter, for the webhook receiver's key
+        /// fetch, which the receiver's key cache limits.
+        pub(crate) fn without_rate_limiter(&self) -> Self {
+            Self {
+                transport: self.transport.without_rate_limiter(),
+            }
+        }
+
         /// Runs a call of this client: the front-end of [`calls`](crate::calls).
         pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
             self.transport.execute_call(call, &NoAuth).await

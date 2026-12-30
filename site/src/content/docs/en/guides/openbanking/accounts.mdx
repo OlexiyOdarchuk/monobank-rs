@@ -64,8 +64,9 @@ the call fails with `Error::Transport`, not with an HTTP status.
   this consent. The spec does not say how the bank enforces it. The account calls pass the
   consent id to the client's rate limiter as its key, so
   `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` keeps each consent within 4
-  calls a day. A read repeated after a temporary failure may count as well (the spec does
-  not say): leave room in the budget, or turn repeats off with `RetryPolicy::none()`.
+  calls a day. Turn the client's repeats off beside it with `.retry(RetryPolicy::none())`: a
+  repeat waits for the limiter too, so one failed read could hold the call for 12 hours.
+  The spec does not say which calls the bank counts: repeated reads may count too.
 - `start_consent_authorisation` returns the SCA link: send the customer there to confirm in
   the bank. With `.redirect_uri(url)` on the request, the bank sends them back to you.
   The address is sent as given, so the SDK checks the text itself: ASCII only
