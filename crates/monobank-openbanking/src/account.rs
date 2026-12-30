@@ -539,8 +539,10 @@ pub(crate) mod account_calls {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
-    /// `account` is blank, or `psu_ip_address` is IPv6.
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is
+    /// blank, or `psu_ip_address` is IPv6. A blank `account` is not refused here but
+    /// when the path is built, by [`ApiRequest::path`](monobank_core::ApiRequest::path)
+    /// of the call's request; nothing can be sent before that.
     #[doc(alias = "/v2/accounts/{accountId}/balances")]
     #[doc(alias = "getBalances")]
     pub fn balances(
@@ -647,7 +649,6 @@ pub(crate) mod account_calls {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug)]
 pub struct TransactionsPager {
     consent: ConsentId,
     account: AccountId,
@@ -660,6 +661,21 @@ pub struct TransactionsPager {
     seen: BTreeSet<PageId>,
     /// The last page's next cursor was already followed.
     looped: bool,
+}
+
+impl fmt::Debug for TransactionsPager {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransactionsPager")
+            .field("consent", &self.consent)
+            .field("account", &self.account)
+            // Personal data, masked as in the clients' `Debug`.
+            .field("psu_ip_address", &redact_opt(self.psu_ip_address.as_ref()))
+            .field("query", &self.query)
+            .field("pending", &self.pending)
+            .field("seen", &self.seen)
+            .field("looped", &self.looped)
+            .finish()
+    }
 }
 
 impl TransactionsPager {
@@ -688,9 +704,10 @@ impl TransactionsPager {
     ///
     /// # Errors
     ///
-    /// Once, then `None`: [`Error::InvalidRequest`] if the call cannot be made (an
-    /// empty consent or account id, an IPv6 address); [`Error::Decode`] if the last
-    /// page's next cursor was already followed.
+    /// Once, then `None`: [`Error::InvalidRequest`] if the call cannot be made (a blank
+    /// consent id, an IPv6 address); [`Error::Decode`] if the last page's next cursor
+    /// was already followed. A blank account id is refused later, when the path of the
+    /// call's request is built ([`ApiRequest::path`](monobank_core::ApiRequest::path)).
     pub fn next_call(&mut self) -> Option<Result<Call<TransactionsPage>>> {
         if self.looped {
             self.looped = false;
@@ -783,6 +800,49 @@ mod tests {
             query = query.page(PageId::new(start));
         }
         TransactionsPager::new(ConsentId::new("c1"), AccountId::new("a"), query, None)
+    }
+
+    /// As the docs of the pure calls say: the consent id is refused by the call, the
+    /// account id by the path, so nothing can be sent to `/v2/accounts//balances`.
+    #[test]
+    fn a_blank_account_id_is_refused_when_the_path_is_built() {
+        let (consent, blank) = (ConsentId::new("c1"), AccountId::new(" "));
+        let call = account_calls::balances(&consent, &blank, None).unwrap();
+        assert!(matches!(
+            call.request().path(),
+            Err(Error::InvalidRequest(_))
+        ));
+        assert!(matches!(
+            call.request().path_and_query(),
+            Err(Error::InvalidRequest(_))
+        ));
+        let consent = ConsentId::new(" ");
+        assert!(matches!(
+            account_calls::balances(&consent, &AccountId::new("a"), None),
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+
+    /// As both clients do with the address pinned by `with_psu_ip_address`.
+    #[test]
+    fn debug_of_the_pager_hides_the_customers_address() {
+        let pager = |ip: Option<&str>| {
+            TransactionsPager::new(
+                ConsentId::new("c1"),
+                AccountId::new("acc-1"),
+                TransactionsQuery::new(BookingStatus::Booked),
+                ip.map(|ip| ip.parse().unwrap()),
+            )
+        };
+        let with = pager(Some("203.0.113.7"));
+        for debug in [format!("{with:?}"), format!("{with:#?}")] {
+            assert!(!debug.contains("203.0.113.7"), "{debug}");
+            assert!(debug.contains("***"), "{debug}");
+            assert!(debug.contains("acc-1"), "{debug}");
+        }
+        // Whether there is an address stays visible.
+        let without = format!("{:?}", pager(None));
+        assert!(without.contains("psu_ip_address: None"), "{without}");
     }
 
     /// The path and query of the pager's next call, `None` at the end.

@@ -1,1 +1,3 @@
 - Open Banking: add pure calls, a statement pager and blocking clients with mutual TLS. Models and calls build without the standard library.
+- Open Banking: `TransactionsPager`: `Debug` masks what the clients mask.
+- Open Banking: new features `std` and `tokio` (both default) and `blocking`. A build with `default-features = false` that used the async client now needs the `tokio` feature (the `monobank` crate turns it on by itself).
