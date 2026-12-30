@@ -13,7 +13,8 @@ use futures_util::StreamExt as _;
 use monobank_personal::jar::{JarClient, LongJarId, ShortJarId};
 use monobank_personal::payment::{ExternalId, Payee, PaymentId, PaymentRequest};
 use monobank_personal::{
-    AccountId, Client, Currency, Error, Money, PublicClient, RetryPolicy, Secret, Timestamp, blocking,
+    AccountId, Client, Currency, Error, Money, PublicClient, RetryPolicy, Secret, Timestamp,
+    blocking,
 };
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -517,12 +518,15 @@ async fn a_blank_body_id_is_refused_before_sending() {
         assert_refused(c.client.payment_status(&payment).await, "paymentId");
         assert_refused(c.client.cancel_payment(&payment).await, "paymentId");
         assert_refused(c.client.create_payment(&order).await, "externalId");
+        let from_account = order_with("order-1").account(AccountId::new(blank));
+        assert_refused(c.client.create_payment(&from_account).await, "account");
         let (jar, client) = (c.blocking_jar.clone(), c.blocking.clone());
         tokio::task::spawn_blocking(move || {
             assert_refused(jar.by_short_id(&short), "short jar id");
             assert_refused(client.payment_status(&payment), "paymentId");
             assert_refused(client.cancel_payment(&payment), "paymentId");
             assert_refused(client.create_payment(&order), "externalId");
+            assert_refused(client.create_payment(&from_account), "account");
         })
         .await
         .unwrap();
@@ -538,12 +542,16 @@ async fn a_body_id_with_spaces_inside_is_sent() {
     let send = MockServer::start().await;
     let c = clients(&api, &send);
     let (short, payment) = (ShortJarId::new(" a b "), PaymentId::new(" a b "));
-    let order = order_with(" a b ");
+    let order = order_with(" a b ").account(AccountId::new(" a b "));
     // Nothing is mounted, so the mock server answers 404: the request reached it.
     let is_sent = |error| matches!(error, Error::Api(_));
     assert!(is_sent(c.jar.by_short_id(&short).await.unwrap_err()));
-    assert!(is_sent(c.client.payment_status(&payment).await.unwrap_err()));
-    assert!(is_sent(c.client.cancel_payment(&payment).await.unwrap_err()));
+    assert!(is_sent(
+        c.client.payment_status(&payment).await.unwrap_err()
+    ));
+    assert!(is_sent(
+        c.client.cancel_payment(&payment).await.unwrap_err()
+    ));
     assert!(is_sent(c.client.create_payment(&order).await.unwrap_err()));
     let (jar, client) = (c.blocking_jar.clone(), c.blocking.clone());
     tokio::task::spawn_blocking(move || {

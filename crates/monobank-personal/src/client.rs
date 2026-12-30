@@ -3,7 +3,9 @@
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 use core::time::Duration;
 
-use monobank_core::{ApiRequest, Call, Error, InvalidRequest, Result, RetryClass, Secret};
+use monobank_core::{
+    ApiRequest, Call, Error, InvalidRequest, Result, RetryClass, Secret, is_blank,
+};
 use serde::Serialize;
 
 #[cfg(feature = "blocking")]
@@ -108,7 +110,7 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// [`Error::InvalidRequest`] for an invalid token header, amount below 1 UAH,
-    /// other currency, invalid field lengths or malformed callback URL, or a receiver
+    /// other currency, an empty or blank `externalId` or `account`, invalid field lengths or malformed callback URL, or a receiver
     /// in another format than the spec states (nothing is sent; the message never
     /// quotes the value): an iban of `UA` and 27 digits, a code of 1 to 20 digits, a
     /// card of 13 to 19 digits with a valid Luhn check digit, a phone `0XXXXXXXXX` or
@@ -166,7 +168,7 @@ monobank_core::endpoints! {
     /// [`Error::Api`] for an invalid request or an unknown or another client's id
     /// (400), disabled payments or unknown client (403), unsupported method (405),
     /// throttling (429) or an internal error (500).
-    /// [`Error::InvalidRequest`] for an empty `id` (nothing is sent) or an invalid token
+    /// [`Error::InvalidRequest`] for an empty or blank `id` (nothing is sent) or an invalid token
     /// header.
     /// [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`] if the
     /// reply is unavailable, malformed or over the limit.
@@ -203,7 +205,7 @@ monobank_core::endpoints! {
     /// [`Error::Api`] if the payment is unknown or no longer awaiting confirmation
     /// (400), payments are disabled or the client is unknown (403), the method is
     /// unsupported (405), or the bank reports throttling (429) or an internal error (500).
-    /// [`Error::InvalidRequest`] for an empty `id` (nothing is sent) or an invalid token
+    /// [`Error::InvalidRequest`] for an empty or blank `id` (nothing is sent) or an invalid token
     /// header. After [`Error::Transport`],
     /// [`Error::Decode`] or [`Error::ResponseTooLarge`], check [`Self::payment_status`].
     ///
@@ -340,8 +342,8 @@ monobank_core::endpoints! {
 
 /// The request of `payment/status` and `payment/cancel`: the same body on two routes.
 fn payment_by_id(route: &'static str, id: &PaymentId, retry: RetryClass) -> Result<ApiRequest> {
-    if id.as_str().is_empty() {
-        return Err(invalid("paymentId is empty"));
+    if is_blank(id.as_str()) {
+        return Err(invalid("paymentId is empty or blank"));
     }
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -393,9 +395,12 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
     if payment
         .account
         .as_ref()
-        .is_some_and(|id| id.as_str().trim().is_empty())
+        .is_some_and(|id| is_blank(id.as_str()))
     {
         return Err(invalid("account must not be blank"));
+    }
+    if is_blank(payment.external_id.as_str()) {
+        return Err(invalid("externalId is empty or blank"));
     }
     if payment.external_id.as_str().chars().count() > 50 {
         return Err(invalid("externalId must have at most 50 characters"));

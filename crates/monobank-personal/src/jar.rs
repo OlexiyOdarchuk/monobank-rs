@@ -446,7 +446,7 @@ monobank_core::endpoints! {
     ///   `send.monobank.ua` sends some of these with HTTP 200 (go-monobank-sdk saw
     ///   `NOT_FOUND` and `TMR`, too many requests); such an answer is an error too, with
     ///   [`status`](ApiError::status) 200.
-    /// - [`Error::InvalidRequest`]: `id` is empty; nothing was sent.
+    /// - [`Error::InvalidRequest`]: `id` is empty or blank; nothing was sent.
     /// - [`Error::Transport`]: no answer.
     /// - [`Error::Decode`]: the answer has another shape.
     /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
@@ -454,8 +454,8 @@ monobank_core::endpoints! {
     #[doc(alias = "/api/handler")]
     #[doc(alias = "send.monobank.ua")]
     pub fn by_short_id(&self, id: &ShortJarId) -> JarPage {
-        if id.as_str().is_empty() {
-            return Err(InvalidRequest::new("the short jar id is empty").into());
+        if monobank_core::is_blank(id.as_str()) {
+            return Err(InvalidRequest::new("the short jar id is empty or blank").into());
         }
         short_id_call(id)?
     }

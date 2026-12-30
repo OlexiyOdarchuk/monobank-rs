@@ -24,8 +24,7 @@ use monobank_business::statement::{PaymentLookup, StatementQuery};
 use monobank_business::webhooks::WebhookSettings;
 use monobank_business::{
     Currency, Error, ExternalReference, Iban, IdempotencyKey, Inn, Money, Page, PaymentId,
-    RetryPolicy,
-    Secret, Timestamp, blocking,
+    RetryPolicy, Secret, Timestamp, blocking,
 };
 use support::{TOKEN, mount, setup};
 use wiremock::{MockServer, Request};
