@@ -36,6 +36,8 @@ const FRAGMENT: &str = "the webhook URL must not have a fragment";
 fn check_parsed(url: &str) -> Result<()> {
     use url::{Host, Url};
 
+    // Before parsing, which would make a host of the path in `https:/path`.
+    monobank_core::ensure_explicit_host(url, "the webhook URL")?;
     let parsed = Url::parse(url).map_err(|_| invalid(NOT_ABSOLUTE))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
         return Err(invalid(NOT_HTTPS));
@@ -287,6 +289,14 @@ mod tests {
         ("/hook", "invalid"),
         ("ftp://example.com/hook", "invalid"),
         ("mailto://example.com", "invalid"),
+        ("http:/s3cret/x", "invalid"),
+        ("http:///s3cret/x", "invalid"),
+        ("http:s3cret/x", "invalid"),
+        ("https:/s3cret/v1", "invalid"),
+        ("https:///s3cret/v1", "invalid"),
+        ("https:s3cret/x", "invalid"),
+        ("https:\\s3cret\\x", "invalid"),
+        ("https:\\\\example.com\\hook", "invalid"),
         ("https://user:pw@example.com/hook", "invalid"),
         ("https://user@example.com/hook", "invalid"),
         ("https://example.com/hook#top", "invalid"),
@@ -338,7 +348,6 @@ mod tests {
             " https://example.com/hook",
             "https://example.com/hook ",
             "https://example.com/ho\tok",
-            "https:\\\\example.com\\hook",
             "https://Example.com/hook",
             "https://приклад.укр/hook",
             // Valid punycode, but the text check cannot tell it from invalid.
@@ -346,8 +355,6 @@ mod tests {
             "http://127.1/hook",
             "http://LOCALHOST/hook",
             "https://example..com/hook",
-            "https:///hook",
-            "https:example.com/hook",
         ] {
             assert!(check_text(url).is_err(), "text: {url}");
             assert!(check_parsed(url).is_ok(), "parsed: {url}");

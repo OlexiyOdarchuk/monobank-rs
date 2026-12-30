@@ -1,6 +1,8 @@
 //! Terminals in a smartphone (tap to phone, T2P): the merchant's phones that take cards,
 //! and the status of a payment one of them took.
 
+use core::fmt;
+
 use monobank_core::{ApiRequest, Call, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,7 @@ use crate::client::Client;
 use crate::common::require_id;
 use crate::common::{ListBody, MaskedPan, Rrn};
 use crate::prelude::*;
+use crate::redact::Redacted;
 
 const TERMINALS: &str = "/api/merchant/t2p/terminal/list";
 const PAYMENT_STATUS: &str = "/api/merchant/t2p/terminal/payment/external/status";
@@ -23,8 +26,9 @@ id_type! {
     pub struct ExternalPaymentId;
 }
 
-/// A terminal in a smartphone, from [`Client::t2p_terminals`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A terminal in a smartphone, from [`Client::t2p_terminals`]. `Debug` hides its name,
+/// which is free text.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct T2pTerminal {
     /// The terminal's code (`code`).
@@ -35,6 +39,16 @@ pub struct T2pTerminal {
     /// The terminal id (`terminal`).
     #[serde(default)]
     pub terminal: String,
+}
+
+impl fmt::Debug for T2pTerminal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("T2pTerminal")
+            .field("code", &self.code)
+            .field("name", &Redacted)
+            .field("terminal", &self.terminal)
+            .finish()
+    }
 }
 
 monobank_core::string_enum! {
@@ -196,5 +210,25 @@ monobank_core::endpoints! {
         ApiRequest::get(PAYMENT_STATUS)
             .query("externalPaymentId", payment.as_str())
             .limiter_key(payment.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_terminals_debug_hides_its_name() {
+        let terminal = T2pTerminal {
+            code: "c-1".into(),
+            name: "Ivan's phone".into(),
+            terminal: "MI000001".into(),
+        };
+        let debug = format!("{terminal:?}");
+        assert!(!debug.contains("Ivan"), "{debug}");
+        assert!(
+            debug.contains("***") && debug.contains("MI000001"),
+            "{debug}"
+        );
     }
 }

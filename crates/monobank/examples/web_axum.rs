@@ -267,8 +267,8 @@ async fn serve(
     }
     let time_is_up = async {
         // First the relay: a waiting pull and the bank's POSTs to the personal webhook are
-        // answered 503 at once (the bank delivers again later). The business webhook works
-        // as usual until the next step.
+        // answered 503 at once (the spec does not say whether the bank delivers again). The
+        // business webhook works as usual until the next step.
         receiver.relay().shutdown(limits.relay).await;
         // Then the server: it takes no new connections, and requests in flight finish.
         // axum waits for them without a limit, so the limit is here.

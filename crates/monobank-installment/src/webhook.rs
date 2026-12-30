@@ -256,7 +256,7 @@ type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
 ///
 /// - **Recommended:** [`handle`](Self::handle), one call that runs your closure on a
 ///   new state of an order; if the closure succeeds, the state is confirmed, and if it
-///   fails, the state is released and the answer is 500, so the bank's redelivery is
+///   fails, the state is released and the answer is 500, so a redelivery is
 ///   processed. With the `axum` feature, `into_router` gives a ready axum router built
 ///   on it.
 /// - [`receive`](Self::receive) returns a [`Pending`] state for you to process; then
@@ -265,10 +265,10 @@ type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
 ///
 /// A new state is claimed in the deduper for a lease
 /// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s): a delivery of the same state
-/// while the lease holds is answered 503 ([`WebhookError::InProgress`]), and the bank
-/// tries again later. If the processing never ends (the process crashed, the request
-/// was dropped), the lease runs out and the bank's next attempt is processed: the state
-/// is not lost.
+/// while the lease holds is answered 503 ([`WebhookError::InProgress`]).
+/// The bank does not document retries for installment callbacks.
+/// If processing stops before confirmation, the lease expires and the receiver
+/// can process a later attempt.
 ///
 /// **Run `handle` and `receive` in a task of their own** (`tokio::spawn`, then await
 /// the handle), as `into_router` does. When the bank stops waiting for the answer, most
@@ -299,7 +299,7 @@ type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
 ///
 /// Every failure of `handle`, `receive` and `into_router` is logged as a `tracing`
 /// event with its variant and status only (no body, no order id, no error text):
-/// `debug` for what anyone on the internet can cause (401, 413, and a state in
+/// `debug` for what anyone on the internet can cause (401, 408, 413, and a state in
 /// progress), `warn` for the rest (400, an empty secret, a failed deduper, a failed
 /// handler). To count or alert on them, give
 /// [`on_rejected`](ReceiverBuilder::on_rejected).
@@ -435,7 +435,7 @@ impl Receiver {
     /// `Ok` for a new state your handler processed (the state is then confirmed) and
     /// for a redelivery of one already processed (the handler does not run): answer
     /// both with 200. If the handler fails, the state is released and the result is
-    /// [`WebhookError::Handler`] (500), so the bank's redelivery runs the handler
+    /// [`WebhookError::Handler`] (500), so a redelivery runs the handler
     /// again. A delivery that comes while another delivery of the state is being
     /// handled gets [`WebhookError::InProgress`] (503). The handler runs inside the
     /// request: answer quickly, put long work on a queue, and keep it well inside the
@@ -503,7 +503,7 @@ impl Receiver {
     ///   claimed it for the [lease](ReceiverBuilder::dedup_lease). When your processing
     ///   succeeded, call [`pending.confirm()`](Pending::confirm), so later deliveries
     ///   are duplicates; when it failed, call [`pending.release()`](Pending::release)
-    ///   before answering with an error, so the bank's redelivery is processed.
+    ///   before answering with an error, so a redelivery is processed.
     /// - [`Delivery::Duplicate`]: a redelivery of a state already processed.
     ///
     /// Answer both with 200. A `Pending` dropped without confirm or release is safe:
@@ -721,8 +721,8 @@ impl ReceiverBuilder {
 
     /// Calls `hook` with every failure of [`handle`](Receiver::handle),
     /// [`receive`](Receiver::receive), `into_router` (feature `axum`) and
-    /// `into_actix_resource` (feature `actix-web`; a body over the limit, refused while
-    /// it is read, included), before it is answered: to
+    /// `into_actix_resource` (feature `actix-web`; including an oversized body (413)
+    /// or an incomplete body (408)), before it is answered: to
     /// count them in your metrics or to alert on them. Unset by default; the failures
     /// are logged either way (see [`Receiver`]).
     ///
@@ -828,7 +828,7 @@ mod with_axum {
         /// [`Router::nest`]. Bodies over
         /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused with
         /// 413 while they are read. A handler error answers 500 and the state is
-        /// released, so the bank delivers it again; other failures answer
+        /// released, allowing a later retry; other failures answer
         /// [`WebhookError::status`](crate::webhook::WebhookError::status) with a short
         /// fixed text (503 for a delivery of a
         /// state another one is processing). Other methods get 405.
@@ -838,13 +838,12 @@ mod with_axum {
         /// Each POST runs in a task of its own (`tokio::spawn`), so the handler
         /// finishes even when the bank stops waiting and axum drops the request, and is
         /// not stopped halfway. If the handler panics, the answer is 500 and the state
-        /// is released, so the redelivery runs it again.
+        /// is released, so a redelivery can run it again.
         ///
         /// Every failure (a body over the limit included) is logged with its variant
         /// and status, and given to
-        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. Other failures
-        /// to read the body, such as a client that disconnects halfway, are answered as
-        /// axum answers them and not reported.
+        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. A body cut off mid-request
+        /// gets the same reporting and a 408 (`IncompleteBody`).
         ///
         /// Needs the `axum` feature.
         ///

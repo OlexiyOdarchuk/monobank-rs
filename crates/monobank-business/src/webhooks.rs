@@ -18,7 +18,9 @@
 
 use core::fmt;
 
-use monobank_core::{ApiRequest, Error, Result, Secret, endpoints};
+use monobank_core::{
+    ApiRequest, Error, InvalidRequest, Result, Secret, endpoints, ensure_explicit_host,
+};
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 use url::Url;
@@ -118,17 +120,20 @@ impl WebhookSettings {
                 "the webhook signing secret must differ from the token secret",
             ));
         }
-        check_url(&self.token_url, "the webhook token URL is not a URL")?;
-        check_url(&self.hook_url, "the webhook URL is not a URL")
+        check_url(&self.token_url, "the webhook token URL")?;
+        check_url(&self.hook_url, "the webhook URL")
     }
 }
 
 /// The bank calls these URLs and takes HTTPS only; a loopback address would be the
 /// bank's own machine, so it gets no exception.
 fn check_url(text: &str, what: &'static str) -> Result<()> {
-    let url = Url::parse(text).map_err(|_| invalid(what))?;
+    // Before parsing, which would make a host of the path in `https:/path`.
+    ensure_explicit_host(text, what)?;
+    let not_a_url = || Error::from(InvalidRequest::new(format!("{what} is not a URL")));
+    let url = Url::parse(text).map_err(|_| not_a_url())?;
     if !url.has_host() {
-        return Err(invalid(what));
+        return Err(not_a_url());
     }
     match url.scheme() {
         "https" => Ok(()),
@@ -265,6 +270,33 @@ mod tests {
             settings("a", "b", "http://127.0.0.1:8080/token").check(),
             Err(Error::InsecureUrl(_))
         ));
+    }
+
+    #[test]
+    fn a_url_without_two_slashes_is_refused_unquoted() {
+        for url in [
+            "http:/s3cret/x",
+            "http:///s3cret/x",
+            "http:s3cret/x",
+            "https:/s3cret/v1",
+            "https:///s3cret/v1",
+            "https:s3cret/x",
+            "https:\\s3cret\\x",
+        ] {
+            let error = settings("a", "b", url).check().unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{url}: {error:?}"
+            );
+            assert!(!format!("{error} {error:?}").contains("s3cret"), "{url}");
+        }
+        for url in [
+            "HTTPS://Api.company.example/t",
+            "https://api.company.example:8443/t",
+            "https://[2001:db8::1]/t",
+        ] {
+            assert!(settings("a", "b", url).check().is_ok(), "{url}");
+        }
     }
 
     #[test]

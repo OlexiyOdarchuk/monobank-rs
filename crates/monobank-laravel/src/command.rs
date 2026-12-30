@@ -5,6 +5,7 @@
 //! may leave out an object file nothing refers to, which drops the command with no error.
 
 use laravel::console::{Console, clap};
+use monobank::personal::__private::ensure_explicit_host;
 use url::Url;
 
 use crate::config::{MonobankConfig, PERSONAL_WEBHOOK_PATH_SECRET, valid_path_secret};
@@ -53,6 +54,14 @@ struct Target {
 
 impl Target {
     fn parse(given: String) -> Result<Self, String> {
+        // Before parsing, which would make a host of the path in `https:/path`.
+        if ensure_explicit_host(&given, "the URL").is_err() {
+            return Err(
+                "the URL is not an absolute URL: `//` and a host must follow the scheme; \
+                 nothing was sent"
+                    .to_owned(),
+            );
+        }
         // `url::Url` reads the way a browser does (a backslash is a slash, the scheme and
         // host are lower-cased), so the origin shown is the one that is sent to.
         match Url::parse(&given) {
@@ -248,6 +257,24 @@ mod tests {
             .unwrap();
         assert!(!error.contains("SECRET"), "{error}");
         assert!(error.contains("nothing was sent"), "{error}");
+    }
+
+    #[test]
+    fn a_url_without_two_slashes_is_refused_without_quoting_it() {
+        for url in [
+            "http:/s3cret/x",
+            "http:///s3cret/x",
+            "http:s3cret/x",
+            "https:/s3cret/v1",
+            "https:///s3cret/v1",
+            "https:s3cret/x",
+            "https:\\s3cret\\x",
+        ] {
+            let error = Target::parse(url.to_owned()).err().unwrap();
+            assert!(!error.contains("s3cret"), "{url}: {error}");
+            assert!(error.contains("nothing was sent"), "{url}: {error}");
+        }
+        assert_eq!(target("http://[::1]:9/x").origin(), "http://[::1]:9");
     }
 
     #[test]

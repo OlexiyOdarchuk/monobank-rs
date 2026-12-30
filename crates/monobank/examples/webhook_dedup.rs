@@ -137,7 +137,7 @@ impl Deduper for TableDeduper {
     ) -> BoxFuture<'a, monobank::Result<Claim>> {
         Box::pin(async move {
             // Unique across instances. A store that fails returns `Error::Deduper`,
-            // which the receiver answers 503, so the bank delivers again later.
+            // which the receiver answers 503.
             let token = ClaimToken::random()?;
             let now = self.now();
             let mut table = self.table();

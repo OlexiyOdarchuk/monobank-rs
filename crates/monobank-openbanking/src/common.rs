@@ -56,6 +56,7 @@ id_type! {
 }
 
 id_type! {
+    #[no_debug]
     /// The bank's id of an account under a consent (`resourceId`, the `{accountId}` of
     /// the paths), from [`Client::accounts`](crate::Client::accounts). Not the IBAN.
     ///
@@ -65,6 +66,12 @@ id_type! {
     #[doc(alias = "resourceId")]
     #[doc(alias = "accountId")]
     pub struct AccountId;
+}
+
+impl fmt::Debug for AccountId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccountId(***)")
+    }
 }
 
 id_type! {
@@ -619,7 +626,8 @@ pub(crate) struct Initial<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for Initial<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(first) = self.0.chars().next() {
+        let mut chars = self.0.chars();
+        if let (Some(first), Some(_)) = (chars.next(), chars.next()) {
             write!(f, "{first}")?;
         }
         f.write_str("***")
@@ -642,8 +650,8 @@ impl<'a> Ends<'a> {
 impl fmt::Debug for Ends<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const TAIL: usize = 4;
-        let count = self.value.chars().count();
-        if count <= self.head + TAIL + 2 {
+        let count = self.value.len();
+        if !self.value.is_ascii() || count <= self.head + TAIL + 2 {
             return f.write_str("***");
         }
         let head: String = self.value.chars().take(self.head).collect();
@@ -672,30 +680,27 @@ impl fmt::Debug for UrlOrigin<'_> {
 #[cfg(feature = "std")]
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match Url::parse(self.0) {
-            // http(s), ws(s) and ftp: scheme, host and port.
-            Ok(url) if url.origin().is_tuple() => {
-                write!(f, "{}/***", url.origin().ascii_serialization())
+        // Parsing alone can turn a path into a host (https:///x) or lift a nested
+        // origin out of a blob URL. Require the authority in the original text.
+        if let Ok(url) = Url::parse(self.0)
+            && let Some((scheme, rest)) = self.0.split_once("://")
+            && scheme.eq_ignore_ascii_case(url.scheme())
+            && !rest.is_empty()
+            && !rest.starts_with(['/', '\\', '\t', '\r', '\n'])
+        {
+            let origin = url.origin();
+            if origin.is_tuple() {
+                return write!(f, "{}/***", origin.ascii_serialization());
             }
-            // An app's own scheme (`myapp://`) has an opaque origin (`null`), and its
-            // "host" or path can carry anything: the scheme only. Without `//` after
-            // the colon the "scheme" may be a user name of a mistyped URL
-            // (`ivan:secret@host`), so nothing is shown.
-            Ok(url) if has_authority(self.0, url.scheme()) => {
-                write!(f, "{}://***", url.scheme())
-            }
-            _ if self.0.is_empty() => f.write_str("\"\""),
-            _ => f.write_str("***"),
+            // An app URL can carry personal data even in its host.
+            return write!(f, "{}://***", url.scheme());
+        }
+        if self.0.is_empty() {
+            f.write_str("\"\"")
+        } else {
+            f.write_str("***")
         }
     }
-}
-
-#[cfg(feature = "std")]
-/// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
-/// does not change its length.
-fn has_authority(text: &str, scheme: &str) -> bool {
-    text.get(scheme.len()..)
-        .is_some_and(|rest| rest.starts_with("://"))
 }
 
 /// A date of a statement row (`2024-01-01`), read leniently: anything that is not a
@@ -737,6 +742,33 @@ where
 mod tests {
     use super::*;
 
+    #[test]
+    fn initials_hide_single_characters() {
+        for (name, shown) in [("", "***"), ("A", "***"), ("Ї", "***"), ("Їж", "Ї***")] {
+            assert_eq!(format!("{:?}", Initial(name)), shown);
+        }
+    }
+
+    #[test]
+    fn iban_mask_boundaries() {
+        for (iban, shown) in [
+            ("UA12345", "Iban(***)"),
+            ("UA123456", "Iban(***)"),
+            ("UA1234567", "Iban(UA***4567)"),
+            ("UA123Ї4567", "Iban(***)"),
+        ] {
+            assert_eq!(format!("{:?}", Iban::new(iban)), shown);
+        }
+    }
+
+    #[test]
+    fn debug_hides_account_ids() {
+        let id = AccountId::new("private-account");
+        assert_eq!(format!("{id:?}"), "AccountId(***)");
+        assert_eq!(format!("{id:#?}"), "AccountId(***)");
+        assert_eq!(id.as_str(), "private-account");
+    }
+
     /// Without a URL parser the whole URL is hidden; only an empty one shows as such.
     #[cfg(not(feature = "std"))]
     #[test]
@@ -766,7 +798,14 @@ mod tests {
             ("", "\"\""),
             ("not a url", "***"),
             ("mailto:ivan@e.example", "***"),
-            ("myapp://x", "myapp://***"),
+            ("myapp://shop/x", "myapp://***"),
+            ("HTTPS://Shop.Example:443/x", "https://shop.example/***"),
+            ("https:x", "***"),
+            ("https:/x/y", "***"),
+            ("https:///x/y", "***"),
+            ("http:///x", "***"),
+            ("blob:https://h/x", "***"),
+            ("file:///etc/passwd", "***"),
             ("MyApp://pay/1042?code=77", "myapp://***"),
             ("myapp:done", "***"),
             // A mistyped URL: its "scheme" is a user name.

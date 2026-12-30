@@ -50,7 +50,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 /// | [`InsecureUrl`](Error::InsecureUrl) | A client, or a webhook relay target, was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly: `allow_insecure_base_url(true)` for a client, `allow_insecure_relay_targets(true)` for relay targets. |
 /// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
 /// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`][rate-limiter] failed (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
-/// | [`Deduper`](Error::Deduper) | Your own webhook [`Deduper`][deduper] failed (its store is down). | See its error; a webhook receiver answers 503 and the bank delivers again. |
+/// | [`Deduper`](Error::Deduper) | Your own webhook [`Deduper`][deduper] failed (its store is down). | See its error; a webhook receiver answers 503 (whether the bank delivers again depends on the API). |
 /// | [`PageOverflow`](Error::PageOverflow) | A paginator met a whole answer's worth of rows (or more) at one second, which no request can split; some rows of that second may be missing. It ends the stream; the rows before it are correct. | The stream's docs say what it read: the personal statement stops at [`PageOverflow::at`] (for older rows, start a new range that ends a second before it); the corp-api statement has read the rest of its period. |
 ///
 /// It implements `std::error::Error + Send + Sync + 'static`, so it goes into `anyhow`,

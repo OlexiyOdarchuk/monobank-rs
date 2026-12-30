@@ -505,10 +505,10 @@ mod with_tokio {
     use core::fmt;
 
     use monobank_core::{Call, NoAuth, Result, Transport, TransportBuilder};
-    use url::Url;
 
     use super::{SEND_BASE_URL, SHORT_ID_ROUTE};
     use crate::public::API_BASE_URL;
+    use crate::redact::UrlOrigin;
     // Names the docs link to; the code needs them only through paths.
     #[cfg(doc)]
     use crate::Error;
@@ -615,12 +615,7 @@ mod with_tokio {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             // Only the origin: the text is not checked yet and may hold a password or a
             // query string.
-            let send_origin = self.send_base_url.as_deref().map(|url| {
-                Url::parse(url).map_or_else(
-                    |_| "<invalid>".to_owned(),
-                    |u| u.origin().ascii_serialization(),
-                )
-            });
+            let send_origin = self.send_base_url.as_deref().map(UrlOrigin);
             f.debug_struct("JarClientBuilder")
                 .field("transport", &self.transport)
                 .field("send_base_url", &send_origin)

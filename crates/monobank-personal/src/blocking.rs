@@ -47,6 +47,7 @@ use crate::client_info::AccountId;
 use crate::jar::{SEND_BASE_URL, SHORT_ID_ROUTE};
 use crate::pages;
 use crate::public::API_BASE_URL;
+use crate::redact::UrlOrigin;
 use crate::statement::StatementItem;
 
 /// A blocking client of the personal API, for the person whose token it holds: the
@@ -411,12 +412,7 @@ impl fmt::Debug for JarClientBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Only the origin: the text is not checked yet and may hold a password or a
         // query string.
-        let send_origin = self.send_base_url.as_deref().map(|url| {
-            url::Url::parse(url).map_or_else(
-                |_| "<invalid>".to_owned(),
-                |u| u.origin().ascii_serialization(),
-            )
-        });
+        let send_origin = self.send_base_url.as_deref().map(UrlOrigin);
         f.debug_struct("JarClientBuilder")
             .field("transport", &self.transport)
             .field("send_base_url", &send_origin)
@@ -469,5 +465,9 @@ mod tests {
         let text = format!("{builder:?}");
         assert!(text.contains("http://127.0.0.1:9"), "{text}");
         assert!(!text.contains("s3cret") && !text.contains("pw"), "{text}");
+        for url in ["https:/s3cret/x", "https:///s3cret/x", "myapp://s3cret/x"] {
+            let text = format!("{:?}", JarClient::builder().send_base_url(url));
+            assert!(!text.contains("s3cret") && !text.contains("null"), "{text}");
+        }
     }
 }

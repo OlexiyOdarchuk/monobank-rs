@@ -21,7 +21,7 @@ use crate::prelude::*;
 use crate::common::EmployeeId;
 use crate::invoice::InvoiceStatus;
 use crate::qr::ShortQrId;
-use crate::redact::{Initial, KeysOnly, Redacted, redact_opt};
+use crate::redact::{KeysOnly, Redacted, redact_opt};
 
 const DETAILS: &str = "/api/merchant/details";
 const PUBKEY: &str = "/api/merchant/pubkey";
@@ -37,7 +37,7 @@ id_type! {
 
 /// The merchant a token belongs to, from [`Client::merchant_details`].
 ///
-/// `Debug` shows the name as its first letter and hides the code: a merchant can be a
+/// `Debug` hides the name and the code: a merchant can be a
 /// sole trader (ФОП), whose name is a person's and whose code is their tax number.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,7 +57,7 @@ impl fmt::Debug for MerchantDetails {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MerchantDetails")
             .field("merchant_id", &self.merchant_id)
-            .field("merchant_name", &Initial(&self.merchant_name))
+            .field("merchant_name", &Redacted)
             .field("edrpou", &Redacted)
             .finish()
     }
