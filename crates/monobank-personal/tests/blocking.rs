@@ -371,3 +371,58 @@ fn a_bad_base_url_is_refused_by_build() {
             .is_err()
     );
 }
+
+/// All accounts under one personal token spend the same statement budget.
+#[tokio::test(flavor = "multi_thread")]
+async fn statement_and_iterator_share_a_key_across_accounts() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct CheckKey(Arc<AtomicUsize>);
+    impl monobank_personal::BlockingRateLimiter for CheckKey {
+        fn acquire_blocking(
+            &self,
+            call: monobank_personal::RateLimitContext<'_>,
+        ) -> monobank_personal::Result<()> {
+            assert_eq!(call.key(), Some("/personal/statement"));
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    let api = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/personal/statement/(first|second)/[0-9]+/[0-9]+$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("[]", "application/json"))
+        .expect(2)
+        .mount(&api)
+        .await;
+    let checks = Arc::new(AtomicUsize::new(0));
+    let client = blocking::Client::builder(TOKEN)
+        .base_url(api.uri())
+        .rate_limiter(CheckKey(Arc::clone(&checks)))
+        .build()
+        .unwrap();
+    tokio::task::spawn_blocking(move || {
+        let from = at(1_554_400_000);
+        let to = Some(at(1_554_500_000));
+        assert!(
+            client
+                .statement(&AccountId::new("first"), from, to)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            client
+                .statement_iter(&AccountId::new("second"), from, to)
+                .next()
+                .is_none()
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(checks.load(Ordering::Relaxed), 2);
+}
