@@ -60,7 +60,7 @@ What `statement_stream(&account.id, from, to)` does:
 - **Windows.** The period is cut into windows of at most 31 days, walked from the newest
   to the oldest, so the rows come **newest first** all the way.
 - **Full answers.** A window that returns 500 rows may have more. The stream asks it again
-  up to the second of the oldest row it got, and drops rows whose ids it already
+  up to the second of the oldest row it got, and drops the rows it already
   yielded. It relies on the observed behaviour that a full answer keeps the *newest* 500
   rows; the order of rows inside an answer does not matter to it.
 - **Pacing.** Between its own calls it waits 60 seconds (`statement_pacing` on the
@@ -70,6 +70,9 @@ What `statement_stream(&account.id, from, to)` does:
   polled. A `to` more than an hour after that moment is cut to that hour: the bank refuses
   a window that starts in the future. If the computer's clock is behind by more than an
   hour, newer rows are left out without an error.
+- **Going on later.** Start the next stream at `to`, or at the time just before the first
+  poll if that is earlier or `to` is `None`; not at the second after it, as a row may still
+  come in that second. Skip the rows you already have.
 - **Cheap.** Nothing is fetched until you poll it, at most one answer (500 rows) is held
   in memory, and dropping the stream stops it: no task keeps running.
 
@@ -100,6 +103,10 @@ four accounts, one row had a `currencyCode` other than the account's, and on it
 So for a payment in dollars from a hryvnia account, `currencyCode` is 840 and
 `operationAmount` is in cents, while `amount` is in kopiyky. The SDK is built on that: only
 `operation_amount()` carries `currencyCode`.
+
+A row always has `id`, `time`, `amount` and `currency_code`. The rest (`mcc`, `hold`, `balance`,
+`operation_amount` and others) are `Option`: `None` when the bank left the field out or it cannot
+be read, which is neither zero nor `false`.
 
 Two more fields to read carefully: `hold` is true when the amount is held and not settled
 yet; and the bank's spec does not say which currency `commissionRate` is in.

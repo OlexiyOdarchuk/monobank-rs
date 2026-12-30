@@ -15,7 +15,8 @@ use std::fmt::{self, Write as _};
 use std::sync::{Arc, Mutex};
 
 use monobank_personal::jar::{JarClient, ShortJarId};
-use monobank_personal::{Error, RetryPolicy};
+use monobank_personal::payment::{ExternalId, Payee, PaymentRequest};
+use monobank_personal::{Client, Currency, Error, Money, RetryPolicy, Secret};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
@@ -65,6 +66,53 @@ impl Subscriber for Reports {
     fn enter(&self, _: &Id) {}
 
     fn exit(&self, _: &Id) {}
+}
+
+/// Creates a payment that is answered with `body`.
+async fn pay(body: &str) -> monobank_personal::Result<()> {
+    let bank = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/personal/payment/create"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&bank)
+        .await;
+    let client = Client::builder("token")
+        .base_url(bank.uri())
+        .build()
+        .unwrap();
+    let request = PaymentRequest::new(
+        ExternalId::new("order-1"),
+        Payee::Phone {
+            phone: Secret::new("380501234567"),
+        },
+        Money::new(100, Currency::UAH),
+        "Оплата",
+    );
+    client.create_payment(&request).await.map(drop)
+}
+
+/// The parts of a payment's answer are read so that an odd one does not lose the id; the
+/// report still sees what is inside them.
+#[tokio::test]
+async fn what_is_new_inside_a_part_of_an_answer_is_reported_with_its_place() {
+    let reports = Reports::default();
+    let _guard = tracing::subscriber::set_default(reports.clone());
+    pay(
+        r#"{"paymentId":"1","status":"awaiting_confirmation","expiresAt":"",
+        "payer":{"maskedPan":5,"type":"somethingelse","added":1},"receiver":7}"#,
+    )
+    .await
+    .unwrap();
+    let seen = reports.0.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|line| line.contains("payer.type")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().any(|line| line.contains("payer had a field")),
+        "{seen:?}"
+    );
+    assert_eq!(seen.len(), 2, "{seen:?}");
 }
 
 async fn read(body: &str) -> monobank_personal::Result<()> {

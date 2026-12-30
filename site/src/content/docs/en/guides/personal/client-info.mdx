@@ -49,9 +49,14 @@ starts and share it.
 | `is_adult` | With grant `A`, whether the client is at least 18; `false` means under 18 or a date of birth the bank does not know (corporate spec v261113). Without the grant the value is `None`. |
 | `name`, `client_id` | Who you are. Personal data. |
 
-Amounts are fields of minor units (`account.balance` is an `i64`), and every amount has a
-method of the same name that gives a `Money` in the account's currency: `account.balance()`,
-`account.credit_limit()`. Use the methods. A balance of `12550` is `125.50 UAH`.
+Amounts are fields of minor units (`account.balance` is an `Option<i64>`), and every amount
+has a method of the same name that gives a `Money` in the account's currency:
+`account.balance()`, `account.credit_limit()`. Use the methods. A balance of `12550` is
+`125.50 UAH`.
+
+Only the ids are always there. A field that the bank leaves out, or sends in a form the SDK
+cannot read, is `None`, and the rest of the answer is still read. `None` is not zero: show
+that the balance is unknown.
 
 ## The account you mean
 
@@ -169,7 +174,7 @@ the end even when the bank stops waiting. A server with every receiver of the SD
 
 ## Events the SDK cannot read
 
-When the bank changes its format (a fractional amount, `mcc: null`, a field of another
+When the bank changes its format (a fractional amount, `amount: null`, a field of another
 type), the SDK may fail to parse an event that the bank did sign. The receiver does not
 refuse it: an error answer would bring the event back twice and then switch the webhook off,
 for every program on the token. Your handler gets it as `WebhookEvent::Unparsed`, with the

@@ -19,7 +19,7 @@ use jiff::ToSpan as _;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use monobank::personal::{Client, StatementItem, Timestamp};
-use monobank::types::{Category, MoneyError};
+use monobank::types::{Category, Mcc, MoneyError};
 use monobank::{Currency, IntervalLimiter, Money};
 
 // region: month
@@ -54,7 +54,7 @@ fn add_spending(
 ) -> Result<(), MoneyError> {
     if row.amount < 0 {
         let total = totals
-            .entry(row.mcc.category())
+            .entry(row.mcc.map_or(Category::Unknown, Mcc::category))
             .or_insert_with(|| Money::new(0, currency));
         *total = total.checked_add(row.amount_in(currency))?;
     }
@@ -101,7 +101,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut totals = HashMap::new();
     // An error ends the program: a total with rows missing would look like a real one.
     while let Some(row) = rows.try_next().await? {
-        add_spending(&mut totals, &row, account.currency_code)?;
+        add_spending(&mut totals, &row, Currency::UAH)?;
     }
     // endregion
 

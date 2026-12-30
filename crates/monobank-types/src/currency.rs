@@ -43,8 +43,8 @@ use core::str::FromStr;
 /// codes gives no minor units, so theirs are those of the last ISO list that had them
 /// (`BYR` 0, the others 2). `ANG` (withdrawn 2025-03) is only a deprecated constant for
 /// the same number as [`Currency::XCG`]: ISO gave the code 532 to the Caribbean guilder,
-/// which replaced the Netherlands Antillean guilder, so `532` is `XCG` now and the text
-/// `"ANG"` is not recognised.
+/// which replaced the Netherlands Antillean guilder 1:1, so `532` is `XCG` now, and the text
+/// `"ANG"` reads as 532, which prints as `XCG`.
 ///
 /// ```
 /// use monobank_types::Currency;
@@ -219,6 +219,8 @@ impl Currency {
     /// ```
     #[must_use]
     pub fn from_alpha3(alpha3: &str) -> Option<Self> {
+        // The one withdrawn code without a row of its own: ISO gave its number to `XCG`.
+        let alpha3 = if alpha3 == "ANG" { "XCG" } else { alpha3 };
         // A scan of about 180 three-letter strings: the lookup is rare (text from the
         // bank, user input), so a second, alpha-sorted table is not worth keeping in sync.
         TABLE
@@ -719,7 +721,16 @@ mod tests {
         // ISO gave 532 to the Caribbean guilder when it replaced the Antillean guilder.
         assert_eq!(Currency::ANG, Currency::XCG);
         assert_eq!(Currency::ANG.alpha3(), Some("XCG"));
-        assert_eq!(Currency::from_alpha3("ANG"), None);
+        // 1:1, so an amount in the old one is the same amount in the new one.
+        assert_eq!(Currency::from_alpha3("ANG"), Some(Currency::XCG));
+        assert_eq!("ANG".parse::<Currency>(), Ok(Currency::XCG));
+        assert_eq!(Currency::from_alpha3("ANG").unwrap().to_string(), "XCG");
+        assert_eq!(Currency::from_alpha3("ang"), None);
+        #[cfg(feature = "serde")]
+        assert_eq!(
+            serde_json::from_str::<Currency>(r#""ANG""#).unwrap(),
+            Currency::XCG
+        );
     }
 
     #[test]

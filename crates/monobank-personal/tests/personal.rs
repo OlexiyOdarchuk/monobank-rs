@@ -69,10 +69,13 @@ async fn client_info_sends_the_token_and_decodes_the_spec_example() {
     assert_eq!(info.name, "Мазепа Іван");
     assert_eq!(info.permissions, "psfj");
     let card = &info.accounts[0];
-    assert_eq!(card.account_type, AccountType::Black);
+    assert_eq!(card.account_type, Some(AccountType::Black));
     assert_eq!(card.cashback_type, Some(CashbackType::Uah));
-    assert_eq!(card.balance(), Money::new(10_000_000, Currency::UAH));
-    assert_eq!(card.credit_limit(), Money::new(10_000_000, Currency::UAH));
+    assert_eq!(card.balance(), Some(Money::new(10_000_000, Currency::UAH)));
+    assert_eq!(
+        card.credit_limit(),
+        Some(Money::new(10_000_000, Currency::UAH))
+    );
     assert_eq!(card.masked_pan[0].as_str(), "537541******1234");
     assert_eq!(card.send_id.as_ref().unwrap().as_str(), "uHWzqVoZuH");
     let jar = &info.jars[0];
@@ -80,7 +83,7 @@ async fn client_info_sends_the_token_and_decodes_the_spec_example() {
     assert_eq!(jar.goal(), Some(Money::new(10_000_000, Currency::UAH)));
     let managed = &info.managed_clients[0];
     assert_eq!(managed.tin.as_ref().unwrap().as_str(), "1234567890");
-    assert_eq!(managed.accounts[0].account_type, AccountType::Fop);
+    assert_eq!(managed.accounts[0].account_type, Some(AccountType::Fop));
     assert_eq!(managed.accounts[0].send_id, None);
 
     // Lookups.
@@ -142,7 +145,7 @@ fn client_info_debug_masks_personal_data() {
 fn account_debug_masks_personal_data() {
     let mut info: ClientInfo = serde_json::from_str(CLIENT_INFO_EXAMPLE).unwrap();
     // The spec example gives balance and credit limit the same value.
-    info.accounts[0].credit_limit = 87_654_321;
+    info.accounts[0].credit_limit = Some(87_654_321);
     info.accounts[0].cashback_type = Some(CashbackType::Miles);
     let values = (&info.accounts[0], &info.jars[0], &info.managed_clients[0]);
     let debug = format!("{values:?} {values:#?}");
@@ -337,20 +340,23 @@ async fn statement_sends_the_window_and_decodes_the_spec_example() {
     };
     assert_eq!(row.id.as_str(), "ZuHWzqkKGVo=");
     assert_eq!(row.time, at(1_554_466_347));
-    assert_eq!(row.mcc, Mcc::new(7997));
-    assert_eq!(row.original_mcc, Mcc::new(7997));
-    assert!(!row.hold);
-    assert_eq!(row.operation_amount(), Money::new(-95_000, Currency::UAH));
+    assert_eq!(row.mcc, Some(Mcc::new(7997)));
+    assert_eq!(row.original_mcc, Some(Mcc::new(7997)));
+    assert_eq!(row.hold, Some(false));
+    assert_eq!(
+        row.operation_amount(),
+        Some(Money::new(-95_000, Currency::UAH))
+    );
     assert_eq!(
         row.amount_in(Currency::UAH),
         Money::new(-95_000, Currency::UAH)
     );
     assert_eq!(
         row.balance_in(Currency::UAH),
-        Money::new(10_050_000, Currency::UAH)
+        Some(Money::new(10_050_000, Currency::UAH))
     );
-    assert_eq!(row.cashback_amount, 19_000);
-    assert_eq!(row.commission_rate, 0);
+    assert_eq!(row.cashback_amount, Some(19_000));
+    assert_eq!(row.commission_rate, Some(0));
     assert_eq!(row.comment.as_deref(), Some("За каву"));
     assert_eq!(row.receipt_id.as_deref(), Some("XXXX-XXXX-XXXX-XXXX"));
     assert_eq!(row.invoice_id.as_deref(), Some("2103.в.27"));
