@@ -16,7 +16,14 @@ use super::shape::{self, Shape};
 use super::tree::Node;
 use super::vocab::{Action, JsonType};
 
-const GOLDENS: [(&str, &str); 4] = [
+const GOLDENS: [(&str, &str); 5] = [
+    // Ours, for go-monobank-sdk to copy: a field that describes a person, so the
+    // report says nothing of its value (#457). Written from the issue, not from this
+    // code's output.
+    (
+        "unknown-value-hidden",
+        include_str!("../../tests/fixtures/reports/unknown-value-hidden.json"),
+    ),
     (
         "unknown-value",
         include_str!("../../tests/fixtures/reports/unknown-value.json"),
@@ -93,6 +100,28 @@ struct PaymInfo {
     reference: String,
     destination: String,
 }
+
+crate::string_enum! {
+    #[no_report_value]
+    /// The gender of monoID's answer.
+    pub enum Gender {
+        /// Man.
+        Man = "man",
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct MonoId {
+    client_id: String,
+    f_name: String,
+    l_name: String,
+    gender: Gender,
+    inn: String,
+}
+
+const MONO_ID_BODY: &str = r#"{"clientId":"kKGVoZuHWzqVoZuH","fName":"Петро","lName":"Петренко","gender":"IvanPetrenko","inn":"1234567890"}"#;
 
 /// Go's `clientInfoBody`.
 const CLIENT_INFO_BODY: &str = concat!(
@@ -171,7 +200,7 @@ fn invoice_request() -> InvoiceRequest {
 
 fn read<T: serde::de::DeserializeOwned>(body: &str) -> (Findings, Shape, bool) {
     let tree = Node::read(body.as_bytes()).unwrap();
-    let found = probe::<T>(&tree);
+    let found = probe::<T>(&tree, &[]);
     let (shape, cut) = shape::of_tree(&tree, &found.schema);
     (found, shape, cut)
 }
@@ -228,6 +257,20 @@ fn reports() -> HashMap<&'static str, Behaviour> {
             &personal(1, "/personal/client-info"),
             Some(body),
             cut,
+        ),
+    );
+
+    let (found, hidden_body, hidden_cut) = read::<MonoId>(MONO_ID_BODY);
+    let (path, value) = found.unknown.first().cloned().unwrap();
+    out.insert(
+        "unknown-value-hidden",
+        Behaviour::new(
+            go_env(),
+            What::UnknownValue { path, value },
+            Action::DecodedAsUnknown,
+            &personal(1, "/personal/client-info"),
+            Some(hidden_body),
+            hidden_cut,
         ),
     );
 
@@ -738,5 +781,65 @@ fn only_reports_inside_the_vocabulary_may_be_sent() {
         // The workspace's version between releases: a build from git, as Go's "(devel)".
         report.env.sdk = "monobank-rs 0.0.0".to_owned();
         assert_eq!(super::validate::check(&report), Err("sdk"), "{kind}");
+    }
+}
+
+#[test]
+fn a_field_that_describes_a_person_has_nothing_of_its_value_in_a_report() {
+    let empty = HeaderMap::new();
+    let report = |path: &str| {
+        let env = Env {
+            sdk: "monobank-rs 1.0.0".to_owned(),
+            os: "linux",
+            arch: "x86_64",
+            ..go_env()
+        };
+        Behaviour::new(
+            env,
+            What::UnknownValue {
+                path: path.to_owned(),
+                value: "newCard".to_owned(),
+            },
+            Action::DecodedAsUnknown,
+            &client_info_seen(&empty),
+            None,
+            false,
+        )
+    };
+    for path in [
+        "gender",
+        "documentType",
+        "accounts[].gender",
+        "accounts.documentType",
+        "gender[]",
+    ] {
+        let report = report(path);
+        let payload: Value = serde_json::from_str(report.payload()).unwrap();
+        assert_eq!(
+            payload["got"],
+            serde_json::json!({"type":"string"}),
+            "{path}"
+        );
+        let link = link_fields(&report.issue_url());
+        assert!(
+            link["shape"].ends_with("\n  \"got\": {\"type\":\"string\"}\n}"),
+            "{path}: {}",
+            link["shape"]
+        );
+        let warn = decoded(&report.warn(Sending::Off));
+        for told in ["newCard", "camelCase", "characters"] {
+            assert!(!warn.contains(told), "{path}: {told} in {warn}");
+        }
+        assert_eq!(super::validate::check(&report), Ok(()), "{path}");
+    }
+    // Any other field, a name that only ends alike included, keeps the class and length.
+    for path in ["type", "genderKind", "accounts.transgender", "gender.type"] {
+        let report = report(path);
+        let payload: Value = serde_json::from_str(report.payload()).unwrap();
+        assert_eq!(
+            payload["got"],
+            serde_json::json!({"class":"camelCase","length":7,"type":"string"}),
+            "{path}"
+        );
     }
 }

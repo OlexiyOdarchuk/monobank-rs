@@ -98,8 +98,11 @@ pub(crate) fn check(report: &Behaviour) -> Result<(), &'static str> {
     if !report.got.single() {
         return Err("got");
     }
+    // An unknown value has its class and length, but for a field that describes a
+    // person, which has neither.
     if report.kind == Kind::UnknownValue
-        && (report.class().is_empty() || report.length() > super::class::MAX_ENUM_LENGTH)
+        && (report.class().is_empty() != vocab::describes_a_person(&report.path)
+            || report.length() > super::class::MAX_ENUM_LENGTH)
     {
         return Err("got");
     }
