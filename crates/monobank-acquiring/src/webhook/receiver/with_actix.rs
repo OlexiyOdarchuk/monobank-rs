@@ -23,7 +23,7 @@ impl Receiver {
     /// app's `PayloadConfig`. A handler error answers 500 and the state is released, so
     /// a retry can run the handler again; other failures answer
     /// [`WebhookError::status`](crate::webhook::WebhookError::status) with
-    /// a short fixed text (503 for a delivery of a state another one is processing). A
+    /// a short fixed text (503 for a delivery of a state another process is handling). A
     /// state older than [`max_age`](super::ReceiverBuilder::max_age) answers 200
     /// without running the handler.
     ///

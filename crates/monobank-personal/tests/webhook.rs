@@ -151,13 +151,14 @@ async fn a_signed_event_is_new_once_and_the_key_is_fetched_as_the_spec_says() {
     assert!(request.headers.get("x-token").is_none());
     assert!(request.body.is_empty());
 
-    // A second delivery while the first is still being processed: 503.
-    let error = receiver
-        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, WebhookError::InProgress), "{error:?}");
-    assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
+    // A second delivery while the first is still being processed waits for it.
+    let headers = signed(&key_one(), ID_ONE, BODY);
+    let second = receiver.receive(&headers, BODY.as_bytes());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), second)
+            .await
+            .is_err()
+    );
 
     // Processed: the bank's redelivery (after 60 s) of the same event is a duplicate.
     pending.confirm().await;
@@ -2230,7 +2231,7 @@ mod router {
         .expect("disconnect, confirmation and redelivery");
     }
 
-    async fn a_delivery_during_processing_is_503_and_the_next_one_a_duplicate(
+    async fn a_delivery_during_processing_gets_its_result_and_the_next_one_is_a_duplicate(
         framework: Framework,
     ) {
         let server = bank(&key_one(), ID_ONE).await;
@@ -2247,10 +2248,10 @@ mod router {
         tokio::time::timeout(Duration::from_secs(20), async {
             let first = tokio::spawn(deliver());
             gate.entered.notified().await;
-            let second = deliver().await.unwrap();
-            assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let second = tokio::spawn(deliver());
             gate.resume.notify_one();
             assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            assert_eq!(second.await.unwrap().unwrap().status(), StatusCode::OK);
             let third = deliver().await.unwrap();
             assert_eq!(third.status(), StatusCode::OK);
             assert_eq!(
@@ -2281,30 +2282,37 @@ mod router {
     async fn a_handler_that_panics_after_its_lease_does_not_free_the_next_claim() {
         use tower::ServiceExt as _;
 
-        // A's handler panics after its 1 s lease ran out; meanwhile B claimed the
-        // event. A's release (by its token) must leave B's claim: C, inside B's lease,
-        // gets 503 and does not run the handler a third time. The lease runs out when
+        // Two instances of a service over one store. A's handler, in the first, panics
+        // after its 1 s lease ran out; meanwhile B claimed the event in the second. A's
+        // release (by its token) must leave B's claim: C, in the first and inside B's
+        // lease, gets 503 and does not run the handler a third time. The lease runs out when
         // the test moves tokio's paused clock, and the handlers move on the test's
         // signals, so nothing depends on the speed of the machine.
         let server = bank(&key_one(), ID_ONE).await;
         let started = Arc::new(AtomicUsize::new(0));
         let steps = Arc::new(Steps::default());
-        let receiver = Receiver::builder()
-            .key_client(key_client(&server))
-            .dedup_lease(Duration::from_secs(1))
-            .build()
-            .unwrap();
-        // Fetch the key with another event first, on the real clock: the rest then
-        // needs no I/O, and the requests go to the router in process.
-        let warm = body_with("tx-warm", -1);
-        let _ = receiver
-            .receive(&signed(&key_one(), ID_ONE, &warm), warm.as_bytes())
-            .await
-            .unwrap();
+        let store = Arc::new(MemoryDeduper::new());
+        let mut receivers = Vec::new();
+        for warm in ["tx-warm-1", "tx-warm-2"] {
+            let receiver = Receiver::builder()
+                .key_client(key_client(&server))
+                .deduper(Arc::clone(&store))
+                .dedup_lease(Duration::from_secs(1))
+                .build()
+                .unwrap();
+            // Fetch the key with another event first, on the real clock: the rest then
+            // needs no I/O, and the requests go to the router in process.
+            let warm = body_with(warm, -1);
+            let _ = receiver
+                .receive(&signed(&key_one(), ID_ONE, &warm), warm.as_bytes())
+                .await
+                .unwrap();
+            receivers.push(receiver);
+        }
         tokio::time::pause();
 
         let (runs, signals) = (Arc::clone(&started), Arc::clone(&steps));
-        let router = receiver.into_router(move |_event: WebhookEvent| {
+        let handler = move |_event: WebhookEvent| {
             let run = runs.fetch_add(1, Ordering::SeqCst);
             let steps = Arc::clone(&signals);
             async move {
@@ -2320,34 +2328,38 @@ mod router {
                 steps.b_go.notified().await;
                 Ok::<_, std::convert::Infallible>(())
             }
-        });
-        let deliver = || {
+        };
+        let routers: Vec<_> = receivers
+            .into_iter()
+            .map(|receiver| receiver.into_router(handler.clone()))
+            .collect();
+        let deliver = |instance: usize| {
             let mut request = http::Request::post("/")
                 .body(axum::body::Body::from(BODY))
                 .unwrap();
             *request.headers_mut() = signed(&key_one(), ID_ONE, BODY);
-            let router = router.clone();
+            let router = routers[instance].clone();
             async move { router.oneshot(request).await.unwrap().status() }
         };
 
         // The paused clock moves on its own only when every task waits, that is when
         // the test is stuck, so this ends a regression instead of hanging.
         tokio::time::timeout(Duration::from_secs(60), async {
-            let a = tokio::spawn(deliver());
+            let a = tokio::spawn(deliver(0));
             steps.a_started.notified().await;
             tokio::time::advance(Duration::from_secs(1)).await;
-            let b = tokio::spawn(deliver());
+            let b = tokio::spawn(deliver(1));
             steps.b_started.notified().await;
             steps.a_go.notify_one();
             assert_eq!(a.await.unwrap(), StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(
-                deliver().await,
+                deliver(0).await,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "B still holds it"
             );
             steps.b_go.notify_one();
             assert_eq!(b.await.unwrap(), StatusCode::OK);
-            assert_eq!(deliver().await, StatusCode::OK, "a duplicate");
+            assert_eq!(deliver(0).await, StatusCode::OK, "a duplicate");
             assert_eq!(started.load(Ordering::SeqCst), 2);
         })
         .await
@@ -2444,7 +2456,7 @@ mod router {
         body_timeout_and_disconnect_are_408_and_reported,
         a_deduper_that_fails_answers_503_and_is_reported,
         a_bank_that_hangs_up_does_not_lose_the_event,
-        a_delivery_during_processing_is_503_and_the_next_one_a_duplicate,
+        a_delivery_during_processing_gets_its_result_and_the_next_one_is_a_duplicate,
         a_panicking_handler_answers_500_and_the_redelivery_runs_it_again,
         a_handler_that_panics_before_returning_its_future_is_released,
     );

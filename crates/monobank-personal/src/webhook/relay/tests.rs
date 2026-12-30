@@ -1771,7 +1771,11 @@ impl Deduper for SlowRecord {
 #[tokio::test(start_paused = true)]
 async fn a_hung_record_does_not_hold_shutdown_past_its_timeout() {
     let script = Script::new(Outcome::Delivered);
-    let record = Arc::new(SlowRecord(MemoryDeduper::new(), Duration::from_secs(600)));
+    // Longer than the shutdown may take, shorter than the 2 s a store call has.
+    let record = Arc::new(SlowRecord(
+        MemoryDeduper::new(),
+        Duration::from_millis(1_500),
+    ));
     let relay = Arc::new(Relay::new(
         vec![target("https://t.example/a", Filter::default())],
         Some(script.sender()),

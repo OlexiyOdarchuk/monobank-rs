@@ -42,7 +42,7 @@ pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DedupKey, Deduper, Delivery,
     InvalidBody, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
 };
-use monobank_core::webhook::{check_body_size, check_lease, claim, handle_with};
+use monobank_core::webhook::{Deliveries, Origin, check_body_size, check_lease, within_limit};
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
 use serde_json::value::RawValue;
@@ -158,6 +158,15 @@ impl DedupKey for WebhookEvent {
             ),
             Self::Unparsed(event) => event.dedup_key(),
         }))
+    }
+
+    /// The payment id: the states of one payment are handled in turn. `None` for an
+    /// `Unparsed` event, whose payment is not known.
+    fn serial_key(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Self::Payment(event) => Some(Cow::Borrowed(event.payment.id.as_str())),
+            Self::Unparsed(_) => None,
+        }
     }
 }
 
@@ -398,7 +407,18 @@ type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
 type TokenSource = Arc<dyn Fn() -> Result<Vec<Secret>, BoxError> + Send + Sync + 'static>;
 
 /// Verifies `POST` deliveries and suppresses redeliveries of each event (see
-/// [`WebhookEvent`]'s dedup key). Share one receiver (or its clones) per company. The
+/// [`WebhookEvent`]'s dedup key).
+///
+/// **One run at a time.** A repeat of an event that comes while the first delivery is
+/// handled waits for it, as long as its own request lives, and gets its result: 200 if
+/// the handler succeeded, a run of its own if it failed. Two states of one payment are
+/// handled one after the other; this orders nothing. An event that was handled but that
+/// the deduper could not record is remembered, the last 1024 of them, and not handled
+/// again. All that holds inside one process; between processes and across a restart
+/// there is the deduper's claim alone, and a delivery to another process while it holds
+/// is answered 503 ([`WebhookError::InProgress`]).
+///
+/// Share one receiver (or its clones) per company. The
 /// default in-memory deduper loses its history on restart. Persist the payment status
 /// in the same transaction as any side effects and guard against out-of-order events.
 ///
@@ -419,7 +439,7 @@ type TokenSource = Arc<dyn Fn() -> Result<Vec<Secret>, BoxError> + Send + Sync +
 /// | The other `X-Bank-*` headers are there once and well formed | [`WebhookError::Signature`] | 401 |
 /// | `X-Bank-Signature` is the HMAC under one of the signing secrets | [`WebhookError::Signature`] | 401 |
 /// | `X-Bank-Timestamp` is within 300 s of this server's clock | [`WebhookError::OutsideWindow`] | 503 |
-/// | No other delivery of the event is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
+/// | No other process is handling the event, and the request did not end while it waited for this one ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
 ///
@@ -455,8 +475,9 @@ pub struct Receiver {
 struct Inner {
     signing_secrets: Vec<Secret>,
     active_tokens: TokenSource,
-    dedup: Arc<dyn Deduper>,
-    lease: Duration,
+    deliveries: Deliveries,
+    /// Zero for none.
+    handler_timeout: Duration,
     max_body: usize,
     body_timeout: Duration,
     on_rejected: Option<RejectionHook>,
@@ -467,7 +488,8 @@ impl fmt::Debug for Receiver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Receiver")
             .field("signing_secrets", &self.inner.signing_secrets.len())
-            .field("dedup_lease", &self.inner.lease)
+            .field("dedup_lease", &self.inner.deliveries.lease())
+            .field("handler_timeout", &self.inner.handler_timeout)
             .field("max_body_bytes", &self.inner.max_body)
             .field("body_timeout", &self.inner.body_timeout)
             .field("on_rejected", &self.inner.on_rejected.is_some())
@@ -482,6 +504,7 @@ pub struct ReceiverBuilder {
     active_tokens: TokenSource,
     dedup: Option<Arc<dyn Deduper>>,
     lease: Duration,
+    handler_timeout: Duration,
     max_body: usize,
     body_timeout: Duration,
     on_rejected: Option<RejectionHook>,
@@ -492,6 +515,7 @@ impl fmt::Debug for ReceiverBuilder {
         f.debug_struct("ReceiverBuilder")
             .field("signing_secrets", &self.signing_secrets.len())
             .field("dedup_lease", &self.lease)
+            .field("handler_timeout", &self.handler_timeout)
             .field("max_body_bytes", &self.max_body)
             .field("body_timeout", &self.body_timeout)
             .field("on_rejected", &self.on_rejected.is_some())
@@ -506,9 +530,24 @@ impl ReceiverBuilder {
         self
     }
 
-    /// How long a claim survives a dropped handler. Default [`DEFAULT_LEASE`].
+    /// How long a claim survives a dropped handler. Default [`DEFAULT_LEASE`]. A
+    /// handler that outlives it (logged as a `warn`) still runs once in this process, but
+    /// another process may run the event too.
     pub fn dedup_lease(mut self, lease: Duration) -> Self {
         self.lease = lease;
+        self
+    }
+
+    /// How long the handler may run. Default: [`Duration::ZERO`], no limit.
+    ///
+    /// Past the limit the handler's future is dropped where it waits, the event is
+    /// released and the answer is 500, so a redelivery runs it again. Set it only if
+    /// the handler can stop at any `await` without leaving work half done; what it
+    /// spawned goes on. Without a limit, one that never ends holds the event (and
+    /// [`wait_for_handlers`](Receiver::wait_for_handlers)) for as long as the process
+    /// lives. [`receive`](Receiver::receive) has no handler, so no limit either.
+    pub fn handler_timeout(mut self, timeout: Duration) -> Self {
+        self.handler_timeout = timeout;
         self
     }
 
@@ -605,8 +644,11 @@ impl ReceiverBuilder {
             inner: Arc::new(Inner {
                 signing_secrets: self.signing_secrets,
                 active_tokens: self.active_tokens,
-                dedup: self.dedup.unwrap_or_else(|| Arc::new(MemoryDeduper::new())),
-                lease: self.lease,
+                deliveries: Deliveries::new(
+                    self.dedup.unwrap_or_else(|| Arc::new(MemoryDeduper::new())),
+                    self.lease,
+                ),
+                handler_timeout: self.handler_timeout,
                 max_body: self.max_body,
                 body_timeout: self.body_timeout,
                 on_rejected: self.on_rejected,
@@ -647,6 +689,7 @@ impl Receiver {
             active_tokens: Arc::new(move || active_tokens().into_tokens()),
             dedup: None,
             lease: DEFAULT_LEASE,
+            handler_timeout: Duration::ZERO,
             max_body: DEFAULT_MAX_BODY_BYTES,
             body_timeout: monobank_core::webhook::DEFAULT_BODY_TIMEOUT,
             on_rejected: None,
@@ -674,16 +717,38 @@ impl Receiver {
         Fut: Future<Output = Result<(), E>>,
         E: Into<BoxError>,
     {
+        let limit = self.inner.handler_timeout;
+        let handler = |event| within_limit(limit, handler, event);
+        self.run(headers, body, self.inner.deliveries.direct(), handler)
+            .await
+    }
+
+    /// [`handle`](Self::handle) for a delivery from `origin`, with a handler that keeps
+    /// the time limit itself.
+    async fn run<F, Fut, E>(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        origin: Origin,
+        handler: F,
+    ) -> Result<(), WebhookError>
+    where
+        F: FnOnce(WebhookEvent) -> Fut,
+        Fut: Future<Output = Result<(), E>>,
+        E: Into<BoxError>,
+    {
         let result = async {
             let event = self.verify(headers, body, Timestamp::now().as_second())?;
-            handle_with(&*self.inner.dedup, event, self.inner.lease, handler).await
+            self.inner.deliveries.handle(event, origin, handler).await
         }
         .await;
         result.inspect_err(|error| self.rejected(error))
     }
 
     /// Verify and claim. Call [`Pending::confirm`] after durable storage or
-    /// [`Pending::release`] on failure. A dropped claim expires after the lease.
+    /// [`Pending::release`] on failure. A dropped claim expires after the lease. While the
+    /// [`Pending`] lives, other deliveries of the event, and other states of the payment,
+    /// wait for it: do not call `receive` for them in the task that holds it.
     ///
     /// # Errors
     /// The checks of [`Receiver`]'s table, and a busy or unavailable deduper (503). A
@@ -693,12 +758,39 @@ impl Receiver {
         headers: &HeaderMap,
         body: &[u8],
     ) -> Result<Delivery<Pending<WebhookEvent>>, WebhookError> {
+        let origin = self.inner.deliveries.direct();
         let result = async {
             let event = self.verify(headers, body, Timestamp::now().as_second())?;
-            claim(Arc::clone(&self.inner.dedup), event, self.inner.lease).await
+            self.inner.deliveries.receive(event, origin).await
         }
         .await;
         result.inspect_err(|error| self.rejected(error))
+    }
+
+    /// Waits until no delivery is being handled, for `timeout` at most, and returns how
+    /// many still are: 0 when all are done.
+    ///
+    /// The ready routes run each delivery in a task of its own, which goes on when the
+    /// bank hung up, and a server that stopped does not wait for it. Keep a clone of the
+    /// receiver, and call this once the server has stopped (with axum, after
+    /// `with_graceful_shutdown` returned) and before the runtime ends: a handler cut
+    /// short leaves its claim until the lease runs out. A [`Pending`] from
+    /// [`receive`](Self::receive) counts until it is confirmed, released or dropped.
+    ///
+    /// It stops nothing: deliveries that come meanwhile are handled, and waited for.
+    ///
+    /// ```no_run
+    /// # use std::time::Duration;
+    /// # use monobank_business::webhook::Receiver;
+    /// # async fn stop(receiver: Receiver) {
+    /// let running = receiver.wait_for_handlers(Duration::from_secs(20)).await;
+    /// if running > 0 {
+    ///     tracing::warn!(running, "stopping with webhook handlers still running");
+    /// }
+    /// # }
+    /// ```
+    pub async fn wait_for_handlers(&self, timeout: Duration) -> usize {
+        self.inner.deliveries.wait(timeout).await
     }
 
     /// Reports a body over [`max_body_bytes`](ReceiverBuilder::max_body_bytes) that your
@@ -924,10 +1016,13 @@ impl Receiver {
         E: Into<BoxError> + Send + 'static,
     {
         let reporter = self.clone();
-        let outcome = monobank_core::webhook::run_detached(handler, move |handler| async move {
-            self.handle(&headers, body.as_ref(), handler).await
-        })
-        .await;
+        let limit = self.inner.handler_timeout;
+        let handler = move |event| within_limit(limit, handler, event);
+        let run = move |handler, origin| async move {
+            self.run(&headers, body.as_ref(), origin, handler).await
+        };
+        let outcome =
+            monobank_core::webhook::run_detached(&reporter.inner.deliveries, handler, run).await;
         outcome.unwrap_or_else(|error| {
             reporter.rejected(&error);
             Err(error)
@@ -944,6 +1039,11 @@ impl Receiver {
     /// [`body_timeout`](ReceiverBuilder::body_timeout) gives the whole body
     /// 10 seconds by default. A timeout is reported as an incomplete body (408).
     /// The handler runs outside this limit.
+    /// The route sees a request only after its headers, so limit the time to read them
+    /// in the server in front of it.
+    ///
+    /// Before the process ends, wait for the handlers with
+    /// [`wait_for_handlers`](Self::wait_for_handlers) on a clone of the receiver.
     ///
     /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
     /// even when the bank stops waiting and axum drops the request. If the handler

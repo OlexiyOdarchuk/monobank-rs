@@ -142,8 +142,10 @@ new connections, and requests in flight get up to 30 seconds to finish. A paymen
 connection is refused is delivered again too. So the stop has a time limit, and a second
 signal ends it at once.
 
-Without a relay, there is nothing to stop but the server: the receivers keep no background
-work. actix-web's own signal handling is turned off with `disable_signals()`, so that the
+A webhook handler goes on even when the bank hung up, and an axum server does not wait for
+it. So after the server the app calls `wait_for_handlers`, within the same 30 seconds. An
+actix-web server waits for such handlers itself. Without a relay there is no first step.
+actix-web's own signal handling is turned off with `disable_signals()`, so that the
 relay goes first.
 
 What runs the app must wait longer than both limits together before it kills the process:

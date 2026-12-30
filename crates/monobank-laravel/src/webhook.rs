@@ -175,7 +175,7 @@
 //! receiver's (a known limitation; the answer to the bank is the same 413).
 //!
 //! A 4xx answer has a fixed text (`invalid signature`, `invalid body`, `body too
-//! large`, `request body did not arrive whole`): nothing from the request goes back to the
+//! large`, `the body did not arrive whole`): nothing from the request goes back to the
 //! sender.
 //!
 //! # What reaches the Laravel log
@@ -1002,7 +1002,7 @@ fn client_text(error: &monobank::webhook::WebhookError) -> &'static str {
         WebhookError::Signature(_) => "invalid signature",
         WebhookError::InvalidBody(_) => "invalid body",
         WebhookError::TooLarge { .. } => "body too large",
-        WebhookError::IncompleteBody => "request body did not arrive whole",
+        WebhookError::IncompleteBody => "the body did not arrive whole",
         _ => "invalid request",
     }
 }

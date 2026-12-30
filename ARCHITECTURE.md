@@ -580,8 +580,8 @@ size, and the limit also counts what a user's HTTP client decompresses.
 - The personal and acquiring webhook receivers fetch the bank's key with the user's client
   but without its limiter (`Transport::without_rate_limiter`; #437, 2026-12-30): after a
   failed fetch the repeat would wait for a slot an interval away, `KeyCache` gives a fetch up
-  after 60 s, and the next one would wait again, so with an interval of 60 s or more no key
-  might come. `KeyCache` limits these calls itself: one fetch in 30 s.
+  after 45 s, and the next one would wait again, so with an interval of 45 s or more no key
+  might come. `KeyCache` limits these calls itself: one fetch in 30 s, 5 s after a failed one.
 - Personal statements: the bank allows one call per 60 s. Range iterators wait between
   their own pages (`statement_pacing`, default 60 s, `Duration::ZERO` turns it off). The
   wait counts from the end of the call before, and a limiter's interval from that call's
@@ -642,9 +642,15 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   key; with no key at all the caller gets `KeyUnavailable` (answered 503). The running
   fetch is kept in the cache, not in the caller's future: a dropped caller leaves it for
   the next one to carry on, so requests that disconnect can neither start extra fetches
-  nor keep the key from being fetched (no background task needed). A fetch still running
-  after a whole interval is given up and replaced; one that panicked is cleared, so the
-  next allowed refresh starts anew.
+  nor keep the key from being fetched (no background task needed). After a fetch that
+  failed the next may start 5 s later, not 30 (or after the interval, if shorter): while the
+  key is missing every webhook is refused (#456). One fetch gets 45 s, counted from its
+  start whoever waits for it, and is then a failure: the bank sends a webhook again after
+  60 s, so a fetch that hangs from the first delivery must end, with the 5 s after it, before
+  that repeat, or it costs two of the three attempts. Nothing adds to the 45 s: the client's
+  timeout (60 s) and its repeats run inside it, its rate limiter is left out, and those who
+  wait for a running fetch share its limit. A fetch that panicked is cleared, so the next
+  allowed refresh starts anew.
 - `trait Deduper { fn claim(&self, key: &str, lease: Duration) -> BoxFuture<Result<Claim>>;
   fn confirm(&self, key: &str) -> BoxFuture<Result<()>>; fn release(&self, key: &str,
   token: &ClaimToken) -> BoxFuture<Result<()>> }` (maintainer, 2026-12-16 and
@@ -671,13 +677,17 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   1 s a store's expiry cannot hold it, at 60 s or more a claim left by a crash still
   blocks the bank's redelivery 60 s later. Since the claim is made after the key fetch,
   `build()` also refuses `lease + key_timeout >= 60 s` (maintainer, 2026-12-17). The dedup
-  window is the deduper's: `MemoryDeduper` is bounded by count (default 10 000 keys,
-  about 100 to 130 bytes plus the key each, oldest claim evicted first, leases measured
-  on tokio's clock, expired ones found on access, no background task); a persistent one
+  window is the deduper's: `MemoryDeduper` is bounded by count (default 100 000 keys,
+  maintainer, 2026-12-30, #429; about 200 bytes plus the key each; the key least recently
+  asked about evicted first, a claim in force never, so it can go over its capacity while
+  that many handlers run; a `warn`, once a minute at most, counts keys evicted within
+  20 minutes of their first claim, the longest redelivery window of the banks; leases
+  measured on tokio's clock, expired ones found on access, no background task); a persistent one
   keeps done keys for a time, which is how the relay's 24 h `max_event_age` window fits
   (#55). A store failure is `Error::Deduper`, answered 503. Documented: in-memory loses
-  state on restart; use a persistent one in production. go-monobank-sdk instead
-  serialises deliveries per id in one process and records only after success.
+  state on restart; use a persistent one in production.
+- `Deliveries` (hidden; one per receiver, shared by its clones; #456): what the process
+  knows on top of the deduper, below under "One delivery, one run".
 - Body limit: `DEFAULT_MAX_BODY_BYTES` (1 MiB), `check_body_size`.
 - `Delivery<T, S = Infallible, O = Infallible>` (`New(T)`, `Duplicate`, `Stale(S)` for
   an event past a receiver's age limit, and `OtherAccount(O)` for an event of an account
@@ -690,7 +700,8 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   can cause, `error` for an unknown signature version, `warn` for the rest. `InvalidBody` never quotes the body in `Display`/`Debug`.
   `KeyUnavailable::new()` lets a receiver answer 503 itself: for a webhook that names a
   key it could not fetch yet, or when it stopped waiting for the fetch.
-  `WebhookError::InProgress` (503): another delivery holds the event's claim.
+  `WebhookError::InProgress` (503): another process holds the event's claim, or the claim
+  of a delivery cut short has not run out.
 
 - `trait DedupKey { fn dedup_key(&self) -> Option<Cow<str>> }`, implemented by each
   API crate's event (no key: always new, never recorded); `claim(dedup, event, lease)`
@@ -746,6 +757,58 @@ unchanged against the actix-web resource on a real server (business: in process,
 axum tests). Each receiver keeps a private `deliver` the two share, so only the reading of
 the request differs between them.
 
+A request refused while its body is read (too large, broken off, too slow) is not verified,
+so nothing of it goes anywhere: the answer, the log and `on_rejected` hold the SDK's fixed
+texts only, never those of axum's or actix-web's error, which quote the error of the
+connection. `crates/monobank/tests/webhook_refused_body.rs` checks it for every receiver on
+both frameworks with a marker in the headers, the body and that error.
+
+**One delivery, one run (#456).** The deduper's claim ends with its lease, so alone it lets
+a repeat start a second run while a slow handler still works. Every receiver therefore
+holds in its process, from after the signature until the event is dealt with:
+
+- the event, by its dedup key. A repeat waits for it and gets its result: `Duplicate` (200)
+  after a success, a run of its own after a failure. It waits as long as its request lives
+  (`run_detached` keeps a sender in the request's future; dropped, the waiting ends with
+  `InProgress` and nothing is claimed): a repeat nobody waits for is not needed, the bank
+  sends another. The claim in the store, and so its lease, starts only when the waiting is
+  over.
+- the payment, order or invoice, by `DedupKey::serial_key` (business payment id, installment
+  order id, acquiring invoice id; `None` for personal, so transactions of one account run at
+  the same time). Two states of one object run one after the other. A waiting state goes on
+  waiting when its request ends, unlike a repeat: it is another event, and the bank may have
+  spent its last attempt on it (go-monobank-sdk gives it up there). This orders nothing.
+- the last 1024 events that were handled but not recorded (`confirm` failed, timed out,
+  panicked or was dropped halfway): their repeats are `Duplicate`. Without it, a repeat after
+  the lease would run the handler again.
+- the number of deliveries running: `wait_for_handlers(timeout)` waits for zero and returns
+  how many are left. A detached handler outlives its request, and a stopped axum server does
+  not wait for it. It stops nothing itself: the app stops the server first.
+
+The event's lock is always taken before the object's, so two deliveries cannot wait for each
+other. None of it is reached before the signature (business: token and HMAC): a forged
+delivery neither waits nor leaves a key. `tests/webhook_once.rs` of each API crate checks
+all of it on axum and actix-web (the tests are core's `tests/support/webhook_once.rs`), with
+a missing, a wrong and a foreign signature.
+
+The places where something can stop:
+
+| What stops | What the process does | What another process, or this one restarted, does |
+|---|---|---|
+| The sender hangs up while the handler runs | The handler goes on; its result is recorded | 503 while the lease holds |
+| The sender of a waiting repeat hangs up | The repeat is given up, nothing claimed | - |
+| The handler outlives its lease | Repeats wait, one run; one `warn` when the lease ends | Claims the event: a second run beside the first. Only a longer lease or a shorter handler prevents it |
+| The handler never ends | Repeats and later states of the object wait for ever, unless `handler_timeout` is set (off by default: stopping a handler at an `await` can leave its work half done) | Runs it after the lease |
+| The handler fails or panics (ready routes) | Released; a waiting repeat runs it | The next delivery runs it |
+| The future of `handle` is dropped mid-handler (no task of its own) | The hold ends, the claim stays until its lease ends: 503, then a new run | The same |
+| The store does not answer a claim (2 s) | 503, no run. If the store did set the key, 503 until its lease ends | The same |
+| The store does not take a confirm (2 s) | Still 200; remembered, so repeats are duplicates | A second run after the lease |
+| The store does not take a release (2 s) | Still 500; 503 until the lease ends, then a run | The same |
+| The process stops | `wait_for_handlers` first; what is cut short leaves its claim | A run after the lease |
+
+The free `claim` and `handle_with`, for receivers of one's own, have no such memory; they do
+have the 2 s limit and the `warn` past the lease.
+
 The ready axum and actix-web routes give the whole body 10 seconds from the first
 read (#389). Webhooks are small JSON messages sent at once and the personal API
 allows only 5 seconds for the exchange. Each `ReceiverBuilder` and the business
@@ -758,7 +821,8 @@ also refuses broken streams, so it never processes a partial request. Its 408 is
 ends before verification, the handler or a relay long poll. Hosts reading the
 body themselves set their own limits. This includes `monobank-laravel`, which
 keeps the framework's `SERVER_BODY_TIMEOUT` (60 seconds per 16 KB on average by
-default).
+default). A route sees a request only after its headers, so the time to read those is the
+server's to limit; the axum docs say so.
 
 What a router, a resource or a host refuses while it reads the body, before `handle` sees
 it, goes through two public methods that every receiver has (#334), the shape #328 gave
@@ -1843,7 +1907,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `InProgress`; `build` refuses a lease outside 1–59 s or lease plus `key_timeout` of
   60 s or more, the personal API's bound, as acquiring documents no retry timing).
   No key id exists, so a failed signature triggers `refresh_after_failure`
-  (throttled, 30 s).
+  (throttled, 30 s; 5 s after a failed fetch).
   Each cached key carries the time its fetch started: a signature that fails with a
   key fetched after the request arrived is 401; one that fails while no such key can
   be had (throttled, fetch failed, timed out) is 503, so a forged request that armed
@@ -2067,11 +2131,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries. |
 | Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |
 | Forged webhook flood | Verification fails (401); key refresh throttled to one per 30 s, and forged requests naming unknown key ids inside the throttle get 503. |
-| Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |
-| Own deduper's store down | `Error::Deduper`; the receiver answers 503 and the bank redelivers. A failed confirm still answers 200 (the event was processed); a failed release leaves the claim until its lease runs out. |
-| Two deliveries of one webhook at once | The first claims it; the second gets 503 (`InProgress`) while the first's lease holds, and the bank's next delivery is a duplicate (first succeeded) or processed (first failed). |
+| Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. The next fetch may start 5 s later. One that hangs is given up after 45 s, so the bank's repeat at 60 s gets a new one. |
+| Own deduper's store down | `Error::Deduper`; the receiver answers 503 and the bank redelivers. A store has 2 s for an answer. A failed confirm still answers 200 (the event was processed), and the process remembers the event; a failed release leaves the claim until its lease runs out. |
+| Two deliveries of one webhook at once | In one process the second waits for the first: a duplicate if it succeeded, processed if it failed. In two processes the second gets 503 (`InProgress`) while the first's lease holds. |
 | Webhook handler dropped or process crashed mid-handler | Nothing is confirmed or released; the claim's lease (30 s) runs out and the bank's redelivery (60 s) is processed. |
-| Webhook handler takes longer than its lease | A redelivery after the lease runs it again at the same time; the slow one's release (failure or panic) carries its own token and leaves the new claim alone. |
+| Webhook handler takes longer than its lease | A `warn` event. In the same process a redelivery waits for it; another process runs the event again at the same time, and the slow one's release (failure or panic) carries its own token and leaves the new claim alone. |
 | Caller drops the future | Request cancelled; no background work left behind (a webhook claim expires with its lease). Relay deliveries already queued are sent by their target's task. |
 | A relay target is down | Each event retried at +60 s and +600 s, then dropped for that target (`warn`, host only); at most 1024 waiting per target. |
 | The app stops with relay deliveries queued | `Relay::shutdown(timeout)`: the receiver answers 503, the queue gets until the timeout, the rest is dropped and counted. Without it, they are lost with the process. |

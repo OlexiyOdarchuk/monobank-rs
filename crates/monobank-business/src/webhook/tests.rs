@@ -336,10 +336,13 @@ async fn dedup_by_payment_and_status() {
         ATTEMPT,
         "payment.incoming",
     );
-    assert!(matches!(
-        r.receive(&retry, BODY.as_bytes()).await,
-        Err(WebhookError::InProgress)
-    ));
+    // The next attempt waits for this one.
+    let second = r.receive(&retry, BODY.as_bytes());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), second)
+            .await
+            .is_err()
+    );
     pending.release().await.unwrap();
     assert!(matches!(
         r.handle(&h, BODY.as_bytes(), |_| async { Err("busy") })
@@ -1037,7 +1040,13 @@ fn the_content_type_refuses_nothing() {
 async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let hook = Arc::clone(&seen);
+    let store = Arc::new(MemoryDeduper::new());
+    let another_instance = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
+        .deduper(Arc::clone(&store))
+        .build()
+        .unwrap();
     let r = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
+        .deduper(store)
         .max_body_bytes(4096)
         .on_rejected(move |error: &WebhookError| {
             hook.lock()
@@ -1050,7 +1059,7 @@ async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     let now = Timestamp::now().as_second();
     let ok = |_| async { Ok::<_, String>(()) };
     let h = signed(BODY, now, EVENT, "payment.incoming");
-    // 401, 413, 503 (window), 503 (version), 503 (claim held), 500.
+    // 401, 413, 503 (window), 503 (version), 503 (another instance holds the claim), 500.
     let _ = r.handle(&HeaderMap::new(), BODY.as_bytes(), ok).await;
     let _ = r.handle(&h, &[b' '; 4097], ok).await;
     let stale = signed(BODY, now - 400, EVENT, "payment.incoming");
@@ -1058,7 +1067,7 @@ async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     let mut version = h.clone();
     version.insert("x-bank-signature-version", "2".parse().unwrap());
     let _ = r.receive(&version, BODY.as_bytes()).await;
-    let pending = r
+    let pending = another_instance
         .receive(&h, BODY.as_bytes())
         .await
         .unwrap()

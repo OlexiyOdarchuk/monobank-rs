@@ -7,7 +7,7 @@ use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use http::HeaderMap;
 use monobank_core::webhook::__body::{BodyError, within_timeout};
-use monobank_core::webhook::run_detached;
+use monobank_core::webhook::{run_detached, within_limit};
 
 use super::Receiver;
 use crate::webhook::{WebhookError, WebhookEvent};
@@ -31,8 +31,11 @@ where
     E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
 {
     let reporter = receiver.clone();
-    let outcome = run_detached(handler, move |handler| async move {
-        let result = receiver.handle(&headers, body.as_ref(), handler).await;
+    let limit = receiver.inner.handler_timeout;
+    let handler = move |event| within_limit(limit, handler, event);
+    let deliveries = reporter.inner.deliveries.clone();
+    let outcome = run_detached(&deliveries, handler, move |handler, origin| async move {
+        let result = receiver.run(&headers, body.as_ref(), origin, handler).await;
         if let Err(error) = &result {
             receiver.rejected(error);
         }

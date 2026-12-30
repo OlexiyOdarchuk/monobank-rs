@@ -52,7 +52,17 @@ store all instances share: `claim` takes a free key in one step (`Claim::Claimed
 `InProgress` answered 503, `Done` answered 200), `confirm` marks it done for the window
 (no token), `release` frees it only if it still holds the claim's token. Tokens:
 `ClaimToken::random()`. A failed store is `Error::Deduper` (503). Lease 1 to 59 s
-(`dedup_lease`, default 30 s). The trait's docs give the Redis and SQL steps.
+(`dedup_lease`, default 30 s). Each call to the store has 2 s. The trait's docs give the Redis and SQL steps.
+
+Inside one process a receiver runs one delivery of an event at a time: a repeat waits for the
+first and gets its result, however long the handler takes; states of one payment (business),
+order (installment) or invoice (acquiring) run one after the other (this orders nothing). An
+event handled but not recorded is remembered (the last 1024). Between processes only the
+deduper's lease holds: 503 (`InProgress`), and a second run once a handler outlives it.
+`ReceiverBuilder::handler_timeout` stops a slow handler (off by default). After the server
+stopped, `Receiver::wait_for_handlers(timeout)` waits for handlers whose sender hung up and
+returns how many still run. While a `Pending` from `receive` lives, do not call `receive` for
+the same event in the same task: it waits.
 
 <!-- example: monobank/webhook_dedup#deduper -->
 ```rust

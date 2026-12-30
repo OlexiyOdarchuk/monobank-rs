@@ -10,8 +10,9 @@ use monobank_core::report;
 use monobank_core::webhook::{
     BankKey, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper,
     Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, WebhookError, check_body_size,
-    check_lease, claim, handle_with,
+    check_lease,
 };
+use monobank_core::webhook::{Deliveries, Origin, within_limit};
 use monobank_core::{BoxFuture, InvalidRequest, Result, SignatureError};
 use tokio::time::Instant;
 use tracing::Level;
@@ -63,9 +64,19 @@ struct StampedKey {
 ///   [`confirm`](Pending::confirm) it when that succeeded, or
 ///   [`release`](Pending::release) it before answering with an error when it failed.
 ///
-/// A new state is claimed in the deduper for a lease
-/// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s): a delivery of the same state
-/// while the lease holds is answered 503 ([`WebhookError::InProgress`]).
+/// **One run at a time.** A repeat of a state that comes while the first delivery is
+/// handled waits for it, as long as its own request lives, and gets its result: 200 if
+/// the handler succeeded, a run of its own if it failed. Two states of one invoice are handled one after the other, so a handler
+/// that reads and writes the invoice does not run twice at once for it; this orders
+/// nothing: compare [`modified_date`](Invoice::modified_date).
+/// A state that was handled but that the deduper could not record is
+/// remembered, the last 1024 of them, and not handled again.
+///
+/// All that holds inside one process. Between processes, and across a restart, there is
+/// the deduper alone: a new state is claimed there for a lease
+/// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s), and a delivery of it to
+/// another process while the lease holds is answered 503
+/// ([`WebhookError::InProgress`]).
 /// Acquiring may retry a delivery that did not get a 200.
 /// If processing stops before confirmation, the lease expires and the receiver
 /// can process a later attempt.
@@ -108,7 +119,7 @@ struct StampedKey {
 /// | The signature matches the body | [`WebhookError::Signature`], or [`WebhookError::KeyUnavailable`] (see below) | 401 or 503 |
 /// | The body is an invoice | [`WebhookError::InvalidBody`] | 400 |
 /// | Its `modifiedDate` is within [`max_age`](ReceiverBuilder::max_age), if set; an older one is [`Delivery::Stale`] (not claimed, the handler of `handle` does not run) | none | 200 |
-/// | No other delivery of the state is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
+/// | No other process is handling the state, and the request did not end while it waited for this one ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
 ///
@@ -122,7 +133,8 @@ struct StampedKey {
 /// The key: acquiring webhooks name no key, so a signature that fails is the only sign
 /// that the bank changed its key, and anyone can POST to the URL with a made-up
 /// signature. So the receiver fetches the key again after a failed signature at most
-/// once per 30 s ([`min_key_refresh_interval`](ReceiverBuilder::min_key_refresh_interval)),
+/// once per 30 s ([`min_key_refresh_interval`](ReceiverBuilder::min_key_refresh_interval);
+/// 5 s after a failed fetch),
 /// one fetch at a time, and the fetch is not cancelled when the request that started it
 /// goes away (core's [`KeyCache`]): forged requests can neither make it call the bank
 /// often nor keep it from fetching. A signature that fails is answered:
@@ -149,7 +161,7 @@ struct StampedKey {
 ///
 /// Redeliveries are recognised by the state of the invoice (see
 /// [`DedupKey for Invoice`](Invoice#impl-DedupKey-for-Invoice)) with a [`MemoryDeduper`]
-/// of the last 10 000 states unless you give another [`Deduper`]. It forgets everything
+/// of 100 000 states unless you give another [`Deduper`]. It forgets everything
 /// when the process restarts; then a redelivery is processed twice, and a webhook
 /// someone captured can be replayed (webhooks carry no one-time token). In production
 /// use a persistent one shared by all instances, and keep the state with the later
@@ -194,8 +206,9 @@ pub struct Receiver {
 
 struct Inner {
     keys: KeyCache<StampedKey>,
-    dedup: Arc<dyn Deduper>,
-    lease: Duration,
+    deliveries: Deliveries,
+    /// Zero for none.
+    handler_timeout: Duration,
     max_body: usize,
     body_timeout: Duration,
     key_timeout: Duration,
@@ -209,7 +222,8 @@ impl fmt::Debug for Receiver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Receiver")
             .field("keys", &self.inner.keys)
-            .field("dedup_lease", &self.inner.lease)
+            .field("dedup_lease", &self.inner.deliveries.lease())
+            .field("handler_timeout", &self.inner.handler_timeout)
             .field("max_body_bytes", &self.inner.max_body)
             .field("body_timeout", &self.inner.body_timeout)
             .field("key_timeout", &self.inner.key_timeout)
@@ -261,6 +275,7 @@ impl Receiver {
             client,
             dedup: None,
             lease: DEFAULT_LEASE,
+            handler_timeout: Duration::ZERO,
             max_body: DEFAULT_MAX_BODY_BYTES,
             body_timeout: monobank_core::webhook::DEFAULT_BODY_TIMEOUT,
             min_refresh: DEFAULT_MIN_REFRESH_INTERVAL,
@@ -305,8 +320,8 @@ impl Receiver {
         Self {
             inner: Arc::new(Inner {
                 keys,
-                dedup,
-                lease: builder.lease,
+                deliveries: Deliveries::new(dedup, builder.lease),
+                handler_timeout: builder.handler_timeout,
                 max_body: builder.max_body,
                 body_timeout: builder.body_timeout,
                 key_timeout: builder.key_timeout,
@@ -327,8 +342,9 @@ impl Receiver {
     /// run): answer all with 200. To see old states, use [`receive`](Self::receive).
     /// If the handler fails, the state is released and the result is
     /// [`WebhookError::Handler`] (500), so a redelivery runs the handler
-    /// again. A delivery that comes while another delivery of the state is being
-    /// handled gets [`WebhookError::InProgress`] (503). The handler runs inside the
+    /// again. A delivery that comes
+    /// while another one of the state is being handled waits for its result; it gets
+    /// [`WebhookError::InProgress`] (503) if another process handles it. The handler runs inside the
     /// request: answer quickly, put long work on a queue, and keep it well inside the
     /// [lease](ReceiverBuilder::dedup_lease).
     ///
@@ -382,12 +398,32 @@ impl Receiver {
         Fut: Future<Output = std::result::Result<(), E>>,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
+        let limit = self.inner.handler_timeout;
+        let handler = |invoice| within_limit(limit, handler, invoice);
+        self.run(headers, body, self.inner.deliveries.direct(), handler)
+            .await
+    }
+
+    /// [`handle`](Self::handle) for a delivery from `origin`, with a handler that keeps
+    /// the time limit itself.
+    async fn run<F, Fut, E>(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        origin: Origin,
+        handler: F,
+    ) -> std::result::Result<(), WebhookError>
+    where
+        F: FnOnce(Invoice) -> Fut,
+        Fut: Future<Output = std::result::Result<(), E>>,
+        E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    {
         let result: std::result::Result<(), WebhookError> = async {
             let invoice = self.verified_invoice(headers, body).await?;
             if self.is_stale(&invoice) {
                 return Ok(());
             }
-            handle_with(&*self.inner.dedup, invoice, self.inner.lease, handler).await
+            self.inner.deliveries.handle(invoice, origin, handler).await
         }
         .await;
         result.inspect_err(|error| self.rejected(error))
@@ -416,8 +452,12 @@ impl Receiver {
     /// # Errors
     ///
     /// [`WebhookError`]; its [`status`](WebhookError::status) is the answer. See the
-    /// table on [`Receiver`]. [`WebhookError::InProgress`] when another delivery of the
-    /// state holds its claim.
+    /// table on [`Receiver`]. [`WebhookError::InProgress`] when another process, or
+    /// a `Pending` dropped before its lease ended, holds the claim.
+    ///
+    /// While a [`Pending`] lives, other deliveries of the state, and other states of the
+    /// invoice, wait for it: do not call
+    /// `receive` for them in the task that holds it.
     ///
     /// # Examples
     ///
@@ -455,21 +495,47 @@ impl Receiver {
         headers: &HeaderMap,
         body: &[u8],
     ) -> std::result::Result<Delivery<Pending<Invoice>, Invoice>, WebhookError> {
+        let origin = self.inner.deliveries.direct();
         let result: std::result::Result<_, WebhookError> = async {
             let invoice = self.verified_invoice(headers, body).await?;
             if self.is_stale(&invoice) {
                 return Ok(Delivery::Stale(invoice));
             }
             // The core claim never makes a stale delivery: its `Stale` holds `Infallible`.
-            Ok(
-                match claim(Arc::clone(&self.inner.dedup), invoice, self.inner.lease).await? {
-                    Delivery::New(pending) => Delivery::New(pending),
-                    Delivery::Duplicate => Delivery::Duplicate,
-                },
-            )
+            let claimed = self.inner.deliveries.receive(invoice, origin).await?;
+            Ok(match claimed {
+                Delivery::New(pending) => Delivery::New(pending),
+                Delivery::Duplicate => Delivery::Duplicate,
+            })
         }
         .await;
         result.inspect_err(|error| self.rejected(error))
+    }
+
+    /// Waits until no delivery is being handled, for `timeout` at most, and returns how
+    /// many still are: 0 when all are done.
+    ///
+    /// The ready routes run each delivery in a task of its own, which goes on when the
+    /// bank hung up, and a server that stopped does not wait for it. Keep a clone of the
+    /// receiver, and call this once the server has stopped (with axum, after
+    /// `with_graceful_shutdown` returned) and before the runtime ends: a handler cut
+    /// short leaves its claim until the lease runs out. A [`Pending`] from
+    /// [`receive`](Self::receive) counts until it is confirmed, released or dropped.
+    ///
+    /// It stops nothing: deliveries that come meanwhile are handled, and waited for.
+    ///
+    /// ```no_run
+    /// # use std::time::Duration;
+    /// # use monobank_acquiring::webhook::Receiver;
+    /// # async fn stop(receiver: Receiver) {
+    /// let running = receiver.wait_for_handlers(Duration::from_secs(20)).await;
+    /// if running > 0 {
+    ///     tracing::warn!(running, "stopping with webhook handlers still running");
+    /// }
+    /// # }
+    /// ```
+    pub async fn wait_for_handlers(&self, timeout: Duration) -> usize {
+        self.inner.deliveries.wait(timeout).await
     }
 
     /// Reports a body over [`max_body_bytes`](ReceiverBuilder::max_body_bytes) that your
@@ -688,6 +754,7 @@ pub struct ReceiverBuilder {
     client: Client,
     dedup: Option<Arc<dyn Deduper>>,
     lease: Duration,
+    handler_timeout: Duration,
     max_body: usize,
     body_timeout: Duration,
     min_refresh: Duration,
@@ -702,6 +769,7 @@ impl fmt::Debug for ReceiverBuilder {
         f.debug_struct("ReceiverBuilder")
             .field("client", &self.client)
             .field("dedup_lease", &self.lease)
+            .field("handler_timeout", &self.handler_timeout)
             .field("max_body_bytes", &self.max_body)
             .field("body_timeout", &self.body_timeout)
             .field("min_key_refresh_interval", &self.min_refresh)
@@ -713,8 +781,8 @@ impl fmt::Debug for ReceiverBuilder {
 }
 
 impl ReceiverBuilder {
-    /// Where redeliveries are remembered. Default: a [`MemoryDeduper`] of the last
-    /// 10 000 states, lost when the process restarts.
+    /// Where redeliveries are remembered. Default: a [`MemoryDeduper`] of
+    /// 100 000 states, lost when the process restarts.
     ///
     /// How long a state is remembered is the deduper's choice: it must outlast the
     /// bank's attempts, whose timing the docs do not give, so keep keys for a day or
@@ -731,10 +799,12 @@ impl ReceiverBuilder {
     /// [`MAX_LEASE`](monobank_core::webhook::MAX_LEASE)), checked by
     /// [`build`](Self::build). Default: [`DEFAULT_LEASE`] (30 s).
     ///
-    /// While the lease holds, another delivery of the state is answered 503
+    /// While the lease holds, a delivery of the state to another process is answered 503
     /// ([`WebhookError::InProgress`]). When processing ends, the state is confirmed or
     /// released; if it never ends (a crash, a dropped request), the lease runs out and
-    /// the next delivery is processed. Keep it longer than your handler takes. The
+    /// the next delivery is processed. Keep it longer than your handler
+    /// takes: one that outlives it (logged as a `warn`) still runs once in this process,
+    /// but another process may run the state too. The
     /// acquiring docs do not say when the bank tries again, so `build` holds it to the
     /// personal API's bound: the claim is made after the key, which can take up to
     /// [`key_timeout`](Self::key_timeout), and a lease plus key timeout of 60 s or more
@@ -743,6 +813,19 @@ impl ReceiverBuilder {
     #[doc(alias = "lease")]
     pub fn dedup_lease(mut self, lease: Duration) -> Self {
         self.lease = lease;
+        self
+    }
+
+    /// How long the handler may run. Default: [`Duration::ZERO`], no limit.
+    ///
+    /// Past the limit the handler's future is dropped where it waits, the state is
+    /// released and the answer is 500, so a redelivery runs it again. Set it only if
+    /// the handler can stop at any `await` without leaving work half done; what it
+    /// spawned goes on. Without a limit, one that never ends holds the state (and
+    /// [`wait_for_handlers`](Receiver::wait_for_handlers)) for as long as the process
+    /// lives. [`receive`](Receiver::receive) has no handler, so no limit either.
+    pub fn handler_timeout(mut self, timeout: Duration) -> Self {
+        self.handler_timeout = timeout;
         self
     }
 
@@ -773,7 +856,9 @@ impl ReceiverBuilder {
     }
 
     /// The shortest time between two fetches of the key. Default:
-    /// [`DEFAULT_MIN_REFRESH_INTERVAL`] (30 s).
+    /// [`DEFAULT_MIN_REFRESH_INTERVAL`] (30 s). After a fetch that failed the next one may
+    /// start 5 s later, or after this interval if it is shorter; one that hangs is given up
+    /// after 45 s, so that a later attempt of the bank gets a new one.
     ///
     /// Shorter picks up a new key of the bank sooner, but lets forged requests cause
     /// more calls to the bank with the merchant's token (and use up its rate limit).
@@ -909,10 +994,13 @@ impl Receiver {
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
     {
         let reporter = self.clone();
-        let outcome = monobank_core::webhook::run_detached(handler, move |handler| async move {
-            self.handle(&headers, body.as_ref(), handler).await
-        })
-        .await;
+        let limit = self.inner.handler_timeout;
+        let handler = move |invoice| within_limit(limit, handler, invoice);
+        let run = move |handler, origin| async move {
+            self.run(&headers, body.as_ref(), origin, handler).await
+        };
+        let outcome =
+            monobank_core::webhook::run_detached(&reporter.inner.deliveries, handler, run).await;
         outcome.unwrap_or_else(|error| {
             reporter.rejected(&error);
             Err(error)
@@ -942,8 +1030,8 @@ mod with_axum {
         /// with 413 while they are read. A handler error answers 500 and the state is
         /// released, allowing a later retry; other failures answer
         /// [`WebhookError::status`](crate::webhook::WebhookError::status) with a short
-        /// fixed text (503 for a delivery of a
-        /// state another one is processing). A state older than
+        /// fixed text (503 for a delivery of
+        /// a state another process is handling). A state older than
         /// [`max_age`](super::ReceiverBuilder::max_age) answers 200 without running the
         /// handler. Other methods, `GET` and `HEAD` too, get 405 with `Allow: POST`.
         /// `nest("/webhooks/monobank/acquiring/<secret>", ..)` answers that path but
@@ -952,6 +1040,11 @@ mod with_axum {
         /// [`body_timeout`](super::ReceiverBuilder::body_timeout) gives the whole body
         /// 10 seconds by default. A timeout is reported as an incomplete body (408).
         /// The handler runs outside this limit.
+        /// The route sees a request only after its headers, so limit the time to read them
+        /// in the server in front of it.
+        ///
+        /// Before the process ends, wait for the handlers with
+        /// [`wait_for_handlers`](Self::wait_for_handlers) on a clone of the receiver.
         ///
         /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
         /// even when the bank stops waiting and axum drops the request, and is not
@@ -1174,6 +1267,44 @@ mod tests {
             StatusCode::OK
         );
         assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    /// The key's fetch hangs from the first delivery on: that one is answered 503 after
+    /// `key_timeout`, and the bank's repeat about 60 s later is accepted, with no key
+    /// held before and with one the bank has replaced.
+    #[tokio::test(start_paused = true)]
+    async fn a_fetch_that_hangs_costs_one_delivery_not_the_repeat() {
+        for repeat in [58, 60, 61, 63, 64, 66] {
+            for replaced in [false, true] {
+                let (old, new) = (signer(1), signer(101));
+                let bank = FakeBank::new(&old);
+                let receiver = receiver(&bank);
+                let runs = AtomicUsize::new(0);
+                let body = paid();
+                if replaced {
+                    let first = invoice_body("processing", "2026-12-16T10:00:00Z");
+                    let headers = signed(&old, &first);
+                    let status = deliver(&receiver, &headers, &first, &runs).await;
+                    assert_eq!(status, StatusCode::OK);
+                    tokio::time::advance(DEFAULT_MIN_REFRESH_INTERVAL).await;
+                }
+                let before = runs.load(Ordering::SeqCst);
+                bank.rotate_to(&new);
+                *bank.delay.lock().unwrap() = Duration::from_secs(24 * 3600);
+                let headers = signed(&new, &body);
+                let start = Instant::now();
+                let status = deliver(&receiver, &headers, &body, &runs).await;
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(start.elapsed(), DEFAULT_KEY_TIMEOUT);
+                assert_eq!(runs.load(Ordering::SeqCst), before);
+
+                *bank.delay.lock().unwrap() = Duration::ZERO;
+                tokio::time::sleep_until(start + Duration::from_secs(repeat)).await;
+                let status = deliver(&receiver, &headers, &body, &runs).await;
+                assert_eq!(status, StatusCode::OK, "repeat at {repeat} s, {replaced}");
+                assert_eq!(runs.load(Ordering::SeqCst), before + 1);
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1480,10 +1611,13 @@ mod tests {
         };
         assert_eq!(pending.event().status, InvoiceStatus::Success);
 
-        // Before confirm: another delivery is in progress, 503, not a duplicate.
-        let error = receiver.receive(&headers, &body).await.unwrap_err();
-        assert!(matches!(error, WebhookError::InProgress), "{error:?}");
-        assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // Before confirm: another delivery waits, past the lease too.
+        let second = receiver.receive(&headers, &body);
+        assert!(
+            tokio::time::timeout(DEFAULT_LEASE * 2, second)
+                .await
+                .is_err()
+        );
 
         // Released: the next delivery is new again.
         pending.release().await.unwrap();
@@ -1523,8 +1657,11 @@ mod tests {
         let bank = FakeBank::new(&bank_key);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let hook_seen = Arc::clone(&seen);
+        let store = Arc::new(MemoryDeduper::new());
+        let another_instance = receiver_with(&bank, |b| b.deduper(Arc::clone(&store)));
         let receiver = receiver_with(&bank, |b| {
-            b.max_body_bytes(256)
+            b.deduper(store)
+                .max_body_bytes(256)
                 .on_rejected(move |error: &WebhookError| {
                     hook_seen
                         .lock()
@@ -1545,9 +1682,10 @@ mod tests {
         let not_an_invoice = br#"{"invoiceId":""}"#;
         let headers = signed(&bank_key, not_an_invoice);
         deliver(&receiver, &headers, not_an_invoice, &runs).await;
-        // 503: the state is being processed by another delivery.
+        // 503: another instance of the service is processing the state.
         let headers = signed(&bank_key, &body);
-        let Delivery::New(pending) = receiver.receive(&headers, &body).await.unwrap() else {
+        let Delivery::New(pending) = another_instance.receive(&headers, &body).await.unwrap()
+        else {
             panic!("new");
         };
         assert!(receiver.receive(&headers, &body).await.is_err());

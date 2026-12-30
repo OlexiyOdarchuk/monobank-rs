@@ -359,13 +359,13 @@ async fn receive_claims_until_confirm_or_release_or_the_lease_ends() {
     };
     assert_eq!(pending.event().state, OrderState::InProcess);
 
-    // Before confirm: another delivery is in progress, 503, not a duplicate.
-    let error = receiver
-        .receive(&headers, accepted.as_bytes())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, WebhookError::InProgress), "{error:?}");
-    assert_eq!(error.status().as_u16(), 503);
+    // Before confirm: another delivery waits, past the lease too.
+    let second = receiver.receive(&headers, accepted.as_bytes());
+    assert!(
+        tokio::time::timeout(DEFAULT_LEASE * 2, second)
+            .await
+            .is_err()
+    );
 
     // Released: the next delivery is new again.
     pending.release().await.unwrap();
@@ -463,7 +463,13 @@ async fn a_deduper_of_your_own_is_shared_by_receivers() {
 async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let hook_seen = Arc::clone(&seen);
+    let store = Arc::new(MemoryDeduper::new());
+    let another_instance = Receiver::builder(client())
+        .deduper(Arc::clone(&store))
+        .build()
+        .unwrap();
     let receiver = Receiver::builder(client())
+        .deduper(store)
         .max_body_bytes(256)
         .on_rejected(move |error: &WebhookError| {
             let kind = match error {
@@ -493,9 +499,9 @@ async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     // 400: signed, but not an order state.
     let hello = r#"{"hello":"world"}"#;
     deliver(&receiver, &signed(hello), hello, &runs).await;
-    // 503: the state is being processed by another delivery.
+    // 503: another instance of the service is processing the state.
     let headers = signed(&accepted);
-    let Delivery::New(pending) = receiver
+    let Delivery::New(pending) = another_instance
         .receive(&headers, accepted.as_bytes())
         .await
         .unwrap()
@@ -920,7 +926,7 @@ mod router {
         .expect("disconnect, confirmation and redelivery");
     }
 
-    async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate(
+    async fn a_delivery_while_the_handler_runs_gets_its_result_and_the_next_is_a_duplicate(
         framework: Framework,
     ) {
         let gate = Arc::new(Gate::default());
@@ -937,10 +943,10 @@ mod router {
         tokio::time::timeout(Duration::from_secs(20), async {
             let first = tokio::spawn(deliver());
             gate.entered.notified().await;
-            let during = deliver().await.unwrap();
-            assert_eq!(during.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let during = tokio::spawn(deliver());
             gate.resume.notify_one();
             assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            assert_eq!(during.await.unwrap().unwrap().status(), StatusCode::OK);
             let after = deliver().await.unwrap();
             assert_eq!(after.status(), StatusCode::OK);
             assert_eq!(
@@ -1181,7 +1187,7 @@ mod router {
         the_router_checks_the_signature_before_the_body,
         the_router_answers_the_bank,
         a_bank_that_hangs_up_does_not_lose_the_state,
-        a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate,
+        a_delivery_while_the_handler_runs_gets_its_result_and_the_next_is_a_duplicate,
         a_panicking_handler_answers_500_and_the_redelivery_runs_it_again,
         a_panicking_hook_keeps_the_answer_and_runs_once,
         a_panic_outside_the_handler_answers_500_and_is_reported_once,

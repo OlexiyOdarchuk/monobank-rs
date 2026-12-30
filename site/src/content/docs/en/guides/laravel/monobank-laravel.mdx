@@ -318,7 +318,7 @@ actix-web routes.
 | 401 | no signature, or not the bank's |
 | 408 | the body did not arrive whole, or took longer than the server's `body_timeout` |
 | 413 | the body is over 1 MiB |
-| 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled |
+| 503 | the bank's key could not be fetched, the cache store could not be reached, or another process is handling the event |
 | 500 | a listener returned an error or panicked |
 
 A 4xx answer has a fixed text, and nothing from the request goes back to the sender. After a
@@ -366,7 +366,8 @@ not share it.
 20 s). If the process is killed before the handling ends, the event stays claimed until its
 lease ends, 30 s after the handling began. A repeat before that gets 503, a later one runs all
 the listeners from the beginning, so in the personal API the repeat after 60 s processes the
-event. Listeners that run longer than 30 s can overlap with a repeat. So make listeners
+event. In the same process a repeat waits for the listeners to finish, but in another one
+listeners that run longer than 30 s can overlap with a repeat. So make listeners
 idempotent (check the order's state before changing it) and queue long work.
 
 For another store or a longer memory, register your own receiver in `with_services`:

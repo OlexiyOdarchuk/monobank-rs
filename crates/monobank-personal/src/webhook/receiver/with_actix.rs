@@ -28,7 +28,7 @@ impl Receiver {
     /// app's `PayloadConfig`. A handler error answers 500 and the event is released, so
     /// a retry can run the handler again; other failures answer
     /// [`WebhookError::status`](crate::webhook::WebhookError::status) with
-    /// a short fixed text (503 for a delivery of an event another one is processing).
+    /// a short fixed text (503 for a delivery of an event another process is handling).
     ///
     /// [`body_timeout`](super::ReceiverBuilder::body_timeout) gives the whole body
     /// 10 seconds by default. A timeout is reported as an incomplete body (408).
