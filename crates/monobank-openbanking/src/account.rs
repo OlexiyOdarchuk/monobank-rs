@@ -441,7 +441,7 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401 (the certificate, or a consent
     ///   that is not valid), 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
@@ -512,7 +512,7 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
-    ///   `account` is empty; nothing sent.
+    ///   `account` is blank; nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
@@ -541,7 +541,7 @@ impl Client {
     /// - [`Error::Api`](crate::Error::Api): the spec lists no error answers for this
     ///   call; expect those of the others (400, 401, 500).
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
-    ///   `account` is empty; nothing sent.
+    ///   `account` is blank; nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).

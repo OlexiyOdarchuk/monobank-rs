@@ -77,10 +77,9 @@
 //! the statement limit counts per token, monobank's support said on 2026-12-23 (a live
 //! check on 2026-12-24 found it not enforced at all: one observation, not a
 //! guarantee). Keep the [`ClientInfo`], and give the [`Client`] a rate limiter so it
-//! waits instead: [`IntervalLimiter::per_key`] of 60 s keys statements by account;
-//! [`IntervalLimiter::new`] of 60 s allows one call of any kind per 60 s, which keeps
-//! statements within a per-token limit (with one client or one shared limiter per
-//! token).
+//! waits instead: [`IntervalLimiter::per_key`] of 60 s allows one statement call per
+//! 60 s, whatever the account, and [`client_info`](Client::client_info) does not wait
+//! for it. Give each token a limiter of its own; clients of one token share one.
 //! [`statement_stream`](Client::statement_stream) waits 60 s between its own calls.
 //!
 //! The bank updates the rate table at most once in 5 minutes and answers frequent calls
