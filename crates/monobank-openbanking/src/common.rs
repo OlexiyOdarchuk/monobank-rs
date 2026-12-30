@@ -7,6 +7,7 @@ use core::net::IpAddr;
 use monobank_core::{ApiError, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
 #[cfg(feature = "std")]
 use url::Url;
 
@@ -199,7 +200,8 @@ impl TryFrom<Currency> for CurrencyCode {
 /// An amount as the API writes it (`amount`): a decimal string with a dot and an
 /// alpha-3 currency, `{"currency": "UAH", "amount": "100.02"}`.
 ///
-/// The text is kept as received, so an amount this SDK cannot turn into [`Money`]
+/// The text is kept as received (an amount sent as a JSON number, which the spec does
+/// not allow, keeps its every digit), so an amount this SDK cannot turn into [`Money`]
 /// (more decimals than the currency has: the spec allows three, UAH has two; an
 /// unknown currency) does not fail a whole answer. [`money`](Self::money) gives the
 /// exact [`Money`] when it can; requests are made from [`Money`] with
@@ -211,6 +213,7 @@ pub struct Amount {
     /// The currency (`currency`).
     pub currency: CurrencyCode,
     /// The amount in major units, as written: `"100.02"`, `"-15.5"` (`amount`).
+    #[serde(deserialize_with = "decimal_text")]
     pub amount: String,
 }
 
@@ -241,6 +244,21 @@ impl Amount {
     pub fn money(&self) -> Option<Money> {
         let currency = self.currency.currency()?;
         Money::parse_major(&self.amount, currency).ok()
+    }
+}
+
+/// A string, or a number as its own text, so that no digit goes through a float.
+fn decimal_text<'de, D>(deserializer: D) -> core::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    let raw = <Box<RawValue>>::deserialize(deserializer)?;
+    let text = raw.get();
+    match text.bytes().next() {
+        Some(b'"') => serde_json::from_str(text).map_err(D::Error::custom),
+        Some(b'-' | b'0'..=b'9') => Ok(text.to_owned()),
+        _ => Err(D::Error::custom("expected an amount as text or a number")),
     }
 }
 
@@ -737,6 +755,38 @@ impl fmt::Debug for UrlOrigin<'_> {
 fn has_authority(text: &str, scheme: &str) -> bool {
     text.get(scheme.len()..)
         .is_some_and(|rest| rest.starts_with("://"))
+}
+
+/// A code the bank may send as a number: its text then; `None` for anything else.
+pub(crate) fn lenient_code_text<'de, D>(
+    deserializer: D,
+) -> core::result::Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Some(text),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    })
+}
+
+/// A list of text lines. A value that is not a list is one line, a value that is not
+/// text is kept as its JSON text, and `null` is no line, so one odd row does not fail a
+/// page.
+pub(crate) fn lenient_lines<'de, D>(deserializer: D) -> core::result::Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let line = |value| match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(text) => Some(text),
+        other => Some(other.to_string()),
+    };
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(values) => values.into_iter().filter_map(line).collect(),
+        value => line(value).into_iter().collect(),
+    })
 }
 
 /// A date of a statement row (`2024-01-01`), read leniently: anything that is not a

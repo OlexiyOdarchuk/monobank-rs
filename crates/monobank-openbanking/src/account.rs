@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 use crate::LinkClient as Client;
 use crate::common::{
     AccountId, Amount, ConsentId, CurrencyCode, Href, Iban, Initial, PSU_IP_ADDRESS, PageId,
-    Redacted, lenient_date, lenient_timestamp, null_as_default, psu_ip_header, redact_opt, require,
+    Redacted, lenient_code_text, lenient_date, lenient_lines, lenient_timestamp, null_as_default,
+    psu_ip_header, redact_opt, require,
 };
 use crate::prelude::*;
 
@@ -255,10 +256,12 @@ pub struct CardTransaction {
     #[serde(rename = "tradeName", default, skip_serializing_if = "Option::is_none")]
     pub trade_name: Option<String>,
     /// The merchant category code as sent (`merchantCategoryCode`); see
-    /// [`mcc`](Self::mcc).
+    /// [`mcc`](Self::mcc). A number, which the spec does not allow, is kept as its
+    /// text; `None` also for a value of another type.
     #[serde(
         rename = "merchantCategoryCode",
         default,
+        deserialize_with = "lenient_code_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub merchant_category_code: Option<String>,
@@ -327,12 +330,13 @@ pub struct Transaction {
     )]
     pub card_transaction: Option<CardTransaction>,
     /// The payment's purpose (`remittanceInformationUnstructured`): one line of at
-    /// most 140 characters, in a list as the API sends it.
+    /// most 140 characters, in a list as the API sends it. A value that is not a list
+    /// is kept as one line, and one that is not text as its JSON text.
     #[serde(
         rename = "remittanceInformationUnstructured",
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "null_as_default"
+        deserialize_with = "lenient_lines"
     )]
     pub remittance_information_unstructured: Vec<String>,
 }

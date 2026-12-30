@@ -42,7 +42,8 @@ reqwest-0_13 = ["tokio", "monobank-core/reqwest-0_13"]
 monobank-core = { workspace = true }
 monobank-types = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["alloc"] }
-serde_json = { workspace = true, features = ["alloc"] }
+# `raw_value`: an amount sent as a number is read from its text, never via f64.
+serde_json = { workspace = true, features = ["alloc", "raw_value"] }
 jiff = { workspace = true, features = ["alloc", "serde"] }
 # The redirect URI check and `Debug` of URLs (their origin). Not without `std`: it does
 # not build for riscv32imc; there the redirect URI is checked on its text.

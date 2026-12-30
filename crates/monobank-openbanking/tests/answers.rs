@@ -8,7 +8,7 @@
 
 use jiff::civil::date;
 use monobank_core::{Answer, Call, Headers, StatusCode};
-use monobank_openbanking::account::{BookingStatus, TransactionsQuery};
+use monobank_openbanking::account::{BookingStatus, Transaction, TransactionsQuery};
 use monobank_openbanking::calls::TransactionsPager;
 use monobank_openbanking::consent::{
     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest, Recurrence,
@@ -17,8 +17,8 @@ use monobank_openbanking::payment::{
     CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct,
 };
 use monobank_openbanking::{
-    AccountId, CertificateRequest, ConsentId, Csr, Currency, Error, Iban, Money, PaymentId, Psu,
-    calls, client_messages,
+    AccountId, Amount, CertificateRequest, ConsentId, Csr, Currency, Error, Iban, Mcc, Money,
+    PaymentId, Psu, calls, client_messages,
 };
 
 const IBAN: &str = "UA973220010000026204373247216";
@@ -386,5 +386,128 @@ fn a_page_without_a_next_link_is_the_last() {
     ] {
         let (rows, after) = walk(&page_with(links));
         assert_eq!((rows, after.is_none()), (1, true), "{links}");
+    }
+}
+
+// One odd field does not fail the page or the payment (#448, item 6).
+
+/// The one row of a statement page with these members.
+fn row(members: &str) -> monobank_openbanking::Result<Transaction> {
+    let page = ok(
+        statement(),
+        &format!(r#"{{"account":{{}},"transactions":{{"booked":[{{{members}}}]}}}}"#),
+    )?;
+    Ok(page.rows().next().unwrap().clone())
+}
+
+fn amount_row(amount: &str) -> monobank_openbanking::Result<Transaction> {
+    row(&format!(
+        r#""transactionAmount":{{"currency":"UAH","amount":{amount}}}"#
+    ))
+}
+
+#[test]
+fn an_amount_that_comes_as_a_number_keeps_every_digit() {
+    for (sent, text, minor) in [
+        ("100.02", "100.02", Some(10_002)),
+        ("-15.5", "-15.5", Some(-1_550)),
+        ("0", "0", Some(0)),
+        // 17 significant digits, past what an f64 holds.
+        (
+            "99999999999999.99",
+            "99999999999999.99",
+            Some(9_999_999_999_999_999),
+        ),
+        // Kept as text where the currency cannot hold it.
+        ("-12345678901234.567", "-12345678901234.567", None),
+        ("1e2", "1e2", None),
+    ] {
+        let amount = amount_row(sent).unwrap().transaction_amount;
+        assert_eq!(amount.amount, text, "{sent}");
+        assert_eq!(
+            amount.money(),
+            minor.map(|minor| Money::new(minor, Currency::UAH)),
+            "{sent}"
+        );
+    }
+    let balances = ok(
+        calls::balances(&consent(), &account(), None),
+        r#"{"account":{},"balances":[{"balanceAmount":{"currency":"UAH","amount":100.02},
+        "balanceType":"interimAvailable"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(balances.balances[0].balance_amount.amount, "100.02");
+    let read = ok(
+        calls::payment(PRODUCT, &payment()),
+        r#"{"transactionStatus":"ACSC","paymentId":"pay-1",
+        "instructedAmount":{"currency":"UAH","amount":100.02}}"#,
+    )
+    .unwrap();
+    assert_eq!(read.instructed_amount.unwrap().amount, "100.02");
+}
+
+#[test]
+fn an_amount_that_is_neither_text_nor_a_number_is_a_decode_error() {
+    for sent in ["null", "true", "{}", "[1]"] {
+        let result = amount_row(sent);
+        assert!(
+            matches!(result, Err(Error::Decode(_))),
+            "{sent}: {result:?}"
+        );
+    }
+    let missing = row(r#""transactionAmount":{"currency":"UAH"}"#);
+    assert!(matches!(missing, Err(Error::Decode(_))), "{missing:?}");
+}
+
+#[test]
+fn a_merchant_code_that_comes_as_a_number_is_kept() {
+    for (sent, text, mcc) in [
+        ("5411", Some("5411"), Some(Mcc::new(5411))),
+        (r#""0742""#, Some("0742"), Some(Mcc::new(742))),
+        // Not the spec's four digits.
+        ("742", Some("742"), None),
+        ("null", None, None),
+        ("true", None, None),
+        ("{}", None, None),
+    ] {
+        let card = row(&format!(
+            r#""transactionAmount":{{"currency":"UAH","amount":"1.00"}},
+            "cardTransaction":{{"merchantCategoryCode":{sent}}}"#
+        ))
+        .unwrap()
+        .card_transaction
+        .unwrap();
+        assert_eq!(card.merchant_category_code.as_deref(), text, "{sent}");
+        assert_eq!(card.mcc(), mcc, "{sent}");
+    }
+}
+
+#[test]
+fn a_purpose_that_is_not_a_list_is_kept_as_text() {
+    for (sent, expected) in [
+        (r#""Оплата""#, &["Оплата"][..]),
+        ("7", &["7"]),
+        ("false", &["false"]),
+        (r#"{"a":1}"#, &[r#"{"a":1}"#]),
+        (r#"["a",1,null]"#, &["a", "1"]),
+        ("[]", &[]),
+    ] {
+        let read = row(&format!(
+            r#""transactionAmount":{{"currency":"UAH","amount":"1.00"}},
+            "remittanceInformationUnstructured":{sent}"#
+        ))
+        .unwrap();
+        assert_eq!(read.remittance_information_unstructured, expected, "{sent}");
+        assert!(!format!("{read:?}").contains("Оплата"));
+    }
+}
+
+/// `Amount` is also read from a `serde_json::Value` by callers who store answers.
+#[test]
+fn an_amount_is_read_from_a_json_value_too() {
+    for amount in [serde_json::json!("100.02"), serde_json::json!(100.02)] {
+        let value = serde_json::json!({"currency": "UAH", "amount": amount});
+        let read: Amount = serde_json::from_value(value).unwrap();
+        assert_eq!(read.amount, "100.02");
     }
 }
