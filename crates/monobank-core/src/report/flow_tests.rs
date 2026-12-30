@@ -11,7 +11,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::payload::{Behaviour, Sending};
 use super::state::NOTICED;
-use crate::{ApiRequest, Error, NoAuth, Transport};
+use crate::{Answer, ApiRequest, Call, Error, NoAuth, StatusCode, Transport};
 
 crate::string_enum! {
     /// An account type.
@@ -196,7 +196,7 @@ async fn an_answer_without_the_calls_data_is_not_reported() {
     }
     let route = "/personal/corp/grants";
     let server = server(route, 200, r#"{"kind":"missingword"}"#, "application/json").await;
-    let call = crate::Call::<Model>::json(ApiRequest::get(route))
+    let call = Call::<Model>::json(ApiRequest::get(route))
         .and_then::<()>(|_| Err(Error::MissingData("the data")));
     let error = transport(&server)
         .execute_call(call, &NoAuth)
@@ -521,4 +521,119 @@ async fn a_call_mapped_with_the_headers_reports_on_its_model() {
         reports.iter().any(|r| r.value == "mappedCard"),
         "{reports:?}"
     );
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "only decoded")]
+struct Alpha {
+    alpha: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code, reason = "only decoded")]
+struct Beta {
+    beta: String,
+}
+
+#[tokio::test]
+async fn a_parse_error_other_than_decode_gets_no_report() {
+    let route = "/api/merchant/monopay/pubkey-list";
+    let body = r#"{"id":"a","type":"goldCard","balance":1,"iban":"x","extra":1}"#;
+    let server = server(route, 200, body, "application/json").await;
+    let transport = transport(&server);
+    let read = |refuse: bool| {
+        Call::new_at(ApiRequest::get(route), move |answer: &Answer<'_>, _| {
+            // Makes the `Unknown` value the watch sees, then refuses the answer, as a
+            // step that reads an error out of a 200 does.
+            let account: Account = serde_json::from_slice(answer.body()).unwrap();
+            if refuse {
+                return Err(Error::invalid("refused"));
+            }
+            Ok(account)
+        })
+        .with_model_on::<Account>(StatusCode::OK)
+    };
+    let place = "GET /api/merchant/monopay/pubkey-list";
+    transport
+        .execute_call(read(true), &NoAuth)
+        .await
+        .unwrap_err();
+    assert!(noticed(place, "unknown-value").is_empty());
+    assert!(noticed(place, "new-field").is_empty());
+
+    // The refused answer did not use up the one look for new fields.
+    transport.execute_call(read(false), &NoAuth).await.unwrap();
+    assert_eq!(noticed(place, "unknown-value").len(), 1);
+    assert_eq!(
+        noticed(place, "new-field").len(),
+        usize::from(cfg!(feature = "autoreport"))
+    );
+}
+
+#[tokio::test]
+async fn each_model_of_an_endpoint_is_looked_at_for_new_fields() {
+    let route = "/api/merchant/qr/list";
+    let place = "GET /api/merchant/qr/list";
+    // Different types of the new value, so that the two reports differ.
+    let first = server(route, 200, r#"{"alpha":"a","n":1}"#, "application/json").await;
+    let second = server(route, 200, r#"{"beta":"b","n":true}"#, "application/json").await;
+    for _ in 0..2 {
+        transport(&first)
+            .execute::<Alpha>(ApiRequest::get(route), &NoAuth)
+            .await
+            .unwrap();
+        transport(&second)
+            .execute::<Beta>(ApiRequest::get(route), &NoAuth)
+            .await
+            .unwrap();
+    }
+    let got: Vec<Value> = noticed(place, "new-field")
+        .iter()
+        .map(|r| payload(r)["got"].clone())
+        .collect();
+    if cfg!(feature = "autoreport") {
+        assert_eq!(
+            got,
+            [
+                serde_json::json!({"type":"integer"}),
+                serde_json::json!({"type":"boolean"})
+            ]
+        );
+    } else {
+        assert!(got.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_known_field_the_model_does_not_read_is_not_new() {
+    let route = "/personal/signature/status";
+    let place = "GET /personal/signature/status";
+    let body = r#"{"alpha":"a","documented":"s","extra":1,"nested":{"documented":2}}"#;
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code, reason = "only decoded")]
+    struct Outer {
+        alpha: String,
+        nested: Option<Beta2>,
+    }
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code, reason = "only decoded")]
+    struct Beta2 {
+        beta: Option<String>,
+    }
+    let server = server(route, 200, body, "application/json").await;
+    let call = Call::<Outer>::json(ApiRequest::get(route)).with_known_fields(&["documented"]);
+    transport(&server)
+        .execute_call(call, &NoAuth)
+        .await
+        .unwrap();
+    let paths: Vec<String> = noticed(place, "new-field")
+        .iter()
+        .map(|r| payload(r)["expected"]["path"].as_str().unwrap().to_owned())
+        .collect();
+    if cfg!(feature = "autoreport") {
+        // The unknown key at the top, and the same name deeper, where it is not known.
+        assert_eq!(paths, ["?", "nested.?"]);
+    } else {
+        assert!(paths.is_empty());
+    }
 }

@@ -29,7 +29,7 @@ for jars (no spec), an embedded or blocking mode (Rust has none).
 | `unknown-value` | a `string_enum!` decoded into `Unknown(_)` | `{"enum":true,"path":..,"type":"string"}` / `{"class":..,"length":..,"type":"string"}` | `decoded-as-unknown`, `answered-200-to-OnUnknownType` |
 | `unparsed` | a 2xx body or a signed webhook body that does not decode | the first field that does not fit, its expected and actual JSON type | `returned-decode-error`, `answered-200-to-OnUnparsed`, `answered-400`, `answered-500` |
 | `unexpected-status` | a status the spec does not list for the endpoint, or an error body in no known format | `{"path":"","type":"object"}` / the body's JSON type | `returned-api-error` |
-| `new-field` | a key the model does not read; only with `autoreport`, once per endpoint per process | `{"path":"a.b.?","type":"object"}` / the new value's type | `decoded-as-unknown` |
+| `new-field` | a key the model does not read; only with `autoreport`, once per endpoint and model per process | `{"path":"a.b.?","type":"object"}` / the new value's type | `decoded-as-unknown` |
 
 Not reported as `unexpected-status`: 401, 403, 404 on a path with an id, 429, every 5xx,
 a non-JSON error body. A route with no documented statuses (jars, routes not in a spec)
@@ -90,8 +90,8 @@ of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of i
 decodes with `serde_json::from_slice`. `string_enum!`'s `Deserialize` sets a
 thread-local flag when it makes `Unknown`. After the decode, the transport looks at the
 flag and at the result; only when something happened (or, with `autoreport`, on the
-first answer of each endpoint, for new fields: a lock-free flag per vocabulary route,
-so the hot path takes no lock and formats nothing) it reads the body again with the probe
+first answer of each endpoint and model, for new fields: lock-free slots per vocabulary
+route, so the hot path takes no lock and formats nothing) it reads the body again with the probe
 and builds the reports. `send_attempts` builds the `unexpected-status` report from the
 final error. The request body's shape comes from `ApiRequest::json`, which also writes
 the value through a serializer that keeps struct field names and types only.

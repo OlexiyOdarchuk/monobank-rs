@@ -46,6 +46,35 @@ const SIGNATURE_CREATE: &str = "/personal/signature/create";
 const SIGNATURE_STATUS: &str = "/personal/signature/status";
 const SIGNATURE_CANCEL: &str = "/personal/signature/cancel";
 
+// `client_info` and `mono_id` share an endpoint, and an access with both kinds of
+// permission gets fields of both answers: each call's report of undocumented fields
+// takes the other's as known. `webHookUrl` is in the spec for both and read by neither.
+const NOT_IN_CLIENT_INFO: [&str; 14] = [
+    "addressOfBirth",
+    "addressOfRegistration",
+    "birthDay",
+    "documentType",
+    "email",
+    "fName",
+    "gender",
+    "inn",
+    "lName",
+    "mName",
+    "passportNumber",
+    "passportSeries",
+    "phoneNumber",
+    "webHookUrl",
+];
+const NOT_IN_MONO_ID_INFO: [&str; 7] = [
+    "accounts",
+    "isAdult",
+    "jars",
+    "managedClients",
+    "name",
+    "permissions",
+    "webHookUrl",
+];
+
 monobank_core::endpoints! {
     /// The pure forms of the clients' endpoints, gathered in [`calls`](crate::calls).
     pub(crate) mod endpoint_calls;
@@ -384,7 +413,9 @@ monobank_core::endpoints! {
     #[doc(alias = "UserInfo")]
     pub fn client_info(&self, request_id: &RequestId) -> ClientInfo {
         let request = with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?;
-        Call::new(request, read_client_info).with_model_on::<ClientInfo>(StatusCode::OK)
+        Call::new(request, read_client_info)
+            .with_model_on::<ClientInfo>(StatusCode::OK)
+            .with_known_fields(&NOT_IN_CLIENT_INFO)
     }
 
     /// Reads identity data for an access with permission `d` (monoID).
@@ -409,6 +440,7 @@ monobank_core::endpoints! {
     #[doc(alias = "/personal/client-info")]
     pub fn mono_id(&self, request_id: &RequestId) -> MonoIdInfo {
         Call::<MonoIdInfo>::json(with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?)
+            .with_known_fields(&NOT_IN_MONO_ID_INFO)
             .and_then(MonoIdInfo::with_identity)
     }
 

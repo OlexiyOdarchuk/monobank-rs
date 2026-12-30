@@ -352,14 +352,16 @@ pub(crate) enum Outcome {
     Failed(Action),
 }
 
-/// Whether `place` is looked at for new fields now: once per process. Listed places
-/// need no allocation or lock; others go to the bounded set in `state`.
-fn first_look(place: Place<'_>) -> bool {
+/// Whether `place` is looked at now for new fields of `model`: once per process for
+/// each model, as two calls of one endpoint read its answer with two. Listed places need
+/// no allocation or lock; others go to the bounded set in `state`.
+fn first_look(place: Place<'_>, model: &'static str) -> bool {
     let (method, path) = match place {
         Place::Request { method, route } => (Some(method), route),
         Place::Webhook(kind) => (None, kind),
     };
-    vocab::first_look(method, path).unwrap_or_else(|| state::first_look(&place_name(place)))
+    vocab::first_look(method, path, model)
+        .unwrap_or_else(|| state::first_look(&format!("{} {model}", place_name(place))))
 }
 
 /// The place as a report names it.
@@ -372,21 +374,24 @@ fn place_name(place: Place<'_>) -> String {
 
 /// Looks at a body decoded (or not) into `T` and reports what does not match: the
 /// first field that does not fit, enum values kept as `Unknown` (with `unknown_action`)
-/// and, with `autoreport` and the first time for this place, keys the model does not
-/// read. The fast path costs nothing: the body is read again only when something
-/// happened.
+/// and, with `autoreport` and the first time for this place and model, keys the model
+/// does not read, but for the top-level keys in `known`. The fast path costs nothing:
+/// the body is read again only when something happened.
 pub(crate) fn check_body<T: DeserializeOwned>(
     seen: &Seen<'_>,
     body: &[u8],
     outcome: Outcome,
     unknown_action: Action,
+    known: &'static [&'static str],
 ) {
     state::guard(|| {
         let (decoded, unknown) = match outcome {
             Outcome::Decoded { unknown } => (true, unknown),
             Outcome::Failed(_) => (false, false),
         };
-        let new_fields = cfg!(feature = "autoreport") && decoded && first_look(seen.place);
+        let new_fields = cfg!(feature = "autoreport")
+            && decoded
+            && first_look(seen.place, std::any::type_name::<T>());
         if decoded && !unknown && !new_fields {
             return;
         }
@@ -406,7 +411,7 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             }
             return;
         };
-        let found = probe::probe::<T>(&tree);
+        let found = probe::probe::<T>(&tree, known);
         let (body_shape, cut) = shape::of_tree(&tree, &found.schema);
         let behaviour = |what: What, action: Action| {
             let shape = Some(body_shape.clone());
@@ -438,9 +443,11 @@ pub(crate) fn check_body<T: DeserializeOwned>(
 /// type: the call's parse step may map the model to another type.
 #[derive(Clone, Copy)]
 pub(crate) struct ModelCheck {
-    check: fn(&Seen<'_>, &[u8], Outcome, Action),
+    check: fn(&Seen<'_>, &[u8], Outcome, Action, &'static [&'static str]),
     /// The one status whose answers are the model; `None` for every expected status.
     only: Option<u16>,
+    /// Top-level keys the endpoint documents and the model does not read.
+    known: &'static [&'static str],
 }
 
 impl ModelCheck {
@@ -449,6 +456,7 @@ impl ModelCheck {
         Self {
             check: check_body::<T>,
             only: None,
+            known: &[],
         }
     }
 
@@ -458,7 +466,14 @@ impl ModelCheck {
         Self {
             check: check_body::<T>,
             only: Some(status),
+            known: &[],
         }
+    }
+
+    /// The same check, with `names` not counted as new fields.
+    pub(crate) fn knowing(mut self, names: &'static [&'static str]) -> Self {
+        self.known = names;
+        self
     }
 
     /// Runs it.
@@ -466,7 +481,7 @@ impl ModelCheck {
         if self.only.is_some_and(|status| status != seen.status) {
             return;
         }
-        (self.check)(seen, body, outcome, action);
+        (self.check)(seen, body, outcome, action, self.known);
     }
 }
 
@@ -530,7 +545,7 @@ pub fn webhook<T: DeserializeOwned>(
             unknown: saw_unknown,
         },
     };
-    check_body::<T>(&seen, body, outcome, Action::DecodedAsUnknown);
+    check_body::<T>(&seen, body, outcome, Action::DecodedAsUnknown, &[]);
 }
 
 /// Reports a webhook event of a type the SDK does not know: `unknown-value` at `path`

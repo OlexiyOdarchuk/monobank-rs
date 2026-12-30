@@ -158,6 +158,25 @@ impl<T> Call<T> {
         }
     }
 
+    /// Names JSON keys of the answer's top level that the endpoint documents and this
+    /// call's model does not read, so the report of undocumented behaviour does not call
+    /// them new. Goes after [`json`](Self::json) or
+    /// [`with_model_on`](Self::with_model_on), whose model it is about.
+    #[doc(hidden)]
+    pub fn with_known_fields(self, names: &'static [&'static str]) -> Self {
+        #[cfg(feature = "tokio")]
+        {
+            let mut call = self;
+            call.model = call.model.map(|model| model.knowing(names));
+            call
+        }
+        #[cfg(not(feature = "tokio"))]
+        {
+            let _ = names;
+            self
+        }
+    }
+
     /// The request to send.
     #[must_use]
     pub fn request(&self) -> &ApiRequest {
