@@ -32,7 +32,7 @@ wiremock.workspace = true
 [dev-dependencies]
 monobank-personal = { path = "../monobank-personal", default-features = false }
 monobank-acquiring = { path = "../monobank-acquiring", default-features = false, features = ["tokio"] }
-monobank-installment = { path = "../monobank-installment", default-features = false }
+monobank-installment = { path = "../monobank-installment", default-features = false, features = ["tokio"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
