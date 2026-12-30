@@ -196,7 +196,7 @@ impl fmt::Debug for ClientBuilder {
 }
 
 impl ClientBuilder {
-    monobank_core::transport_builder_methods!(transport);
+    monobank_core::transport_builder_methods!(only_roots transport);
 
     /// Sends the requests to `environment`.
     ///
@@ -255,7 +255,7 @@ impl ClientBuilder {
     ///   belong to the certificate (`rustls`); no TLS feature on. The message never
     ///   quotes the key.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if a
-    ///   [`root_certificate`](Self::root_certificate) does not parse, or the
+    ///   [`trust_only_root_certificate`](Self::trust_only_root_certificate) does not parse, or the
     ///   [`proxy`](Self::proxy) URL is not `http` or `https`.
     /// - [`Error::Transport`](crate::Error::Transport) if `configure_reqwest_0_13` was
     ///   given and the HTTP client cannot be built.
@@ -551,7 +551,7 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("CERTIFICATE"), "{err}");
         let err = Client::builder(Environment::Stage)
-            .root_certificate("root")
+            .trust_only_root_certificate("root")
             .configure_reqwest_0_13(own)
             .build()
             .unwrap_err();

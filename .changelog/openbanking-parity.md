@@ -20,4 +20,7 @@
   `Error::Transport`.
 - Open Banking: a consent without accounts, and a consent's or payer's account without an
   IBAN (`AccountReference::without_iban`), are sent, as the spec allows.
+- **Breaking:** the Open Banking builders' `root_certificate` is now
+  `trust_only_root_certificate`, and the given roots replace the system's in the async client
+  too, as they did in the blocking one.
 - Open Banking docs: repeated reads may count towards a consent's `frequencyPerDay`.

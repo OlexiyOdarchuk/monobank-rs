@@ -303,7 +303,7 @@ impl fmt::Debug for ClientBuilder {
 }
 
 impl ClientBuilder {
-    monobank_core::transport_builder_methods!(blocking transport);
+    monobank_core::transport_builder_methods!(blocking only_roots transport);
 
     /// Sends the requests to `environment`; as the async builder's `environment`.
     pub fn environment(mut self, environment: Environment) -> Self {
@@ -419,7 +419,7 @@ pub struct CertificateDeskBuilder {
 }
 
 impl CertificateDeskBuilder {
-    monobank_core::transport_builder_methods!(blocking transport);
+    monobank_core::transport_builder_methods!(blocking only_roots transport);
 
     /// Makes the client.
     ///

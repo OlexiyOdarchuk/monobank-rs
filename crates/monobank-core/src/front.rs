@@ -328,6 +328,10 @@ pub(crate) fn answer<'a>(status: StatusCode, headers: &'a Headers, body: &'a [u8
 /// instead of the system's (ureq cannot add one to the platform's verifier), and there
 /// is no `configure_reqwest_0_13`.
 ///
+/// With `only_roots` before the field (`only_roots transport`,
+/// `blocking only_roots transport`), `trust_only_root_certificate` is there instead of
+/// `root_certificate`: the given roots replace the system's in both clients.
+///
 /// ```
 /// use std::time::Duration;
 ///
@@ -378,20 +382,26 @@ pub(crate) fn answer<'a>(status: StatusCode, headers: &'a Headers, body: &'a [u8
 #[doc(hidden)]
 #[macro_export]
 macro_rules! transport_builder_methods {
+    (blocking only_roots $field:ident) => {
+        $crate::__transport_builder_methods!($field, $crate::BlockingRateLimiter);
+        $crate::__only_root_certificate_method!($field);
+    };
     (blocking $field:ident) => {
-        $crate::__transport_builder_methods!(
+        $crate::__transport_builder_methods!($field, $crate::BlockingRateLimiter);
+        $crate::__root_certificate_method!(
             $field,
-            $crate::BlockingRateLimiter,
             "instead of the system's roots (the blocking client cannot add a root to the \
              platform's verifier, so with one set only the roots given here are trusted)"
         );
     };
+    (only_roots $field:ident) => {
+        $crate::__transport_builder_methods!($field, $crate::RateLimiter);
+        $crate::__only_root_certificate_method!($field);
+        $crate::__reqwest_0_13_builder_method!($field);
+    };
     ($field:ident) => {
-        $crate::__transport_builder_methods!(
-            $field,
-            $crate::RateLimiter,
-            "besides the system's roots"
-        );
+        $crate::__transport_builder_methods!($field, $crate::RateLimiter);
+        $crate::__root_certificate_method!($field, "besides the system's roots");
         $crate::__reqwest_0_13_builder_method!($field);
     };
 }
@@ -400,7 +410,7 @@ macro_rules! transport_builder_methods {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __transport_builder_methods {
-    ($field:ident, $limiter:path, $roots:literal) => {
+    ($field:ident, $limiter:path) => {
         /// Names your application in the `User-Agent` of every request:
         /// `myshop/2.1` makes it `myshop/2.1 monobank-rs/<version>` (by default it is
         /// `monobank-rs/<version>` alone). Give a name and a version, as RFC 9110 writes
@@ -501,7 +511,14 @@ macro_rules! __transport_builder_methods {
             self.$field = self.$field.proxy(url);
             self
         }
+    };
+}
 
+/// `root_certificate` of [`transport_builder_methods!`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __root_certificate_method {
+    ($field:ident, $roots:literal) => {
         #[doc = concat!(
                     "Trusts the CA certificates of `pem` (one or more ",
                     "`-----BEGIN CERTIFICATE-----` blocks) for the server's certificate, ",
@@ -518,6 +535,33 @@ macro_rules! __transport_builder_methods {
         /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
         pub fn root_certificate(mut self, pem: impl ::std::convert::AsRef<[u8]>) -> Self {
             self.$field = self.$field.root_certificate(pem);
+            self
+        }
+    };
+}
+
+/// `trust_only_root_certificate` of [`transport_builder_methods!`] with `only_roots`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __only_root_certificate_method {
+    ($field:ident) => {
+        /// Trusts for the server's certificate only the CA certificates of `pem` (one or
+        /// more `-----BEGIN CERTIFICATE-----` blocks): they replace the system's roots,
+        /// so a host signed by one of those is refused. For a test host or a
+        /// TLS-inspecting proxy with a private CA. The bank's hosts need none. Several
+        /// calls add several roots.
+        ///
+        /// A TLS-inspecting proxy decrypts the traffic: it sees the token, every request
+        /// and every answer. Trust its CA only for a proxy you control and trust with
+        /// your credentials.
+        ///
+        /// `build` refuses a certificate that does not parse, and any root when no TLS
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
+        pub fn trust_only_root_certificate(
+            mut self,
+            pem: impl ::std::convert::AsRef<[u8]>,
+        ) -> Self {
+            self.$field = self.$field.trust_only_root_certificate(pem);
             self
         }
     };

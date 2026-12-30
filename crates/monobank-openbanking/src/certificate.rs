@@ -453,7 +453,7 @@ pub struct CertificateDeskBuilder {
 
 #[cfg(feature = "tokio")]
 impl CertificateDeskBuilder {
-    monobank_core::transport_builder_methods!(transport);
+    monobank_core::transport_builder_methods!(only_roots transport);
 
     /// Makes the client.
     ///

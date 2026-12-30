@@ -532,6 +532,8 @@ pub struct TransportBuilder {
     proxy: Option<Secret>,
     /// PEM, as the user gave it; parsed by `build`.
     roots: Vec<Vec<u8>>,
+    /// The roots replace the system's instead of adding to them.
+    only_roots: bool,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn RateLimiter>>,
     /// The settings changed, by their report names.
@@ -581,6 +583,7 @@ impl TransportBuilder {
             timeout: None,
             proxy: None,
             roots: Vec::new(),
+            only_roots: false,
             retry: RetryPolicy::default(),
             limiter: None,
             options: Vec::new(),
@@ -670,6 +673,13 @@ impl TransportBuilder {
     pub fn root_certificate(mut self, pem: impl AsRef<[u8]>) -> Self {
         self.roots.push(pem.as_ref().to_vec());
         self.set("root-certificate")
+    }
+
+    /// [`root_certificate`](Self::root_certificate), and the system's roots are not
+    /// trusted any more: only the roots the user gave.
+    pub fn trust_only_root_certificate(mut self, pem: impl AsRef<[u8]>) -> Self {
+        self.only_roots = true;
+        self.root_certificate(pem)
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
@@ -775,7 +785,8 @@ impl TransportBuilder {
             self = self.configure_client(move |builder| builder.proxy(proxy.clone()));
         }
         for pem in std::mem::take(&mut self.roots) {
-            self = with_root(self, &pem)?;
+            let only = self.only_roots;
+            self = with_root(self, &pem, only)?;
         }
         let eager = self.custom.is_some();
         let mut transport = self.into_transport(user_agent);
@@ -830,17 +841,24 @@ fn parse_proxy(url: &Secret) -> Result<reqwest::Proxy> {
     reqwest::Proxy::all(parsed).map_err(|_| Error::invalid("the proxy URL is not valid"))
 }
 
-/// Trusts the roots of `pem` in the SDK's own client.
+/// Trusts the roots of `pem` in the SDK's own client: besides the system's, or with
+/// `only` instead of them. Either way, several calls add several roots.
 #[cfg(any(feature = "rustls", feature = "native-tls"))]
-fn with_root(builder: TransportBuilder, pem: &[u8]) -> Result<TransportBuilder> {
+fn with_root(builder: TransportBuilder, pem: &[u8], only: bool) -> Result<TransportBuilder> {
     let roots = crate::tls::root_certificates(pem)?;
-    Ok(builder.configure_client(move |b| b.tls_certs_merge(roots.iter().cloned())))
+    Ok(builder.configure_client(move |b| {
+        if only {
+            b.tls_certs_only(roots.iter().cloned())
+        } else {
+            b.tls_certs_merge(roots.iter().cloned())
+        }
+    }))
 }
 
 /// Without a TLS backend a root is of no use: the checks run, then the missing backend
 /// is the error.
 #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
-fn with_root(builder: TransportBuilder, pem: &[u8]) -> Result<TransportBuilder> {
+fn with_root(builder: TransportBuilder, pem: &[u8], _only: bool) -> Result<TransportBuilder> {
     crate::tls::check_root_without_backend(pem).map(|()| builder)
 }
 

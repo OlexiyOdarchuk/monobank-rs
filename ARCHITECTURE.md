@@ -390,10 +390,12 @@ The `Client::builder` of each crate holds a `TransportBuilder` and gets `base_ur
 `transport_builder_methods!` macro; its `new` uses the infallible `Transport::new`.
 Whether that last method exists is decided by `monobank-core`'s feature (the macro calls
 a helper macro of core defined per feature), not by the API crate's, which only passes
-the feature on. Inside core, settings of the HTTP client are `Fn` adjustments of
+the feature on. Open Banking takes the macro's `only_roots` form: its
+`trust_only_root_certificate` replaces the system's roots in both clients (the maintainer,
+2026-12-30), where the other crates' `root_certificate` adds to them in the async client. Inside core, settings of the HTTP client are `Fn` adjustments of
 reqwest's builder, run at the lazy build and again after a failed one; redirects are
 turned off after all of them. Open Banking's mTLS identity goes through
-`TransportBuilder::client_identity` and `root_certificate`, which build the
+`TransportBuilder::client_identity` and `trust_only_root_certificate`, which build the
 `reqwest::Identity` and roots in `monobank-core`, where the features are known after
 unification. Whenever `rustls` is compiled in, the client with an identity uses rustls
 (`client_identity`'s adjustment calls `tls_backend_rustls()` after the default client

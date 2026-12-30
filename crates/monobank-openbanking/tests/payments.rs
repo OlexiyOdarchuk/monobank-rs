@@ -650,8 +650,7 @@ fn a_payer_without_an_iban_is_sent_and_a_payee_without_one_is_not() {
         ),
     ] {
         let call = payment(debtor, creditor()).unwrap();
-        let body: Value =
-            serde_json::from_slice(call.request().body_bytes().unwrap()).unwrap();
+        let body: Value = serde_json::from_slice(call.request().body_bytes().unwrap()).unwrap();
         assert_eq!(body["debtorAccount"], expected);
     }
     let result = payment(creditor(), AccountReference::without_iban());

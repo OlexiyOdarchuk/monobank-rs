@@ -227,7 +227,7 @@ async fn the_certificate_is_presented() {
             format!("{}{}", client_leaf.pem, ca.pem()),
             client_leaf.key_pem,
         )
-        .root_certificate(ca.pem())
+        .trust_only_root_certificate(ca.pem())
         .retry(RetryPolicy::none())
         .build()
         .unwrap();
@@ -249,7 +249,7 @@ async fn no_certificate_fails_the_handshake() {
     // A client that trusts the server but has no certificate of its own.
     let bare = Client::builder(Environment::Stage)
         .configure_reqwest_0_13(|http| http)
-        .root_certificate(ca.pem())
+        .trust_only_root_certificate(ca.pem())
         .base_url(base_url(port))
         .retry(RetryPolicy::none())
         .build()
@@ -274,7 +274,7 @@ async fn a_foreign_certificate_fails_the_handshake() {
     let foreign = Client::builder(Environment::Stage)
         .base_url(base_url(port))
         .identity(leaf.pem, leaf.key_pem)
-        .root_certificate(ca.pem())
+        .trust_only_root_certificate(ca.pem())
         .retry(RetryPolicy::none())
         .build()
         .unwrap();
@@ -354,7 +354,7 @@ async fn an_adjustment_cannot_turn_off_host_name_checks() {
     let client = Client::builder(Environment::Stage)
         .base_url(base_url(port))
         .identity(format!("{}{}", leaf.pem, ca.pem()), leaf.key_pem)
-        .root_certificate(ca.pem())
+        .trust_only_root_certificate(ca.pem())
         .configure_reqwest_0_13(|http| http.tls_danger_accept_invalid_hostnames(true))
         .retry(RetryPolicy::none())
         .build()
@@ -398,7 +398,7 @@ fn identities_are_checked_when_the_client_is_built() {
     }
     let err = Client::builder(Environment::Stage)
         .identity(leaf.pem, leaf.key_pem)
-        .root_certificate("not a certificate")
+        .trust_only_root_certificate("not a certificate")
         .build()
         .unwrap_err();
     assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
@@ -411,7 +411,7 @@ fn identities_are_checked_when_the_client_is_built() {
     );
     let err = Client::builder(Environment::Stage)
         .identity(leaf.pem, leaf.key_pem)
-        .root_certificate(garbage)
+        .trust_only_root_certificate(garbage)
         .build()
         .unwrap_err();
     assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
@@ -450,7 +450,7 @@ async fn blocking_presents_the_leaf_over_tls() {
     let client = blocking::Client::builder(Environment::Stage)
         .base_url(base_url(port))
         .identity(format!("{}{}", leaf.pem, ca.pem()), leaf.key_pem)
-        .root_certificate(ca.pem())
+        .trust_only_root_certificate(ca.pem())
         .retry(RetryPolicy::none())
         .build()
         .unwrap();
@@ -507,4 +507,82 @@ fn blocking_with_native_tls_alone_on_windows_is_refused_when_built() {
         .unwrap_err();
     assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
     assert!(err.to_string().contains("rustls feature"), "{err}");
+}
+
+/// The file the child process of the next test takes as the system's roots.
+#[cfg(all(target_os = "linux", feature = "tokio", feature = "blocking"))]
+const SYSTEM_ROOTS: &str = "SSL_CERT_FILE";
+
+/// A root given by the application replaces the system's: a host signed by a system root
+/// is then refused. Linux only: there the system's roots can be named by a variable, read
+/// by a process of its own.
+#[cfg(all(target_os = "linux", feature = "tokio", feature = "blocking"))]
+#[test]
+fn a_given_root_replaces_the_system_roots() {
+    let file = std::env::temp_dir().join(format!("mb-system-roots-{}.pem", std::process::id()));
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "system_roots_child", "--ignored"])
+        .env(SYSTEM_ROOTS, &file)
+        .env_remove("SSL_CERT_DIR")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+}
+
+#[cfg(all(target_os = "linux", feature = "tokio", feature = "blocking"))]
+#[tokio::test]
+#[ignore = "run by a_given_root_replaces_the_system_roots, with its own system roots"]
+async fn system_roots_child() {
+    let Some(file) = std::env::var_os(SYSTEM_ROOTS) else {
+        return;
+    };
+    let system = Ca::new("monobank-sdk test system CA");
+    let own = Ca::new("monobank-sdk test own CA");
+    std::fs::write(file, system.pem()).unwrap();
+    let tpp = system.issue(
+        params("monobank-sdk test TPP"),
+        ExtendedKeyUsagePurpose::ClientAuth,
+    );
+    let (port, _) = server(&system, &system).await;
+
+    let identity = || (format!("{}{}", tpp.pem, system.pem()), tpp.key_pem.clone());
+    let asynchronous = |root: Option<String>| {
+        let (cert, key) = identity();
+        let mut builder = Client::builder(Environment::Stage)
+            .base_url(base_url(port))
+            .identity(cert, key)
+            .retry(RetryPolicy::none());
+        if let Some(root) = root {
+            builder = builder.trust_only_root_certificate(root);
+        }
+        builder.build().unwrap()
+    };
+    let blocking_answer = |root: Option<String>| {
+        let (cert, key) = identity();
+        tokio::task::spawn_blocking(move || {
+            let mut builder = blocking::Client::builder(Environment::Stage)
+                .base_url(base_url(port))
+                .identity(cert, key)
+                .retry(RetryPolicy::none());
+            if let Some(root) = root {
+                builder = builder.trust_only_root_certificate(root);
+            }
+            builder
+                .build()
+                .unwrap()
+                .consent_status(&ConsentId::new("c"))
+        })
+    };
+
+    // Without a root of its own the host is trusted: the CA is one of the system's here.
+    ask(&asynchronous(None)).await.unwrap();
+    blocking_answer(None).await.unwrap().unwrap();
+
+    let error = ask(&asynchronous(Some(own.pem()))).await.unwrap_err();
+    assert!(matches!(error, Error::Transport(_)), "{error:?}");
+    let error = blocking_answer(Some(own.pem())).await.unwrap().unwrap_err();
+    assert!(matches!(error, Error::Transport(_)), "{error:?}");
 }
