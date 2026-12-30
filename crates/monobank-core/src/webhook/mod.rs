@@ -526,6 +526,12 @@ impl<T: fmt::Debug, D> fmt::Debug for Pending<T, D> {
 /// when it failed. Without either, the claim holds until `lease` runs out, and then
 /// the next delivery is processed. [`handle_with`] does all of it.
 ///
+/// A receiver written by hand with this has the lease alone: a handler that outlives it
+/// can run twice at once, a repeat is answered 503 instead of waiting for the first
+/// delivery's result, an event that was handled but not recorded runs again after the
+/// lease, and two states of one payment, order or invoice may run at the same time. The
+/// `Receiver` of each API crate prevents all of these inside one process.
+///
 /// `lease` should be within [`MIN_LEASE`]..=[`MAX_LEASE`] (1 to 59 s; receivers check
 /// it with [`check_lease`] when they are built): longer than the handler takes,
 /// shorter than the bank's first redelivery (60 s). The claim must end before that
@@ -595,6 +601,8 @@ async fn claim_held<T, D: Deduper>(
 /// What a receiver's `handle` (the closure form) ends with. A duplicate returns `Ok`
 /// without running the handler: answer it with 200 like a processed event. `lease`
 /// as in [`claim`] (1 to 59 s).
+///
+/// It has the lease alone, as [`claim`] says: the `Receiver` of each API crate does more.
 ///
 /// If this future is dropped while the handler runs, nothing is confirmed or released:
 /// the claim holds until `lease` runs out, and the next delivery after that runs the
