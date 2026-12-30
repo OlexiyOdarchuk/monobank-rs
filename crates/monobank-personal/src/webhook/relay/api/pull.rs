@@ -13,7 +13,7 @@ use super::super::mailbox::{Cursor, MAX_WAIT, Mailboxes, NoTurn, Step};
 use super::super::raw::RawEvent;
 use super::super::registry::TargetId;
 use super::credentials::Credential;
-use super::keys::{KeyId, KeyStore};
+use super::keys::{KeyId, KeyMap, KeyStore};
 use super::{Answer, Api, Refusal};
 
 pub(super) const PATH_EVENTS: &str = "/relay/v1/events/next";
@@ -126,9 +126,7 @@ impl KeyStore {
 
     /// The keys with a mailbox that wants `raw`: held, not expired, their scope lets it
     /// through.
-    pub(super) fn pull_keys(&self, raw: &RawEvent<'_>) -> Vec<KeyId> {
-        let map = self.read();
-        let now = self.now();
+    pub(super) fn pull_keys(map: &KeyMap, raw: &RawEvent<'_>, now: i64) -> Vec<KeyId> {
         map.mailboxes
             .keys()
             .into_iter()
