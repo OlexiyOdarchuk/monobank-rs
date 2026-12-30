@@ -37,6 +37,10 @@ use crate::client_info::AccountId;
 use crate::pages::{ROUTE, check_window};
 use crate::statement::StatementItem;
 
+/// The limiter key of every statement call: the bank counts the limit per token
+/// (monobank's support, 2026-12-23), not per account.
+const STATEMENT_KEY: &str = "/personal/statement";
+
 /// The transactions of an account or jar from `from` to `to`, at most 31 days and 1
 /// hour (2 682 000 s), as one call returns them; the pure form of
 /// [`Client::statement`](crate::Client::statement), which documents the call.
@@ -45,8 +49,8 @@ use crate::statement::StatementItem;
 /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1statement~1{account}~1{from}~1{to}/get).
 ///
 /// `now` stands for the bank's clock: with `to = None` the bank reads `{to}` as now, so
-/// the period is checked against it. The call is keyed by the account for the rate
-/// limiter.
+/// the period is checked against it. For the rate limiter every statement call has the
+/// same key, `/personal/statement`, whatever the account.
 ///
 /// # Errors
 ///
@@ -78,7 +82,7 @@ pub fn statement(
         let request = ApiRequest::get("/personal/statement/{account}/{from}")
             .param("account", account.as_str())
             .param("from", from.to_string())
-            .limiter_key(account.as_str());
+            .limiter_key(STATEMENT_KEY);
         return Ok(Call::json(request));
     };
     Ok(statement_window(account, from, to.as_second()))
@@ -96,6 +100,6 @@ pub(crate) fn statement_window(
             .param("account", account.as_str())
             .param("from", from.to_string())
             .param("to", to.to_string())
-            .limiter_key(account.as_str()),
+            .limiter_key(STATEMENT_KEY),
     )
 }

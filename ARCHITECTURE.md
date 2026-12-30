@@ -715,7 +715,7 @@ recommendation while the owner was away (2026-12-24); the owner may reverse it. 
 behaviour on every receiver, the refusal is reported, and a 400 gains nothing, since the
 banks deliver again after an answer that is not 200 (personal: the spec asks for exactly
 200 and retries after 60 and 600 s, written for no answer and taken to hold for any
-other; acquiring: the docs, up to 3 more attempts after no 200; installment: the docs do
+other; acquiring: the docs, up to 3 attempts in all until a 200; installment: the docs do
 not say). The personal receiver's `on_rejected` no longer needs the `axum` or `actix-web`
 feature, so a host without them can report.
 
@@ -1136,19 +1136,23 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   stream's rows and calls. Its seen ids are a `BTreeSet`. Not done yet (later pull
   requests of #164): the `std`/`tokio`/`blocking` features and the `no_std` build, and
   the blocking forms after #163.
-  Personal API (`Client`, X-Token): the statement call's limiter key is the account
-  id. The spec allows one statement call per 60 s; monobank's support said on
-  2026-12-23 that it counts per token. A live check on 2026-12-24 (a token with 4
+  Personal API (`Client`, X-Token): every statement call has one limiter key,
+  its route without parameters (`/personal/statement`), whatever the account. The
+  spec allows one statement call per 60 s; monobank's support said on 2026-12-23 that
+  it counts per token. A live check on 2026-12-24 (a token with 4
   accounts: three accounts 5 s apart, the same account again after 20 s, eight
   31-day calls for one account within 1.1 s, then the other accounts) got 200 every
   time, no 429 and no rate-limit or `Retry-After` header: the limit was not enforced
-  then, neither per token nor per account. The code stays keyed by account (maintainer, 2026-12-24): the
-  docs suggest `IntervalLimiter::per_key` of 60 s, and `IntervalLimiter::new` of 60 s
-  (which also paces `client-info`) for staying within a per-token limit.
+  then, neither per token nor per account. The key follows the bank's answer
+  (maintainer, 2026-12-24; #384; until then it was the account id): with the suggested
+  `IntervalLimiter::per_key` of 60 s a token's statements are 60 s apart, and
+  `client-info` does not wait for them. The key does not name the token, so clients of
+  different tokens must not share a `per_key` limiter: their statements would wait for
+  each other.
   `client-info` and the webhook have no key. Each payment call's key is its route
   (`/personal/payment/create`, `/status`, `/cancel`; #261), so with `per_key` a status
   poll in the 3-minute confirmation window waits neither behind `client-info` nor
-  behind the create; a route has slashes, which no account or jar id has.
+  behind the create; a route has slashes, which no jar id (the key of the jar calls) has.
   `statement_stream` paces its own calls
   (`statement_pacing`, measured from the end of the previous call) and also goes
   through the limiter. Statement money: `currencyCode` is the operation's currency
@@ -1322,7 +1326,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (unknown field, `null`, wrong type, out of range, an amount above `i64::MAX`,
   unknown category, a list with no values, `mcc` range with `from > to`, `minAmount >
   maxAmount`, a key repeated in any object: `FilterError`, `BAD_FILTER`, whose message
-  names the field and never a value). Text is read through a `Deserialize` that
+  names the field and never a value; an unknown name is quoted as a JSON string, cut to 64
+  characters, with the bank-error text's hidden set (`is_hidden_char` in core) written as
+  `\uXXXX`, #368). Text is read through a `Deserialize` that
   builds the `serde_json::Value` and refuses a repeated key (serde_json keeps the
   last); there is no public way in from a `serde_json::Value`, which has already lost
   them (#56's HTTP API deserializes `Filter` directly). Filters built in code are
