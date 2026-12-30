@@ -342,7 +342,9 @@ use std::time::Duration;
 
 use http::{HeaderMap, HeaderValue};
 use monobank_core::webhook::{DedupKey, Deduper, Delivery, WebhookError, claim};
-use monobank_core::{Error, InvalidRequest, Result, Secret, ensure_secure_url};
+use monobank_core::{
+    Error, InvalidRequest, Result, Secret, ensure_explicit_host, ensure_secure_url,
+};
 use sha2::{Digest as _, Sha256};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -483,6 +485,8 @@ impl TargetUrl {
     /// Checks a static target's URL: absolute, with a host, no user name or password, no
     /// fragment; `https`, or `http` to this machine or when `allow_insecure`.
     pub(crate) fn parse(url: &str, allow_insecure: bool) -> Result<Self> {
+        // Before parsing, which would make a host of the path in `https:/path`.
+        ensure_explicit_host(url, "a relay target")?;
         let parsed = Url::parse(url).map_err(|_| invalid("a relay target is not a valid URL"))?;
         if parsed.host_str().is_none_or(str::is_empty) {
             return Err(invalid("a relay target has no host"));
@@ -506,6 +510,7 @@ impl TargetUrl {
     /// (or will refuse, for one of the state file kept paused): `None` when it cannot be
     /// sent to.
     pub(crate) fn registered(raw: &str) -> Option<Self> {
+        ensure_explicit_host(raw, "a relay target").ok()?;
         let url = Url::parse(raw).ok()?;
         url.host_str().filter(|host| !host.is_empty())?;
         Some(Self {

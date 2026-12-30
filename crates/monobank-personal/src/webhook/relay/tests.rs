@@ -629,6 +629,38 @@ fn the_relay_api_and_its_bodies_mask_odd_urls() {
 }
 
 #[test]
+fn a_target_url_without_two_slashes_is_refused_unquoted() {
+    for url in [
+        "http:/s3cret/x",
+        "http:///s3cret/x",
+        "http:s3cret/x",
+        "https:/s3cret/v1",
+        "https:///s3cret/v1",
+        "https:s3cret/x",
+        "https:\\s3cret\\x",
+    ] {
+        for allow in [false, true] {
+            let error = TargetUrl::parse(url, allow).unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{url}: {error:?}"
+            );
+            assert!(!format!("{error} {error:?}").contains("s3cret"), "{url}");
+        }
+        assert!(TargetUrl::registered(url).is_none(), "{url}");
+    }
+    for url in [
+        "HTTPS://T.example/hook",
+        "https://t.example:8443/hook",
+        "https://[2001:db8::1]/hook",
+        "http://127.0.0.1/hook",
+    ] {
+        assert!(TargetUrl::parse(url, false).is_ok(), "{url}");
+        assert!(TargetUrl::registered(url).is_some(), "{url}");
+    }
+}
+
+#[test]
 fn target_urls_are_checked_and_masked() {
     for bad in [
         "not a url",

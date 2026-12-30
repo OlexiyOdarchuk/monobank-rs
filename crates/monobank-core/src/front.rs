@@ -12,6 +12,7 @@ use crate::error::{ApiError, Error, Result};
 use crate::request::ApiRequest;
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
+use crate::url_text::{ensure_explicit_host, has_explicit_host};
 use crate::wire::{HeaderValue, Headers, StatusCode};
 
 /// The `User-Agent` of every request.
@@ -189,13 +190,10 @@ pub(crate) fn transport_failure<T>(error: TransportError, replay_safe: bool) -> 
 ///
 /// The same check as `UrlOrigin` of the API crates: parsing alone can turn a path into a
 /// host (`https:/x`) or lift a nested origin out of a `blob:` URL, so the text itself
-/// must have `scheme://` followed by something that is not a slash.
+/// must have the host (`has_explicit_host`).
 pub(crate) fn url_origin(url: &str) -> String {
     if let Ok(parsed) = Url::parse(url)
-        && let Some((scheme, rest)) = url.split_once("://")
-        && scheme.eq_ignore_ascii_case(parsed.scheme())
-        && !rest.is_empty()
-        && !rest.starts_with(['/', '\\', '\t', '\r', '\n'])
+        && has_explicit_host(url)
     {
         let origin = parsed.origin();
         if origin.is_tuple() {
@@ -224,6 +222,7 @@ pub(crate) fn check_proxy_url(url: &str) -> Result<Url> {
 /// Parses a base URL: absolute, `http` or `https`, with a host, and nothing that would
 /// be sent along by accident (credentials, query, fragment).
 pub(crate) fn parse_base_url(url: &str) -> Result<Url> {
+    ensure_explicit_host(url, "the base URL")?;
     let parsed =
         Url::parse(url).map_err(|_| Error::invalid("the base URL is not a valid absolute URL"))?;
     if !matches!(parsed.scheme(), "http" | "https") {

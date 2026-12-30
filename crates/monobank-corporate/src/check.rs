@@ -2,9 +2,9 @@
 
 use alloc::borrow::Cow;
 
-#[cfg(any(feature = "tokio", feature = "blocking"))]
-use monobank_core::ensure_secure_url;
 use monobank_core::{Error, InvalidRequest, Result};
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+use monobank_core::{ensure_explicit_host, ensure_secure_url};
 
 use crate::prelude::*;
 
@@ -22,6 +22,8 @@ pub(crate) fn invalid(message: impl Into<Cow<'static, str>>) -> Error {
 /// on the text, a little more strictly; the bank checks the rest.
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
+    // Before parsing, which would make a host of the path in `https:/path`.
+    ensure_explicit_host(url, what)?;
     let parsed =
         url::Url::parse(url).map_err(|_| invalid(format!("{what} is not a valid absolute URL")))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
@@ -46,8 +48,7 @@ pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
 
 /// The rules of [`url`] checked on the text, without a URL parser (`url` does not
 /// build for every chip). Stricter where the parser would repair the text: spaces and
-/// control characters anywhere are refused, not trimmed; the scheme must be followed
-/// by `//`. The host is letters, digits, `-` and `.` in labels that are not empty and
+/// control characters anywhere are refused, not trimmed. The host is letters, digits, `-` and `.` in labels that are not empty and
 /// do not start or end with `-`, four decimal numbers of 255 or less, or an IPv6
 /// literal in brackets; an internationalized host (a label starting `xn--`) is refused,
 /// as its punycode cannot be checked here.
@@ -360,6 +361,35 @@ mod tests {
     const TAILS: [&str; 4] = ["", "/", "/cb?x=1", "?x"];
     #[cfg(any(feature = "tokio", feature = "blocking"))]
     const SCHEMES: [&str; 3] = ["https://", "http://", "HTTPS://"];
+
+    #[test]
+    fn a_url_without_two_slashes_is_refused_unquoted() {
+        for text in [
+            "http:/s3cret/x",
+            "http:///s3cret/x",
+            "http:s3cret/x",
+            "https:/s3cret/v1",
+            "https:///s3cret/v1",
+            "https:s3cret/x",
+            "https:\\s3cret\\x",
+        ] {
+            for error in [url(text, "u"), url_text(text, "u")].map(Result::unwrap_err) {
+                assert!(
+                    matches!(error, Error::InvalidRequest(_)),
+                    "{text}: {error:?}"
+                );
+                assert!(!format!("{error} {error:?}").contains("s3cret"), "{text}");
+            }
+        }
+        for ok in [
+            "HTTPS://Example.com/cb",
+            "https://example.com:8443/cb",
+            "https://[2001:db8::1]/cb",
+            "http://127.0.0.1/cb",
+        ] {
+            assert!(url(ok, "u").is_ok() && url_text(ok, "u").is_ok(), "{ok}");
+        }
+    }
 
     /// The text check, written from the rules of `url` (not from its output): the
     /// same answers on usual URLs, a refusal where the parser would repair the text.

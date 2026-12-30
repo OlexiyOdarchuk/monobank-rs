@@ -668,7 +668,8 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   confirm or release), for a receiver that does something in between: the personal
   receiver queues the event for its relay targets there (#55).
   `WebhookError::ShuttingDown` (503): the receiver takes no more events (the personal
-  relay after its `shutdown`), so the bank delivers again later.
+  relay after its `shutdown`). Whether the bank delivers again is up to its API: the
+  personal spec promises that only when no answer came.
 
 Each API crate adds `verify(key, body, x_sign)`, `parse(body)` and a `Receiver` that
 combines them. Its main way in is the closure form (maintainer, 2026-12-16):
@@ -1014,6 +1015,11 @@ a known error format) and `new-field` (a key the model does not have).
 - Plain `http://` base URLs only for loopback, unless `allow_insecure_base_url(true)`.
   Same for the corporate callback URL (`ensure_secure_url`). Base URLs with a user name,
   password, query or fragment are refused.
+- A URL the user gives must have `//` and a host right after the scheme in its own text
+  (`ensure_explicit_host`, called before parsing): `https:/x`, `https:///x`, `https:x`
+  and `https:\x` are `InvalidRequest`, unquoted. The parser would read `x` as the host,
+  so the token would go there and errors would name it. Base URLs, webhook and callback
+  URLs, relay targets and Laravel's `monobank:webhook` all go through it.
 - The SDK's own HTTP client does not follow redirects: a redirect would carry `X-Token`
   and signatures to wherever it points. A 3xx comes back as `ApiError`.
 - Signature checks are mandatory in receivers; HMAC compared in constant time; ECDSA

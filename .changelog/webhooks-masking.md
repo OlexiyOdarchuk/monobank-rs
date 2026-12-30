@@ -3,8 +3,10 @@
   types of the same names, `RenameRequest` and `PermissionRequest` hide names and the
   operator's comment, and `RecipientSearchResult`, `MerchantDetails`,
   `CertificateStatus` and the installment seller's name show less than before.
-- `Debug` of `Transport` shows only the origin of the base URL. A mistyped URL
-  (`https:/secret/x`) or an app's (`myapp://x`) no longer shows a part of itself as a host.
+- A URL without `//` after the scheme is refused with `InvalidRequest`: base URLs,
+  webhook and callback URLs, relay targets and the `monobank:webhook` command.
+- `Debug` of `Transport` shows only the origin of the base URL. `Debug` of two internal
+  types prints header names only, and `T2pTerminal`'s hides the terminal's name.
 - `BasketError`'s text no longer has the two sums that do not match; they stay in
   `BasketProblem::AmountMismatch`.
 - The docs say what each API's spec says about another delivery of a webhook, and that a
