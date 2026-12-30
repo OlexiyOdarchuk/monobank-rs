@@ -556,7 +556,20 @@ size, and the limit also counts what a user's HTTP client decompresses.
   the bank applied a DELETE and a proxy answered 502, the retry gets 404 ("already
   cancelled") and the caller sees an error for something that worked (go-monobank-sdk
   repeats every DELETE and shows it). An endpoint that answers success for an object
-  already gone may opt in.
+  already gone may opt in, and so may one whose crate says what a repeated 404 means
+  (`gone_if_repeated`, one object; `unknown_if_repeated`, a list).
+- What a repeat of such a DELETE is told. An earlier attempt counts if it may have reached
+  the bank: a lost or broken answer, a timeout after sending, 408 or 5xx; a refused
+  connection and a 429 do not (the SDK does not repeat a 408 itself). After one:
+  a 404 with an empty or JSON body is success for one object and stays an error with the
+  crate's note for a list; a 404 with any other body (a gateway's page, one that breaks
+  off) is `Error::Api` 404 saying the outcome is unknown; another 4xx keeps its status and
+  says the earlier attempt may have been carried out. A first answer is never changed.
+- An outcome left unknown is said in the error's text: for a request whose class is not
+  `Safe`, or marked with `ApiRequest::changes_state`, when the answer breaks off, times
+  out, is past the size limit or cannot be read, and on 408, 429, 5xx or a success the
+  request does not expect. With an idempotency key it says to repeat with the same key.
+  A connection lost before any answer says nothing yet (#453).
 - Backoff: exponential with full jitter (base 500 ms), honours `Retry-After` and
   corp-api's `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default
   3 attempts. If the bank asks for a longer wait than the cap, the SDK does not wait a
@@ -1665,7 +1678,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   webhook settings). The deletes are the exception (maintainer, 2026-12-30): contacts, imports
   and payslips are repeated after a lost connection, 429 and a temporary 5xx. Where the path
   names one object (`/salary-contacts/{id}`, a month's `/payslip-imports`), a 404 on an attempt
-  after one that may have reached the bank is success (`ApiRequest::gone_if_repeated`). For a
+  after one that may have reached the bank is success (`ApiRequest::gone_if_repeated`; see
+  "Retries and rate limits" for what counts and which 404). For a
   list (`/salary-contacts/batch`, `/payslips/batch`) it stays an error, since it may mean that
   nothing was deleted, and its text says the outcome is unknown
   (`ApiRequest::unknown_if_repeated`). A 404 on the first attempt is always an error; the
