@@ -108,6 +108,10 @@
 //!   ([`MAX_QUEUED`]); past that the oldest is dropped.
 //! - What a target has not accepted when it is removed or paused, or its URL is replaced,
 //!   is dropped, with a `warn` event: the target's id and the number.
+//! - A changed filter or key scope also holds for what is queued: each delivery is checked
+//!   again when it is due. What is refused is gathered in one `warn` event for each
+//!   reason (the target's filter, the key's scope): the target's id, the reason and the
+//!   number.
 //! - An event no target and no device wants when it comes is finished: a target
 //!   registered later does not get it.
 //! - Redirects are never followed, and the proxies of the environment (`HTTP_PROXY`,
@@ -125,14 +129,14 @@
 //! sends its deliveries, started on the tokio runtime the receiver is called from by
 //! the first event for it (and again if that runtime has gone away). Stop them with
 //! [`Relay::shutdown`]: the receiver then answers every delivery 503
-//! ([`WebhookError::ShuttingDown`]), so the bank
-//! delivers again later, and the queued deliveries get until the timeout.
+//! ([`WebhookError::ShuttingDown`]) and the queued deliveries get until the timeout.
+//! The spec does not say whether the bank delivers again after a 503.
 //!
 //! # Events relayed once
 //!
 //! - Forged events, duplicates, and a GET to the receiver are never relayed.
-//! - If your handler fails, the receiver releases the event so the bank's redelivery
-//!   runs it again; that redelivery is not relayed again. The relay keeps its own
+//! - If your handler fails, the receiver releases the event so a redelivery, if one
+//!   comes, runs it again; that redelivery is not relayed again. The relay keeps its own
 //!   record of events it queued, with the same key as the receiver's deduper prefixed
 //!   with `relay|`, in a [`Deduper`]
 //!   ([`relay_record`](super::ReceiverBuilder::relay_record); a
@@ -353,7 +357,9 @@ use std::time::Duration;
 
 use http::{HeaderMap, HeaderValue};
 use monobank_core::webhook::{DedupKey, Deduper, Delivery, Pending, WebhookError, claim};
-use monobank_core::{Error, InvalidRequest, Result, Secret, ensure_secure_url};
+use monobank_core::{
+    Error, InvalidRequest, Result, Secret, ensure_explicit_host, ensure_secure_url,
+};
 use sha2::{Digest as _, Sha256};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
@@ -373,12 +379,13 @@ pub use registry::{TargetId, TargetOwner};
 
 pub(crate) use self::deliver::Sender;
 use self::mailbox::Mailboxes;
-use self::notice::{Notice, Notices};
+use self::notice::{Notice, Notices, RefusedBy};
 pub(crate) use self::raw::RawEvent;
 pub(crate) use self::raw::event_time;
 pub(crate) use self::registry::Registration;
 use super::{StatementEvent, WebhookEvent};
 use crate::client::Client;
+use crate::redact::UrlOrigin;
 
 /// The header that counts the relays an event went through: `X-Mono-Relay-Hops`.
 pub const HOPS_HEADER: &str = "x-mono-relay-hops";
@@ -447,16 +454,11 @@ impl fmt::Debug for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Bank(client) => f.debug_tuple("Bank").field(client).finish(),
-            Self::Relay { api_url, .. } => {
-                let origin = Url::parse(api_url).map_or_else(
-                    |_| "<not a URL>".to_owned(),
-                    |url| format!("{}/***", url.origin().ascii_serialization()),
-                );
-                f.debug_struct("Relay")
-                    .field("api_url", &format_args!("{origin}"))
-                    .field("key", &"***")
-                    .finish()
-            }
+            Self::Relay { api_url, .. } => f
+                .debug_struct("Relay")
+                .field("api_url", &UrlOrigin(api_url))
+                .field("key", &"***")
+                .finish(),
         }
     }
 }
@@ -500,6 +502,8 @@ impl TargetUrl {
     /// Checks a static target's URL: absolute, with a host, no user name or password, no
     /// fragment; `https`, or `http` to this machine or when `allow_insecure`.
     pub(crate) fn parse(url: &str, allow_insecure: bool) -> Result<Self> {
+        // Before parsing, which would make a host of the path in `https:/path`.
+        ensure_explicit_host(url, "a relay target")?;
         let parsed = Url::parse(url).map_err(|_| invalid("a relay target is not a valid URL"))?;
         if parsed.host_str().is_none_or(str::is_empty) {
             return Err(invalid("a relay target has no host"));
@@ -523,6 +527,7 @@ impl TargetUrl {
     /// (or will refuse, for one of the state file kept paused): `None` when it cannot be
     /// sent to.
     pub(crate) fn registered(raw: &str) -> Option<Self> {
+        ensure_explicit_host(raw, "a relay target").ok()?;
         let url = Url::parse(raw).ok()?;
         url.host_str().filter(|host| !host.is_empty())?;
         Some(Self {
@@ -542,17 +547,14 @@ impl TargetUrl {
 
 impl fmt::Debug for TargetUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/***", self.url.origin().ascii_serialization())
+        fmt::Debug::fmt(&UrlOrigin(&self.raw), f)
     }
 }
 
-/// A URL for `Debug`: its origin, without the path and query that hold its secret, or
-/// `***` when it cannot be read.
+/// A URL for `Debug`: its origin, without the path and query that hold its secret (see
+/// [`UrlOrigin`]).
 pub(crate) fn masked_url(raw: &str) -> String {
-    match Url::parse(raw) {
-        Ok(url) if url.has_host() => format!("{}/***", url.origin().ascii_serialization()),
-        _ => "***".to_owned(),
-    }
+    format!("{:?}", UrlOrigin(raw))
 }
 
 /// One event to forward, shared by the targets that get it.
@@ -574,6 +576,43 @@ pub(crate) struct Job {
     place: u64,
 }
 
+/// What a target dropped because its filter, or its key's scope, no longer let it through,
+/// since the last warning about it.
+#[derive(Default)]
+struct Refused {
+    by_filter: u64,
+    by_key: u64,
+    /// When the first of them was dropped.
+    since: Option<Instant>,
+}
+
+impl Refused {
+    fn add(&mut self, by: RefusedBy, now: Instant) {
+        match by {
+            RefusedBy::Filter => self.by_filter += 1,
+            RefusedBy::Key => self.by_key += 1,
+        }
+        self.since.get_or_insert(now);
+    }
+
+    /// The warnings, one for each reason; the count starts again.
+    fn take(&mut self, id: &TargetId) -> impl Iterator<Item = Notice> + use<> {
+        let all = std::mem::take(self);
+        let id = id.clone();
+        [
+            (RefusedBy::Filter, all.by_filter),
+            (RefusedBy::Key, all.by_key),
+        ]
+        .into_iter()
+        .filter(|(_, lost)| *lost > 0)
+        .map(move |(by, lost)| Notice::Refused {
+            id: id.clone(),
+            by,
+            lost,
+        })
+    }
+}
+
 #[derive(Default)]
 struct TargetState {
     /// By `place`, ascending.
@@ -583,6 +622,8 @@ struct TargetState {
     in_flight: usize,
     delivered: u64,
     dropped: u64,
+    /// Those of `dropped` that a changed filter refused and no warning has named yet.
+    refused: Refused,
     worker: Option<JoinHandle<()>>,
     /// Removed from the relay: it gets nothing more. Keeps an event chosen just before
     /// the change out of the queue.
@@ -708,8 +749,9 @@ impl Target {
     /// more, and its task ends once nothing is in flight; a paused one gets events again
     /// after [`reopen`](Self::reopen).
     #[must_use = "the warning is written once the locks of deliveries are free"]
-    pub(crate) fn close(&self, removed: bool) -> Option<Notice> {
+    pub(crate) fn close(&self, removed: bool) -> Vec<Notice> {
         let mut state = self.lock();
+        let refused = state.refused.take(&self.id);
         state.removed = state.removed || removed;
         state.paused = true;
         let lost = u64::try_from(state.waiting.len()).unwrap_or(u64::MAX);
@@ -717,11 +759,12 @@ impl Target {
         state.dropped += lost;
         drop(state);
         self.wake.notify_one();
-        (lost > 0).then(|| Notice::TargetGone {
+        let gone = (lost > 0).then(|| Notice::TargetGone {
             id: self.id.clone(),
             removed,
             lost,
-        })
+        });
+        refused.chain(gone).collect()
     }
 
     pub(crate) fn reopen(&self) {
@@ -838,7 +881,8 @@ pub struct TargetStatus {
     pub delivered: u64,
     /// Events dropped for the target: failed three times, refused with an answer that
     /// is not retried, pushed out of a full queue, queued when it was paused or removed,
-    /// or not sent by [`shutdown`](Relay::shutdown) in time.
+    /// no longer let through by a changed filter or key scope, or not sent by
+    /// [`shutdown`](Relay::shutdown) in time.
     pub dropped: u64,
 }
 
@@ -1009,11 +1053,11 @@ impl Relay {
     }
 
     /// Stops the relay: the receiver answers every delivery from now on with 503
-    /// ([`WebhookError::ShuttingDown`]), so the bank delivers it again later (to the
-    /// next instance of your app), and the deliveries already queued get up to
-    /// `timeout` to be sent. What is not sent by then is dropped (counted in
-    /// [`TargetStatus::dropped`], with a `warn` event per target). Retries due after
-    /// the timeout are not hurried: they are dropped too.
+    /// ([`WebhookError::ShuttingDown`]), and the deliveries already queued get up to
+    /// `timeout` to be sent. The spec does not say whether the bank delivers again after
+    /// a 503: if it does, the next instance of your app takes the event. What is not sent
+    /// by then is dropped (counted in [`TargetStatus::dropped`], with a `warn` event per
+    /// target). Retries due after the timeout are not hurried: they are dropped too.
     ///
     /// A delivery the receiver is relaying while `shutdown` starts is either queued
     /// before `shutdown` takes the queues (and gets the timeout like the rest) or
@@ -1081,7 +1125,9 @@ impl Relay {
             state.waiting.clear();
             state.in_flight = 0;
             state.dropped += u64::try_from(lost).unwrap_or(u64::MAX);
+            let refused = state.refused.take(&target.id);
             drop(state);
+            refused.for_each(Notice::write);
             if lost > 0 {
                 tracing::warn!(
                     host = target.url.host(),

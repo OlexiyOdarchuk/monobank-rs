@@ -349,13 +349,24 @@ impl KeyError {
 }
 
 /// What a key update may change.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct KeyMeta {
     pub(super) name: String,
     pub(super) scope: Filter,
     pub(super) max_targets: u32,
     /// Unix seconds; `None` for never.
     pub(super) expires_at: Option<i64>,
+}
+
+impl fmt::Debug for KeyMeta {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyMeta")
+            .field("name", &"***")
+            .field("scope", &self.scope)
+            .field("max_targets", &self.max_targets)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// A key as the relay holds it.
@@ -421,13 +432,24 @@ fn timestamp(seconds: i64) -> Timestamp {
 }
 
 /// The fields of a key request, read from code or from a body: `None` is not sent.
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub(super) struct KeyFields {
     pub(super) name: Option<String>,
     pub(super) scope: Option<Filter>,
     pub(super) max_targets: Option<u32>,
     /// `Some(None)`: no expiry.
     pub(super) expires_at: Option<Option<i64>>,
+}
+
+impl fmt::Debug for KeyFields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyFields")
+            .field("name", &self.name.as_ref().map(|_| "***"))
+            .field("scope", &self.scope)
+            .field("max_targets", &self.max_targets)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 impl From<KeyRequest> for KeyFields {
@@ -1043,4 +1065,28 @@ impl Drop for Revoking<'_> {
 
 fn panicked() -> KeyError {
     KeyError::State(io::Error::other("the key change panicked"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_of_the_stored_fields_hides_the_name() {
+        let fields = || KeyFields {
+            name: Some("Ivan's budget".into()),
+            scope: Some(Filter::default()),
+            max_targets: Some(3),
+            expires_at: None,
+        };
+        let meta = fields().into_new_meta();
+        for debug in [format!("{:?}", fields()), format!("{meta:?}")] {
+            assert!(!debug.contains("Ivan"), "{debug}");
+            assert!(
+                debug.contains("***") && debug.contains("max_targets"),
+                "{debug}"
+            );
+        }
+        assert!(format!("{:?}", KeyFields::default()).contains("name: None"));
+    }
 }

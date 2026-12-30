@@ -249,7 +249,7 @@ impl fmt::Debug for PaymentRequest {
             .field("receiver", &self.receiver)
             .field("destination", &Redacted)
             .field("amount", &self.amount)
-            .field("pay_code", &self.pay_code)
+            .field("pay_code", &self.pay_code.as_ref().map(|_| Redacted))
             .field(
                 "additional_info",
                 &self.additional_info.as_ref().map(|_| Redacted),
@@ -513,13 +513,15 @@ mod tests {
             "Зарплата Петренку",
             Money::new(100, Currency::UAH),
         )
+        .pay_code("987")
         .ultimate_debit(UltimateDebit::new("3096889974", "Петренко Петро"));
-        let debug = format!("{payment:?}");
+        let debug = format!("{payment:?} {payment:#?}");
         for secret in [
             "3096889974",
             "Петренко",
             "Зарплата",
             "2132231300000260072335",
+            "987",
         ] {
             assert!(!debug.contains(secret), "{debug}");
         }

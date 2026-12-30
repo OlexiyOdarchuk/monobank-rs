@@ -129,8 +129,8 @@ MONO_TOKEN=... cargo run -p monobank --features axum --example jar_payments -- \
   на всю ціну:
 
 ```sql
--- 0 rows: this top-up was counted before. Answer the webhook 200 and stop: any other
--- answer makes the bank deliver it again, and after 3 failures it turns the webhook off.
+-- 0 rows: this top-up was counted before. Answer the webhook 200 and stop: 200 is the
+-- only answer the spec accepts, and after 3 failures the bank turns the webhook off.
 INSERT INTO top_ups (statement_item_id, order_code, amount, item_time)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (statement_item_id) DO NOTHING;

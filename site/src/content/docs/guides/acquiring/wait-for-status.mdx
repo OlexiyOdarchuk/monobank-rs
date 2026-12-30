@@ -1,0 +1,78 @@
+---
+title: "Очікування статусу рахунку monobank на Rust: загублені вебхуки й прострочені рахунки"
+description: "poll_invoice на Rust: читати рахунок еквайрингу, доки його не оплачено, не відхилено чи не прострочено: коли вебхук не прийшов і для прострочених рахунків, про які банк вебхук не надсилає."
+sidebar:
+  order: 3
+  label: "Очікування статусу"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** знати, чим закінчився рахунок, коли про це не каже жоден вебхук. Це
+потрібно у двох випадках:
+
+- вебхук загубився (ваш сервер не працював, банк здався після своїх спроб);
+- рахунок **прострочено неоплаченим**. Вебхук `expired` банк надсилає лише для холду, не
+  фіналізованого вчасно, і для рахунку, створеного із `saveCardData`. Документація
+  `payment-direct` і `wallet/payment` не обіцяє жодного. Про решту рахунків лише запит
+  покаже, що вони вже мертві.
+
+Основним способом стежити за рахунками лишаються вебхуки (див.
+[Прийом оплати](/rust/guides/acquiring/accept-payment/)); банк просить не замінювати їх
+запитом статусу.
+
+Програма лежить у репозиторії як
+[`examples/acquiring_poll.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_poll.rs).
+На тестовому токені вона створює рахунок, який можна оплатити 3 хвилини, і чекає на
+нього; з ідентифікатором рахунку чекає на той рахунок:
+
+```sh
+MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_poll
+```
+
+## 1. Опитування
+
+<Example example="monobank/acquiring_poll#poll" />
+
+- `PollOptions::new(timeout)`: найдовше очікування від виклику; щонайбільше 30 днів,
+  найдовший строк оплати рахунку. Час в обмежувачі частоти, у повторах і в очікуванні
+  відповідей теж рахується.
+- `interval`: пауза між запитами: типово 2 с, щонайменше 500 мс. Банк не документує
+  ліміт для `invoice/status`; не зловживайте.
+- `stop_on_hold()` закінчує очікування й на `hold`, для холду, який ви потім фіналізуєте
+  (див. [Холди](/rust/guides/acquiring/holds/)). Без нього `hold` очікується далі.
+- 429, 5xx чи помилка транспорту не закінчують опитування: воно чекає й читає знову.
+  Закінчують помилки, яких очікування не виправить: 4xx (невідомий рахунок, поганий
+  токен), відповідь, яку не прочитати, порожній ідентифікатор рахунку.
+- У фоні нічого не працює. Якщо відкинути future, опитування зупиняється.
+
+## 2. Прочитайте результат
+
+`poll_invoice` повертає `PollOutcome::Done(invoice)`, коли статус закінчує очікування
+(`success`, `failure`, `reversed`, `expired`, або `hold` зі `stop_on_hold`), і
+`PollOutcome::TimedOut(last)` з останнім прочитаним станом, якщо він був, коли час
+вийшов. Перелік `#[non_exhaustive]`, тож `match` потребує останньої гілки.
+
+<Example example="monobank/acquiring_poll#next" />
+
+Коли час вийшов, прибрати безпечно лише рахунок, востаннє побачений як `created`: у
+`processing` триває оплата, а якщо нічого не прочитано, ви нічого й не знаєте.
+
+<Example example="monobank/acquiring_poll#act" />
+
+## Що може піти не так
+
+- Прочитаний статус і вебхук можуть розминутися: обробляйте кожен стан один раз (тримайте
+  стан із пізнішим `modified_date`).
+- Статус, якого ця версія SDK не знає, читається як `InvoiceStatus::Unknown`, і
+  `is_terminal` для нього `false`: опитування триває до тайм-ауту.
+- Кілька програм, що опитують ті самі рахунки, ділять ліміти банку. Дайте клієнту
+  [обмежувач частоти](/rust/solutions/rate-limits/), якщо опитуєте багато одразу.
+
+## Посилання
+
+- Rustdoc: [`Client::poll_invoice`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.poll_invoice),
+  [`poll`](https://docs.rs/monobank/latest/monobank/acquiring/poll/index.html).
+- Банк: [invoice/status](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--status),
+  [invoice/create](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--create)
+  (коли приходять вебхуки `expired`).
