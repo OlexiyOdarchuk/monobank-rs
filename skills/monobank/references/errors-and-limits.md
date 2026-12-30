@@ -146,7 +146,7 @@ let client = PublicClient::builder()
 | Too many calls from one IP | blocked for about a day (`is_edge_block`) | observed |
 | Acquiring | not published, 429 `TMR`; T2P payment status: one call in 5 s per payment (limiter key: the payment id) | acquiring docs |
 | corp-api | per company; 429 with `X-Rate-Limit-Retry-After-Seconds`, honoured like `Retry-After` | corp-api docs |
-| Corporate | No documented statement limit. The SDK groups statement calls by access and account. | spec v261113 and SDK |
+| Corporate | none documented for statements, only 429 for too many calls from one IP; statement limiter key: opaque, one per access and account | spec v261113 and SDK |
 | Installment | not published; 429 among the answers | installment docs |
 | Open Banking | a consent's `frequencyPerDay`; account calls give the consent id as limiter key | spec 2026.11.10 |
 
@@ -157,7 +157,7 @@ An unlisted limit is unknown, not absent.
 `IntervalLimiter::new(interval)` spaces all calls of a client; `IntervalLimiter::per_key(interval)`
 spaces each key separately. Corporate statements use the access and account together. Personal statements
 share a key across accounts. Jars use the jar id. Calls without
-a key share one interval. The limiter runs once per call. Make one client per token and share it:
+a key share one interval. It is asked once per call, not per retry. Make one client per token and share it:
 clones share the limiter. To share a limit between different clients of one token, wrap the limiter in an `Arc`; never share
 a `per_key` limiter between tokens, or their statements wait for each other.
 For several processes implement `RateLimiter` over Redis or a database.
