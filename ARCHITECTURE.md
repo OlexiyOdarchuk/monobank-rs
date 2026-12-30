@@ -1520,7 +1520,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `calls::with_metadata` pairs the parsed value with the successful attempt's
   remaining count. A shared client keeps no last-seen value, so concurrent
   responses cannot overwrite each other's metadata. Ordinary calls keep their
-  return types. Missing, repeated or invalid counts give `None`.
+  return types. Missing, repeated or invalid counts give `None`. A failed answer
+  carries no count, and the statement and contact streams give none: a caller who needs
+  them runs the pager's calls with `execute_with_metadata`.
   Idempotency (maintainer, 2026-12-17): an
   `IdempotencyKey` is required only on the three operations whose spec declares
   `idempotency-key`: `POST /ext/v1/payment/prepare` (any 3 to 256 characters),

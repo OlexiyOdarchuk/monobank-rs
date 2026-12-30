@@ -76,6 +76,15 @@ impl Client {
     /// Execute a [business call](crate::calls) and keep the successful
     /// answer's `X-Rate-Limit-Remaining` alongside the decoded value.
     ///
+    /// Only a successful answer gives a count: an error does not carry one, even when
+    /// the bank sent it. After a 429, [`ApiError::retry_after`](crate::ApiError::retry_after)
+    /// says how long to wait.
+    ///
+    /// The statement and contact streams give no counts. To see them, ask the pages
+    /// yourself: run each call of [`calls::StatementPager`](crate::calls::StatementPager),
+    /// or [`calls::salary_contacts`](crate::calls::salary_contacts) page by page, with
+    /// this method.
+    ///
     /// # Errors
     ///
     /// Returns the same transport, API and decoding errors as the ordinary call.

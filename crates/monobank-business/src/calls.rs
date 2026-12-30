@@ -65,8 +65,11 @@ pub(crate) fn statement_window(account: &Iban, from: i64, to: i64) -> Call<Vec<S
 
 /// A decoded corp-api response and its rate limit at the time of that response.
 /// Concurrent requests can complete in any order.
+///
+/// Only a successful answer becomes a `Response`: an error carries no count, and the
+/// statement and contact streams give none.
 #[non_exhaustive]
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Response<T> {
     /// The same value as the ordinary call returns.
     pub value: T,
@@ -76,6 +79,7 @@ pub struct Response<T> {
 }
 
 /// Keep rate-limit metadata from the successful answer to a [corp-api](https://corp-api.monobank.ua/docs/) call.
+/// A failed answer is the same error as without it, with no count.
 ///
 /// ```
 /// use monobank_business::calls;

@@ -555,6 +555,7 @@ fn remaining_is_optional_and_belongs_to_the_successful_answer() {
             .unwrap();
         assert!(response.value.is_empty());
         assert_eq!(response.rate_limit_remaining, expected);
+        assert_eq!(response.clone(), response);
     }
     let call = calls::with_metadata(calls::accounts().unwrap());
     assert!(matches!(
