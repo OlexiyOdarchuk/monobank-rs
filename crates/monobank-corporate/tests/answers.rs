@@ -1,5 +1,6 @@
 //! How answers are read where the bank may send something other than the spec's form.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
