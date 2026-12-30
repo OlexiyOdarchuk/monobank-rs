@@ -225,12 +225,12 @@ impl Client {
     ///   which the bank reads as now.
     ///
     /// At most 500 rows, no pagination. Needs `s`, `f` or `j` for the kind of account.
-    /// No rate limit is documented. The account id is the limiter key. Repeated after
-    /// a temporary failure.
-    ///
-    /// The client's rate limiter sees only the account as the key of this call, so
-    /// `"0"` (the default account) of different accesses shares one `per_key` bucket.
-    /// To space accesses apart, give each its own [`Client`] with its own limiter.
+    /// No rate limit is documented. Repeated after a temporary failure.
+    /// A per-key limiter shares one bucket across all windows of the same
+    /// access and account. Different accesses have independent buckets even
+    /// for the default account (`"0"`). `"0"` and the real id of the default account
+    /// are two buckets: the SDK cannot tell that they are one account. Treat the key
+    /// as opaque.
     ///
     /// # Errors
     ///
