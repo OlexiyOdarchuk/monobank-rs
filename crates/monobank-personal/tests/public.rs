@@ -64,7 +64,7 @@ async fn rates_sends_get_bank_currency_and_decodes_the_spec_example() {
     assert_public_get(&only_request(&server).await, "/bank/currency");
     assert_eq!(rates.len(), 1);
     let row = rates.pair(Currency::USD, Currency::UAH).unwrap();
-    assert_eq!(row.date.as_second(), 1_552_392_228);
+    assert_eq!(row.date.unwrap().as_second(), 1_552_392_228);
     assert_eq!(row.rate_sell, Some(27.0));
     assert_eq!(row.rate_buy, Some(27.2));
     assert_eq!(row.rate_cross, Some(27.1));

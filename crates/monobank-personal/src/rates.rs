@@ -26,9 +26,15 @@ pub struct Rate {
     /// Currency B, the one the price is in (`currencyCodeB`): `980` (UAH) in the
     /// USD/UAH row.
     pub currency_code_b: Currency,
-    /// When the bank set this rate (`date`, unix seconds).
-    #[serde(with = "serde_helpers::unix_seconds")]
-    pub date: Timestamp,
+    /// When the bank set this rate (`date`, unix seconds); `None` if the row has no
+    /// readable time.
+    #[serde(
+        default,
+        serialize_with = "serde_helpers::unix_seconds_option::serialize",
+        deserialize_with = "crate::wire::readable_seconds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub date: Option<Timestamp>,
     /// What the bank pays in B for one A, when you sell A (`rateBuy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_buy: Option<f64>,
@@ -109,7 +115,8 @@ impl Rates {
     ///    by `rateBuy` (you sell A, the bank buys it); from B to A it is divided by
     ///    `rateSell` (you buy A, the bank sells it). Without that rate (absent or zero)
     ///    `rateCross` is used. A row with no usable rate is skipped, and the next row
-    ///    for the pair is tried.
+    ///    for the pair is tried. A negative rate is an error, not an absent one: the
+    ///    row's data is wrong.
     /// 3. No row for the pair, and neither currency is the hryvnia: through the
     ///    hryvnia, `amount` to UAH by rule 2, then UAH to `to`.
     ///
@@ -123,6 +130,7 @@ impl Rates {
     ///
     /// - [`ConvertError::NoRate`] if the table has no usable rate for the pair, neither
     ///   directly nor through the hryvnia.
+    /// - [`ConvertError::NegativeRate`] if the rate to use is below zero.
     /// - [`ConvertError::Overflow`] if the result does not fit `i64` minor units (or,
     ///   for amounts near the limits of `i64`, the exact computation outgrows `i128`).
     ///
@@ -157,11 +165,11 @@ impl Rates {
             return Ok(amount);
         }
         let no_rate = ConvertError::NoRate { from, to };
-        let (first, second) = match self.leg(from, to) {
+        let (first, second) = match self.leg(from, to)? {
             Some(leg) => (leg, None),
             None if from != Currency::UAH && to != Currency::UAH => {
-                let to_uah = self.leg(from, Currency::UAH).ok_or(no_rate)?;
-                let from_uah = self.leg(Currency::UAH, to).ok_or(no_rate)?;
+                let to_uah = self.leg(from, Currency::UAH)?.ok_or(no_rate)?;
+                let from_uah = self.leg(Currency::UAH, to)?.ok_or(no_rate)?;
                 (to_uah, Some(from_uah))
             }
             None => return Err(no_rate),
@@ -171,20 +179,26 @@ impl Rates {
     }
 
     /// The first usable rate from `from` to `to`, by rule 2 of `convert`.
-    fn leg(&self, from: Currency, to: Currency) -> Option<Leg> {
-        self.0.iter().find_map(|row| {
-            if row.currency_code_a == from && row.currency_code_b == to {
-                usable(row.rate_buy)
-                    .or_else(|| usable(row.rate_cross))
-                    .map(Leg::Times)
-            } else if row.currency_code_a == to && row.currency_code_b == from {
-                usable(row.rate_sell)
-                    .or_else(|| usable(row.rate_cross))
-                    .map(Leg::DividedBy)
-            } else {
-                None
+    fn leg(&self, from: Currency, to: Currency) -> Result<Option<Leg>, ConvertError> {
+        for row in &self.0 {
+            let (rate, leg): (_, fn(i128) -> Leg) =
+                if row.currency_code_a == from && row.currency_code_b == to {
+                    (row.rate_buy, Leg::Times)
+                } else if row.currency_code_a == to && row.currency_code_b == from {
+                    (row.rate_sell, Leg::DividedBy)
+                } else {
+                    continue;
+                };
+            for rate in [rate, row.rate_cross] {
+                if rate.is_some_and(|rate| rate < 0.0) {
+                    return Err(ConvertError::NegativeRate { from, to });
+                }
+                if let Some(rate) = usable(rate) {
+                    return Ok(Some(leg(rate)));
+                }
             }
-        })
+        }
+        Ok(None)
     }
 }
 
@@ -217,6 +231,14 @@ pub enum ConvertError {
         /// The currency of the amount.
         from: Currency,
         /// The currency asked for.
+        to: Currency,
+    },
+    /// The bank's row for the pair has a rate below zero where the conversion needs it.
+    #[error("the exchange rate from {from} to {to} is negative")]
+    NegativeRate {
+        /// The currency to convert from, the hryvnia in the second step through it.
+        from: Currency,
+        /// The currency to convert to, the hryvnia in the first step through it.
         to: Currency,
     },
     /// The converted amount does not fit `i64` minor units.
@@ -397,7 +419,7 @@ mod tests {
         Rate {
             currency_code_a: Currency::new(a),
             currency_code_b: Currency::new(b),
-            date: Timestamp::from_second(1_552_392_228).unwrap(),
+            date: Timestamp::from_second(1_552_392_228).ok(),
             rate_buy: buy,
             rate_sell: sell,
             rate_cross: cross,
@@ -499,13 +521,41 @@ mod tests {
         let rates = Rates(vec![
             row(840, 980, Some(0.0), Some(0.0), Some(0.0)),
             row(840, 980, None, None, None),
-            row(840, 980, Some(-1.0), Some(-1.0), None),
             row(840, 980, Some(40.0), Some(42.0), None),
         ]);
         assert_eq!(convert(&rates, 4200, UAH, USD).minor(), 100);
         assert_eq!(convert(&rates, 100, USD, UAH).minor(), 4000);
         let only_zero = Rates(vec![row(840, 980, Some(0.0), Some(0.0), Some(0.0))]);
         assert!(only_zero.convert(Money::new(1, USD), UAH).is_err());
+    }
+
+    #[test]
+    fn a_negative_rate_is_an_error_not_an_absent_one() {
+        let error = |from, to| Err(ConvertError::NegativeRate { from, to });
+        // Buy, sell and cross, each where the direction needs it; the rest is unread.
+        let rates = Rates(vec![
+            row(840, 980, Some(-40.0), Some(42.0), Some(30.0)),
+            row(978, 980, Some(45.0), Some(-46.0), Some(30.0)),
+            row(826, 980, None, Some(0.0), Some(-0.001)),
+        ]);
+        let one = |currency| Money::new(100, currency);
+        assert_eq!(rates.convert(one(USD), UAH), error(USD, UAH));
+        assert_eq!(rates.convert(one(UAH), EUR), error(UAH, EUR));
+        assert_eq!(rates.convert(one(GBP), UAH), error(GBP, UAH));
+        assert_eq!(rates.convert(one(UAH), GBP), error(UAH, GBP));
+        assert_eq!(convert(&rates, 42_00, UAH, USD), Money::new(1_00, USD));
+        assert_eq!(convert(&rates, 1_00, EUR, UAH), Money::new(45_00, UAH));
+        // Through the hryvnia, in either step.
+        assert_eq!(rates.convert(one(USD), GBP), error(USD, UAH));
+        assert_eq!(rates.convert(one(EUR), GBP), error(UAH, GBP));
+        // A direct row that is wrong is not passed over for the hryvnia, nor for a later
+        // row; a usable row before it is taken.
+        let good = row(840, 980, Some(40.0), Some(42.0), None);
+        let bad = row(840, 980, Some(-1.0), None, None);
+        let first_bad = Rates(vec![bad.clone(), good.clone()]);
+        assert_eq!(first_bad.convert(one(USD), UAH), error(USD, UAH));
+        let first_good = Rates(vec![good, bad]);
+        assert_eq!(convert(&first_good, 1_00, USD, UAH), Money::new(40_00, UAH));
     }
 
     #[test]
@@ -611,7 +661,7 @@ mod tests {
         let rates: Rates = serde_json::from_str(json).unwrap();
         assert_eq!(rates.len(), 2);
         let usd = rates.pair(USD, UAH).unwrap();
-        assert_eq!(usd.date.as_second(), 1_552_392_228);
+        assert_eq!(usd.date.unwrap().as_second(), 1_552_392_228);
         assert_eq!(
             (usd.rate_buy, usd.rate_sell, usd.rate_cross),
             (Some(27.2), Some(27.0), Some(27.1))
