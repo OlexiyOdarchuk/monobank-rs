@@ -60,7 +60,7 @@ What the key is depends on the call, and each call documents it:
 | Statement | One for all accounts (`/personal/statement`), as the bank counts statements per token |
 | Jar calls | The jar's id |
 | Accounts, setting the webhook, rates | None: the calls of the same client share one interval |
-| Corporate statement | The account id. `"0"` (the default account) of different accesses shares one key: give each access its own `Client` to space them apart |
+| Corporate statement | One opaque key per access and account pair. Even for the default account (`"0"`), different accesses have independent limits in one `Client` |
 | Acquiring: a T2P payment's status | The payment's id, so `IntervalLimiter::per_key(Duration::from_secs(5))` keeps each payment to one call in 5 s |
 | Open Banking account calls | The consent id, so `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` paces each consent of 4 calls a day |
 | Other calls of acquiring, corp-api, installment | None |

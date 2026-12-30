@@ -545,7 +545,8 @@ pub fn cancel_registration(key: &CorporateKey) -> Result<Call<RegistrationStatus
 /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1statement~1{account}~1{from}~1{to}/get).
 ///
 /// `now` stands for the bank's clock: with `to = None` the bank reads `{to}` as now, so
-/// the period is checked against it. The account is the rate limiter's key.
+/// the period is checked against it. The rate limiter uses one opaque key for all
+/// statement windows of the same access and account.
 ///
 /// # Errors
 ///
