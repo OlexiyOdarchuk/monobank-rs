@@ -17,9 +17,10 @@
 //! 3. For each transaction the bank POSTs `{"type": "StatementItem", "data":
 //!    {"account": ..., "statementItem": ...}}`, a [`WebhookEvent`]. Answer 200 within
 //!    5 s. According to the spec, the bank retries after 60 and 600 s and
-//!    disables the webhook after the third failure. Bank support clarified on
-//!    2026-12-24 that delivery stops for future transactions too. Fix the endpoint,
-//!    then call [`Client::set_webhook`](crate::Client::set_webhook) again.
+//!    disables the webhook after the third failure. Bank support confirmed on
+//!    2026-12-24 that sending stops after the failures, and said on 2026-12-30 that
+//!    the webhook has to be registered again for later transactions. Fix the
+//!    endpoint, then call [`Client::set_webhook`](crate::Client::set_webhook) again.
 //!
 //! A [client payment](crate::payment) created without a `callbackUrl` sends its final
 //! status to this webhook too. That body is no statement event, so the receiver hands

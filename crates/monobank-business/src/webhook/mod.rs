@@ -23,6 +23,11 @@
 //! signature more than 300 s off this server's clock, a signature version this SDK
 //! does not know. It answers 401 or 413 only where it never can: a token that is not
 //! yours, a wrong signature, a body over the limit. [`Receiver`] has the full table.
+//!
+//! Per bank support (2026-12-24), the bank makes 5 delivery attempts, one every 4
+//! minutes, ignores `Retry-After`, and stops sending once the receiver's token is
+//! changed. The spec says the repeats come about every five minutes, and not to rely
+//! on the exact interval or a fixed number of attempts.
 
 use std::borrow::Cow;
 use std::fmt;

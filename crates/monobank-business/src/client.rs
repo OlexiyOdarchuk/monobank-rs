@@ -18,9 +18,10 @@ pub(crate) const API_BASE_URL: &str = "https://corp-api.monobank.ua";
 ///
 /// Every call sends the company's token as `X-Token`. Get it in the business cabinet,
 /// <https://web.monobank.ua/?modal=tokens>, for the chosen company; it is neither a
-/// personal token nor an acquiring one. The bank limits requests per company and
-/// answers more with HTTP 429 and `X-Rate-Limit-Retry-After-Seconds`, which the
-/// client's retries honour.
+/// personal token nor an acquiring one. The bank limits requests per company (per
+/// bank support, 2026-12-24: 5000 read and 100 write requests an hour) and answers
+/// more with HTTP 429 and `X-Rate-Limit-Retry-After-Seconds`, which the client's
+/// retries honour.
 ///
 /// `new` never fails and does no I/O; `builder` changes the defaults (see
 /// [`ClientBuilder`]). Cheap to clone: clones share the connection pool and the rate
