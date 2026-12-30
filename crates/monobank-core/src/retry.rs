@@ -47,14 +47,22 @@ use crate::wire::{Headers, StatusCode};
 ///   [`retry_after`](crate::ApiError::retry_after) set.
 /// - **Without a hint** (the personal API sends none): retried with the backoff above,
 ///   like a 5xx. With the defaults that is about 0.5 s and then 1 s, much shorter than
-///   the personal API's 60-second window, so those retries usually get 429 again and
-///   the call fails with the last one. To stay under such limits, pace the calls with an
-///   [`IntervalLimiter`] instead of relying on retries.
+///   the personal API's 60-second window, so without a rate limiter those retries usually
+///   get 429 again and the call fails with the last one. To stay under such limits, pace
+///   the calls with an [`IntervalLimiter`]: the retries then wait for it too.
 ///
 /// The default: 3 attempts in total, `base_delay` 500 ms, `max_delay` 30 s.
 ///
-/// The client-side rate limiter is asked once per call, not once per attempt: retries
-/// are paced by the waits above.
+/// # With a rate limiter
+///
+/// A client's rate limiter, if it has one, is asked before every attempt: a retry waits as
+/// above first and then for the limiter. The two do not add up with an
+/// [`IntervalLimiter`]: its interval runs from the attempt before, so the longer of the
+/// two decides. A call that is repeated takes longer that way: up to
+/// (attempts − 1) × interval more, which is two minutes with 60 s and three attempts, and
+/// 12 hours with an interval of 6 hours. It is longer still if other calls are waiting for
+/// the same limiter (a retry goes after them). If a late answer is of no use to you, turn
+/// the retries off with [`none`](Self::none).
 ///
 /// ```
 /// use std::time::Duration;
@@ -217,8 +225,33 @@ pub(crate) struct Retries<'a> {
 pub(crate) enum Next<T> {
     /// Return this.
     Done(Result<T>),
-    /// Wait this long, then make the next attempt.
-    Wait(Duration),
+    /// Wait this long, then ask the rate limiter and make the next attempt. `failed` is
+    /// what the attempt came to: the call's error if the limiter cannot decide.
+    Wait { wait: Duration, failed: Error },
+}
+
+/// The call's error when the rate limiter failed with `limiter` before an attempt;
+/// `failed` is the failure that made the call repeat (`None` before the first attempt).
+///
+/// `Error::RateLimiter` tells the caller that nothing was sent, so before a repeat the
+/// limiter's error is only logged. Its fixed `Display` alone: the source is the user's, and
+/// may name the key or the address of their store.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+fn refused(limiter: Error, failed: Option<Error>) -> Error {
+    let Some(failed) = failed else {
+        return limiter;
+    };
+    let error: &dyn core::fmt::Display = match &limiter {
+        Error::RateLimiter(_) => &limiter,
+        // A limiter should not return any other, and it may print what it holds.
+        _ => &"not an Error::RateLimiter",
+    };
+    tracing::warn!(
+        %error,
+        "the rate limiter failed before a repeat: the request is not repeated, and the call \
+         returns the failure before it"
+    );
+    failed
 }
 
 #[cfg(any(feature = "tokio", feature = "blocking"))]
@@ -246,6 +279,7 @@ impl<'a> Retries<'a> {
         let Some(wait) = self.policy.next_delay(self.number, hint, random) else {
             return Next::Done(Err(error));
         };
+        // The pause alone: the rate limiter's wait after it is not known yet.
         let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
         match status {
             Some(status) => {
@@ -263,53 +297,74 @@ impl<'a> Retries<'a> {
             ),
         }
         self.number += 1;
-        Next::Wait(wait)
+        Next::Wait {
+            wait,
+            failed: error,
+        }
     }
 }
 
 /// Runs `attempt` (numbered from 1) until it is done, the policy's attempts are used up, or
 /// the server asks for a longer wait than the policy allows; sleeps between attempts.
+/// Before every attempt, and after the sleep, it waits for `admit` (the rate limiter).
 #[cfg(feature = "tokio")]
-pub(crate) async fn run_with_retries<T, F, Fut>(policy: &RetryPolicy, attempt: F) -> Result<T>
+pub(crate) async fn run_with_retries<T, A, Admitted, F, Fut>(
+    policy: &RetryPolicy,
+    admit: A,
+    attempt: F,
+) -> Result<T>
 where
+    A: FnMut() -> Admitted,
+    Admitted: Future<Output = Result<()>>,
     F: FnMut(u32) -> Fut,
     Fut: Future<Output = Attempt<T>>,
 {
-    run_with_retries_using(policy, random_u64, tokio::time::sleep, attempt).await
+    run_with_retries_using(policy, random_u64, tokio::time::sleep, admit, attempt).await
 }
 
 /// [`run_with_retries`] with the random numbers from `random` and the waits done by
 /// `sleep`.
 #[cfg(feature = "tokio")]
-async fn run_with_retries_using<T, F, Fut, S, Slept>(
+async fn run_with_retries_using<T, A, Admitted, F, Fut, S, Slept>(
     policy: &RetryPolicy,
     mut random: impl FnMut() -> u64,
     mut sleep: S,
+    mut admit: A,
     mut attempt: F,
 ) -> Result<T>
 where
+    A: FnMut() -> Admitted,
+    Admitted: Future<Output = Result<()>>,
     F: FnMut(u32) -> Fut,
     Fut: Future<Output = Attempt<T>>,
     S: FnMut(Duration) -> Slept,
     Slept: Future<Output = ()>,
 {
     let mut retries = Retries::new(policy);
+    let mut before = None;
     loop {
+        if let Err(e) = admit().await {
+            return Err(refused(e, before));
+        }
         match retries.after(attempt(retries.number()).await, random()) {
             Next::Done(result) => return result,
-            Next::Wait(wait) => sleep(wait).await,
+            Next::Wait { wait, failed } => {
+                sleep(wait).await;
+                before = Some(failed);
+            }
         }
     }
 }
 
 /// The blocking twin of [`run_with_retries`]: the same decisions, the calling thread
-/// sleeps between attempts.
+/// sleeps between attempts and in `admit`.
 #[cfg(feature = "blocking")]
 pub(crate) fn run_blocking<T>(
     policy: &RetryPolicy,
+    admit: impl FnMut() -> Result<()>,
     attempt: impl FnMut(u32) -> Attempt<T>,
 ) -> Result<T> {
-    run_blocking_using(policy, random_u64, std::thread::sleep, attempt)
+    run_blocking_using(policy, random_u64, std::thread::sleep, admit, attempt)
 }
 
 /// [`run_blocking`] with the random numbers from `random` and the waits done by
@@ -319,13 +374,21 @@ fn run_blocking_using<T>(
     policy: &RetryPolicy,
     mut random: impl FnMut() -> u64,
     mut sleep: impl FnMut(Duration),
+    mut admit: impl FnMut() -> Result<()>,
     mut attempt: impl FnMut(u32) -> Attempt<T>,
 ) -> Result<T> {
     let mut retries = Retries::new(policy);
+    let mut before = None;
     loop {
+        if let Err(e) = admit() {
+            return Err(refused(e, before));
+        }
         match retries.after(attempt(retries.number()), random()) {
             Next::Done(result) => return result,
-            Next::Wait(wait) => sleep(wait),
+            Next::Wait { wait, failed } => {
+                sleep(wait);
+                before = Some(failed);
+            }
         }
     }
 }
@@ -665,6 +728,7 @@ mod tests {
                     async_slept.set(async_slept.get() + wait);
                     std::future::ready(())
                 },
+                || std::future::ready(Ok(())),
                 |n| {
                     async_waits.push(async_slept.get());
                     std::future::ready(scripted(script, n))
@@ -678,6 +742,7 @@ mod tests {
                 policy,
                 numbers(),
                 |wait| slept.set(slept.get() + wait),
+                || Ok(()),
                 |n| {
                     blocking_waits.push(slept.get());
                     scripted(script, n)
@@ -696,6 +761,118 @@ mod tests {
         }
     }
 
+    /// What a loop did, in order.
+    #[cfg(all(feature = "tokio", feature = "blocking"))]
+    #[derive(Debug, Clone, PartialEq)]
+    enum Did {
+        Slept(Duration),
+        AskedLimiter,
+        Attempted(u32),
+    }
+
+    /// Runs `script` through both loops with a limiter whose request number `refuses`
+    /// (from 1) fails, and returns what each did and came to.
+    #[cfg(all(feature = "tokio", feature = "blocking"))]
+    async fn with_limiter(
+        script: Scenario,
+        refuses: Option<usize>,
+    ) -> [(Vec<Did>, std::result::Result<u32, String>); 2] {
+        use std::cell::RefCell;
+        let policy = RetryPolicy::default();
+        let ask = |did: &RefCell<Vec<Did>>| {
+            did.borrow_mut().push(Did::AskedLimiter);
+            let did = did.borrow();
+            let asked = did.iter().filter(|d| **d == Did::AskedLimiter).count();
+            if Some(asked) == refuses {
+                Err(Error::RateLimiter("store down".into()))
+            } else {
+                Ok(())
+            }
+        };
+
+        let did = RefCell::new(Vec::new());
+        let result = run_with_retries_using(
+            &policy,
+            || 0,
+            |wait| {
+                did.borrow_mut().push(Did::Slept(wait));
+                std::future::ready(())
+            },
+            || std::future::ready(ask(&did)),
+            |n| {
+                did.borrow_mut().push(Did::Attempted(n));
+                std::future::ready(scripted(script, n))
+            },
+        )
+        .await;
+        let in_async = (did.take(), result.map_err(|e| e.to_string()));
+
+        let result = run_blocking_using(
+            &policy,
+            || 0,
+            |wait| did.borrow_mut().push(Did::Slept(wait)),
+            || ask(&did),
+            |n| {
+                did.borrow_mut().push(Did::Attempted(n));
+                scripted(script, n)
+            },
+        );
+        [in_async, (did.take(), result.map_err(|e| e.to_string()))]
+    }
+
+    /// Issue #437: the limiter is asked before every attempt, and before a repeat only
+    /// once its pause is over.
+    #[cfg(all(feature = "tokio", feature = "blocking"))]
+    #[tokio::test]
+    async fn the_limiter_is_asked_before_every_attempt_after_the_pause() {
+        let two = Duration::from_secs(2);
+        for (did, result) in with_limiter(&[Some((429, Some(2))), None], None).await {
+            assert_eq!(
+                did,
+                [
+                    Did::AskedLimiter,
+                    Did::Attempted(1),
+                    Did::Slept(two),
+                    Did::AskedLimiter,
+                    Did::Attempted(2),
+                    Did::Slept(Duration::ZERO),
+                    Did::AskedLimiter,
+                    Did::Attempted(3),
+                ]
+            );
+            assert_eq!(result, Ok(3));
+        }
+        // No repeat follows, so the limiter is not asked for one: attempts used up, and
+        // a wait past `max_delay`.
+        for (did, _) in with_limiter(&[None, None, None], None).await {
+            assert_eq!(did.last(), Some(&Did::Attempted(3)));
+        }
+        for (did, _) in with_limiter(&[Some((429, Some(31)))], None).await {
+            assert_eq!(did, [Did::AskedLimiter, Did::Attempted(1)]);
+        }
+    }
+
+    /// `Error::RateLimiter` says that nothing was sent, so only the first request to the
+    /// limiter may end the call with it.
+    #[cfg(all(feature = "tokio", feature = "blocking"))]
+    #[tokio::test]
+    async fn a_limiter_that_fails_before_a_repeat_gives_the_earlier_failure() {
+        for (did, result) in with_limiter(&[None, None], Some(1)).await {
+            assert_eq!(did, [Did::AskedLimiter]);
+            let error = result.unwrap_err();
+            assert_eq!(error, Error::RateLimiter("".into()).to_string());
+        }
+        for refuses in [2_u32, 3] {
+            for (did, result) in with_limiter(&[None, None], Some(refuses as usize)).await {
+                // It ends at the limiter: the repeat is not sent.
+                assert_eq!(did.last(), Some(&Did::AskedLimiter));
+                let error = result.unwrap_err();
+                let earlier = format!("attempt {}", refuses - 1);
+                assert!(error.ends_with(&earlier), "{error}");
+            }
+        }
+    }
+
     /// Runs the retry loop over a fake attempt that fails `failures` times with
     /// `hint`, and returns how long after the start each attempt began.
     async fn attempt_times(
@@ -703,9 +880,19 @@ mod tests {
         failures: u32,
         hint: Option<Duration>,
     ) -> (Result<()>, Vec<Duration>) {
+        attempt_times_with(policy, failures, hint, || std::future::ready(Ok(()))).await
+    }
+
+    /// [`attempt_times`] with a rate limiter.
+    async fn attempt_times_with<Admitted: Future<Output = Result<()>>>(
+        policy: RetryPolicy,
+        failures: u32,
+        hint: Option<Duration>,
+        admit: impl FnMut() -> Admitted,
+    ) -> (Result<()>, Vec<Duration>) {
         let start = tokio::time::Instant::now();
         let mut times = Vec::new();
-        let result = run_with_retries(&policy, |n| {
+        let result = run_with_retries(&policy, admit, |n| {
             times.push(start.elapsed());
             async move {
                 if n <= failures {
@@ -721,6 +908,50 @@ mod tests {
         })
         .await;
         (result, times)
+    }
+
+    /// The times of the attempts of a call that fails twice, with an `IntervalLimiter`.
+    async fn paced_times(interval: u64, hint: Option<u64>) -> Vec<u64> {
+        use crate::limit::{IntervalLimiter, RateLimitContext, RateLimiter};
+        let limiter = IntervalLimiter::new(Duration::from_secs(interval));
+        let (result, times) = attempt_times_with(
+            RetryPolicy::default(),
+            2,
+            hint.map(Duration::from_secs),
+            || limiter.acquire(RateLimitContext::new(&crate::wire::Method::GET, "/x", None)),
+        )
+        .await;
+        assert!(result.is_ok());
+        times.iter().map(Duration::as_secs).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeats_keep_the_interval_of_the_limiter() {
+        // Pauses of at most 0.5 s and 1 s run out inside the interval.
+        assert_eq!(paced_times(60, None).await, [0, 60, 120]);
+        // The bank's wait and the interval run together: the longer one decides, they do
+        // not add up.
+        assert_eq!(paced_times(10, Some(7)).await, [0, 10, 20]);
+        assert_eq!(paced_times(10, Some(30)).await, [0, 30, 60]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repeat_waits_behind_the_calls_that_asked_before_it() {
+        use crate::limit::{IntervalLimiter, RateLimitContext, RateLimiter};
+        let limiter = IntervalLimiter::new(Duration::from_secs(60));
+        let ask = || limiter.acquire(RateLimitContext::new(&crate::wire::Method::GET, "/x", None));
+        let mut first = true;
+        let (result, times) = attempt_times_with(RetryPolicy::default(), 1, None, || {
+            let slot = ask();
+            // Another call asks while the first attempt is out: it gets the slot at 60 s.
+            if std::mem::take(&mut first) {
+                drop(ask());
+            }
+            slot
+        })
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(times, [Duration::ZERO, Duration::from_secs(120)]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -1010,6 +1010,44 @@ mod tests {
         );
     }
 
+    /// The stream's own wait and a limiter of the same interval, asked before every
+    /// attempt (#437): the pages stay one interval apart, also after a repeated call.
+    #[tokio::test(start_paused = true)]
+    async fn the_pacing_and_a_rate_limiter_do_not_add_up() {
+        use monobank_core::{IntervalLimiter, Method, RateLimitContext, RateLimiter};
+        let rows: Vec<_> = (0..1100)
+            .map(|i| row(&format!("r{i}"), 10_000 + i))
+            .collect();
+        let bank = Bank::new(rows, false);
+        let mut fetch = bank.fetch();
+        let minute = Duration::from_secs(60);
+        let limiter = Arc::new(IntervalLimiter::new(minute));
+        let times = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&times);
+        let start = Instant::now();
+        let mut attempts = [1, 2, 1].into_iter();
+        // What the client does for a call: the limiter, then the attempt. The second
+        // call needs two.
+        let paced = move |from, to| {
+            let (limiter, record) = (Arc::clone(&limiter), Arc::clone(&record));
+            let attempts = attempts.next().unwrap();
+            let answer = fetch(from, to);
+            async move {
+                for _ in 0..attempts {
+                    let slot = RateLimitContext::new(&Method::GET, ROUTE, None);
+                    limiter.acquire(slot).await?;
+                    record.lock().unwrap().push(start.elapsed().as_secs());
+                }
+                answer.await
+            }
+        };
+        let got: Vec<_> = statement_rows(10_000, Some(20_000), minute, paced)
+            .collect()
+            .await;
+        assert_eq!(got.len(), 1100);
+        assert_eq!(*times.lock().unwrap(), [0, 60, 120, 180]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn dropping_the_stream_stops_the_calls() {
         let rows: Vec<_> = (0..1100)

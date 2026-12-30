@@ -57,7 +57,13 @@ replaces the previous settings.
 
 1. Add the new pair beside the old one in every instance
    (`TokenEndpoint::builder(..).add_credentials(new)`). If the signing secret changes too, add
-   the new one the same way (`Receiver::builder(..).add_signing_secret(new)`).
+   the new one the same way (`Receiver::builder(..).add_signing_secret(new)`). With
+   [`monobank-laravel`](/rust/en/guides/laravel/monobank-laravel/#the-corp-api-webhook) these are
+   variables: the new pair in `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and
+   `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, the old one in `..._PREVIOUS_LOGIN` and
+   `..._PREVIOUS_TOKEN_SECRET`; the new signing secret in
+   `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, the old one in
+   `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`.
 2. Wait 30 minutes after that rollout in which no instance was down and no delivery ended in a
    way the bank repeats: no answer within 15 seconds, a 3xx, 408, 429 or 5xx. Then call
    `save_webhook` with the new values.

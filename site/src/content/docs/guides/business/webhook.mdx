@@ -58,7 +58,12 @@ import Example from '~/components/Example.astro';
 
 1. Додайте нову пару поруч зі старою в кожному екземплярі
    (`TokenEndpoint::builder(..).add_credentials(new)`). Якщо змінюється й секрет підпису, так
-   само додайте новий (`Receiver::builder(..).add_signing_secret(new)`).
+   само додайте новий (`Receiver::builder(..).add_signing_secret(new)`). З
+   [`monobank-laravel`](/rust/guides/laravel/monobank-laravel/#вебхук-corp-api) це змінні: нова
+   пара в `MONOBANK_BUSINESS_WEBHOOK_LOGIN` і `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, стара в
+   `..._PREVIOUS_LOGIN` і `..._PREVIOUS_TOKEN_SECRET`; новий секрет підпису в
+   `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, старий у
+   `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`.
 2. Зачекайте 30 хвилин після цього оновлення, протягом яких усі екземпляри працювали й жодна
    доставка не завершилася так, що банк її повторить: без відповіді за 15 секунд, з 3xx, 408,
    429 чи 5xx. Тоді викличте `save_webhook` з новими значеннями.
