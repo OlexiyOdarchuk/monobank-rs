@@ -20,7 +20,7 @@
 use core::fmt;
 
 use jiff::civil::Date;
-use monobank_core::{Answer, ApiRequest, Call, InvalidRequest, Result, StatusCode};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
@@ -873,9 +873,9 @@ monobank_core::endpoints! {
         let call = ApiRequest::post(CONSENTS).json(request)?.expect(CREATED);
         let call = request.psu.apply(call)?;
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
-        Call::json_with(call, |mut created: CreatedConsent, answer: &Answer<'_>| {
-            created.location = header_text(answer.headers(), "location").map(|href| Href { href });
-            Ok(created)
+        Call::<CreatedConsent>::json(call).map_with_headers(|mut created, headers| {
+            created.location = header_text(headers, "location").map(|href| Href { href });
+            created
         })
     }
 
@@ -980,15 +980,11 @@ monobank_core::endpoints! {
 
 /// The call of a new authorisation: its body, and the data of its headers.
 pub(crate) fn authorisation(request: ApiRequest) -> Call<Authorisation> {
-    Call::json_with(
-        request,
-        |mut started: Authorisation, answer: &Answer<'_>| {
-            let headers = answer.headers();
-            started.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
-            started.location = header_text(headers, "location").map(|href| Href { href });
-            Ok(started)
-        },
-    )
+    Call::<Authorisation>::json(request).map_with_headers(|mut started, headers| {
+        started.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
+        started.location = header_text(headers, "location").map(|href| Href { href });
+        started
+    })
 }
 
 #[cfg(test)]

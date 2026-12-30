@@ -20,7 +20,7 @@
 
 use core::fmt;
 
-use monobank_core::{Answer, ApiRequest, Call, InvalidRequest, Result, StatusCode};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
 use monobank_types::Money;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -604,10 +604,9 @@ monobank_core::endpoints! {
             .expect(CREATED);
         let call = request.psu.apply(call)?;
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
-        Call::json_with(call, |mut created: CreatedPayment, answer: &Answer<'_>| {
-            created.sca_approach =
-                header_text(answer.headers(), ASPSP_SCA_APPROACH).map(ScaApproach::from);
-            Ok(created)
+        Call::<CreatedPayment>::json(call).map_with_headers(|mut created, headers| {
+            created.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
+            created
         })
     }
 
