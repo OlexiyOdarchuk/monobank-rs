@@ -4,7 +4,9 @@
 
 Three tables, from the code itself:
 
-- every API call: a public method with a `#[doc(alias = "/path")]`, the wire path;
+- every API call: a public function with a `#[doc(alias = "/path")]`, the wire path,
+  and in the `endpoints!` lists each endpoint of the list. One row per client and name,
+  with the forms it comes in (pure, async, blocking) and the HTTP method its docs name;
 - every public module of each crate;
 - every Cargo feature of each crate.
 
@@ -30,31 +32,113 @@ SKILL = ROOT / "skills" / "monobank"
 EXAMPLE_DIRS = [CRATES / "monobank" / "examples", CRATES / "monobank-laravel" / "examples"]
 
 ALIAS = re.compile(r'^\s*#\[doc\(alias = "(/[^"]*)"\)\]')
-FUNCTION = re.compile(r"^\s*pub (?:const )?(?:async )?fn (\w+)")
-IMPL = re.compile(r"^impl(?:<[^>]*>)? (?:[\w:]+ for )?(\w+)")
+FUNCTION = re.compile(r"^\s*(pub(?:\([^)]*\))? )?(?:const )?(?:async )?fn (\w+)")
+ITEM = re.compile(r"^\s*(?:pub(?:\([^)]*\))? )?(?:struct|enum|const|static|type|trait|use|mod)\b")
+SCOPE = re.compile(r"^(\s*)(?:pub(?:\([^)]*\))? )?(?:mod|impl)\b.*\{\s*$")
+IMPL = re.compile(r"^\s*impl(?:<.*?>)?\s+(?:.*?\sfor\s+)?([\w:]+)")
+LIST = re.compile(r"^(?:monobank_core::)?endpoints! \{")
+LIST_CLIENT = re.compile(r"^\s*impl ([\w:]+) via \w+;")
+REQUEST = re.compile(r"`(GET|POST|PUT|PATCH|DELETE) (?:https://[\w.-]+)?(/[^`?\s]*)")
 MODULE = re.compile(r"^\s*pub mod (\w+)")
 EXAMPLE_TAG = re.compile(r'<Example\s+example="([\w-]+)/([\w-]+)(?:#([\w-]+))?"')
 
 
-def calls(crate):
-    """(type, method, path) of every public method with a wire-path alias."""
-    found = []
-    for file in sorted((crate / "src").rglob("*.rs")):
-        owner = None
-        pending = []
-        for line in file.read_text(encoding="utf-8").splitlines():
-            if match := IMPL.match(line):
-                owner = match.group(1)
-            if match := ALIAS.match(line):
-                pending.append(match.group(1))
-                continue
-            if match := FUNCTION.match(line):
-                for path in pending:
-                    found.append((owner or file.stem, match.group(1), path))
-                pending = []
-            elif pending and not line.strip().startswith(("#", "///", "//")):
-                pending = []
+def declarations(path):
+    """(client, form, name, paths, docs) of every public function with a wire-path alias.
+
+    A function outside a `impl` block is a pure form and has no client of its own.
+    """
+    scopes = []  # (indent, client or None for a module) of the blocks around the line
+    listed = None  # inside `endpoints!`: the clients of its `impl` lines
+    pending, docs = [], []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("///"):
+            docs.append(stripped)
+            continue
+        if match := ALIAS.match(line):
+            pending.append(match.group(1))
+            continue
+        if LIST.match(line):
+            listed = []
+        elif listed is not None and line == "}":
+            listed = None
+        elif listed is not None and (match := LIST_CLIENT.match(line)):
+            listed.append(match.group(1))
+        elif match := FUNCTION.match(line):
+            visibility, name = match.groups()
+            if pending and visibility == "pub ":
+                if listed:
+                    client = listed[0].rsplit("::", 1)[-1]
+                    for form in ["pure", "async", "blocking"][: 1 + len(listed)]:
+                        yield client, form, name, pending, docs
+                else:
+                    owner = next((c for _, c in reversed(scopes) if c), None)
+                    if owner is None:
+                        yield None, "pure", name, pending, docs
+                    else:
+                        *modules, client = owner.split("::")
+                        blocking = "blocking" in modules or path.stem == "blocking"
+                        yield client, "blocking" if blocking else "async", name, pending, docs
+            pending, docs = [], []
+        elif SCOPE.match(line):
+            indent = SCOPE.match(line).group(1)
+            impl = IMPL.match(line)
+            scopes.append((indent, impl.group(1) if impl else None))
+            pending, docs = [], []
+        elif ITEM.match(line):
+            pending, docs = [], []
+        elif scopes and line == f"{scopes[-1][0]}}}":
+            scopes.pop()
+            pending, docs = [], []
+        elif stripped.endswith(("}", ";")):
+            pending, docs = [], []
+
+
+def requests(paths, docs):
+    """Each wire path with the HTTP methods the docs name for it: `GET /a`."""
+
+    def shape(path):
+        return re.sub(r"\{[^}]*\}", "{}", path)
+
+    mentioned = [match for line in docs for match in REQUEST.findall(line)]
+    found = set()
+    for path in paths:
+        methods = {verb for verb, other in mentioned if shape(other) == shape(path)}
+        found.update(f"{verb} {path}" for verb in methods)
+        if not methods:
+            found.add(path)
     return found
+
+
+def calls(crate):
+    """One entry per client and name: its forms and requests, in the order of the paths."""
+    found = {}
+    for file in sorted((crate / "src").rglob("*.rs")):
+        for client, form, name, paths, docs in declarations(file):
+            forms, paths_seen, docs_seen = found.setdefault((client, name), (set(), set(), []))
+            forms.add(form)
+            paths_seen.update(paths)
+            docs_seen.extend(docs)
+    # A pure function belongs to the clients that have a method of its name.
+    for key in [key for key in found if key[0] is None]:
+        forms, paths, docs = found.pop(key)
+        clients = [other for other in found if other[1] == key[1] and other[0] is not None]
+        for other in clients or [("calls", key[1])]:
+            target = found.setdefault(other, (set(), set(), []))
+            target[0].update(forms)
+            target[1].update(paths)
+            target[2].extend(docs)
+    rows = [
+        {
+            "client": client,
+            "name": name,
+            "forms": [form for form in ("pure", "async", "blocking") if form in forms],
+            "requests": sorted(requests(paths, docs), key=lambda r: (r.split()[-1], r)),
+        }
+        for (client, name), (forms, paths, docs) in found.items()
+    ]
+    return sorted(rows, key=lambda r: (r["client"], r["requests"][0].split()[-1], r["name"]))
 
 
 def modules(crate):
@@ -201,16 +285,11 @@ def main():
         out += [
             f"### {crate.name}",
             "",
-            "| Call | Path | Page (uk) | Page (en) | Example | Skill |",
-            "|---|---|---|---|---|---|",
+            "| Call | Forms | Request | Page (uk) | Page (en) | Example | Skill |",
+            "|---|---|---|---|---|---|---|",
         ]
-        seen = set()
-        for owner, method, path in rows:
-            if (owner, method) in seen:
-                continue
-            seen.add((owner, method))
-            paths = sorted({p for o, m, p in rows if (o, m) == (owner, method)})
-            pattern = names(method)
+        for row in rows:
+            pattern = names(row["name"])
             api = api_of(crate)
             in_uk, in_en = where(pattern, uk, api), where(pattern, en, api)
             in_examples, in_skill = where(pattern, examples, api), where(pattern, skill, api)
@@ -218,7 +297,8 @@ def main():
             totals[crate.name][1] += bool(in_uk or in_en)
             totals[crate.name][2] += bool(in_examples)
             out.append(
-                f"| `{owner}::{method}` | `{'`, `'.join(paths)}` | {cell(in_uk)} | "
+                f"| `{row['client']}::{row['name']}` | {', '.join(row['forms'])} | "
+                f"`{'`, `'.join(row['requests'])}` | {cell(in_uk)} | "
                 f"{cell(in_en)} | {cell(in_examples)} | {cell(in_skill)} |"
             )
         out.append("")
