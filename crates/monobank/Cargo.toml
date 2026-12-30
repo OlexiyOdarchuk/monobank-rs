@@ -45,7 +45,7 @@ monobank-corporate = { workspace = true, optional = true }
 monobank-acquiring = { workspace = true, optional = true }
 monobank-installment = { workspace = true, optional = true }
 monobank-business = { workspace = true, optional = true }
-monobank-openbanking = { workspace = true, optional = true }
+monobank-openbanking = { workspace = true, optional = true, features = ["tokio"] }
 
 [dev-dependencies]
 monobank-testkit.workspace = true
