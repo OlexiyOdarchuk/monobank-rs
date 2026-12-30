@@ -27,6 +27,7 @@ cargo test -p monobank --example http_client
 |---|---|---|
 | `timeout` | 60 s | One attempt, from connecting to the last byte of the answer. A retry gets the time again |
 | `connect_timeout` | 10 s | Connecting, the TLS handshake included |
+| `max_response_size` | 8 MiB | The largest successful answer, in bytes; a larger one gives `Error::ResponseTooLarge`. Documents (PDF) have a limit of their own. `build` refuses 0 |
 | `proxy(url)` | The environment's proxy | `http://` or `https://`, with `user:password@` if needed. HTTPS to the bank is tunnelled, so the proxy does not see the requests |
 | `root_certificate(pem)` | None | An extra CA for a test host or a TLS-inspecting proxy. The bank needs none |
 | `user_agent(app)` | The SDK's name only | Your application before it: `myshop/2.1 monobank-rs/<version>`. Visible ASCII and spaces; it goes to the bank, so no secrets or personal data |

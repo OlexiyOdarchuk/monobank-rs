@@ -229,6 +229,27 @@ pub(crate) fn judge(
     }
 }
 
+/// An expected answer that broke off: a read is repeated by the usual rule.
+pub(crate) fn broken_answer<T>(error: Error, repeat: bool) -> Attempt<T> {
+    if repeat {
+        Attempt::Retry {
+            error,
+            status: None,
+            hint: None,
+        }
+    } else {
+        Attempt::Done(Err(error))
+    }
+}
+
+/// The limit of an answer's size a builder got: 0 would refuse every answer.
+pub(crate) fn check_max_response_size(bytes: usize) -> Result<()> {
+    if bytes == 0 {
+        return Err(Error::invalid("max_response_size must be greater than 0"));
+    }
+    Ok(())
+}
+
 /// A transport failure: repeated if the failure is temporary and the request allows it.
 pub(crate) fn transport_failure<T>(error: TransportError, replay_safe: bool) -> Attempt<T> {
     let retryable = error.is_retryable(replay_safe);
@@ -324,7 +345,8 @@ pub fn ensure_secure_url(url: &Url, allow_insecure: bool) -> Result<()> {
     }
 }
 
-fn is_loopback(url: &Url) -> bool {
+/// Whether `url` names this machine.
+pub(crate) fn is_loopback(url: &Url) -> bool {
     match url.host() {
         // The URL parser lowercases domains.
         Some(Host::Domain(domain)) => domain == "localhost",
@@ -343,7 +365,8 @@ pub(crate) fn answer<'a>(status: StatusCode, headers: &'a Headers, body: &'a [u8
 ///
 /// Write it inside `impl ClientBuilder { ... }`, naming the builder's
 /// [`TransportBuilder`] field. It adds `user_agent`, `base_url`, `allow_insecure_base_url`,
-/// `retry`, `rate_limiter`, `timeout`, `connect_timeout`, `proxy` and `root_certificate`, and
+/// `retry`, `rate_limiter`, `timeout`, `connect_timeout`, `max_response_size`, `proxy` and
+/// `root_certificate`, and
 /// with the `reqwest-0_13` feature `configure_reqwest_0_13`, documented for users of
 /// that crate. None of them names a type of the HTTP library.
 ///
@@ -501,6 +524,17 @@ macro_rules! __transport_builder_methods {
         /// of the same length of its own, so there the worst case is twice this.
         pub fn connect_timeout(mut self, timeout: ::std::time::Duration) -> Self {
             self.$field = self.$field.connect_timeout(timeout);
+            self
+        }
+
+        /// The most a successful answer may have, in bytes (default: 8 MiB, far above the
+        /// answers known today). A bigger one fails with `Error::ResponseTooLarge`, the
+        /// rest of it is not read, and it is not asked again. Raise it if you meet that
+        /// error; lower it to hold less in memory. A call that returns a document (a PDF)
+        /// has a limit of its own, which this does not change. Of an answer with an error
+        /// status 64 KiB are read. `build` refuses 0 with `Error::InvalidRequest`.
+        pub fn max_response_size(mut self, bytes: usize) -> Self {
+            self.$field = self.$field.max_response_size(bytes);
             self
         }
 

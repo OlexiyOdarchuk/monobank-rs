@@ -634,6 +634,76 @@ async fn a_name_that_does_not_resolve_is_a_connect_error() {
         }
     }
 }
+
+// The limit of a success's body is 8 MiB, or what the builder says (the maintainer,
+// 2026-12-30). A call with a larger limit of its own (documents) keeps it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_builder_sets_the_limit_of_an_answers_size() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'x'; 101]))
+        .mount(&server)
+        .await;
+    let get = || Call::bytes(ApiRequest::get("/x"));
+    for (limit, passes) in [(100, false), (101, true)] {
+        let base = "https://api.monobank.ua";
+        let async_client = Transport::builder(base)
+            .base_url(server.uri())
+            .max_response_size(limit)
+            .build()
+            .unwrap();
+        let blocking_client = blocking::Transport::builder(base)
+            .base_url(server.uri())
+            .max_response_size(limit)
+            .build()
+            .unwrap();
+        let document = || Call::bytes(ApiRequest::get("/x").max_body(1000));
+        assert_eq!(
+            async_client
+                .execute_call(document(), &NoAuth)
+                .await
+                .unwrap()
+                .len(),
+            101
+        );
+        let in_async = async_client.execute_call(get(), &NoAuth).await;
+        let (in_blocking, its_own) = off_runtime(move || {
+            (
+                blocking_client.execute_call(get(), &NoAuth),
+                blocking_client.execute_call(document(), &NoAuth),
+            )
+        })
+        .await;
+        assert_eq!(its_own.unwrap().len(), 101);
+        for result in [in_async, in_blocking] {
+            match result {
+                Ok(body) => assert!(passes && body.len() == 101),
+                Err(Error::ResponseTooLarge(e)) => assert!(!passes && e.limit() == limit),
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_limit_of_no_bytes_is_refused() {
+    let base = "https://api.monobank.ua";
+    let in_async = Transport::builder(base)
+        .max_response_size(0)
+        .build()
+        .map(|_| ());
+    let in_blocking = blocking::Transport::builder(base)
+        .max_response_size(0)
+        .build()
+        .map(|_| ());
+    for result in [in_async, in_blocking] {
+        assert!(
+            matches!(result, Err(Error::InvalidRequest(_))),
+            "{result:?}"
+        );
+    }
+}
+
 #[test]
 fn a_base_url_without_two_slashes_is_refused_unquoted() {
     for url in [

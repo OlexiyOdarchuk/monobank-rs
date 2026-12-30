@@ -21,8 +21,10 @@ use crate::front::{
     check_proxy_url, checked_base_url, judge, request_headers, request_span, request_url,
     transport_failure, url_origin, user_agent_value,
 };
+use crate::front::{broken_answer, check_max_response_size, is_loopback};
 use crate::limit::{BlockingRateLimiter, RateLimitContext};
 use crate::request::ApiRequest;
+use crate::request::DEFAULT_MAX_BODY;
 use crate::retry::{Attempt, RetryPolicy, run_blocking};
 use crate::secret::Secret;
 use crate::transport_error::{LookupFailed, TransportError};
@@ -47,6 +49,7 @@ struct Inner {
     base_url: std::result::Result<Url, Deferred>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn BlockingRateLimiter>>,
+    max_response_size: usize,
     /// `monobank-rs/<version>`, after the application's part if it set one.
     user_agent: HeaderValue,
 }
@@ -94,8 +97,8 @@ impl Transport {
     /// and reads the answer with the call's own step. The blocking front-end of the
     /// `calls` layer.
     ///
-    /// The body is read only up to a limit: 8 MiB for an expected status unless the
-    /// request sets [`max_body`](ApiRequest::max_body), 64 KiB for any other.
+    /// The body is read only up to a limit: the builder's `max_response_size` (8 MiB) for
+    /// an expected status unless the request sets [`max_body`](ApiRequest::max_body), 64 KiB for any other.
     ///
     /// # Errors
     ///
@@ -111,7 +114,9 @@ impl Transport {
     ///   limit. Not repeated.
     /// - What the call's step returns for the body ([`Error::Decode`] for JSON of
     ///   another shape).
-    pub fn execute_call<T>(&self, call: Call<T>, auth: &dyn Authorizer) -> Result<T> {
+    pub fn execute_call<T>(&self, mut call: Call<T>, auth: &dyn Authorizer) -> Result<T> {
+        call.request_mut()
+            .set_default_max_body(self.inner.max_response_size);
         let span = request_span(call.request());
         let _entered = span.enter();
         let (status, headers, body) =
@@ -273,6 +278,7 @@ pub struct TransportBuilder {
     identity: Option<crate::tls::UreqIdentity>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn BlockingRateLimiter>>,
+    max_response_size: usize,
     /// The application's part of the `User-Agent`; checked by `build`.
     user_agent: Option<String>,
 }
@@ -294,6 +300,7 @@ impl fmt::Debug for TransportBuilder {
             .field("client_identity", &self.identity.is_some())
             .field("retry", &self.retry)
             .field("rate_limiter", &self.limiter.is_some())
+            .field("max_response_size", &self.max_response_size)
             // Whether an application name is set; not the name (and not "user": the
             // origin test looks for a leaked URL user name by that word).
             .field("app_name", &self.user_agent.is_some())
@@ -317,6 +324,7 @@ impl TransportBuilder {
             identity: None,
             retry: RetryPolicy::default(),
             limiter: None,
+            max_response_size: DEFAULT_MAX_BODY,
             user_agent: None,
         }
     }
@@ -384,6 +392,13 @@ impl TransportBuilder {
         self
     }
 
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
+    /// [`build`](Self::build).
+    pub fn max_response_size(mut self, bytes: usize) -> Self {
+        self.max_response_size = bytes;
+        self
+    }
+
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = Some(timeout);
@@ -422,11 +437,13 @@ impl TransportBuilder {
     /// - [`Error::InvalidRequest`] if a root certificate has no PEM block or does not
     ///   parse, or no TLS feature is on to use it; if the proxy URL is not an `http` or
     ///   `https` URL (the message does not quote it: it may hold a password).
+    /// - [`Error::InvalidRequest`] for a [`max_response_size`](Self::max_response_size) of 0.
     /// - [`Error::InvalidRequest`] if the application name given to [`user_agent`](Self::user_agent)
     ///   is empty or has anything but visible ASCII and spaces (the message does not
     ///   quote it).
     pub fn build(mut self) -> Result<Transport> {
         let user_agent = user_agent_value(self.user_agent.as_deref())?;
+        check_max_response_size(self.max_response_size)?;
         let proxy = self.proxy.take().map(|url| parse_proxy(&url)).transpose()?;
         let mut roots = Vec::new();
         for pem in std::mem::take(&mut self.roots) {
@@ -495,6 +512,7 @@ impl TransportBuilder {
                 base_url,
                 retry: self.retry,
                 limiter: self.limiter,
+                max_response_size: self.max_response_size,
                 user_agent,
             }),
         }

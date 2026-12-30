@@ -521,7 +521,8 @@ for the optional ones, written by hand (no builder crate; maintainer, 2026-12-16
 
 The transport never holds more of an answer than it is told to. The body is read piece
 by piece (`reqwest::Response::chunk`), not whole, and the read stops at a limit chosen
-from the status: an expected status gets 8 MiB, or the request's own `max_body(n)` (a
+from the status: an expected status gets the client's `max_response_size` (a setting of
+every builder, 8 MiB by default, 0 refused; maintainer, 2026-12-30), or the request's own `max_body(n)` (a
 hidden setting for the crates whose endpoints return documents, such as the installment
 PDFs); any other status gets 64 KiB, whatever `max_body` says. A proxy, a captive portal
 or a wrong base URL can stream a body without end; the 60 s timeout limits time, not
@@ -2057,7 +2058,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | 403 with HTML, or a body neither blank nor JSON | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
 | 400 `VPN_BLOCKED` | `is_vpn_blocked()`, never retried. Try another network. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
-| Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
+| Success body past the limit (`max_response_size`, 8 MiB by default, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
 | DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries. |
 | Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |

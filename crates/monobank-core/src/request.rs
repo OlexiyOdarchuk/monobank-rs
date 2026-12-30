@@ -277,7 +277,7 @@ impl ApiRequest {
     }
 
     /// Raises (or lowers) the most a successful answer may have, in bytes. Without it
-    /// the limit is 8 MiB, far above the JSON answers known today; an endpoint that
+    /// the limit is the client's `max_response_size`, by default 8 MiB, far above the JSON answers known today; an endpoint that
     /// returns a document (installment PDFs) sets what it needs.
     ///
     /// Past the limit the call fails with [`Error::ResponseTooLarge`], without the
@@ -286,6 +286,12 @@ impl ApiRequest {
     pub fn max_body(mut self, bytes: usize) -> Self {
         self.max_body = Some(bytes);
         self
+    }
+
+    /// The limit of a request that has none of its own: the client's.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn set_default_max_body(&mut self, bytes: usize) {
+        self.max_body.get_or_insert(bytes);
     }
 
     /// What the client's rate limiter counts this request under.

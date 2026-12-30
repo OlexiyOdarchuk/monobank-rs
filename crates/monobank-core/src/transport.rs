@@ -18,9 +18,11 @@ use crate::front::{
     check_proxy_url, checked_base_url, judge, request_headers, request_span, request_url,
     transport_failure, url_origin, user_agent_value,
 };
+use crate::front::{broken_answer, check_max_response_size, is_loopback};
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
 use crate::request::ApiRequest;
+use crate::request::DEFAULT_MAX_BODY;
 use crate::retry::{Attempt, RetryPolicy, run_with_retries};
 use crate::secret::Secret;
 use crate::transport_error::TransportError;
@@ -50,6 +52,7 @@ struct Inner {
     base_url: std::result::Result<Url, Deferred>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn RateLimiter>>,
+    max_response_size: usize,
     /// The builder settings the user changed, by the names a report of undocumented
     /// behaviour gives them (`crate::report`).
     options: Vec<&'static str>,
@@ -121,6 +124,7 @@ impl Transport {
                 base_url: inner.base_url.clone(),
                 retry: inner.retry,
                 limiter: None,
+                max_response_size: inner.max_response_size,
                 // The same client to a report: its settings and proxy.
                 options: inner.options.clone(),
                 via: inner.via.clone(),
@@ -170,9 +174,10 @@ impl Transport {
     /// not a `T`.
     pub async fn execute<T: DeserializeOwned>(
         &self,
-        request: ApiRequest,
+        mut request: ApiRequest,
         auth: &dyn Authorizer,
     ) -> Result<ApiResponse<T>> {
+        request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
         let (response, attempt) = self
             .send_attempts(&request, true, auth, &span)
@@ -203,7 +208,8 @@ impl Transport {
     /// the body ([`Error::Decode`] for JSON of another shape).
     pub async fn execute_call<T>(&self, call: Call<T>, auth: &dyn Authorizer) -> Result<T> {
         let needs_body = call.needs_body();
-        let (request, parse, model) = call.into_parts();
+        let (mut request, parse, model) = call.into_parts();
+        request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
         let (response, attempt) = self
             .send_attempts(&request, needs_body, auth, &span)
@@ -271,9 +277,9 @@ impl Transport {
     /// Makes up to the retry policy's attempts if the request may be repeated, else one.
     /// Before each it waits for the rate limiter and then calls `auth`.
     ///
-    /// The body is read in pieces and only up to a limit: 8 MiB for an expected
-    /// status unless the request sets [`max_body`](ApiRequest::max_body), 64 KiB for
-    /// any other. A body past the limit is not read to its end: the SDK stops and
+    /// The body is read in pieces and only up to a limit: the builder's
+    /// `max_response_size` (8 MiB) for an expected status unless the request sets
+    /// [`max_body`](ApiRequest::max_body), 64 KiB for any other. A body past the limit is not read to its end: the SDK stops and
     /// discards the rest (HTTP/1.1 closes the connection, HTTP/2 resets the stream).
     ///
     /// # Errors
@@ -291,9 +297,10 @@ impl Transport {
     ///   limit. Not repeated.
     pub async fn execute_bytes(
         &self,
-        request: ApiRequest,
+        mut request: ApiRequest,
         auth: &dyn Authorizer,
     ) -> Result<ApiResponse<Bytes>> {
+        request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
         self.send_attempts(&request, true, auth, &span)
             .instrument(span.clone())
@@ -519,6 +526,7 @@ pub struct TransportBuilder {
     roots: Vec<Vec<u8>>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn RateLimiter>>,
+    max_response_size: usize,
     /// The settings changed, by their report names.
     options: Vec<&'static str>,
     /// The application's part of the `User-Agent`; checked by `build`.
@@ -545,6 +553,7 @@ impl fmt::Debug for TransportBuilder {
             .field("root_certificates", &self.roots.len())
             .field("retry", &self.retry)
             .field("rate_limiter", &self.limiter.is_some())
+            .field("max_response_size", &self.max_response_size)
             // Whether an application name is set; not the name (and not "user": the
             // origin test looks for a leaked URL user name by that word).
             .field("app_name", &self.user_agent.is_some())
@@ -568,6 +577,7 @@ impl TransportBuilder {
             roots: Vec::new(),
             retry: RetryPolicy::default(),
             limiter: None,
+            max_response_size: DEFAULT_MAX_BODY,
             options: Vec::new(),
             user_agent: None,
         }
@@ -654,6 +664,13 @@ impl TransportBuilder {
     pub fn root_certificate(mut self, pem: impl AsRef<[u8]>) -> Self {
         self.roots.push(pem.as_ref().to_vec());
         self.set("root-certificate")
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
+    /// [`build`](Self::build).
+    pub fn max_response_size(mut self, bytes: usize) -> Self {
+        self.max_response_size = bytes;
+        self.set("max-response-size")
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
@@ -743,6 +760,7 @@ impl TransportBuilder {
     /// - [`Error::InvalidRequest`] if a root certificate has no PEM block or does not
     ///   parse, or no TLS feature is on to use it; if the proxy URL is not an `http` or
     ///   `https` URL (the message does not quote it: it may hold a password).
+    /// - [`Error::InvalidRequest`] for a [`max_response_size`](Self::max_response_size) of 0.
     /// - [`Error::InvalidRequest`] if the application name given to [`user_agent`](Self::user_agent)
     ///   is empty or has anything but visible ASCII and spaces (the message does not
     ///   quote it).
@@ -750,6 +768,7 @@ impl TransportBuilder {
     ///   built (TLS start-up failed, or the adjustment is invalid).
     pub fn build(mut self) -> Result<Transport> {
         let user_agent = user_agent_value(self.user_agent.as_deref())?;
+        check_max_response_size(self.max_response_size)?;
         let mut report_proxy = None;
         if let Some(proxy) = self.proxy.take() {
             let proxy = parse_proxy(&proxy)?;
@@ -797,6 +816,7 @@ impl TransportBuilder {
                 base_url,
                 retry: self.retry,
                 limiter: self.limiter,
+                max_response_size: self.max_response_size,
                 via: report::Via::of(&self.options, None),
                 options: self.options,
                 user_agent,
