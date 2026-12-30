@@ -147,16 +147,14 @@ pub enum MismatchKind {
 /// use monobank_acquiring::reconcile::{LocalPayment, reconcile};
 /// use monobank_acquiring::{Currency, InvoiceId, Money};
 ///
-/// # async fn run(client: monobank_acquiring::Client) -> monobank_acquiring::Result<()> {
-/// # let query = monobank_acquiring::merchant::StatementQuery::since(jiff::Timestamp::now());
-/// let statement = client.statement(&query).await?;
+/// # fn run(statement: Vec<monobank_acquiring::merchant::StatementItem>) {
+/// // `statement` is what `Client::statement` returned for the period.
 /// let mut local = HashMap::new();
 /// local.insert(InvoiceId::new("p2_9ZgpZVsl3"), LocalPayment::new(Money::new(42_00, Currency::UAH)));
 /// let report = reconcile(&statement, &local);
 /// if !report.is_clean() {
 ///     println!("{} unknown to us, {} missing", report.only_remote.len(), report.only_local.len());
 /// }
-/// # Ok(())
 /// # }
 /// ```
 pub fn reconcile(

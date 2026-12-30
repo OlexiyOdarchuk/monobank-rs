@@ -57,14 +57,16 @@ jobs:
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking --locked -- -D warnings
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,rustls --locked -- -D warnings
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,native-tls --locked -- -D warnings
-      # The workspace runs build monobank-business and monobank-installment with tokio (the
-      # facade turns it on); these build their libraries without tokio: with no features,
-      # and with the blocking client alone. `--lib`: the dev-dependencies would turn tokio
-      # and std back on.
-      - run: cargo clippy -p monobank-business --lib --no-default-features --locked -- -D warnings
-      - run: cargo clippy -p monobank-business --lib --no-default-features --features blocking,rustls --locked -- -D warnings
-      - run: cargo clippy -p monobank-installment --lib --no-default-features --locked -- -D warnings
-      - run: cargo clippy -p monobank-installment --lib --no-default-features --features blocking,rustls --locked -- -D warnings
+      # The workspace runs build these crates with tokio (the facade turns it on); these
+      # build their libraries without: no features, `std` alone, the blocking client alone.
+      # `--lib`: the dev-dependencies (core's `__report-names`) would turn tokio back on.
+      - name: Clippy of the builds without tokio
+        run: |
+          for crate in monobank-acquiring monobank-business monobank-installment; do
+            cargo clippy -p "$crate" --lib --no-default-features --locked -- -D warnings
+            cargo clippy -p "$crate" --lib --no-default-features --features std --locked -- -D warnings
+            cargo clippy -p "$crate" --lib --no-default-features --features blocking,rustls --locked -- -D warnings
+          done
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.
@@ -102,7 +104,7 @@ jobs:
       - name: Tests of the builds without tokio
         if: runner.os == 'Linux'
         run: |
-          for crate in monobank-business monobank-installment; do
+          for crate in monobank-acquiring monobank-business monobank-installment; do
             cargo test -p "$crate" --no-default-features --locked
             cargo test -p "$crate" --no-default-features --features std --locked
             cargo test -p "$crate" --no-default-features --features blocking,rustls --locked
@@ -158,21 +160,21 @@ jobs:
 
       # The runs above have every feature on, so they never see a link to an item that
       # exists only with a feature (#296). Each crate again with no features and with
-      # its defaults; the facade and monobank-laravel have their own jobs below, which
-      # build every feature set.
-      - name: cargo doc of each crate with no features and with the defaults
+      # its defaults, and with `std` alone and `blocking` alone where it has them; the
+      # facade and monobank-laravel have their own jobs below, which build every
+      # feature set.
+      - name: cargo doc of each crate with no features, the defaults, std or blocking alone
         run: |
           for dir in crates/*/; do
             crate=$(basename "$dir")
             case "$crate" in monobank | monobank-laravel) continue ;; esac
             cargo doc -p "$crate" --no-default-features --no-deps --locked
             cargo doc -p "$crate" --no-deps --locked
-          done
-          # Crates whose doc links resolve differently with the blocking client alone
-          # or with std alone (`LinkClient`).
-          for crate in monobank-business monobank-installment; do
-            cargo doc -p "$crate" --no-default-features --features blocking --no-deps --locked
-            cargo doc -p "$crate" --no-default-features --features std --no-deps --locked
+            for feature in std blocking; do
+              if grep -q "^$feature = " "$dir/Cargo.toml"; then
+                cargo doc -p "$crate" --no-default-features --features "$feature" --no-deps --locked
+              fi
+            done
           done
         env:
           RUSTDOCFLAGS: -D warnings
@@ -250,14 +252,16 @@ jobs:
           targets: riscv32imc-unknown-none-elf
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --exclude monobank-laravel --all-features --locked
-      # The `no_std` + `alloc` builds, on a chip without atomic read-modify-write (core's
-      # single-core `portable_atomic` cfg). One line per crate that has one.
-      - name: no_std builds for riscv32imc
-        env:
-          RUSTFLAGS: --cfg portable_atomic_unsafe_assume_single_core
+      # Devices: the crates that build `no_std` + `alloc`, on a target with no standard
+      # library and no atomic read-modify-write (core and types come along as their
+      # dependencies). A crate joins by its name in the list.
+      - name: no_std build on riscv32imc
         run: |
-          cargo build -p monobank-business --no-default-features --target riscv32imc-unknown-none-elf --locked
-          cargo build -p monobank-installment --no-default-features --target riscv32imc-unknown-none-elf --locked
+          for crate in monobank-acquiring monobank-business monobank-installment; do
+            cargo build -p "$crate" --no-default-features --target riscv32imc-unknown-none-elf --locked
+          done
+        env:
+          RUSTFLAGS: "-D warnings --cfg portable_atomic_unsafe_assume_single_core"
 
   package:
     # Every crate must still package and build for crates.io as it will be published. This
@@ -292,7 +296,7 @@ jobs:
           fi
       - name: Check that the blocking client pulls no tokio and no reqwest, and native-tls no rustls
         run: |
-          for crate in monobank-core monobank-business monobank-installment; do
+          for crate in monobank-core monobank-acquiring monobank-business monobank-installment; do
             for tls in rustls native-tls; do
               cargo tree -p "$crate" --no-default-features --features "blocking,$tls" --edges normal,build --locked --prefix none > tree.txt
               if grep -E '^(tokio|reqwest|hyper) ' tree.txt; then

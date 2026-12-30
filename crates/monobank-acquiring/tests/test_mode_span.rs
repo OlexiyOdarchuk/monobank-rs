@@ -4,6 +4,7 @@
 //! Its own test binary: the subscriber is installed for this thread only, and no other
 //! test should share the callsite cache with it.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"

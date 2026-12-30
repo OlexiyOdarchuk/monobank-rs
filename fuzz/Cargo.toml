@@ -20,7 +20,8 @@ arbitrary = { version = "1", features = ["derive"] }
 # its webhook receivers and callback checks are behind it.
 monobank-core = { path = "../crates/monobank-core", default-features = false, features = ["std", "tokio"] }
 monobank-personal = { path = "../crates/monobank-personal", default-features = false }
-monobank-acquiring = { path = "../crates/monobank-acquiring", default-features = false }
+# `std`, so `Debug` masks a URL with the parser, as in a default build.
+monobank-acquiring = { path = "../crates/monobank-acquiring", default-features = false, features = ["std"] }
 monobank-installment = { path = "../crates/monobank-installment", default-features = false, features = ["tokio"] }
 monobank-corporate = { path = "../crates/monobank-corporate", default-features = false }
 monobank-business = { path = "../crates/monobank-business", default-features = false, features = ["tokio"] }

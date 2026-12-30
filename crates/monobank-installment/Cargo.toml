@@ -21,6 +21,7 @@ std = [
     "serde_json/std",
     "jiff/std",
     "base64/std",
+    "base64/simd-unsafe",
     "dep:url",
 ]
 # The async client on tokio and reqwest (`Client`), the callback checks and the
@@ -47,9 +48,7 @@ serde = { workspace = true, features = ["alloc"] }
 # every kopeck, where serde's `f64` would round it.
 serde_json = { workspace = true, features = ["alloc", "raw_value"] }
 jiff = { workspace = true, features = ["alloc", "serde"] }
-# Not the workspace entry, whose default features include `std`: the signature is
-# base64 in the `no_std` build too.
-base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+base64 = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
 http = { workspace = true, optional = true }
@@ -58,7 +57,7 @@ bytes = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 # The origin of a callback URL in `Debug`. Only with `std`: url does not build for a
 # chip without atomic read-modify-write (riscv32imc).
-url = { workspace = true, optional = true }
+url = { workspace = true, features = ["std"], optional = true }
 # Only for the router's spawned tasks (feature `axum`).
 tokio = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
