@@ -184,7 +184,12 @@ async fn a_delete_is_repeated_after_a_temporary_failure() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_404_on_a_repeat_means_done_only_for_one_object() {
-    for statuses in [&[502, 404][..], &[429, 404], &[500, 503, 404]] {
+    for statuses in [
+        &[502, 404][..],
+        &[504, 404],
+        &[500, 503, 404],
+        &[502, 429, 404],
+    ] {
         for o in outcomes(statuses).await {
             repeated_404(o.delete, &o.result, &o.who);
             assert_eq!(o.sent, statuses.len(), "{}", o.who);
@@ -203,6 +208,21 @@ async fn a_404_on_the_first_attempt_is_a_plain_error() {
         );
         assert!(!says_unknown(&o.result), "{}: {:?}", o.who, o.result);
         assert_eq!(o.sent, 1, "{}", o.who);
+    }
+}
+
+#[test]
+fn a_first_404_of_the_blocking_client_is_a_plain_error() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for delete in DELETES {
+        let server = runtime.block_on(answering(&[404]));
+        let result = run_blocking(&server.uri(), delete);
+        assert_eq!(
+            status_of(&result),
+            Some(StatusCode::NOT_FOUND),
+            "{delete:?}"
+        );
+        assert!(!says_unknown(&result), "{delete:?}: {result:?}");
     }
 }
 
@@ -228,8 +248,124 @@ async fn other_answers_to_a_repeat_stay_errors() {
     }
 }
 
-/// Reads the first request and closes without an answer; answers 404 from then on.
-fn dropping_server() -> (String, Arc<AtomicUsize>) {
+/// A 429 is a refusal: no attempt before the 404 can have deleted anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_429_is_not_an_attempt() {
+    for statuses in [&[429, 404][..], &[429, 429, 404]] {
+        for o in outcomes(statuses).await {
+            assert_eq!(
+                status_of(&o.result),
+                Some(StatusCode::NOT_FOUND),
+                "{}",
+                o.who
+            );
+            assert!(!says_unknown(&o.result), "{}: {:?}", o.who, o.result);
+            assert_eq!(o.sent, statuses.len(), "{}", o.who);
+        }
+    }
+}
+
+/// A 502, then `status` with `rest` written after the status line.
+fn gateway_server(status: u16, rest: &'static str) -> (String, Arc<AtomicUsize>) {
+    serving(move |count| {
+        if count == 0 {
+            Some(
+                "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            )
+        } else {
+            Some(format!(
+                "HTTP/1.1 {status} X\r\nConnection: close\r\n{rest}"
+            ))
+        }
+    })
+}
+
+/// The result of `delete` through each client against a server made by `server`.
+async fn through_both(
+    delete: Delete,
+    server: impl Fn() -> (String, Arc<AtomicUsize>),
+) -> [(Result<()>, String); 2] {
+    let (url, seen) = server();
+    let first = run_async(&url, delete).await;
+    assert_eq!(seen.load(Ordering::SeqCst), 2, "{delete:?}");
+    let (url, seen) = server();
+    let second = tokio::task::spawn_blocking(move || run_blocking(&url, delete))
+        .await
+        .unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst), 2, "{delete:?} blocking");
+    [
+        (first, format!("{delete:?}")),
+        (second, format!("{delete:?} blocking")),
+    ]
+}
+
+/// An empty or JSON 404 is the bank's; anything else may come from a gateway.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_body_of_a_repeated_404_tells_whose_it_is() {
+    const BANK: [&str; 3] = [
+        "Content-Length: 0\r\n\r\n",
+        "Content-Length: 2\r\n\r\n\r\n",
+        "Content-Length: 27\r\n\r\n{\"errorDescription\":\"none\"}",
+    ];
+    const GATEWAY: [&str; 4] = [
+        "Content-Type: text/html\r\nContent-Length: 13\r\n\r\n<html></html>",
+        "Content-Length: 9\r\n\r\nnot found",
+        "Content-Length: 500\r\n\r\n{\"errorDescr",
+        "Content-Length: 100000000\r\n\r\n{}",
+    ];
+    for delete in DELETES {
+        for rest in BANK {
+            for (result, who) in through_both(delete, || gateway_server(404, rest)).await {
+                repeated_404(delete, &result, &format!("{who} {rest:?}"));
+            }
+        }
+        for rest in GATEWAY {
+            for (result, who) in through_both(delete, || gateway_server(404, rest)).await {
+                let who = format!("{who} {rest:?}");
+                assert_eq!(
+                    status_of(&result),
+                    Some(StatusCode::NOT_FOUND),
+                    "{who}: {result:?}"
+                );
+                assert!(says_unknown(&result), "{who}: {result:?}");
+            }
+        }
+    }
+}
+
+/// Another refusal of a repeat may only mean that the first attempt worked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_repeat_says_the_earlier_attempt_may_have_worked() {
+    const EARLIER: &str = "an earlier attempt may have been carried out";
+    for delete in DELETES {
+        for (status, rest) in [
+            (400, "Content-Length: 0\r\n\r\n"),
+            (403, "Content-Length: 500\r\n\r\n{"),
+        ] {
+            for (result, who) in through_both(delete, || gateway_server(status, rest)).await {
+                assert_eq!(
+                    status_of(&result).map(|s| s.as_u16()),
+                    Some(status),
+                    "{who}: {result:?}"
+                );
+                let text = result.unwrap_err().to_string();
+                assert!(text.contains(EARLIER), "{who}: {text}");
+            }
+        }
+    }
+    // On the first attempt there is nothing earlier.
+    for o in outcomes(&[400]).await {
+        let text = o.result.unwrap_err().to_string();
+        assert!(!text.contains(EARLIER), "{}: {text}", o.who);
+    }
+}
+
+/// Reads each request whole, then writes what `answer` says for the number of requests
+/// before it (`None`: nothing), and closes.
+fn serving(
+    answer: impl Fn(usize) -> Option<String> + Send + 'static,
+) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(AtomicUsize::new(0));
@@ -259,16 +395,21 @@ fn dropping_server() -> (String, Arc<AtomicUsize>) {
                     break;
                 }
             }
-            if count.fetch_add(1, Ordering::SeqCst) > 0 {
-                stream
-                    .write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    )
-                    .unwrap();
+            if let Some(text) = answer(count.fetch_add(1, Ordering::SeqCst)) {
+                stream.write_all(text.as_bytes()).unwrap();
             }
         }
     });
     (url, seen)
+}
+
+/// Closes the first request without an answer; answers 404 from then on.
+fn dropping_server() -> (String, Arc<AtomicUsize>) {
+    serving(|count| {
+        (count > 0).then(|| {
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+        })
+    })
 }
 
 #[tokio::test(flavor = "multi_thread")]

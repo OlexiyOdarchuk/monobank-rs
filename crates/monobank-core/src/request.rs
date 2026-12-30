@@ -33,8 +33,10 @@ pub enum RetryClass {
     /// `GET` and `HEAD` get it by default; `DELETE` does not. If a 502 comes after the
     /// bank deleted the object, the retry answers 404 ("already cancelled") and the call
     /// fails although it worked. A crate opts a `DELETE` in per endpoint with
-    /// `.retry(RetryClass::Safe)`, where a repeat is harmless (the bank answers success
-    /// for an object that is already gone), with a comment saying why and a test. A
+    /// `.retry(RetryClass::Safe)`, where a repeat is harmless, with a comment saying why
+    /// and a test: either the bank answers success for an object that is already gone,
+    /// or the crate says what a repeated 404 means (`gone_if_repeated` for one object,
+    /// `unknown_if_repeated` for a list) and marks the change (`changes_state`). A
     /// `GET` that does something besides reading (say, sends a receipt by e-mail) opts
     /// out the other way, with [`Never`](Self::Never).
     Safe,
@@ -184,7 +186,8 @@ impl ApiRequest {
     /// A `DELETE` request, sent at most once ([`RetryClass::Never`]): a repeat after a 502
     /// that came when the bank had already deleted the object would answer 404 and turn
     /// a success into an error. Where a repeat is harmless, opt in per endpoint with
-    /// `.retry(RetryClass::Safe)`, and say why in a comment next to it (see
+    /// `.retry(RetryClass::Safe)`, say why in a comment next to it, and tell what a
+    /// repeated 404 means with `gone_if_repeated` or `unknown_if_repeated` (see
     /// [`RetryClass::Safe`]).
     pub fn delete(route: &'static str) -> Self {
         Self::new(Method::DELETE, route)
@@ -286,18 +289,28 @@ impl ApiRequest {
         self.retry(RetryClass::Idempotent(key))
     }
 
-    /// For a `DELETE` of the one object the path names, opted into repeats: a 404 on an
-    /// attempt after one that went out means it is gone, so the call succeeds. A 404 on
-    /// the first attempt stays an error.
+    /// For a `DELETE` of the one object the path names, opted into repeats. "Repeated"
+    /// below means after an attempt that may have reached the bank: a lost or broken
+    /// answer, a timeout after sending, 408 or 5xx. A refused connection and a 429 are
+    /// not such attempts.
+    ///
+    /// - A repeated 404 with an empty or JSON body means the object is gone: success.
+    /// - A repeated 404 with anything else (a gateway's page, a body that breaks off) is
+    ///   the 404 error, saying the outcome is unknown.
+    /// - Another 4xx on a repeat keeps its status and says the earlier attempt may have
+    ///   been carried out.
+    ///
+    /// The first answer is never changed.
     #[doc(hidden)]
     pub fn gone_if_repeated(mut self) -> Self {
         self.repeat_404 = Some(Repeat404::Gone);
         self
     }
 
-    /// For a `DELETE` of a list, opted into repeats: a 404 on an attempt after one that
-    /// went out stays an error, since it may mean that nothing was deleted, and its text
-    /// ends with `note`, which says what to check.
+    /// For a `DELETE` of a list, opted into repeats: a repeated 404 stays an error,
+    /// since it may mean that nothing was deleted, and its text ends with `note`, which
+    /// says what to check. Another 4xx on a repeat says the earlier attempt may have
+    /// been carried out. "Repeated" is as for [`gone_if_repeated`](Self::gone_if_repeated).
     #[doc(hidden)]
     pub fn unknown_if_repeated(mut self, note: &'static str) -> Self {
         self.repeat_404 = Some(Repeat404::Unknown(note));

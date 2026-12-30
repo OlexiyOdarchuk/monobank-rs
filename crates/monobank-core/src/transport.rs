@@ -16,8 +16,8 @@ use crate::call::{Answer, Call, decode_json};
 use crate::error::{Error, Result};
 use crate::front::{
     CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat, announced_too_large,
-    check_proxy_url, checked_base_url, judge, repeat_says, request_headers, request_span,
-    request_url, transport_failure, url_origin, user_agent_value,
+    check_proxy_url, checked_base_url, judge, may_have_arrived, repeat_says, request_headers,
+    request_span, request_url, transport_failure, url_origin, user_agent_value,
 };
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
@@ -390,7 +390,7 @@ impl Transport {
                 Err(_) if went_out.load(Ordering::Relaxed) && repeat_says(request, status) => {
                     CappedBody {
                         body: Bytes::new(),
-                        exceeded: false,
+                        exceeded: true,
                     }
                 }
                 // The answer began: the host has the request, so it is not repeated.
@@ -412,8 +412,8 @@ impl Transport {
                 read.exceeded,
                 Some(jiff::Timestamp::now()),
             );
-            if went_out.swap(true, Ordering::Relaxed) {
-                verdict = after_repeat(request, status, verdict);
+            if went_out.fetch_or(may_have_arrived(status), Ordering::Relaxed) {
+                verdict = after_repeat(request, status, &read.body, !read.exceeded, verdict);
             }
             match verdict {
                 Verdict::Expected => Attempt::Done(Ok((

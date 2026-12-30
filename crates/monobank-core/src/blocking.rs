@@ -16,8 +16,8 @@ use crate::call::Call;
 use crate::error::{Error, Result};
 use crate::front::{
     CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat, announced_too_large, answer,
-    check_proxy_url, checked_base_url, judge, repeat_says, request_headers, request_span,
-    request_url, transport_failure, url_origin, user_agent_value,
+    check_proxy_url, checked_base_url, judge, may_have_arrived, repeat_says, request_headers,
+    request_span, request_url, transport_failure, url_origin, user_agent_value,
 };
 use crate::limit::{BlockingRateLimiter, RateLimitContext};
 use crate::request::ApiRequest;
@@ -203,7 +203,7 @@ impl Transport {
                 // A 404 to a repeated delete says all there is to say without its body.
                 Err(_) if went_out && repeat_says(request, status) => CappedBody {
                     body: Vec::new(),
-                    exceeded: false,
+                    exceeded: true,
                 },
                 // The answer began: the host has the request, so it is not repeated.
                 Err(e) => {
@@ -224,9 +224,9 @@ impl Transport {
                 Some(jiff::Timestamp::now()),
             );
             if went_out {
-                verdict = after_repeat(request, status, verdict);
+                verdict = after_repeat(request, status, &read.body, !read.exceeded, verdict);
             }
-            went_out = true;
+            went_out |= may_have_arrived(status);
             match verdict {
                 Verdict::Expected => Attempt::Done(Ok((status, response_headers, read.body))),
                 Verdict::TooLarge(error) => Attempt::Done(Err(error)),
