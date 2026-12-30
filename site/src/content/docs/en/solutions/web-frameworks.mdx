@@ -66,11 +66,20 @@ only some of them it does not start. This part is the same in both examples:
 
 The token endpoint takes only `POST` and issues a token only for the right login and token
 secret; any other pair gets `401` (see [the business webhook
-guide](/rust/en/guides/business/webhook/)). When you replace the token secret, add the new
-pair beside the old one with `add_credentials` in every instance, only then run
-`save_webhook` with the new pair, and keep the old one for at least 30 minutes more. The
-guide says [when to switch and what to check
-afterwards](/rust/en/guides/business/webhook/#replace-the-token-secret).
+guide](/rust/en/guides/business/webhook/)).
+
+To replace the token secret:
+
+1. Add the new pair beside the old one with `add_credentials` in every instance; the same with
+   `add_signing_secret` if the signing secret changes too.
+2. Wait 30 minutes with no instance down and no delivery the bank would repeat, then call
+   `save_webhook` with the new values.
+3. If it failed, keep the old values and call it again. Once it succeeds, wait at least 30
+   minutes and remove the old pair and the old signing secret.
+4. Compare the statement with the payments received since before the change.
+
+[The business webhook guide](/rust/en/guides/business/webhook/#replace-the-token-secret) says
+why, and what to do when a secret has leaked.
 
 The routes:
 

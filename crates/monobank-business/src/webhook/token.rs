@@ -141,14 +141,27 @@ struct Pair {
 ///
 /// # Replacing the secret
 ///
-/// Add the new pair beside the old one ([`add_credentials`](TokenEndpointBuilder::add_credentials))
-/// in every instance, then call `save_webhook` with the new pair when no delivery is
-/// waiting to be repeated, and remove the old pair 30 minutes later or more: a delivery
-/// that failed before the switch can come back about 20 minutes later (up to 5 tries, 4
-/// to 5 minutes apart, by the bank's support and spec), and a 401 would end it. Then
-/// compare the statement with the payments received: support also says that changing the
-/// receiver's token stops sending. Which token that means is not clear and not checked,
-/// so deliveries that were waiting may never come.
+/// `save_webhook` replaces the token secret and the signing secret together.
+///
+/// 1. Add the new pair beside the old one
+///    ([`add_credentials`](TokenEndpointBuilder::add_credentials)) in every instance, and
+///    the new signing secret, if it changes too
+///    ([`add_signing_secret`](super::ReceiverBuilder::add_signing_secret)).
+/// 2. Wait 30 minutes after that rollout in which no instance was down and no delivery
+///    ended in a way the bank repeats (no answer within 15 s, 3xx, 408, 429, 5xx). Then
+///    call `save_webhook` with the new values.
+/// 3. If it returned an error, keep the old values and call it again: the old settings
+///    may still be in force. Once it succeeds, wait at least 30 minutes, then remove the
+///    old pair and the old signing secret.
+/// 4. Compare the statement with the payments received since before the change.
+///
+/// The old pair does not save a late repeat: a token is refused at most 12 minutes after
+/// it was issued, also while its pair is still here, and the bank does not repeat a
+/// delivery answered 401. The pair stays because the bank may still ask for a token with
+/// it. The bank does not document which token a repeated delivery carries.
+///
+/// If a secret has leaked, replace it at once, without the wait in step 2, and find the
+/// payments you missed in the statement.
 ///
 /// All pairs are of one company; for several companies build an endpoint for each.
 ///

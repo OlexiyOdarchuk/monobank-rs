@@ -46,16 +46,26 @@ replaces the previous settings.
 
 ### Replace the token secret
 
+`save_webhook` replaces the token secret and the signing secret together.
+
 1. Add the new pair beside the old one in every instance
-   (`TokenEndpoint::builder(..).add_credentials(new)`).
-2. Call `save_webhook` with the new pair when no delivery is waiting to be repeated.
-3. Remove the old pair 30 minutes later or more. The bank's support says a failed delivery
-   is tried up to 5 times, and tries are 4 to 5 minutes apart, so one that failed before the
-   switch can come back up to about 20 minutes later. If it then brings a token of a pair
-   you have removed, it gets 401 and is not sent again.
-4. Compare the statement with the payments you received. Support also says that changing the
-   receiver's token stops sending. It is not clear which token they mean and this has not
-   been checked, so deliveries that were waiting to be repeated may never come.
+   (`TokenEndpoint::builder(..).add_credentials(new)`). If the signing secret changes too, add
+   the new one the same way (`Receiver::builder(..).add_signing_secret(new)`).
+2. Wait 30 minutes after that rollout in which no instance was down and no delivery ended in a
+   way the bank repeats: no answer within 15 seconds, a 3xx, 408, 429 or 5xx. Then call
+   `save_webhook` with the new values.
+3. If it returned an error, keep the old values and call it again: the old settings may still
+   be in force. Once it succeeds, wait at least 30 minutes, then remove the old pair and the
+   old signing secret.
+4. Compare the statement with the payments received since before the change.
+
+Do not skip the wait in step 2: the old pair does not save a late repeat. A token is refused at
+most 12 minutes after it was issued, also while its pair is still configured, and the bank does
+not repeat a delivery answered with 401. The old pair stays because the bank may still ask for
+a token with it. The bank does not document which token a repeated delivery carries.
+
+If a secret has leaked, do not wait: replace it at once, remove the old one, and find the
+payments you missed in the statement.
 
 ## Handle a delivery
 
