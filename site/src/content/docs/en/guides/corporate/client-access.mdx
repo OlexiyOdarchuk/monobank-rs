@@ -116,10 +116,12 @@ hour, and returns the bank's newest 500 rows of it.
 
 <Example example="monobank/corporate_access#grants" />
 
-`Client::grants` calls `GET /personal/corp/grants` for the company. The bank returns up to
-100 active grants a page, newest first; pass `Some(25)` as the first argument for pages of
-25. `next_cursor` is `None` on the last page. The bank allows 10 requests a minute per key;
-invalid requests and the SDK's repeats count too.
+`Client::grants_stream` (`grants_iter` in the blocking client) reads all the company's
+active grants, newest first, page after page, and stops with an error if the bank repeats
+a cursor. `Client::grants` (`GET /personal/corp/grants`) gives one page: up to 100 grants,
+pages of 25 with `Some(25)` as the first argument, `next_cursor` is `None` on the last one.
+The bank allows 10 requests a minute per key; invalid requests and the SDK's repeats count
+too, and the SDK does not pause between pages on its own.
 
 Keep the full `RequestId`. The `request_id_mask` contains only the first and last four
 characters. Multiple records may match, and revocation requires the full ID.

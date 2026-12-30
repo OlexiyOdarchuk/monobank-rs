@@ -606,6 +606,7 @@ unique, also across a client's accounts, monobank's support said on 2026-12-23).
 have no cursor either: the stream narrows the period past each full answer (see
 `monobank-business` below). Salary contacts follow offsets and `hasMore`;
 subscriptions have their own cursors.
+Corporate grants follow `nextCursor` and stop when a cursor repeats (see "Per-API notes").
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
 seconds, both ends included, and walks windows of at most 31 days (an hour under the
@@ -1605,6 +1606,29 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   absent). `delete_webhook` sends `{"webHookUrl": ""}`, which the spec documents as
   removal (`v261113`); `set_webhook` keeps refusing a URL that is not `https`.
   `AccountType` has the eleven values of the spec's `Account.type`.
+  Where the bank may send another form than the spec's: `null` in a list or a text that
+  may be missing reads as missing (not ids, statuses or amounts, and not a document of a
+  signing status); a numeric signer `tin` is text; the two pending texts are matched
+  whole but whatever their case and outer or repeated spaces, every other 401 text
+  exactly; an access status must be an object (`[]` would read as an access without an
+  end); a blank id, link or status in the answer to a create is a decode error;
+  `client_info` on a monoID answer (identity fields and no `permissions`, name, accounts
+  or jars) is `Error::MissingData`. `SignatureStatus::is_finished` counts only signed,
+  canceled and expired.
+  Grants are walked by `calls::GrantsPager` (`grants_stream`, blocking `grants_iter`):
+  no pacing, and a `nextCursor` seen before ends the walk after that page's grants with
+  `Error::Decode`, as the Open Banking statement does. It keeps a SHA-256 of each cursor
+  and reads at most 100 000 pages, so it is bounded. Key files may have spaces at the
+  ends of lines; explicit curve parameters (`ExplicitParameters`) and scalars that are
+  not 24 to 32 bytes are refused, as `k256` does not read them, with the `openssl`
+  command that converts the key.
+  URLs the bank gets as written (webhook, callback, document link) must pass core's
+  `ensure_url_as_written` and be `https` (`http` only to this machine). `redirectUrl`,
+  where the client's browser goes, may also use an application's own scheme (maintainer,
+  2026-12-30; the spec says only "URL"): `http`, `javascript`, `data`, `file`, `blob`,
+  `vbscript`, `about`, `filesystem` and `view-source` are refused, and spaces, control
+  characters and backslashes in every scheme. Another application can register the same
+  scheme, so the docs say to ask the bank and not to trust the redirect.
   The monoКЕП callback is parsed only: monobank staff said in the developer chat on
   2026-12-14 that it carries no `X-Key-Id`/`X-Sign`, as now reflected in the spec,
   so it is unauthenticated and the docs say to confirm with
@@ -2059,6 +2083,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | A relayed event comes back (handler failed, bank redelivers) | Processed again, not relayed again (the relay's record). |
 | An old signed event replayed to a relaying receiver | Older than `max_event_age` (24 h): 200, not processed, not relayed. |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |
+| The bank repeats a grants cursor, or gives 100 000 pages | `Error::Decode` ends the walk after the grants before it; no endless loop. |
 | 500 or more rows in one second | `Error::PageOverflow` ends the stream (some rows of that second may be missing); no endless loop. |
 | A readable answer without the data the call is for (`mono_id` on an access without permission `d`) | `Error::MissingData`, not retried and not reported as undocumented behaviour. |
 | Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's (in `monobank-laravel`, `CacheDeduper` on a shared cache store), and its unfinished claims run out with their leases. |

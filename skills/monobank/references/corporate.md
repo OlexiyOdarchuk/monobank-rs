@@ -22,7 +22,7 @@ application. There is no test environment. To read only your own accounts, use a
 | The client's identity data (monoID, permission `d`) | `Client::mono_id(&request_id)` |
 | One period of at most 31 days and 1 hour | `Client::statement(&request_id, &account, from, to)` |
 | Any period | `Client::statement_stream` |
-| The accesses in force | `Client::grants(limit, cursor)`, until `next_cursor` is `None` |
+| All the accesses in force | `Client::grants_stream(limit)`; one page: `Client::grants(limit, cursor)` |
 | End an access | `Client::revoke_grant(&request_id)` |
 | Ask a client to sign documents | `Client::create_signature` with `signature::SignatureRequest` of `signature::Document` |
 | Follow or cancel a signing request | `Client::signature_status`, `Client::cancel_signature` |
@@ -40,7 +40,8 @@ Rules that are easy to get wrong:
 - `Grant::valid_until` and `GrantInfo::expires_at` are an `AccessEnd`: `Never`, `At(time)`, or
   `Unknown(text)` for an end the SDK cannot read. Never treat `Unknown` as a permanent access;
   `timestamp()` is `None` for both.
-- `grants` allows 10 requests a minute per key, and retries count. It gives only a mask of each
+- `grants` allows 10 requests a minute per key, and retries count; `grants_stream` does not pace
+  its pages and stops with an error when the bank repeats a cursor. It gives only a mask of each
   request id: revoke with the stored `RequestId`.
 - `mono_id` on an access without permission `d` returns `Error::MissingData`. A client without a
   registered address gets HTTP 500, which the default policy retries. Never log its data; `Debug`
@@ -53,6 +54,10 @@ Rules that are easy to get wrong:
 - The bank signs a document's hash, not the file: 64 hex digits of DSTU 7564:2014 Kupyna-256 by
   default (`HashType::Dstu256`); the SDK does not compute it. A request holds 1 to 10 documents
   and lives 3 days. Do not ask for a document again while a request for it is open.
+- `SignatureRequest::redirect_url` takes `https` or an app's own scheme (`myapp://done`). Any
+  application can register that scheme: check the signature with `signature_status`, never by
+  the redirect. Webhook and callback URLs are `https` only.
+- `client_info` on a monoID-only access returns `Error::MissingData`: use `mono_id`.
 - The monoКЕП callback is not authenticated: take only its `request_id()` and ask
   `signature_status`; `unverified_status()` is a hint.
 - `register` with a key that already has an application returns `Error::Api` with status 200.
