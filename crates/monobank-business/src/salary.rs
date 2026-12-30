@@ -17,7 +17,7 @@ use crate::blocking;
 use crate::client::Client;
 use crate::common::{
     CardNumber, DocumentType, Iban, Inn, MaskedPan, Page, PersonId, invalid, is_uuid, lenient_time,
-    not_blank, require_text,
+    not_blank, null_as_default, require_text,
 };
 use crate::common::{empty, require_uuid_key};
 #[cfg(feature = "tokio")]
@@ -156,7 +156,7 @@ pub struct SalaryContactPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_more: Option<bool>,
     /// The contacts (`contacts`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub contacts: Vec<SalaryContact>,
 }
 
@@ -622,12 +622,12 @@ pub struct SalaryRegistryType {
     /// The value to send as the registry's type (`alias`).
     pub alias: RegistryTypeAlias,
     /// What it is (`description`, such as "Аванс по зарплаті").
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub description: String,
     /// Whether recipients of this type may have an
     /// [`additional_purpose`](SalaryRecipient::additional_purpose)
     /// (`additionalPurposeAllowed`); the bank leaves the field out when they may not.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub additional_purpose_allowed: bool,
 }
 
@@ -788,7 +788,7 @@ monobank_core::string_enum! {
 #[doc(alias = "SalaryRegistryRecipientError")]
 pub struct RecipientError {
     /// The error's text (`description`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub description: String,
 }
 
@@ -841,7 +841,7 @@ pub struct RegistryRecipient {
     pub receipt_id: Option<String>,
     /// The row's validation errors (`errors`), only with
     /// [`RecipientPaymentStatus::Failed`].
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub errors: Vec<RecipientError>,
 }
 
@@ -881,7 +881,7 @@ pub struct RecipientSearchResult {
     pub registry_state: RegistryProcessingState,
     /// The rows found, in the registry's order (`recipients`): one person may be in a
     /// registry more than once, say with two accounts.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub recipients: Vec<RegistryRecipient>,
 }
 

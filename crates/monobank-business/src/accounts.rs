@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::common::{AmountError, DecimalAmount, Iban, invalid, require_text};
+use crate::common::{AmountError, DecimalAmount, Iban, invalid, null_as_default, require_text};
 use crate::prelude::*;
 
 const ACCOUNTS: &str = "/ext/v1/accounts";
@@ -61,7 +61,7 @@ pub struct DailyBalance {
     pub balance: DecimalAmount,
     /// Whether the balance is final (`isFinal`): every operation of the day is done.
     /// `false` while operations of the day may still come.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub is_final: bool,
 }
 

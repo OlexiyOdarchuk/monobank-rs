@@ -508,6 +508,15 @@ where
     }
 }
 
+/// A list, a flag or a text sent as `null`: read like a missing one. Not for amounts.
+pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// A code the spec types as a string but shows as a number in its examples
 /// (`counterEdrpou: 21133352`): either is read as text.
 pub(crate) fn text_or_number<'de, D: Deserializer<'de>>(

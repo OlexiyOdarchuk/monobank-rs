@@ -1625,7 +1625,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   types as UUIDs are checked, so a value like `search` cannot turn
   `/salary-contacts/{id}` into another endpoint. A statement row needs only `id`,
   `time` and `amount`; an unknown or missing `currencyCode` or `status` is `None`, so
-  one odd row cannot fail a page.
+  one odd row cannot fail a page. Lists, flags and descriptions sent as `null` read as
+  missing; amounts and required ids do not.
   `statement_stream` has no cursor to follow: it narrows the period past each full
   page of 500, re-asks the boundary second and drops ids it has yielded, and reads the
   order (oldest or newest first) from the answers rather than from `direction`
