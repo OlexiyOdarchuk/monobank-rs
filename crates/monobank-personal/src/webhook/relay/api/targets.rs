@@ -14,11 +14,12 @@ use tokio::time::Instant;
 use super::super::address::{UrlRefusal, check_target_url, same_url};
 use super::super::deliver::GetFailure;
 use super::super::filter::Filter;
+use super::super::mailbox::Mailboxes;
 use super::super::{Registration, Target, TargetId, TargetOwner, TargetUrl};
 use super::body::{TargetFields, read_target_fields};
 use super::checklimit::CheckTurn;
 use super::credentials::Credential;
-use super::keys::{KeyError, KeyMap, KeyStore};
+use super::keys::{KeyError, KeyId, KeyMap, KeyStore};
 use super::state::StoredTarget;
 use super::{Answer, Api, Refusal};
 
@@ -372,7 +373,7 @@ impl KeyStore {
         });
         for before in &map.targets {
             if !listed(&next, before) {
-                before.target.close(true);
+                map.notices.add(before.target.close(true));
             }
         }
         for registration in &next {
@@ -397,7 +398,9 @@ impl KeyStore {
                 .find(|before| Arc::ptr_eq(&before.target, &registration.target))
                 .map(Registration::off);
             match (registration.off(), was_off) {
-                (true, Some(false) | None) => registration.target.close(false),
+                (true, Some(false) | None) => {
+                    map.notices.add(registration.target.close(false));
+                }
                 (false, Some(true)) => registration.target.reopen(),
                 _ => {}
             }
@@ -439,27 +442,70 @@ impl KeyStore {
             .is_none_or(|key| key.meta.scope.matches_raw(raw))
     }
 
-    /// The targets that get the event `raw` now.
-    pub(crate) fn matching(&self, raw: &super::super::RawEvent<'_>) -> Vec<Arc<Target>> {
+    /// Gives `then` the targets that get the event `raw` now, and the mailboxes with the
+    /// keys whose mailbox wants it. The keys and targets are locked until it returns: a
+    /// change is published before all of it or after.
+    pub(crate) fn with_wanted<T>(
+        &self,
+        raw: &super::super::RawEvent<'_>,
+        then: impl FnOnce(Vec<&Arc<Target>>, &Mailboxes, &[KeyId]) -> T,
+    ) -> T {
         let now = self.now();
         let map = self.read();
-        map.targets
+        let targets = map
+            .targets
             .iter()
             .filter(|registration| Self::passes(&map, registration, raw, now))
-            .map(|registration| Arc::clone(&registration.target))
-            .collect()
+            .map(|registration| &registration.target)
+            .collect();
+        then(targets, &map.mailboxes, &Self::pull_keys(&map, raw, now))
     }
 
     /// Whether `target` gets the event in `body` now: asked before each attempt, as a
     /// retry may be due after the key was revoked or the target changed.
-    pub(crate) fn still_gets(&self, target: &Arc<Target>, body: &[u8]) -> bool {
+    pub(crate) fn still_gets(&self, target: &Arc<Target>, body: &[u8]) -> Gets {
         let raw = super::super::RawEvent::from_body(body);
         let now = self.now();
         let map = self.read();
-        map.targets
+        let Some(registration) = map
+            .targets
             .iter()
             .find(|registration| Arc::ptr_eq(&registration.target, target))
-            .is_some_and(|registration| Self::passes(&map, registration, &raw, now))
+        else {
+            return Gets::Gone;
+        };
+        let key = registration.owner.key();
+        if key
+            .and_then(|id| map.held_or_revoking(id))
+            .is_some_and(|key| key.expired(now))
+        {
+            Gets::KeyExpired
+        } else if registration.off() {
+            Gets::Gone
+        } else if Self::passes(&map, registration, &raw, now) {
+            Gets::Yes
+        } else {
+            Gets::No
+        }
+    }
+
+    /// Forgets the expired keys and drops the queues of their targets, `target` among
+    /// them, as the next change would: nothing runs at the moment a key expires, so the
+    /// first delivery due after it asks for this. `target` is held from the call on.
+    ///
+    /// It waits for the change being saved, so a new expiry on its way to the file wins:
+    /// `target` is then released and sends what it queued. Nothing is saved: the file
+    /// drops an expired key when it is loaded, or with the next change.
+    pub(crate) fn remove_expired(
+        self: Arc<Self>,
+        target: &Arc<Target>,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let held = Held::new(vec![Arc::clone(target)]);
+        async move {
+            // Released last, also when this task is dropped while it waits.
+            let _held = held;
+            self.drop_expired_now().await;
+        }
     }
 
     pub(crate) fn failure_ttl(&self) -> Duration {
@@ -591,6 +637,19 @@ impl KeyStore {
     }
 }
 
+/// Whether a target gets an event now: [`KeyStore::still_gets`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gets {
+    Yes,
+    /// Its filter or its key's scope does not let the event through.
+    No,
+    /// It was removed or paused.
+    Gone,
+    /// Its key has expired. The target is there until the next change, or
+    /// [`KeyStore::remove_expired`].
+    KeyExpired,
+}
+
 /// Whether `list` has the target of `registration`.
 fn listed(list: &[Registration], registration: &Registration) -> bool {
     list.iter()
@@ -630,7 +689,9 @@ impl Held {
 impl Drop for Held {
     fn drop(&mut self) {
         for target in &self.0 {
-            target.release();
+            if let Some(notice) = target.release() {
+                notice.write();
+            }
         }
     }
 }

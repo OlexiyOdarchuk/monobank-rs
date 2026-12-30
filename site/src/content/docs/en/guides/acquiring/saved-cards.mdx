@@ -23,7 +23,7 @@ On a test token it takes no money:
 ```sh
 export MONO_ACQUIRING_TEST_TOKEN=...
 cargo run -p monobank --features acquiring --example acquiring_wallet -- save buyer-1042
-cargo run -p monobank --features acquiring --example acquiring_wallet -- charge buyer-1042 order-1043 4200
+cargo run -p monobank --features acquiring --example acquiring_wallet -- charge buyer-1042 order-1043-1 4200
 ```
 
 ## 1. Save the card
@@ -81,8 +81,9 @@ store it, and then the token is written in clear, on purpose.
 
 ### After a lost answer
 
-Wait for the webhook, and follow [the rules for a new attempt](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt): the card may have
-been charged, so never just send it again. A payment waiting
+Wait for the webhook, and follow
+[the rules for a new attempt](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt):
+the card may have been charged, so never just send it again. A payment waiting
 for 3-D Secure may not be in the statement yet. Read a `success` row's `cancel_list` before
 you ship: it lists what went back.
 
@@ -113,7 +114,7 @@ program is
 on a test token it pays with the test card number:
 
 ```sh
-MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_direct -- direct order-1041 4200
+MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_direct -- direct order-1041-1 4200
 ```
 
 Check what the buyer typed before sending it:

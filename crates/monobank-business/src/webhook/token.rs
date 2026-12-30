@@ -66,6 +66,32 @@ impl TokenCredentials {
             token_secret,
         }
     }
+
+    /// What is wrong with the pair, `None` when the token endpoint takes it: the check
+    /// [`TokenEndpointBuilder::build`] makes. Ask it before `build` to name your own
+    /// setting (an environment variable, a config key) in the message, without reading
+    /// the error's text. The login is checked first.
+    ///
+    /// ```
+    /// use monobank_business::Secret;
+    /// use monobank_business::webhook::{CredentialsProblem, TokenCredentials};
+    ///
+    /// let pair = TokenCredentials::new("shop-webhooks", Secret::new("too-short"));
+    /// assert_eq!(pair.problem(), Some(CredentialsProblem::ShortSecret));
+    /// ```
+    #[must_use]
+    pub fn problem(&self) -> Option<CredentialsProblem> {
+        let secret = self.token_secret.expose_secret();
+        if self.login.expose_secret().is_empty() {
+            Some(CredentialsProblem::EmptyLogin)
+        } else if secret.is_empty() {
+            Some(CredentialsProblem::EmptySecret)
+        } else if secret.len() < MIN_SECRET_BYTES {
+            Some(CredentialsProblem::ShortSecret)
+        } else {
+            None
+        }
+    }
 }
 
 impl fmt::Debug for TokenCredentials {
@@ -273,28 +299,45 @@ impl TokenEndpointBuilder {
     /// secret is empty, or a token secret is shorter than 32 bytes. The error names the
     /// pair by its place (0 is the one given to [`TokenEndpoint::builder`], then the
     /// [`add_credentials`](Self::add_credentials) in order), as go-monobank-sdk's does,
-    /// and never quotes a value.
+    /// and never quotes a value. [`TokenCredentials::problem`] says the same of one pair
+    /// as data.
     pub fn build(self) -> crate::Result<TokenEndpoint> {
         for (index, credentials) in self.credentials.iter().enumerate() {
-            let secret = credentials.token_secret.expose_secret();
-            let problem = if credentials.login.expose_secret().is_empty() {
-                "login is empty"
-            } else if secret.is_empty() {
-                "token secret is empty"
-            } else if secret.len() < MIN_SECRET_BYTES {
-                "token secret is shorter than 32 bytes"
-            } else {
-                continue;
-            };
-            return Err(crate::Error::InvalidRequest(InvalidRequest::new(format!(
-                "token endpoint credentials {index}: the {problem}"
-            ))));
+            if let Some(problem) = credentials.problem() {
+                return Err(crate::Error::InvalidRequest(InvalidRequest::new(format!(
+                    "token endpoint credentials {index}: the {problem}"
+                ))));
+            }
         }
         Ok(TokenEndpoint {
             inner: Arc::new(Inner {
                 pairs: pairs(&self.credentials),
                 on_rejected: self.on_rejected,
             }),
+        })
+    }
+}
+
+/// Why the token endpoint refuses a pair of credentials: from
+/// [`TokenCredentials::problem`]. `Display` is the words of the
+/// [`build`](TokenEndpointBuilder::build) error (`login is empty`), never a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CredentialsProblem {
+    /// The login (`client_id`) is empty.
+    EmptyLogin,
+    /// The token secret is empty.
+    EmptySecret,
+    /// The token secret is shorter than 32 bytes.
+    ShortSecret,
+}
+
+impl fmt::Display for CredentialsProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::EmptyLogin => "login is empty",
+            Self::EmptySecret => "token secret is empty",
+            Self::ShortSecret => "token secret is shorter than 32 bytes",
         })
     }
 }
@@ -325,9 +368,9 @@ impl TokenEndpoint {
     /// whole with [`refuse_incomplete_body`](Self::refuse_incomplete_body); answer with
     /// what they return.
     ///
-    /// Answer `Ok` with 200, [`IssuedToken::body`], `Content-Type: application/json`
-    /// and `Cache-Control: no-store`; answer `Err` with [`TokenError::status`] and
-    /// [`TokenError::body`]. Refusals have been logged and given to
+    /// Answer `Ok` with [`IssuedToken::response`]; answer `Err` with
+    /// [`TokenError::status`] and [`TokenError::body`], as `application/json`. Refusals
+    /// have been logged and given to
     /// [`on_rejected`](TokenEndpointBuilder::on_rejected) already.
     ///
     /// # Errors
@@ -548,20 +591,19 @@ impl TokenEndpoint {
 /// status and body; JSON either way.
 #[cfg(any(feature = "axum", feature = "actix-web"))]
 fn answer(issued: Result<IssuedToken, TokenError>) -> http::Response<Vec<u8>> {
-    use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+    use http::header::{CONTENT_TYPE, HeaderValue};
 
-    let (status, body, no_store) = match issued {
-        Ok(issued) => (StatusCode::OK, issued.body(), true),
-        Err(error) => (error.status(), error.body(), false),
-    };
-    let mut answer = http::Response::new(body);
-    *answer.status_mut() = status;
-    let headers = answer.headers_mut();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if no_store {
-        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    match issued {
+        Ok(issued) => issued.response(),
+        Err(error) => {
+            let mut answer = http::Response::new(error.body());
+            *answer.status_mut() = error.status();
+            answer
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            answer
+        }
     }
-    answer
 }
 
 /// The answer of the ready endpoints to a method other than POST: 405 with
@@ -604,6 +646,22 @@ impl IssuedToken {
             access_token: self.access_token.expose_secret(),
             expires_in: self.expires_in,
         })
+    }
+
+    /// The whole answer, as the ready endpoints send it: 200, `Content-Type:
+    /// application/json`, `Cache-Control: no-store` and [`body`](Self::body). For a
+    /// server the SDK has no ready endpoint for; the token must not be cached.
+    ///
+    /// `{:?}` of the answer shows its body, the token included: do not log it.
+    #[must_use]
+    pub fn response(&self) -> http::Response<Vec<u8>> {
+        use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+
+        let mut answer = http::Response::new(self.body());
+        let headers = answer.headers_mut();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        answer
     }
 }
 

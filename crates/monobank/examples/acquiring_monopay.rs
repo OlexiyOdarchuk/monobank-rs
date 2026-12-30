@@ -141,7 +141,7 @@ fn sign(pem: &str, key: &MonopayKeyId, amount: i64) -> Result<(), Box<dyn Error>
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)?;
     let id = request_id(bytes);
-    // Your order number; here made from the request id.
+    // Your reference, new for every attempt; here made from the request id.
     let order = id.split('-').next().unwrap_or_default();
     let payload = order_payload(amount, &format!("order-{order}"))?;
     let signed = signing_key.sign_order(id.as_str(), &payload)?;

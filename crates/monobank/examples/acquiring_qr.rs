@@ -88,7 +88,7 @@ fn find_lost(
         Desk::Unread => return None,
         Desk::Holds(invoice)
             if invoice.reference.as_deref() == Some(reference)
-                && (sent_once || invoice.status != InvoiceStatus::Failure) =>
+                && (sent_once || !is_over(&invoice.status)) =>
         {
             return Some(invoice.invoice_id.clone());
         }
@@ -99,6 +99,14 @@ fn find_lost(
     } else {
         None
     }
+}
+
+/// Not to be paid any more: of a reference sent twice, it may be the earlier attempt.
+fn is_over(status: &InvoiceStatus) -> bool {
+    matches!(
+        status,
+        InvoiceStatus::Failure | InvoiceStatus::Expired | InvoiceStatus::Reversed
+    )
 }
 
 /// `since` is before the first attempt with this `reference`. If the invoice had a
@@ -163,7 +171,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         [command] if command == "list" => list(&client).await,
         [command, desk, order, amount] if command == "charge" => {
             if order.trim().is_empty() {
-                return Err("the order number is blank".into());
+                return Err("the reference is blank".into());
             }
             charge(&client, desk, order, amount.parse()?).await
         }
@@ -176,8 +184,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         _ => Err(
-            "usage: acquiring_qr list | charge <desk> <order number> <kopiykas> | reset <desk>"
-                .into(),
+            "usage: acquiring_qr list | charge <desk> <reference> <kopiykas> | reset <desk>".into(),
         ),
     }
 }
@@ -362,10 +369,17 @@ mod tests {
         let new = invoice(Some("sale-7"));
         assert_eq!(find(false, Desk::Holds(&new)), found("p2_9ZgpZVsl3"));
         // The first one still is.
-        let mut old = invoice(Some("sale-7"));
-        old.status = InvoiceStatus::Failure;
-        assert_eq!(find(false, Desk::Holds(&old)), None);
-        assert_eq!(find(true, Desk::Holds(&old)), found("p2_9ZgpZVsl3"));
+        for over in [
+            InvoiceStatus::Failure,
+            InvoiceStatus::Expired,
+            InvoiceStatus::Reversed,
+        ] {
+            let mut old = invoice(Some("sale-7"));
+            old.status = over;
+            let find = |sent_once| find_lost("sale-7", sent_once, Desk::Holds(&old), Some(&failed));
+            assert_eq!(find(false), None);
+            assert_eq!(find(true), found("p2_9ZgpZVsl3"));
+        }
     }
 
     #[test]

@@ -4,12 +4,12 @@
 //!
 //! ```sh
 //! export MONO_ACQUIRING_TEST_TOKEN=...   # a test token from https://api.monobank.ua/
-//! cargo run -p monobank --features acquiring --example acquiring_direct -- direct order-1041 4200
-//! cargo run -p monobank --features acquiring --example acquiring_direct -- sync order-1042 4200
+//! cargo run -p monobank --features acquiring --example acquiring_direct -- direct order-1041-1 4200
+//! cargo run -p monobank --features acquiring --example acquiring_direct -- sync order-1042-1 4200
 //! ```
 //!
-//! The order number is yours, one per order: it goes to the bank as the payment's
-//! `reference`, the only way to find the payment if its answer is lost.
+//! `order-1041-1` is your `reference`, new for every attempt to pay an order: the only way
+//! to find the payment if its answer is lost.
 //!
 //! Both calls are only for merchants the bank allowed to handle card data (PCI DSS;
 //! `sync_payment` through monobank's support). The program pays with the bank's test
@@ -28,7 +28,7 @@ use monobank::acquiring::order::MerchantPaymInfo;
 use monobank::acquiring::{Client, InitiationKind, Mode, Timestamp};
 use monobank::{Currency, Money};
 
-const USAGE: &str = "usage: acquiring_direct direct|sync <order number> <kopiykas>";
+const USAGE: &str = "usage: acquiring_direct direct|sync <reference> <kopiykas>";
 const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
 /// Any number that passes the Luhn check works on a test token (the bank names none).
 const TEST_CARD: &str = "4444444444444448";
@@ -87,7 +87,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err(USAGE.into()),
     };
     if order.trim().is_empty() {
-        return Err("the order number is blank".into());
+        return Err("the reference is blank".into());
     }
     let token = std::env::var(TOKEN_VAR)
         .map_err(|_| format!("set {TOKEN_VAR} to a test token from api.monobank.ua"))?;
@@ -105,8 +105,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 async fn direct(client: &Client, reference: &str, amount: Money) -> Result<(), Box<dyn Error>> {
     // region: direct
     // The buyer is on your page, so 3-D Secure may be asked for: give the address the
-    // bank sends the buyer back to. `reference` is your order number, saved with the
-    // order before sending: after a lost answer there is no invoice id, only this.
+    // bank sends the buyer back to. `reference` is new for every attempt and saved
+    // with the order before sending: after a lost answer there is no invoice id, only this.
     let request =
         DirectPaymentRequest::new(amount, CardData::new(TEST_CARD, TEST_EXPIRY, TEST_CVV))
             .merchant_paym_info(MerchantPaymInfo::new().reference(reference))
@@ -115,7 +115,7 @@ async fn direct(client: &Client, reference: &str, amount: Money) -> Result<(), B
             // Your webhook receiver (its path has a secret segment): after a lost answer
             // the webhook still says how the payment ended.
             .webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
-    println!("paying order {reference}");
+    println!("paying {reference}");
     // Sent once: a repeat could charge twice. After a lost answer (no answer, 408, 429 or
     // 5xx) wait for the webhook and look for `reference` in the statement (`find_order` in
     // the `acquiring_wallet` example).
@@ -141,7 +141,7 @@ async fn sync(client: &Client, reference: &str, amount: Money) -> Result<(), Box
     let card = SyncCardData::new(TEST_CARD, CardNumberType::Fpan, TEST_EXPIRY, "07").cvv(TEST_CVV);
     let request =
         SyncPaymentRequest::new(amount, SyncPaymentSource::Card(card)).reference(reference);
-    println!("paying order {reference}");
+    println!("paying {reference}");
     // Answers with the invoice at once.
     // Sent once: a repeat could charge twice. After a lost answer (no answer, 408, 429 or
     // 5xx) look for `reference` in the statement (`find_order` in the `acquiring_wallet`

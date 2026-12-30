@@ -164,16 +164,21 @@ struct Earlier {
     invoice: Invoice,
     /// `remove_invoice` was called before that read.
     invalidated: bool,
+    /// The buyer got its `page_url`.
+    buyer_has_page: bool,
 }
 
 /// Whether an order may get a new invoice: every earlier one can no longer be paid. One in
-/// `created` still can.
+/// `created` still can, and for `failure` the bank does not say. An attempt whose answer
+/// was lost has no invoice to read: check it separately, by its `reference`.
 fn may_charge_again(earlier: &[Earlier]) -> bool {
     earlier.iter().all(|attempt| match attempt.invoice.status {
-        InvoiceStatus::Failure | InvoiceStatus::Expired => true,
+        InvoiceStatus::Expired => true,
+        InvoiceStatus::Failure => attempt.invalidated || !attempt.buyer_has_page,
+        InvoiceStatus::Created => attempt.invalidated,
         InvoiceStatus::Reversed => all_went_back(&attempt.invoice),
-        InvoiceStatus::Processing | InvoiceStatus::Hold | InvoiceStatus::Success => false,
-        _ => attempt.invalidated,
+        // `processing`, `hold`, `success`, or a status this version does not know.
+        _ => false,
     })
 }
 
@@ -272,16 +277,23 @@ async fn run() -> Result<(), Box<dyn Error>> {
     // hold, no `saveCardData`) gets no `expired` webhook: only asking shows it.
     let mut invoice = client.invoice_status(&created.invoice_id).await?;
     println!("the bank says: {}", invoice.status);
-    let invalidated = invoice.status == InvoiceStatus::Created;
-    if invalidated {
-        client.remove_invoice(&created.invoice_id).await?;
+    let mut invalidated = false;
+    if matches!(
+        invoice.status,
+        InvoiceStatus::Created | InvoiceStatus::Failure
+    ) {
+        match client.remove_invoice(&created.invoice_id).await {
+            Ok(()) => invalidated = true,
+            Err(error) => println!("not removed: {error}"),
+        }
         // Read again: the buyer may have paid just before.
         invoice = client.invoice_status(&created.invoice_id).await?;
-        println!("invoice removed; the bank says: {}", invoice.status);
+        println!("removed: {invalidated}; the bank says: {}", invoice.status);
     }
     let earlier = [Earlier {
         invoice,
         invalidated,
+        buyer_has_page: true,
     }];
     if may_charge_again(&earlier) {
         println!("the order may get a new invoice");
@@ -361,6 +373,7 @@ mod tests {
             may_charge_again(&[Earlier {
                 invoice: refunded("reversed", refunds),
                 invalidated: true,
+                buyer_has_page: false,
             }])
         };
         assert!(may(&[("success", Some(4200), 980)]));
@@ -389,25 +402,36 @@ mod tests {
                 .map(|(status, invalidated)| Earlier {
                     invoice: refunded(status, &[]),
                     invalidated: *invalidated,
+                    buyer_has_page: true,
                 })
                 .collect();
             may_charge_again(&earlier)
         };
         assert!(may(&[]));
-        for closed in ["failure", "expired"] {
-            assert!(may(&[(closed, false)]), "{closed}");
+        assert!(may(&[("expired", false)]));
+        // Not paid yet is not closed: the buyer still can pay it, and maybe a failed one.
+        for unpaid in ["created", "failure"] {
+            assert!(!may(&[(unpaid, false)]), "{unpaid}");
+            assert!(may(&[(unpaid, true)]), "{unpaid}");
         }
-        // Not paid yet is not closed: the buyer still can pay it.
-        assert!(!may(&[("created", false)]));
-        assert!(may(&[("created", true)]));
+        // A failed one whose page nobody got is closed; `created` is not.
+        let unseen = |status| {
+            may_charge_again(&[Earlier {
+                invoice: refunded(status, &[]),
+                invalidated: false,
+                buyer_has_page: false,
+            }])
+        };
+        assert!(unseen("failure"));
+        assert!(!unseen("created"));
         // Paid or on its way, even if it was invalidated before the read.
-        for open in ["processing", "hold", "success"] {
+        for open in ["processing", "hold", "success", "a-status-from-the-future"] {
             assert!(!may(&[(open, false)]), "{open}");
             assert!(!may(&[(open, true)]), "{open}");
         }
         // Every one of them, not only the last.
-        assert!(!may(&[("created", false), ("failure", false)]));
-        assert!(!may(&[("failure", false), ("success", false)]));
+        assert!(!may(&[("created", false), ("expired", false)]));
+        assert!(!may(&[("expired", false), ("success", false)]));
     }
 
     #[test]

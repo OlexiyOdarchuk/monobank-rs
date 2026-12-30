@@ -53,7 +53,7 @@ at least 1.
 
 | `Access` | When | What the shop does |
 |---|---|---|
-| `Grant` | The latest charge went through | Give access |
+| `Grant` | The latest charge went through, or is pending after a paid one | Give access |
 | `Grace` | The latest charge failed after a paid one, and the card is still saved | Ask the buyer to top up the card; how long to wait is your decision |
 | `Ending` | Cancelled, but the last paid charge still covers this interval | Keep access until that instant |
 | `Stop` | Cancelled and the paid interval is past or cannot be read, or the card could not be saved | End access. For the card, cancel the subscription before you make a new one: no call binds another card, and the bank does not document that the charges stop |

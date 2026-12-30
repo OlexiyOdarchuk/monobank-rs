@@ -1,6 +1,8 @@
 //! Payments against a mock server. The answers are built from the examples of the spec
 //! (`specs/openbanking.json`, `2026.11.10`).
 
+// The clients here have no certificate, which takes `configure_reqwest_0_13` (see support).
+#![cfg(feature = "reqwest-0_13")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -620,5 +622,5 @@ async fn a_blank_payment_id_is_refused_before_sending() {
         .await
         .unwrap_err();
     assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
-    nothing_sent(&server).await;
+    assert!(nothing_sent(&server).await);
 }

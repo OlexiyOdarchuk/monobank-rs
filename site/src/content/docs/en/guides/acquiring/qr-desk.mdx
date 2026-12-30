@@ -53,8 +53,9 @@ amount:
 ### If the answer was lost
 
 The amount may already be on a printed code that anyone can scan, so do not reset the desk
-or charge again: follow [the rules for a new attempt](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt), with one more read. Read the
-desk first (`qr_details` and its invoice), then the statement; the other way round, you
+or charge again: follow
+[the rules for a new attempt](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt),
+with one more read. Read the desk first (`qr_details` and its invoice), then the statement; the other way round, you
 miss a buyer who pays between the two. If either read fails, the result is unknown, unless
 the statement shows a row that is paid or on its way.
 
@@ -72,8 +73,10 @@ The desk may hold another invoice by then, so the example first checks that
 `qr_details` still names its own.
 
 `qr_reset_amount` takes the amount off. The bank does not document whether the invoice can
-still be paid after that, so keep acting on its webhook. It is a `POST` and is not repeated
-by the SDK.
+still be paid after that, so keep acting on its webhook, and before you charge the same
+sale again follow
+[the rules for a new attempt](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt).
+It is a `POST` and is not repeated by the SDK.
 
 ## What can go wrong
 

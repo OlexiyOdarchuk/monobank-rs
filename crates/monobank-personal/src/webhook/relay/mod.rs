@@ -106,6 +106,10 @@
 //! - At most 4 deliveries in flight per target ([`MAX_IN_FLIGHT`]), in no particular
 //!   order (the bank promises none either), and at most 1024 waiting
 //!   ([`MAX_QUEUED`]); past that the oldest is dropped.
+//! - What a target has not accepted when it is removed or paused, or its URL is replaced,
+//!   is dropped, with a `warn` event: the target's id and the number.
+//! - An event no target and no device wants when it comes is finished: a target
+//!   registered later does not get it.
 //! - Redirects are never followed, and the proxies of the environment (`HTTP_PROXY`,
 //!   `HTTPS_PROXY`) are never used.
 //! - Targets are trusted (they are in your code): any address, `https`, or plain `http`
@@ -334,6 +338,7 @@ pub(crate) fn fuzz_cursor(text: &str) -> Option<String> {
 mod deliver;
 mod filter;
 mod mailbox;
+mod notice;
 mod raw;
 mod registry;
 #[cfg(test)]
@@ -347,7 +352,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderValue};
-use monobank_core::webhook::{DedupKey, Deduper, Delivery, WebhookError, claim};
+use monobank_core::webhook::{DedupKey, Deduper, Delivery, Pending, WebhookError, claim};
 use monobank_core::{Error, InvalidRequest, Result, Secret, ensure_secure_url};
 use sha2::{Digest as _, Sha256};
 use tokio::runtime::Handle;
@@ -367,6 +372,8 @@ pub use filter::{Direction, Filter, FilterError};
 pub use registry::{TargetId, TargetOwner};
 
 pub(crate) use self::deliver::Sender;
+use self::mailbox::Mailboxes;
+use self::notice::{Notice, Notices};
 pub(crate) use self::raw::RawEvent;
 pub(crate) use self::raw::event_time;
 pub(crate) use self::registry::Registration;
@@ -659,26 +666,29 @@ impl Target {
     }
 
     /// Queues a job at the end, dropping the oldest waiting one when the queue is full.
-    fn push(&self, state: &mut TargetState, mut job: Job) {
+    #[must_use = "the warning is written once the locks of deliveries are free"]
+    fn push(&self, state: &mut TargetState, mut job: Job) -> Option<Notice> {
         job.place = state.next_place;
         state.next_place = state.next_place.saturating_add(1);
-        self.put_back(state, job);
+        self.put_back(state, job)
     }
 
     /// Puts a job taken from the queue back in its place, dropping the oldest waiting one
     /// (which may be this one) when the queue got full meanwhile.
-    fn put_back(&self, state: &mut TargetState, job: Job) {
+    #[must_use = "the warning is written once the locks of deliveries are free"]
+    fn put_back(&self, state: &mut TargetState, job: Job) -> Option<Notice> {
         let at = state
             .waiting
             .partition_point(|other| other.place < job.place);
         state.waiting.insert(at, job);
-        if state.waiting.len() > MAX_QUEUED && state.waiting.pop_front().is_some() {
-            state.dropped += 1;
-            tracing::warn!(
-                host = self.url.host(),
-                "monobank relay: the queue of a target is full; its oldest delivery was dropped"
-            );
+        if state.waiting.len() <= MAX_QUEUED {
+            return None;
         }
+        state.waiting.pop_front()?;
+        state.dropped += 1;
+        Some(Notice::QueueFull {
+            host: self.url.host().to_owned(),
+        })
     }
 
     /// Whether a static target's choice made in code wants `event` (the body as the SDK
@@ -694,18 +704,24 @@ impl Target {
         }
     }
 
-    /// Drops what it has queued. A target that is removed gets nothing more; a paused
-    /// one does after [`reopen`](Self::reopen).
-    pub(crate) fn close(&self, removed: bool) {
+    /// Drops what it has queued; the warning says how much. A target that is removed gets nothing
+    /// more, and its task ends once nothing is in flight; a paused one gets events again
+    /// after [`reopen`](Self::reopen).
+    #[must_use = "the warning is written once the locks of deliveries are free"]
+    pub(crate) fn close(&self, removed: bool) -> Option<Notice> {
         let mut state = self.lock();
         state.removed = state.removed || removed;
         state.paused = true;
-        let lost = state.waiting.len();
+        let lost = u64::try_from(state.waiting.len()).unwrap_or(u64::MAX);
         state.waiting.clear();
-        state.dropped += u64::try_from(lost).unwrap_or(u64::MAX);
+        state.dropped += lost;
         drop(state);
-        // Its task ends once nothing is in flight.
         self.wake.notify_one();
+        (lost > 0).then(|| Notice::TargetGone {
+            id: self.id.clone(),
+            removed,
+            lost,
+        })
     }
 
     pub(crate) fn reopen(&self) {
@@ -720,18 +736,17 @@ impl Target {
     }
 
     /// The save of a removal failed: sends again what it queued meanwhile.
-    pub(crate) fn release(&self) {
+    #[must_use = "the warning is written once the locks of deliveries are free"]
+    pub(crate) fn release(&self) -> Option<Notice> {
         let mut state = self.lock();
-        if state.held == 0 {
-            // A release with no hold is a bug in the relay: say so, and send on.
-            tracing::warn!(
-                host = self.url.host(),
-                "monobank relay: a target was released that was not held"
-            );
-        }
+        let held = state.held > 0;
         state.held = state.held.saturating_sub(1);
         drop(state);
         self.wake.notify_one();
+        // A release with no hold is a bug in the relay: say so, and send on.
+        (!held).then(|| Notice::NotHeld {
+            host: self.url.host().to_owned(),
+        })
     }
 
     /// Forgets since when it has failed.
@@ -1065,8 +1080,9 @@ impl Relay {
             let lost = state.waiting.len() + state.in_flight;
             state.waiting.clear();
             state.in_flight = 0;
+            state.dropped += u64::try_from(lost).unwrap_or(u64::MAX);
+            drop(state);
             if lost > 0 {
-                state.dropped += u64::try_from(lost).unwrap_or(u64::MAX);
                 tracing::warn!(
                     host = target.url.host(),
                     lost,
@@ -1076,22 +1092,42 @@ impl Relay {
         }
     }
 
-    /// The targets that get the event `raw` (the body as the bank sent it), `event`
-    /// being the body as the SDK parsed it.
-    fn wanted(&self, raw: &RawEvent<'_>, event: Option<&WebhookEvent>) -> Vec<Arc<Target>> {
-        let registered = match &self.api {
-            Some(api) => api.matching(raw),
-            None => self
-                .statics
-                .iter()
-                .filter(|registration| registration.filter.matches_raw(raw))
-                .map(|registration| Arc::clone(&registration.target))
-                .collect(),
-        };
-        registered
-            .into_iter()
-            .filter(|target| target.predicate_wants(event))
+    /// The static targets whose choice made in code does not want `event`, the body as
+    /// the SDK parsed it. Asked once per event, and never with a lock held: it is the
+    /// app's code.
+    fn refused_in_code(&self, event: Option<&WebhookEvent>) -> Vec<&Arc<Target>> {
+        self.statics
+            .iter()
+            .map(|registration| &registration.target)
+            .filter(|target| !target.predicate_wants(event))
             .collect()
+    }
+
+    /// Gives `then` who gets the event `raw` (the body as the bank sent it) now: the
+    /// targets, without `refused`, and the mailboxes with the keys whose devices pull it.
+    /// With the HTTP API no target or key changes until `then` returns, so it must not
+    /// wait, nor ask the relay for its targets.
+    fn with_wanted<T>(
+        &self,
+        raw: &RawEvent<'_>,
+        refused: &[&Arc<Target>],
+        then: impl FnOnce(&[&Arc<Target>], Option<(&Mailboxes, &[KeyId])>) -> T,
+    ) -> T {
+        let wants = |target: &Arc<Target>| !refused.iter().any(|no| Arc::ptr_eq(no, target));
+        if let Some(api) = &self.api {
+            return api.with_wanted(raw, |targets, mailboxes, keys| {
+                let targets: Vec<_> = targets.into_iter().filter(|t| wants(t)).collect();
+                then(&targets, Some((mailboxes, keys)))
+            });
+        }
+        let targets: Vec<_> = self
+            .statics
+            .iter()
+            .filter(|registration| registration.filter.matches_raw(raw))
+            .map(|registration| &registration.target)
+            .filter(|target| wants(target))
+            .collect();
+        then(&targets, None)
     }
 
     /// Queues `event` for every target that wants it, once per event: what a receiver
@@ -1120,14 +1156,13 @@ impl Relay {
             return Ok(());
         };
         let raw = RawEvent::from_body(body);
-        let targets = self.wanted(&raw, event);
-        // The keys whose mailbox (a device that pulls) wants it.
-        let pulls = self
-            .api
-            .as_ref()
-            .map(|api| api.pull_keys(&raw))
-            .unwrap_or_default();
-        if targets.is_empty() && pulls.is_empty() {
+        let refused = self.refused_in_code(event);
+        // An event nobody wants costs no account check and no record. Who gets it is
+        // decided again below, where it is queued: the targets may change meanwhile.
+        let wanted = self.with_wanted(&raw, &refused, |targets, pulls| {
+            !targets.is_empty() || pulls.is_some_and(|(_, keys)| !keys.is_empty())
+        });
+        if !wanted {
             return Ok(());
         }
         // The receiver checked the signature, so `X-Sign` is there.
@@ -1172,31 +1207,45 @@ impl Relay {
         let gate = self.gate.read().await;
         if self.is_shutting_down() {
             drop(gate);
-            // Not queued: free the record, so the bank's redelivery is relayed.
-            if let Err(error) = record.release().await {
-                tracing::warn!(
-                    %error,
-                    "monobank relay: the relay record of an event refused while shutting \
-                     down could not be released; its redelivery is relayed once the lease \
-                     runs out"
-                );
-            }
+            free(record).await;
             return Err(WebhookError::ShuttingDown);
         }
-        for target in &targets {
-            self.enqueue(target, &forward, &runtime);
-        }
-        if let Some(api) = &self.api {
-            api.push_pulled(&pulls, &forward);
-        }
+        // Picked and queued in one step: a target replaced meanwhile is either still
+        // there and gets the event, or gone, and the new one gets it.
+        let mut notices = Notices::default();
+        let queued = self.with_wanted(&raw, &refused, |targets, pulls| {
+            let mut queued = false;
+            for target in targets {
+                queued |= self.enqueue(target, &forward, &runtime, &mut notices);
+            }
+            if let Some((mailboxes, keys)) = pulls {
+                queued |= mailboxes.push(keys, &forward, Instant::now(), &mut notices);
+            }
+            queued
+        });
         drop(gate);
-        record.confirm().await;
+        // Written now that nothing is locked.
+        drop(notices);
+        if queued {
+            record.confirm().await;
+        } else {
+            // Nobody wants it any more. As with an event nobody wanted from the start,
+            // no record stays, so a redelivery goes to whoever wants it then.
+            free(record).await;
+        }
         Ok(())
     }
 
-    fn enqueue(&self, target: &Arc<Target>, forward: &Arc<Forward>, runtime: &Handle) {
+    /// Queues `forward` for `target`; whether it did.
+    fn enqueue(
+        &self,
+        target: &Arc<Target>,
+        forward: &Arc<Forward>,
+        runtime: &Handle,
+        notices: &mut Notices,
+    ) -> bool {
         let Some(sender) = target.sender.as_ref().or(self.sender.as_ref()) else {
-            return;
+            return false;
         };
         let job = Job {
             forward: Arc::clone(forward),
@@ -1206,9 +1255,9 @@ impl Relay {
         };
         let mut state = target.lock();
         if state.removed || state.paused {
-            return;
+            return false;
         }
-        target.push(&mut state, job);
+        notices.add(target.push(&mut state, job));
         // A task whose runtime went away (or that ended) is started again.
         if state.worker.as_ref().is_none_or(JoinHandle::is_finished) {
             state.worker = Some(runtime.spawn(deliver::run(
@@ -1220,6 +1269,19 @@ impl Relay {
         }
         drop(state);
         target.wake.notify_one();
+        true
+    }
+}
+
+/// Frees the relay record of an event that was not queued, so that the bank's redelivery
+/// of it is relayed.
+async fn free(record: Pending<Relayed<'_>, &dyn Deduper>) {
+    if let Err(error) = record.release().await {
+        tracing::warn!(
+            %error,
+            "monobank relay: the relay record of an event that was not queued could not be \
+             released; its redelivery is relayed once the lease runs out"
+        );
     }
 }
 

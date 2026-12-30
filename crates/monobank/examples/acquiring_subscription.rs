@@ -35,7 +35,7 @@ const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
 /// Whether the buyer keeps what the subscription pays for.
 #[derive(Debug, PartialEq, Eq)]
 enum Access {
-    /// A charge succeeded and the buyer keeps access.
+    /// The latest charge went through, or is still pending after an earlier one did.
     Grant,
     /// The latest charge failed after an earlier one went through, and the card is still
     /// saved: the bank charges again at the next interval, so give the buyer time to top
