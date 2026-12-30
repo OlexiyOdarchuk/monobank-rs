@@ -86,6 +86,12 @@ const TOO_LARGE: &str = "Content-Length: 100000000\r\nConnection: close\r\n\r\n"
 /// A server that answers every request with a 200 that goes on as `rest` says, and
 /// closes the connection.
 fn breaking_server(rest: &'static str) -> String {
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
+    answering_server(format!("{head}{rest}"))
+}
+
+/// A server that answers every request with `answer` and closes the connection.
+fn answering_server(answer: String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -110,10 +116,7 @@ fn breaking_server(rest: &'static str) -> String {
                     break;
                 }
             }
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n";
-            stream
-                .write_all(format!("{head}{rest}").as_bytes())
-                .unwrap();
+            stream.write_all(answer.as_bytes()).unwrap();
         }
     });
     url
@@ -190,6 +193,63 @@ async fn changes_and_reads(url: String) {
     })
     .await
     .unwrap();
+}
+
+/// A write whose answer has no model: a body that was announced and never came is not a
+/// success, a body that really is empty is one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_announced_body_that_never_comes_is_not_an_empty_one() {
+    const LOST: [&str; 2] = [
+        "200 OK\r\nContent-Length: 500\r\n\r\n",
+        "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+    ];
+    const EMPTY: [&str; 4] = [
+        "200 OK\r\nContent-Length: 0\r\n\r\n",
+        "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "204 No Content\r\n\r\n",
+        "204 No Content\r\nContent-Length: 0\r\n\r\n",
+    ];
+    for (answers, fails) in [(&LOST[..], true), (&EMPTY[..], false)] {
+        for answer in answers {
+            let url = answering_server(format!("HTTP/1.1 {answer}"));
+            let id = || SalaryContactId::new("123e4567-e89b-12d3-a456-426614174000");
+            let client = Client::builder(TOKEN)
+                .base_url(url.clone())
+                .retry(RetryPolicy::none())
+                .build()
+                .unwrap();
+            let reference = || RegistryReference::new("salary-2026-09-acme-001");
+            let check = |result: Result<(), Error>| {
+                if fails {
+                    outcome_unknown(result, true);
+                } else {
+                    result.unwrap_or_else(|e| panic!("{answer:?}: {e:?}"));
+                }
+            };
+            check(client.finalize_salary_registry(&reference()).await);
+            check(client.delete_salary_contact(&id()).await);
+            check(
+                client
+                    .delete_payslip_import(Period::new(2026, 1).unwrap())
+                    .await,
+            );
+            tokio::task::spawn_blocking(move || {
+                let client = blocking_on(url);
+                let check = |result: Result<(), Error>| {
+                    if fails {
+                        outcome_unknown(result, true);
+                    } else {
+                        result.unwrap_or_else(|e| panic!("{answer:?}: {e:?}"));
+                    }
+                };
+                check(client.finalize_salary_registry(&reference()));
+                check(client.delete_salary_contact(&id()));
+                check(client.delete_payslip_import(Period::new(2026, 1).unwrap()));
+            })
+            .await
+            .unwrap();
+        }
+    }
 }
 
 /// Every change of corp-api answered with a status that leaves the outcome unknown says

@@ -4,7 +4,9 @@
 use core::fmt;
 
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, Call, Error, IdempotencyKey, InvalidRequest, Result, id_type};
+use monobank_core::{
+    ApiRequest, Call, Error, IdempotencyKey, InvalidRequest, Result, StatusCode, id_type,
+};
 use monobank_types::{Currency, Money, ParseMoneyError};
 use serde::de::{self, Deserialize, Deserializer};
 use serde::ser::{Serialize, SerializeMap, Serializer};
@@ -640,7 +642,8 @@ pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
 /// A call whose success has no body to read: the calls whose answer the spec documents
 /// as empty or as `{}`.
 pub(crate) fn empty(request: ApiRequest) -> Call<()> {
-    Call::bytes(request).map(|_| ())
+    // Nothing is read from the answer, so a 204 says as much as a 200.
+    Call::bytes(request.expect(&[StatusCode::OK, StatusCode::NO_CONTENT])).map(|_| ())
 }
 
 /// Refuses an idempotency key that is not a UUID, for the endpoints whose spec types
