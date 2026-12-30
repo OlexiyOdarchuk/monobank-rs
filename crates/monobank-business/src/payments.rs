@@ -454,11 +454,11 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is empty;
-    ///   nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is empty or
+    ///   blank; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400, 403, 406 as the spec lists them.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::Decode`](crate::Error::Decode) (a blank `state` included),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/payment/{id}/state")]
     #[doc(alias = "get-payment-state")]
@@ -478,7 +478,8 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// As [`payment_state`](crate::LinkClient::payment_state).
+    /// As [`payment_state`](crate::LinkClient::payment_state): an empty or blank
+    /// `reference` is refused before sending.
     #[doc(alias = "/ext/v1/payment/state")]
     #[doc(alias = "get-payment-state-by-external-reference")]
     pub fn payment_state_by_reference(

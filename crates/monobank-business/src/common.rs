@@ -621,7 +621,7 @@ pub(crate) fn invalid_row(row: &str, index: usize, rule: &str) -> Error {
 /// Refuses an id or a text that is empty or blank: in a path or a query the bank would
 /// answer a vague 400 or another endpoint.
 pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
-    if value.trim().is_empty() {
+    if monobank_core::is_blank(value) {
         Err(invalid(what))
     } else {
         Ok(())
