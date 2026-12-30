@@ -52,7 +52,7 @@ use crate::client::Client;
 use crate::LinkClient as Client;
 use crate::common::{
     Iban, MaskedCard, OrderId, Phone, Redacted, StoreOrderId, StoreReturnId, UrlOrigin,
-    initial_opt, lenient_civil_time, lenient_date, null_as_default, redact_opt, require_id,
+    lenient_civil_time, lenient_date, null_as_default, redact_opt, require_id,
 };
 use crate::money::{uah, uah_option};
 use crate::prelude::*;
@@ -339,7 +339,7 @@ impl fmt::Debug for FinancialCompanyMerchantInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The seller can be a sole trader: the name and code are then a person's.
         f.debug_struct("FinancialCompanyMerchantInfo")
-            .field("store_name", &initial_opt(self.store_name.as_ref()))
+            .field("store_name", &redact_opt(self.store_name.as_ref()))
             .field("edrpou_code", &redact_opt(self.edrpou_code.as_ref()))
             .field("iban_account", &self.iban_account)
             .finish()

@@ -861,7 +861,9 @@ impl fmt::Debug for RegistryRecipient {
 
 /// The answer of [`Client::search_salary_registry_recipients`](crate::LinkClient::search_salary_registry_recipients)
 /// (`SalaryRegistryRecipientSearchResponse`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` shows only the registry's state and how many rows were found.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "SalaryRegistryRecipientSearchResponse")]
@@ -878,6 +880,15 @@ pub struct RecipientSearchResult {
     /// registry more than once, say with two accounts.
     #[serde(default)]
     pub recipients: Vec<RegistryRecipient>,
+}
+
+impl fmt::Debug for RecipientSearchResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecipientSearchResult")
+            .field("registry_state", &self.registry_state)
+            .field("recipients", &self.recipients.len())
+            .finish()
+    }
 }
 
 endpoints! {

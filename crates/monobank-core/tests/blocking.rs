@@ -42,6 +42,19 @@ fn async_on(server: &MockServer) -> Transport {
         .unwrap()
 }
 
+#[test]
+fn debug_shows_only_the_origin() {
+    let transport = blocking::Transport::builder("https://api.monobank.ua")
+        .base_url("https://h.example:8443/s3cret/v1")
+        .build()
+        .unwrap();
+    for debug in [format!("{transport:?}"), format!("{transport:#?}")] {
+        assert!(debug.contains("https://h.example:8443"), "{debug}");
+        assert!(!debug.contains("s3cret"), "{debug}");
+        assert!(!debug.contains("v1"), "{debug}");
+    }
+}
+
 /// Runs `f` on a thread of its own, as a blocking client runs outside the runtime the
 /// mock server lives in.
 async fn off_runtime<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {

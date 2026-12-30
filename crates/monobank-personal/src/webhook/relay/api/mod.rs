@@ -48,6 +48,7 @@ use super::filter::Filter;
 use super::{RawEvent, Registration, Relay, Sender, Target, TargetUrl};
 use crate::client::Client;
 use crate::client_info::ClientId;
+use crate::redact::UrlOrigin;
 
 /// The header on every answer of the relay's HTTP API, `X-Mono-Relay`, with the value
 /// `1`: the protocol's major version.
@@ -107,12 +108,8 @@ pub struct RelayApi {
 
 impl fmt::Debug for RelayApi {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let origin = url::Url::parse(&self.ingress_url).map_or_else(
-            |_| "<not a URL>".to_owned(),
-            |url| format!("{}/***", url.origin().ascii_serialization()),
-        );
         f.debug_struct("RelayApi")
-            .field("ingress_url", &format_args!("{origin}"))
+            .field("ingress_url", &UrlOrigin(&self.ingress_url))
             .field("admin_secret", &self.admin_secret.is_some())
             .field("account_check", &self.account_check.is_some())
             .field("account_client_id", &self.account_client_id)

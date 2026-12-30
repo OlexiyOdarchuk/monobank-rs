@@ -66,8 +66,10 @@ fn order_requests_hide_phones_goods_merchant_data_and_callback_paths() {
             EDRPOU,
             IBAN,
             "s3cret",
+            "Ш***",
         ],
         &[
+            "store_name: Some(***)",
             "ORD-1042",
             "INV-77",
             "249999",

@@ -121,14 +121,14 @@
 //! sends its deliveries, started on the tokio runtime the receiver is called from by
 //! the first event for it (and again if that runtime has gone away). Stop them with
 //! [`Relay::shutdown`]: the receiver then answers every delivery 503
-//! ([`WebhookError::ShuttingDown`]), so the bank
-//! delivers again later, and the queued deliveries get until the timeout.
+//! ([`WebhookError::ShuttingDown`]) and the queued deliveries get until the timeout.
+//! The spec does not say whether the bank delivers again after a 503.
 //!
 //! # Events relayed once
 //!
 //! - Forged events, duplicates, and a GET to the receiver are never relayed.
-//! - If your handler fails, the receiver releases the event so the bank's redelivery
-//!   runs it again; that redelivery is not relayed again. The relay keeps its own
+//! - If your handler fails, the receiver releases the event so a redelivery, if one
+//!   comes, runs it again; that redelivery is not relayed again. The relay keeps its own
 //!   record of events it queued, with the same key as the receiver's deduper prefixed
 //!   with `relay|`, in a [`Deduper`]
 //!   ([`relay_record`](super::ReceiverBuilder::relay_record); a
@@ -367,6 +367,7 @@ pub(crate) use self::raw::event_time;
 pub(crate) use self::registry::Registration;
 use super::{StatementEvent, WebhookEvent};
 use crate::client::Client;
+use crate::redact::UrlOrigin;
 
 /// The header that counts the relays an event went through: `X-Mono-Relay-Hops`.
 pub const HOPS_HEADER: &str = "x-mono-relay-hops";
@@ -435,16 +436,11 @@ impl fmt::Debug for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Bank(client) => f.debug_tuple("Bank").field(client).finish(),
-            Self::Relay { api_url, .. } => {
-                let origin = Url::parse(api_url).map_or_else(
-                    |_| "<not a URL>".to_owned(),
-                    |url| format!("{}/***", url.origin().ascii_serialization()),
-                );
-                f.debug_struct("Relay")
-                    .field("api_url", &format_args!("{origin}"))
-                    .field("key", &"***")
-                    .finish()
-            }
+            Self::Relay { api_url, .. } => f
+                .debug_struct("Relay")
+                .field("api_url", &UrlOrigin(api_url))
+                .field("key", &"***")
+                .finish(),
         }
     }
 }
@@ -530,17 +526,14 @@ impl TargetUrl {
 
 impl fmt::Debug for TargetUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/***", self.url.origin().ascii_serialization())
+        fmt::Debug::fmt(&UrlOrigin(&self.raw), f)
     }
 }
 
-/// A URL for `Debug`: its origin, without the path and query that hold its secret, or
-/// `***` when it cannot be read.
+/// A URL for `Debug`: its origin, without the path and query that hold its secret (see
+/// [`UrlOrigin`]).
 pub(crate) fn masked_url(raw: &str) -> String {
-    match Url::parse(raw) {
-        Ok(url) if url.has_host() => format!("{}/***", url.origin().ascii_serialization()),
-        _ => "***".to_owned(),
-    }
+    format!("{:?}", UrlOrigin(raw))
 }
 
 /// One event to forward, shared by the targets that get it.
@@ -948,9 +941,9 @@ impl Relay {
     }
 
     /// Stops the relay: the receiver answers every delivery from now on with 503
-    /// ([`WebhookError::ShuttingDown`]), so the bank delivers it again later (to the
-    /// next instance of your app), and the deliveries already queued get up to
-    /// `timeout` to be sent. What is not sent by then is dropped (counted in
+    /// ([`WebhookError::ShuttingDown`]), and the deliveries already queued get up to
+    /// `timeout` to be sent. The spec does not say whether the bank delivers again after
+    /// a 503: if it does, the next instance of your app takes the event. What is not sent by then is dropped (counted in
     /// [`TargetStatus::dropped`], with a `warn` event per target). Retries due after
     /// the timeout are not hurried: they are dropped too.
     ///

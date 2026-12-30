@@ -128,7 +128,7 @@ impl fmt::Display for ClaimToken {
 /// | Variant | The key was | A receiver answers |
 /// |---|---|---|
 /// | [`Claimed`](Self::Claimed) | free: never seen, released, or its lease ran out | runs the handler, then confirms or releases |
-/// | [`InProgress`](Self::InProgress) | claimed by another delivery whose lease has not run out | 503 ([`WebhookError::InProgress`](super::WebhookError::InProgress)), the bank delivers again later |
+/// | [`InProgress`](Self::InProgress) | claimed by another delivery whose lease has not run out | 503 ([`WebhookError::InProgress`](super::WebhookError::InProgress)); a later delivery finds the key done or free |
 /// | [`Done`](Self::Done) | confirmed | 200 ([`Delivery::Duplicate`](super::Delivery::Duplicate)), the handler does not run |
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,12 +149,13 @@ pub enum Claim {
 /// Most programs only pick one: [`MemoryDeduper`], or their own over a shared store,
 /// given to a receiver. The receiver calls the methods.
 ///
-/// The bank delivers a webhook again when it got no HTTP 200 in time (personal: after
-/// 60 and 600 seconds), also when your handler did the work but answered too late. A
-/// receiver asks the deduper about each verified webhook, by a key the API crate
-/// documents (personal: `account|id` of the transaction; acquiring: `invoiceId`,
-/// `modifiedDate` and the state), never by the signature header: one webhook can
-/// arrive with different valid signatures.
+/// The bank delivers a webhook again when no answer came in time (personal: after 60 and
+/// 600 seconds), also when your handler did the work but answered too late. What follows
+/// an answer other than 200 depends on the API (see
+/// [`WebhookError`](super::WebhookError)). A receiver asks the deduper about each
+/// verified webhook, by a key the API crate documents (personal: `account|id` of the
+/// transaction; acquiring: `invoiceId`, `modifiedDate` and the state), never by the
+/// signature header: one webhook can arrive with different valid signatures.
 ///
 /// A key is in one of three states:
 ///
@@ -166,12 +167,12 @@ pub enum Claim {
 ///
 /// 1. [`claim`](Self::claim) checks the key and takes it **in one step**, so two
 ///    deliveries arriving together are not both processed: the second gets
-///    `InProgress` and is answered 503, and the bank delivers it again later.
+///    `InProgress` and is answered 503.
 /// 2. When the handler succeeds, [`confirm`](Self::confirm) marks the key done; a
 ///    later delivery is a duplicate, answered 200.
 /// 3. When the handler fails, [`release`](Self::release) frees the key, if it still
-///    holds the claim's token, and the answer is 500, so the bank's next delivery is
-///    processed.
+///    holds the claim's token, and the answer is 500; the next delivery, if one
+///    comes, is processed.
 ///
 /// If neither comes (the process crashed, the bank hung up and the framework dropped
 /// the handler's future), the lease runs out and the next delivery is processed. So the
@@ -219,7 +220,7 @@ pub enum Claim {
 /// `DELETE ... WHERE expires_at < now()`), or let the store expire them (Redis does).
 ///
 /// If the store fails, return [`Error::Deduper`](crate::Error::Deduper): a failed
-/// `claim` is answered 503 and the bank delivers the webhook again later.
+/// `claim` is answered 503, and a later delivery is claimed anew.
 ///
 /// Over a store with expiring records, as in the Redis column:
 ///
@@ -268,7 +269,7 @@ pub enum Claim {
 ///             }
 ///             Ok(match self.store.get(key).await.map_err(failed)?.as_deref() {
 ///                 Some("done") => Claim::Done,
-///                 // Still held, or freed just now: the bank delivers again either way.
+///                 // Still held, or freed just now: answered 503 either way.
 ///                 _ => Claim::InProgress,
 ///             })
 ///         })

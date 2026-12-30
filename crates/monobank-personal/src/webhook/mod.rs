@@ -314,7 +314,7 @@
 //!     match event {
 //!         WebhookEvent::StatementItem(event) => println!("{}", event.statement_item.amount),
 //!         WebhookEvent::Unparsed(event) => {
-//!             // Keep the bytes first: an error here answers 500 and the bank retries.
+//!             // Keep the bytes first: an error here answers 500 and releases the event.
 //!             keep(event.body()).await?;
 //!             tracing::error!("{}", event.report());
 //!         }

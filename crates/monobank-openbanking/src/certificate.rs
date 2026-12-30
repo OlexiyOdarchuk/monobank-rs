@@ -190,7 +190,7 @@ pub(crate) struct CreatedBody {
 }
 
 /// An application as the desk has it: what [`CertificateDesk::certificate_status`]
-/// returns.
+/// returns. `Debug` hides the certificate and the reason of a refusal.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CertificateStatus {
@@ -216,7 +216,8 @@ impl fmt::Debug for CertificateStatus {
             .field("status", &self.status)
             // A certificate names its holder; it is long and not for a log anyway.
             .field("certificate", &redact_opt(self.certificate.as_ref()))
-            .field("reject_reason", &self.reject_reason)
+            // An operator's free text about the applicant.
+            .field("reject_reason", &redact_opt(self.reject_reason.as_ref()))
             .finish()
     }
 }

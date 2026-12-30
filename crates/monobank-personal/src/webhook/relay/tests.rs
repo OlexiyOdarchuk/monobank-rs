@@ -590,11 +590,42 @@ fn a_relay_source_shows_only_its_origin() {
     for hidden in ["s3cret", "token", "abc", "mrk_"] {
         assert!(!debug.contains(hidden), "{debug}");
     }
-    let broken = Source::Relay {
-        api_url: "not a url s3cret".to_owned(),
-        key: "k".into(),
-    };
-    assert!(!format!("{broken:?}").contains("s3cret"));
+    for (api_url, shown) in ODD_URLS {
+        let source = Source::Relay {
+            api_url: (*api_url).to_owned(),
+            key: "k".into(),
+        };
+        assert_eq!(
+            format!("{source:?}"),
+            format!("Relay {{ api_url: {shown}, key: \"***\" }}")
+        );
+    }
+}
+
+/// URLs whose parsed host is a part of their path, or that have none: `Debug` shows
+/// nothing of them but an app's scheme.
+const ODD_URLS: &[(&str, &str)] = &[
+    ("not a url s3cret", "***"),
+    ("https:/s3cret/x", "***"),
+    ("https:///s3cret/x", "***"),
+    ("blob:https://h/s3cret", "***"),
+    ("myapp://s3cret/x", "myapp://***"),
+];
+
+#[test]
+fn the_relay_api_and_its_bodies_mask_odd_urls() {
+    for (url, shown) in ODD_URLS {
+        let api = format!("{:?}", RelayApi::new(*url));
+        assert!(
+            api.contains(&format!("ingress_url: {shown},")),
+            "{url}: {api}"
+        );
+        assert_eq!(masked_url(url), *shown, "{url}");
+    }
+    assert_eq!(
+        masked_url("https://h.example:8443/s3cret?k=v"),
+        "https://h.example:8443/***"
+    );
 }
 
 #[test]

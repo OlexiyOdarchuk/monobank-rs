@@ -7,8 +7,8 @@ use monobank_types::{Currency, Money};
 
 use crate::prelude::*;
 use crate::salary::{
-    NewSalaryContact, RegistryReference, RegistryTypeAlias, SalaryRecipient, SalaryRegistryBatch,
-    SalaryRegistryRequest,
+    NewSalaryContact, RecipientSearchResult, RegistryReference, RegistryTypeAlias, SalaryRecipient,
+    SalaryRegistryBatch, SalaryRegistryRequest,
 };
 use crate::{CardNumber, Iban, Inn};
 
@@ -87,5 +87,19 @@ fn salary_registries_hide_their_names() {
         &batch,
         &[NAME, "Тарас", "Премія", INN, IBAN],
         &["reg-ref-1", "registry_name: Some(***)"],
+    );
+}
+
+#[test]
+fn a_recipient_search_result_shows_the_state_and_how_many_rows() {
+    let result: RecipientSearchResult = serde_json::from_str(
+        r#"{"registryId":"0191f1e2-registry","registryReference":"salary-acme",
+        "registryState":"DONE","recipients":[{"status":"DONE","fullName":"Шевченко Тарас"},
+        {"status":"FAILED"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        format!("{result:?}"),
+        "RecipientSearchResult { registry_state: Done, recipients: 2 }"
     );
 }
