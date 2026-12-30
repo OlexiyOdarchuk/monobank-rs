@@ -37,8 +37,8 @@ pub const MAX_UPDATE_LOGO_BYTES: usize = 100 * 1024;
 ///   [`MAX_REGISTRATION_LOGO_BYTES`]; it must also be square within 5 px, which only
 ///   the bank checks. The SDK sends it as base64.
 ///
-/// `Debug` hides the description, the contact person, the phone and the e-mail, and
-/// shows the logo's size.
+/// `Debug` shows the first letters of the company's and the contact person's names and the
+/// logo's size, and hides the description, the phone and the e-mail.
 #[derive(Clone)]
 #[must_use]
 #[doc(alias = "RegistrationKeyRequest")]
@@ -96,7 +96,7 @@ impl Registration {
 impl fmt::Debug for Registration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Registration")
-            .field("name", &self.name)
+            .field("name", &Initial(&self.name))
             .field("description", &Redacted)
             .field("contact_person", &Initial(&self.contact_person))
             .field("phone", &Redacted)
@@ -211,8 +211,8 @@ fn empty_key_id<'de, D: Deserializer<'de>>(
 /// The company as the bank keeps it (`SettingsResponse`), from
 /// [`Client::settings`](crate::LinkClient::settings).
 ///
-/// `Debug` hides the description, contact person, phone and e-mail, the webhook's path,
-/// and shows the logo's size.
+/// `Debug` hides the name, description, phone, e-mail and the webhook's path, and shows
+/// the first letter of the contact person's name and the logo's size.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -277,7 +277,7 @@ impl fmt::Debug for Settings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Settings")
             .field("id", &self.id)
-            .field("name", &self.name)
+            .field("name", &Redacted)
             .field("permission", &self.permission)
             .field("pubkey", &self.pubkey)
             .field("logo", &Len(self.logo.len()))
@@ -378,7 +378,8 @@ monobank_core::string_enum! {
 /// A request to change the company's permissions (`PermRequestView`).
 ///
 /// The spec gives the times as strings without a format, so they are kept as sent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` hides the operator's comment.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "PermRequestView")]
@@ -404,6 +405,20 @@ pub struct PermissionRequest {
     /// When it was decided (`resolvedAt`), as sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<String>,
+}
+
+impl fmt::Debug for PermissionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PermissionRequest")
+            .field("id", &self.id)
+            .field("status", &self.status)
+            .field("requested", &self.requested)
+            .field("granted", &self.granted)
+            .field("cause", &redact_opt(self.cause.as_ref()))
+            .field("created", &self.created)
+            .field("resolved_at", &self.resolved_at)
+            .finish()
+    }
 }
 
 monobank_core::string_enum! {
@@ -432,7 +447,8 @@ monobank_core::string_enum! {
 /// A request to change the company's name (`RenameRequestView`).
 ///
 /// The spec gives the times as strings without a format, so they are kept as sent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` hides both names (a sole trader's is a person's) and the operator's comment.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "RenameRequestView")]
@@ -461,6 +477,21 @@ pub struct RenameRequest {
     /// When it was decided (`resolvedAt`), as sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<String>,
+}
+
+impl fmt::Debug for RenameRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RenameRequest")
+            .field("id", &self.id)
+            .field("status", &self.status)
+            .field("name", &Redacted)
+            .field("old_name", &redact_opt(self.old_name.as_ref()))
+            .field("cause", &redact_opt(self.cause.as_ref()))
+            .field("created", &self.created)
+            .field("modified", &self.modified)
+            .field("resolved_at", &self.resolved_at)
+            .finish()
+    }
 }
 
 /// Changes to the company's details (`UpdateCompanyRequest`), for

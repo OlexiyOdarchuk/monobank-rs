@@ -6,7 +6,7 @@ use monobank_types::{Currency, Money};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::prelude::*;
-use crate::redact::{Ends, Initial, UrlOrigin};
+use crate::redact::{Ends, Initial, Redacted, UrlOrigin};
 
 monobank_core::id_type! {
     #[no_debug]
@@ -174,9 +174,9 @@ monobank_core::string_enum! {
 /// The client of the token, their accounts and jars, as [`Client::client_info`]
 /// returns it.
 ///
-/// `Debug` shows the first letter of the name, the origin of the webhook URL, and
-/// masks ids, IBANs and card numbers. `Serialize` writes the SDK's JSON form (the
-/// bank's names), which `Deserialize` reads back.
+/// `Debug` hides permissions and shows only counts of accounts, jars and managed
+/// clients. `Serialize` writes the SDK's JSON form (the bank's names), which
+/// `Deserialize` reads back.
 ///
 /// [`Client::client_info`]: crate::Client::client_info
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,11 +250,11 @@ impl fmt::Debug for ClientInfo {
             .field("client_id", &self.client_id)
             .field("name", &Initial(&self.name))
             .field("web_hook_url", &self.web_hook_url.as_deref().map(UrlOrigin))
-            .field("permissions", &self.permissions)
-            .field("is_adult", &crate::redact::Redacted)
-            .field("accounts", &self.accounts)
-            .field("jars", &self.jars)
-            .field("managed_clients", &self.managed_clients)
+            .field("permissions", &Redacted)
+            .field("is_adult", &Redacted)
+            .field("accounts", &self.accounts.len())
+            .field("jars", &self.jars.len())
+            .field("managed_clients", &self.managed_clients.len())
             .finish()
     }
 }
@@ -263,7 +263,7 @@ impl fmt::Debug for ClientInfo {
 ///
 /// Amounts are in minor units of [`currency_code`](Self::currency_code); the methods of
 /// the same names give them as [`Money`]. `Debug` masks the id, the IBAN and the card
-/// numbers. `Serialize` writes the SDK's JSON form.
+/// numbers and hides the credit limit and cashback type. `Serialize` writes the SDK's JSON form.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -317,10 +317,13 @@ impl fmt::Debug for Account {
             .field("id", &self.id)
             .field("send_id", &self.send_id)
             .field("balance", &self.balance)
-            .field("credit_limit", &self.credit_limit)
+            .field("credit_limit", &Redacted)
             .field("account_type", &self.account_type)
             .field("currency_code", &self.currency_code)
-            .field("cashback_type", &self.cashback_type)
+            .field(
+                "cashback_type",
+                &self.cashback_type.as_ref().map(|_| Redacted),
+            )
             .field("masked_pan", &self.masked_pan)
             .field("iban", &self.iban)
             .finish()
@@ -379,8 +382,8 @@ impl fmt::Debug for Jar {
             .field("id", &self.id)
             .field("send_id", &self.send_id)
             // The owner's own text, hidden as a statement row's description is.
-            .field("title", &crate::redact::Redacted)
-            .field("description", &crate::redact::Redacted)
+            .field("title", &Redacted)
+            .field("description", &Redacted)
             .field("currency_code", &self.currency_code)
             .field("balance", &self.balance)
             .field("goal", &self.goal)
@@ -392,8 +395,8 @@ impl fmt::Debug for Jar {
 /// accountant (an item of `managedClients`).
 ///
 /// The bank sends no events of these accounts to the webhook. `Debug` shows the
-/// first letter of the name and masks the taxpayer number. `Serialize` writes the
-/// SDK's JSON form.
+/// first letter of the name and how many accounts there are, and hides the id and the
+/// taxpayer number. `Serialize` writes the SDK's JSON form.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -423,7 +426,7 @@ impl fmt::Debug for ManagedClient {
             .field("client_id", &self.client_id)
             .field("tin", &self.tin)
             .field("name", &Initial(&self.name))
-            .field("accounts", &self.accounts)
+            .field("accounts", &self.accounts.len())
             .finish()
     }
 }
@@ -466,6 +469,20 @@ mod tests {
         assert_eq!(read(r#"{"clientId":"c","tin":null}"#), None);
         assert_eq!(read(r#"{"clientId":"c"}"#), None);
         assert!(serde_json::from_str::<ManagedClient>(r#"{"clientId":"c","tin":-1}"#).is_err());
+    }
+
+    #[test]
+    fn managed_client_debug_shows_only_how_many_accounts() {
+        let client: ManagedClient = serde_json::from_str(
+            r#"{"clientId":"c-1","tin":1234567890,"name":"Мазепа Іван","accounts":[
+            {"id":"a-1","balance":4200,"creditLimit":0,"type":"fop","currencyCode":980}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            format!("{client:?}"),
+            "ManagedClient { client_id: ClientId(***), tin: Some(Tin(***)), name: М***, \
+             accounts: 1 }"
+        );
     }
 
     #[test]

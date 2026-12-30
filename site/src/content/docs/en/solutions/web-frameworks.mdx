@@ -128,10 +128,10 @@ It may be short: a pull waits for the answer, not for the body.
 <Example example="monobank/web_actix#serve" />
 
 On Ctrl+C (SIGINT) or, on Unix, SIGTERM, the relay stops first. The bank's POSTs to the
-personal webhook get `503` and the bank delivers them again later, a waiting pull is
-answered `503` at once, and deliveries already queued for the relay's targets get up to
-10 seconds. Business payments are handled as usual meanwhile. Then the server takes no new
-connections, and requests in flight get up to 30 seconds to finish. A payment whose
+personal webhook get `503` (the spec does not say whether it delivers them again), a waiting
+pull is answered `503` at once, and deliveries already queued for the relay's targets get up
+to 10 seconds. Business payments are handled as usual meanwhile. Then the server takes no
+new connections, and requests in flight get up to 30 seconds to finish. A payment whose
 connection is refused is delivered again too. So the stop has a time limit, and a second
 signal ends it at once.
 
