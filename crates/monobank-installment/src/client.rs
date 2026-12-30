@@ -149,6 +149,8 @@ impl ClientBuilder {
     ///
     /// # Errors
     ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the store id is
+    ///   blank or has characters not allowed in an HTTP header.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the base URL is not
     ///   an absolute `http` or `https` URL, or has a user name, password, query or
     ///   fragment.

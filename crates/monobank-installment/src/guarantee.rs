@@ -802,7 +802,7 @@ pub(crate) mod pdf_calls {
     ///
     /// The bytes are as the bank sent them: a PDF, or, as go-monobank-sdk documents,
     /// a signed PDF in CMS `SignedData` (`.p7s`); [`extract_pdf`] gives the PDF of
-    /// either.
+    /// either (it does not verify the signature).
     ///
     /// Reads up to 50 MiB; a larger answer fails with
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), so a cut PDF is
@@ -862,7 +862,7 @@ impl Client {
     ///
     /// The bytes are as the bank sent them: a PDF, or, as go-monobank-sdk documents,
     /// a signed PDF in CMS `SignedData` (`.p7s`); [`extract_pdf`] gives the PDF of
-    /// either.
+    /// either (it does not verify the signature).
     ///
     /// Reads up to 50 MiB; a larger answer fails with
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), so a cut PDF is
@@ -912,7 +912,7 @@ impl blocking::Client {
     ///
     /// The bytes are as the bank sent them: a PDF, or, as go-monobank-sdk documents,
     /// a signed PDF in CMS `SignedData` (`.p7s`); [`extract_pdf`] gives the PDF of
-    /// either.
+    /// either (it does not verify the signature).
     ///
     /// Reads up to 50 MiB; a larger answer fails with
     /// [`Error::ResponseTooLarge`], so a cut PDF is

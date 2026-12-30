@@ -10,9 +10,12 @@ Installment orders for stores: 3 to 25 monthly parts, the store gets the whole p
 - Hand over goods only on `SUCCESS`. A QR cart confirms itself: `SUCCESS/ACTIVE`.
 - `create_order` is safe to send again with the same `store_order_id`. Nothing else that
   changes an order is repeated: read the state (or `order_data`) first. The same after
-  `Error::Decode` of create, confirm, reject or return: the action may have been done.
+  `Error::Decode`, a 5xx or an unexpected 2xx (`Error::Api`) of create, confirm, reject,
+  return or `create_qr_cart`: the action may have been done. After the QR cart: cancel it,
+  and use a new `store_order_id` for the next one.
 - `guarantee_letter_pdf` gives the bytes as sent: a PDF or a signed one (CMS SignedData);
-  `monobank::installment::guarantee::extract_pdf` gives the PDF of either.
+  `monobank::installment::guarantee::extract_pdf` gives the PDF of either (does not verify
+  the signature).
 - Dates of answers are `BankTime`: `.get()` for the value, `.unread()` for a text the SDK
   cannot read.
 - Phones, names, tax numbers, cards, IBANs and guarantee letters are personal data.
@@ -219,8 +222,12 @@ async fn wait_for_buyer(client: &Client, order: &OrderId) -> Result<bool, Error>
 <!-- example: monobank/installment_guarantee#pdf -->
 ```rust
 let request = GuaranteeLetterRequest::new(order);
-let pdf = client.guarantee_letter_pdf(&request).await?;
+let letter = client.guarantee_letter_pdf(&request).await?;
 // Never over an existing file; the letter is personal data, so keep it private.
+// The original may be a signed envelope: keep it, it holds the signature.
+std::fs::File::create_new("guarantee-letter.original")?.write_all(&letter)?;
+// The PDF alone, out of either form (the signature is not verified).
+let pdf = extract_pdf(&letter)?;
 std::fs::File::create_new("guarantee.pdf")?.write_all(&pdf)?;
 println!("guarantee.pdf: {} bytes", pdf.len());
 ```

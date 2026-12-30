@@ -411,3 +411,108 @@ fn the_blocking_build_refuses_a_bad_store_id() {
         assert!(matches!(built, Err(Error::InvalidRequest(_))), "{id:?}");
     }
 }
+
+/// The error of the bank's answer with `status`.
+#[allow(clippy::panic, reason = "the assertion of a test helper")]
+fn banks<T: std::fmt::Debug>(call: Call<T>, status: u16) -> String {
+    match finish(call, status, br#"{"message":"m"}"#) {
+        Err(error @ Error::Api(_)) => error.to_string(),
+        other => panic!("expected the bank's error, got {other:?}"),
+    }
+}
+
+/// A failure of the bank, or a success that is not the expected one, leaves open whether
+/// the money moved; a refusal (4xx) does not.
+#[test]
+fn an_unexpected_status_of_a_money_call_says_it_may_be_done() {
+    let says = |text: String, done: &str| {
+        assert!(text.contains(done), "{text}");
+        assert!(text.contains("may have been"), "{text}");
+    };
+    let silent = |text: String| assert!(!text.contains("may have been"), "{text}");
+    for status in [500, 502, 503, 504, 202, 204] {
+        says(
+            banks(calls::create_order(&create()).unwrap(), status),
+            "created",
+        );
+        says(
+            banks(calls::confirm_order(&order_id()).unwrap(), status),
+            "order_state",
+        );
+        says(
+            banks(calls::reject_order(&order_id()).unwrap(), status),
+            "order_state",
+        );
+        says(
+            banks(calls::return_order(&refund()).unwrap(), status),
+            "order_data",
+        );
+        says(
+            banks(calls::create_qr_cart(&cart()).unwrap(), status),
+            "cancel_qr_cart",
+        );
+        silent(banks(calls::order_state(&order_id()).unwrap(), status));
+    }
+    says(
+        banks(calls::create_qr_cart(&cart()).unwrap(), 200),
+        "new store_order_id",
+    );
+    for status in [400, 401, 403, 404, 409, 429] {
+        silent(banks(calls::create_order(&create()).unwrap(), status));
+        silent(banks(calls::confirm_order(&order_id()).unwrap(), status));
+        silent(banks(calls::reject_order(&order_id()).unwrap(), status));
+        silent(banks(calls::return_order(&refund()).unwrap(), status));
+        silent(banks(calls::create_qr_cart(&cart()).unwrap(), status));
+    }
+}
+
+#[test]
+fn an_unreadable_report_does_not_say_the_day_was_empty() {
+    for body in ["{}", "<html>", r#"{"orders":[{}]}"#] {
+        let call = calls::daily_report(date(2024, 1, 15)).unwrap();
+        let text = refused(finish(call, 200, body.as_bytes()));
+        assert!(text.contains("no usable list of operations"), "{text}");
+        assert!(
+            text.contains("does not mean that the day had none"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_decode_error_keeps_its_note_in_debug_and_claims_no_place_it_has_not() {
+    let call = calls::order_data(&order_id()).unwrap();
+    let Err(Error::Decode(error)) = finish(call, 200, b"{}") else {
+        panic!("expected a decode error");
+    };
+    let text = error.to_string();
+    assert!(!text.contains("line 0"), "{text}");
+    assert!(text.contains("details of the order"), "{text}");
+    assert!(
+        format!("{error:?}").contains("details of the order"),
+        "{error:?}"
+    );
+}
+
+/// A value of the wrong JSON type may hold anything (a name, an account), so `Debug`
+/// does not print it; a text that only looks like no date is printed.
+#[test]
+fn debug_of_an_unread_value_masks_what_was_not_a_string() {
+    for (sent, secret) in [
+        (r#"{"name":"Secret"}"#, "Secret"),
+        (r#"["UA123456789012345678901234567"]"#, "UA12345"),
+        ("1705416591", "1705416591"),
+        ("true", "true"),
+    ] {
+        let body = format!(r#"{{"create_timestamp":{sent}}}"#);
+        let call = calls::order_data(&order_id()).unwrap();
+        let details = finish(call, 200, body.as_bytes()).unwrap();
+        let debug = format!("{details:?}");
+        assert!(!debug.contains(secret), "{debug}");
+        assert!(debug.contains("Unread(***)"), "{debug}");
+    }
+    for text in ["15.01.2024", "soon", "2024-01-16T16:49:51Z"] {
+        let value: BankTime<jiff::civil::Date> = BankTime::Unread(text.into());
+        assert!(format!("{value:?}").contains(text), "{value:?}");
+    }
+}

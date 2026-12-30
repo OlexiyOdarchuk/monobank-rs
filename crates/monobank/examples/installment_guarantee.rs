@@ -10,12 +10,12 @@
 //!
 //! With `MONO_INSTALLMENT_STORE_ID` and `MONO_INSTALLMENT_SECRET` it reads from your real
 //! store, without them from the sandbox's public test store. Both calls only read. The
-//! letter holds the buyer's name, tax number and passport: the PDF is written to a new
-//! file, and nothing from the letter is printed.
+//! letter holds the buyer's name, tax number and passport: it is written to new files
+//! (as received, and the PDF alone), and nothing from it is printed.
 
 use std::io::Write as _;
 
-use monobank::installment::guarantee::GuaranteeLetterRequest;
+use monobank::installment::guarantee::{GuaranteeLetterRequest, extract_pdf};
 use monobank::installment::report::ReportOrder;
 use monobank::installment::{Client, Currency, Environment, Money, OrderId};
 use monobank::types::MoneyError;
@@ -64,8 +64,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn letter(client: &Client, order: OrderId) -> Result<(), Box<dyn std::error::Error>> {
     // region: pdf
     let request = GuaranteeLetterRequest::new(order);
-    let pdf = client.guarantee_letter_pdf(&request).await?;
+    let letter = client.guarantee_letter_pdf(&request).await?;
     // Never over an existing file; the letter is personal data, so keep it private.
+    // The original may be a signed envelope: keep it, it holds the signature.
+    std::fs::File::create_new("guarantee-letter.original")?.write_all(&letter)?;
+    // The PDF alone, out of either form (the signature is not verified).
+    let pdf = extract_pdf(&letter)?;
     std::fs::File::create_new("guarantee.pdf")?.write_all(&pdf)?;
     println!("guarantee.pdf: {} bytes", pdf.len());
     // endregion

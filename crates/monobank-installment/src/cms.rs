@@ -139,6 +139,9 @@ fn header(bytes: &[u8]) -> Option<Header> {
 
 /// The first element of `bytes`: its identifier, its content and what follows it. The
 /// end of an indefinite element is found by counting the open ones.
+///
+/// Deep nesting costs time, not stack: each level read scans what is inside it again,
+/// and only the fixed path to the content and [`MAX_CHUNK_DEPTH`] levels are read.
 fn element(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let first = header(bytes)?;
     let body = bytes.get(first.len..)?;

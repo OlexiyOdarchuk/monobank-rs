@@ -4,7 +4,8 @@
   daily report without `orders` or with a row without `order_id`; `order_data` and
   `order_info` without any field of the order; a blank order id, QR cart id, state or
   return status (also in a callback, which gets 400). The decode error of create, QR cart,
-  confirm, reject and return says that the action may have been done.
+  confirm, reject and return says that the action may have been done; so does the error of
+  a 5xx or an unexpected 2xx of these calls.
 - **Breaking:** the dates and times of installment answers are `Option<BankTime<_>>`: a
   value the SDK cannot read keeps its text instead of becoming `None`.
 - `guarantee_letter_pdf` takes an answer that begins with `%PDF` or is CMS `SignedData`,

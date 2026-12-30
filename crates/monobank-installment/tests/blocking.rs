@@ -258,3 +258,22 @@ async fn a_report_past_8_mib() {
         .unwrap();
     assert_eq!(rows.len(), 1);
 }
+
+/// The bank's failure after a confirm says on both clients that it may be done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_confirm_says_it_may_be_done() {
+    let (server, client) = setup().await;
+    mount(&server, "/api/order/confirm", 500, r#"{"message":"m"}"#).await;
+    let asynchronous = client.confirm_order(&order_id()).await.unwrap_err();
+    let blocking_client = blocking_on(&server);
+    let blocking = tokio::task::spawn_blocking(move || blocking_client.confirm_order(&order_id()))
+        .await
+        .unwrap()
+        .unwrap_err();
+    for error in [asynchronous, blocking] {
+        assert!(
+            error.to_string().contains("may have been confirmed"),
+            "{error}"
+        );
+    }
+}

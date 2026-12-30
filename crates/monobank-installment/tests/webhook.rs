@@ -140,6 +140,71 @@ async fn the_handler_gets_the_state_the_bank_sent() {
     );
 }
 
+/// Signed bodies that are no order state: blank ids and states, and garbage.
+const UNREADABLE: [&str; 7] = [
+    r#"{"order_id":"","state":"IN_PROCESS"}"#,
+    r#"{"order_id":"  ","state":"IN_PROCESS"}"#,
+    r#"{"order_id":"a","state":""}"#,
+    r#"{"order_id":"a","state":" "}"#,
+    r#"{"hello":"world"}"#,
+    "not json",
+    "",
+];
+
+/// No signature, one that is no signature, another body's and a foreign store's.
+fn unsigned(body: &str) -> [HeaderMap; 4] {
+    [
+        HeaderMap::new(),
+        with_signature("not base64!"),
+        with_signature(&signature(SECRET, "another body")),
+        with_signature(&signature("another secret", body)),
+    ]
+}
+
+/// A deduper that counts what it is asked to do.
+#[derive(Clone, Default)]
+struct Counting(Arc<AtomicUsize>);
+
+impl Deduper for Counting {
+    fn claim<'a>(&'a self, _: &'a str, _: Duration) -> BoxFuture<'a, Result<Claim>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Claim::Done) })
+    }
+
+    fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn release<'a>(&'a self, _: &'a str, _: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The signature is checked before the body is read: an unsigned body that could not be
+/// read is 401, not 400.
+#[tokio::test]
+async fn the_signature_is_checked_before_the_body_is_read() {
+    let deduper = Counting::default();
+    let receiver = Receiver::builder(client())
+        .deduper(deduper.clone())
+        .build()
+        .unwrap();
+    let runs = AtomicUsize::new(0);
+    for body in UNREADABLE {
+        for headers in unsigned(body) {
+            assert_eq!(
+                deliver(&receiver, &headers, body, &runs).await,
+                401,
+                "{body}"
+            );
+        }
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert_eq!(deduper.0.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn a_callback_with_a_blank_id_or_state_is_refused() {
     let receiver = receiver();
@@ -1088,7 +1153,32 @@ mod router {
         };
     }
 
+    async fn the_router_checks_the_signature_before_the_body(framework: Framework) {
+        let deduper = Counting::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let router = Receiver::builder(client())
+            .deduper(deduper.clone())
+            .build()
+            .unwrap()
+            .ready(move |_: OrderStateInfo| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        let http = reqwest::Client::new();
+        for body in UNREADABLE {
+            for headers in unsigned(body) {
+                let answer = http.post(&url).headers(headers).body(body).send().await;
+                assert_eq!(answer.unwrap().status(), StatusCode::UNAUTHORIZED, "{body}");
+            }
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(deduper.0.load(Ordering::SeqCst), 0);
+    }
+
     on_each_framework!(
+        the_router_checks_the_signature_before_the_body,
         the_router_answers_the_bank,
         a_bank_that_hangs_up_does_not_lose_the_state,
         a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate,

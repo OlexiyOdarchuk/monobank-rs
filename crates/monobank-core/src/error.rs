@@ -388,13 +388,13 @@ impl fmt::Display for DecodeError {
         };
         write!(
             f,
-            "the answer of monobank to {} {} (HTTP {}) {what}, at line {}, column {}",
-            e.method,
-            e.route,
-            e.status,
-            self.line(),
-            self.column()
+            "the answer of monobank to {} {} (HTTP {}) {what}",
+            e.method, e.route, e.status
         )?;
+        // A refusal by the SDK's own rules has no place in the body.
+        if self.line() > 0 {
+            write!(f, ", at line {}, column {}", self.line(), self.column())?;
+        }
         if let Some(note) = e.note {
             write!(f, "; {note}")?;
         }
@@ -413,6 +413,7 @@ impl fmt::Debug for DecodeError {
             .field("line", &self.line())
             .field("column", &self.column())
             .field("body", &Omitted(e.body.len()))
+            .field("note", &e.note)
             .finish()
     }
 }
@@ -555,6 +556,7 @@ struct ApiErrorInner {
     body: String,
     html: bool,
     edge_block: bool,
+    note: Option<&'static str>,
 }
 
 impl ApiError {
@@ -594,7 +596,14 @@ impl ApiError {
             body: truncated_text(body),
             html,
             edge_block,
+            note: None,
         }))
+    }
+
+    /// Adds `note` to the error's text, as [`DecodeError::with_note`].
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
+        self
     }
 
     /// [`from_answer`](Self::from_answer) for the async front-end and the API crates'
@@ -771,7 +780,11 @@ impl fmt::Display for ApiError {
             (Some(code), None) => write!(f, ": {code}"),
             (None, Some(text)) => write!(f, ": {text}"),
             (None, None) => Ok(()),
+        }?;
+        if let Some(note) = e.note {
+            write!(f, "; {note}")?;
         }
+        Ok(())
     }
 }
 
@@ -847,6 +860,7 @@ impl fmt::Debug for ApiError {
             .field("trace_id", &e.trace_id)
             .field("retry_after", &e.retry_after)
             .field("body", &Omitted(e.body.len()))
+            .field("note", &e.note)
             .finish()
     }
 }

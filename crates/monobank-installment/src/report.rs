@@ -104,8 +104,10 @@ monobank_core::endpoints! {
     /// - [`Error::Api`](crate::Error::Api): 400; 401; 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the credentials cannot
     ///   be sent; nothing sent.
-    /// - [`Error::Decode`](crate::Error::Decode): also an answer without `orders` (not
-    ///   an empty day) or an operation without its `order_id`.
+    /// - [`Error::Decode`](crate::Error::Decode): also an answer without `orders` or an
+    ///   operation without its `order_id`; the list is then unusable, which does not
+    ///   mean that the day had none. A day without operations is expected to come as
+    ///   `"orders":[]`; the bank's real answer for such a day has not been seen.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     ///
@@ -128,6 +130,11 @@ monobank_core::endpoints! {
     pub fn daily_report(&self, date: Date) -> Vec<ReportOrder> {
         let api = read_only(ApiRequest::post(REPORT).json(&ReportBody { date })?)
             .max_body(MAX_REPORT_BYTES);
-        Call::json(api).map(|report: Report| report.orders)
+        Call::json(api)
+            .with_decode_note(
+                "the answer has no usable list of operations, which does not mean that \
+                 the day had none",
+            )
+            .map(|report: Report| report.orders)
     }
 }

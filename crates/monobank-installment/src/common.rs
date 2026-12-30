@@ -237,12 +237,32 @@ where
 ///     }
 /// }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum BankTime<T> {
     /// The value, as the bank wrote it: no time zone is applied.
     Read(T),
     /// The text of a value that could not be read (of a number or an object, its JSON).
     Unread(String),
+}
+
+impl<T: fmt::Debug> fmt::Debug for BankTime<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(value) => f.debug_tuple("Read").field(value).finish(),
+            Self::Unread(text) => {
+                // The JSON of an object, a list or a number may hold anything.
+                let not_a_string = serde_json::from_str::<serde_json::Value>(text)
+                    .is_ok_and(|value| !value.is_string());
+                let mut tuple = f.debug_tuple("Unread");
+                if not_a_string {
+                    tuple.field(&Redacted)
+                } else {
+                    tuple.field(text)
+                }
+                .finish()
+            }
+        }
+    }
 }
 
 impl<T: Copy> BankTime<T> {

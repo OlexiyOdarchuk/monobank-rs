@@ -836,16 +836,21 @@ impl<'de> Deserialize<'de> for Answered {
 /// A call that only reads [`OrderDetails`].
 fn details(route: &'static str, order: &OrderId) -> Result<Call<OrderDetails>> {
     let request = read_only(by_order(route, order)?);
-    Ok(Call::json(request).map(|Answered(details)| details))
+    Ok(Call::json(request)
+        .with_decode_note(
+            "no details of the order could be read from the answer (one without any \
+             field of an order is refused)",
+        )
+        .map(|Answered(details)| details))
 }
 
-/// A call that changes something: an answer that cannot be read does not mean that
-/// nothing was done, and its decode error says so.
+/// A call that changes something: an answer that cannot be read, a 5xx or an unexpected
+/// success does not mean that nothing was done, and the error says so.
 pub(crate) fn acting<T: DeserializeOwned + 'static>(
     request: ApiRequest,
     note: &'static str,
 ) -> Call<T> {
-    Call::json(request).with_decode_note(note)
+    Call::json(request.note_when_unknown(note)).with_decode_note(note)
 }
 
 /// Whether an order is paid off: the answer of [`Client::check_paid`].
@@ -909,7 +914,10 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (a field is wrong), 401 (the signature
-    ///   or store id is wrong), 403 (the store may not create orders), 429, 500.
+    ///   or store id is wrong), 403 (the store may not create orders), 429, 500. After a
+    ///   5xx, or a success other than 201 or 200, the order may have been created (the
+    ///   error's text says so): send the same request again, then read
+    ///   [`order_state`](crate::LinkClient::order_state).
     ///   [`ApiError::description`](crate::ApiError::description) has the bank's
     ///   `message`, [`ApiError::trace_id`](crate::ApiError::trace_id) its `Trace-Id` for
     ///   support.
@@ -1002,7 +1010,9 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order); 500.
+    /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order); 500. After a
+    ///   5xx, or a success other than 200, it may be confirmed (the error's text says
+    ///   so): read [`order_state`](crate::LinkClient::order_state), do not repeat.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be confirmed.
@@ -1030,7 +1040,9 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order); 500.
+    /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order); 500. After a
+    ///   5xx, or a success other than 200, it may be cancelled (the error's text says
+    ///   so): read [`order_state`](crate::LinkClient::order_state), do not repeat.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be cancelled.
@@ -1064,7 +1076,10 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (a wrong sum, or more than is owed);
-    ///   401; 404 (no such order); 500.
+    ///   401; 404 (no such order); 500. After a 5xx, or a success other than 200, the
+    ///   money may have moved (the error's text says so): read
+    ///   [`order_data`](crate::LinkClient::order_data) (its `reverse_list`) before
+    ///   sending it again.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
     ///   order id or store return id, a sum below 1 UAH, or a VAT that is negative or
     ///   not in hryvnias.
