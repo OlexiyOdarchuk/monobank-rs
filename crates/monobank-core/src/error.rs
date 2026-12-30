@@ -762,44 +762,47 @@ impl fmt::Display for ApiError {
 /// differs from an escaped line break. The set and the form are go-monobank-sdk's too.
 struct Escaped<'a>(&'a str);
 
-impl Escaped<'_> {
-    fn is_hidden(c: char) -> bool {
-        c.is_control()
-            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}')
-            || Self::is_default_ignorable(c)
-    }
+/// Whether a character of text from the network is written as an escape wherever the
+/// SDK shows such text: the set of [`Escaped`] (the bank's error text) and of the relay's
+/// quoted field names, each in its own form. One function, so the two cannot drift.
+#[doc(hidden)]
+#[must_use]
+pub fn is_hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}')
+        || is_default_ignorable(c)
+}
 
-    /// Unicode's `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt, stable
-    /// since Unicode 6; the whole plane-14 block is reserved for it).
-    fn is_default_ignorable(c: char) -> bool {
-        matches!(
-            c,
-            '\u{00ad}'
-                | '\u{034f}'
-                | '\u{061c}'
-                | '\u{115f}'..='\u{1160}'
-                | '\u{17b4}'..='\u{17b5}'
-                | '\u{180b}'..='\u{180f}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff0}'..='\u{fff8}'
-                | '\u{1bca0}'..='\u{1bca3}'
-                | '\u{1d173}'..='\u{1d17a}'
-                | '\u{e0000}'..='\u{e0fff}'
-        )
-    }
+/// Unicode's `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt, stable since
+/// Unicode 6; the whole plane-14 block is reserved for it).
+fn is_default_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 impl fmt::Display for Escaped<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use fmt::Write as _;
         for c in self.0.chars() {
-            if c == '\\' || Self::is_hidden(c) {
+            if c == '\\' || is_hidden_char(c) {
                 write!(f, "{}", c.escape_default())?;
             } else {
                 f.write_char(c)?;
@@ -900,15 +903,19 @@ fn cut_chars(s: &str, max: usize) -> &str {
 
 /// A string, or a number written as text: acquiring documents codes such as `1001`
 /// and does not promise they come quoted.
-/// Cut as a string code is: with `serde_json`'s `arbitrary_precision` (which any crate in
-/// the app's tree can turn on) a number keeps its raw text, of any length.
 fn code_text(value: &serde_json::Value) -> Option<String> {
-    match value {
-        serde_json::Value::Number(n) => {
-            Some(cut_chars(&n.to_string(), MAX_MESSAGE_CHARS).to_owned())
-        }
-        other => non_empty_str(other).map(|code| cut_chars(code, MAX_MESSAGE_CHARS).to_owned()),
-    }
+    let text: Cow<'_, str> = match value {
+        serde_json::Value::Number(n) => n.to_string().into(),
+        other => non_empty_str(other)?.into(),
+    };
+    Some(cut_code(&text))
+}
+
+/// The first [`MAX_MESSAGE_CHARS`] characters of a code. A number needs the cut as much
+/// as a string: with `serde_json`'s `arbitrary_precision` (which any crate in the app's
+/// tree can turn on) it keeps its raw text, of any length.
+fn cut_code(text: &str) -> String {
+    cut_chars(text, MAX_MESSAGE_CHARS).to_owned()
 }
 
 fn is_html(headers: &Headers, body: &[u8]) -> bool {
@@ -1150,6 +1157,74 @@ mod tests {
         assert!(e.to_string().ends_with(r": x\\ny\nz"), "{e}");
     }
 
+    /// `Default_Ignorable_Code_Point` as Unicode 18's DerivedCoreProperties.txt lists it
+    /// (adjacent lines joined). Copied from there and not from the code under test, so
+    /// that a range lost or shortened in the code fails.
+    const DEFAULT_IGNORABLE: [(u32, u32); 17] = [
+        (0x00AD, 0x00AD),
+        (0x034F, 0x034F),
+        (0x061C, 0x061C),
+        (0x115F, 0x1160),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
+        (0x3164, 0x3164),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0xFFA0, 0xFFA0),
+        (0xFFF0, 0xFFF8),
+        (0x1_BCA0, 0x1_BCA3),
+        (0x1_D173, 0x1_D17A),
+        (0xE_0000, 0xE_0FFF),
+    ];
+
+    /// go-monobank-sdk's `TestEscape_everyCharacter`: every Unicode scalar value through
+    /// `Display`, against a set and a form written out here.
+    #[test]
+    fn display_escapes_exactly_the_hidden_set_of_every_scalar() {
+        let (mut controls, mut separators, mut ignorable, mut annotations) = (0, 0, 0, 0);
+        let mut expected = |c: char| -> String {
+            let n = u32::from(c);
+            match n {
+                0x00..=0x1F | 0x7F..=0x9F => controls += 1,
+                0x2028 | 0x2029 => separators += 1,
+                0xFFF9..=0xFFFB => annotations += 1,
+                _ if DEFAULT_IGNORABLE.iter().any(|&(a, b)| (a..=b).contains(&n)) => {
+                    ignorable += 1;
+                }
+                _ if c == '\\' => return r"\\".to_owned(),
+                _ => return c.to_string(),
+            }
+            match c {
+                '\n' => r"\n".to_owned(),
+                '\r' => r"\r".to_owned(),
+                '\t' => r"\t".to_owned(),
+                _ => format!(r"\u{{{n:x}}}"),
+            }
+        };
+        let scalars: Vec<char> = (0..=0x10_FFFF).filter_map(char::from_u32).collect();
+        assert_eq!(scalars.len(), 1_112_064);
+        // A description holds up to 512 characters uncut.
+        for chunk in scalars.chunks(MAX_MESSAGE_CHARS) {
+            let text: String = chunk.iter().collect();
+            let body = serde_json::json!({ "errorDescription": text }).to_string();
+            let shown = api_error(400, &[], &body).to_string();
+            let want: String = chunk.iter().map(|&c| expected(c)).collect();
+            assert!(
+                shown.ends_with(&format!(": {want}")),
+                "in the 512 from U+{:04X}: {shown:?}",
+                u32::from(chunk[0])
+            );
+        }
+        // The property's total is the one DerivedCoreProperties.txt states.
+        assert_eq!(
+            (controls, separators, ignorable, annotations),
+            (65, 2, 4174, 3)
+        );
+    }
+
     #[test]
     fn personal_and_corporate_format() {
         let e = api_error(400, &[], r#"{"errorDescription":"Unknown 'X-Token'"}"#);
@@ -1219,8 +1294,9 @@ mod tests {
 
     #[test]
     fn a_numeric_code_is_written_as_serde_json_prints_it() {
-        // serde_json's forms without `arbitrary_precision`: a float has `.0` or a signed
-        // exponent (ryu's `1e300` is written `1e+300`).
+        // This test assumes serde_json's `arbitrary_precision` is off, as it is in this
+        // workspace: with it on, the raw text (`1e3`) is kept. A float has `.0` or a
+        // signed exponent.
         for (sent, shown) in [
             ("5", "5"),
             ("5.0", "5.0"),
@@ -1234,13 +1310,13 @@ mod tests {
     }
 
     #[test]
-    fn a_long_numeric_code_is_cut() {
-        // Without serde_json's `arbitrary_precision` such a number is out of range and the
-        // body is not read; with it (a dependency of the app can turn it on) the number
-        // keeps its raw text, which must be cut as a string code is.
-        let e = api_error(400, &[], &format!(r#"{{"errCode":{}}}"#, "9".repeat(600)));
-        let shown = e.code().map_or(0, |code| code.chars().count());
-        assert!(shown <= MAX_MESSAGE_CHARS, "{shown}");
+    fn a_long_code_is_cut() {
+        // On the text, not through a body: serde_json refuses a 600-digit number unless
+        // `arbitrary_precision` is on, so such a body would show nothing here.
+        let digits = "9".repeat(600);
+        assert_eq!(cut_code(&digits), "9".repeat(MAX_MESSAGE_CHARS));
+        assert_eq!(cut_code(&"й".repeat(513)), "й".repeat(512));
+        assert_eq!(cut_code("1001"), "1001");
     }
 
     #[test]
