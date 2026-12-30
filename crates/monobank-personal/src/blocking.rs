@@ -14,6 +14,11 @@
 //! blocking server checks a delivery with [`webhook::verify`](crate::webhook::verify)
 //! and reads it with [`webhook::parse`](crate::webhook::parse).
 //!
+//! These clients do not report undocumented behaviour of the bank (see
+//! `monobank_core::report`): only the async clients do. An unknown value still decodes as
+//! `Unknown`, and an answer of another shape is still
+//! [`Error::Decode`](crate::Error::Decode).
+//!
 //! ```no_run
 //! use monobank_personal::blocking::{Client, PublicClient};
 //! use monobank_personal::{Currency, Money};
