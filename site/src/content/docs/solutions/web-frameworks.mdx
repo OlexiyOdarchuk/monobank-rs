@@ -162,7 +162,8 @@ Kubernetes для цього замало, тож задайте його сам
   client_address)`, що повертає всю відповідь;
 - точка видачі токенів business це `TokenEndpoint::issue(&headers, &body)`, а для тіла,
   якого ваш сервер не зміг прочитати повністю, — `refuse_too_large()` і
-  `refuse_incomplete_body()`.
+  `refuse_incomplete_body()`. `IssuedToken::response()` дає всю відповідь із токеном, а на
+  відмову відповідайте її `status()`, її `body()` і `Content-Type: application/json`.
 
 [Ретранслятор](/rust/guides/personal/webhook-relay/#цикл-що-забирає-події) показує
 `handle` на подіях, забраних із ретранслятора, взагалі без сервера.

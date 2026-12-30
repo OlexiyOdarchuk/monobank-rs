@@ -130,7 +130,9 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   `monobank::business::webhook::TokenEndpoint` singleton the provider builds from
   `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (and a
   previous pair while the secret is replaced); its `active_tokens()` are the default
-  `BusinessWebhookTokens`. The endpoint's own `build` checks the credentials at the start.
+  `BusinessWebhookTokens`. The start asks each pair for its problem
+  (`TokenCredentials::problem`) and names the variable; the endpoint's `build` checks the
+  pairs again when the singleton is built.
   Answers as `TokenEndpoint::into_router`, except the 413 for a `Content-Length` over
   64 KiB and the 405, which Laravel gives first; a 413 or 408 from reading the body goes
   through `refuse_too_large` and `refuse_incomplete_body`, so `on_rejected` sees it (#322).

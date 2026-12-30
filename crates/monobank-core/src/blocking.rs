@@ -71,6 +71,7 @@ impl Transport {
         TransportBuilder::new(default_base_url).into_transport(
             None,
             &[],
+            None,
             HeaderValue::from_static(crate::front::USER_AGENT),
         )
     }
@@ -267,6 +268,8 @@ pub struct TransportBuilder {
     proxy: Option<Secret>,
     /// PEM, as the user gave it; parsed by `build`.
     roots: Vec<Vec<u8>>,
+    /// Checked by `client_identity`.
+    identity: Option<crate::tls::UreqIdentity>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn BlockingRateLimiter>>,
     /// The application's part of the `User-Agent`; checked by `build`.
@@ -286,6 +289,8 @@ impl fmt::Debug for TransportBuilder {
             // The proxy URL may hold a password.
             .field("proxy", &self.proxy.is_some())
             .field("root_certificates", &self.roots.len())
+            // Never the key.
+            .field("client_identity", &self.identity.is_some())
             .field("retry", &self.retry)
             .field("rate_limiter", &self.limiter.is_some())
             // Whether an application name is set; not the name (and not "user": the
@@ -308,10 +313,42 @@ impl TransportBuilder {
             timeout: None,
             proxy: None,
             roots: Vec::new(),
+            identity: None,
             retry: RetryPolicy::default(),
             limiter: None,
             user_agent: None,
         }
+    }
+
+    /// The certificate (and its private key, both PEM) the client presents in the TLS
+    /// handshake, for an API that knows the client by it (Open Banking). As the async
+    /// client's: `cert_pem` the chain, leaf first; `key_pem` the leaf's key,
+    /// unencrypted. With `rustls` (used for this client whenever it is compiled in) the
+    /// key may be PKCS#8, SEC1 or PKCS#1, and one that does not belong to the
+    /// certificate is refused here; with `native-tls` alone it must be PKCS#8, a key
+    /// that does not belong fails the first request, and Windows refuses it here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`]: a certificate or key that is missing, encrypted, of a
+    /// kind the TLS feature does not read, does not parse or (rustls) does not belong
+    /// to the certificate; no TLS feature on. The message never quotes the key.
+    #[doc(hidden)]
+    #[cfg(any(feature = "rustls", feature = "native-tls"))]
+    pub fn client_identity(mut self, cert_pem: &[u8], key_pem: &[u8]) -> Result<Self> {
+        self.identity = Some(crate::tls::ureq_identity(cert_pem, key_pem)?);
+        Ok(self)
+    }
+
+    /// See the other `client_identity`: without a TLS feature it always fails.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`], always.
+    #[doc(hidden)]
+    #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+    pub fn client_identity(self, cert_pem: &[u8], key_pem: &[u8]) -> Result<Self> {
+        crate::tls::check_without_backend(cert_pem, key_pem).map(|()| self)
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
@@ -394,7 +431,8 @@ impl TransportBuilder {
         for pem in std::mem::take(&mut self.roots) {
             roots.extend(crate::tls::ureq_roots(&pem)?);
         }
-        let transport = self.into_transport(proxy, &roots, user_agent);
+        let identity = self.identity.take();
+        let transport = self.into_transport(proxy, &roots, identity.as_ref(), user_agent);
         if let Err(deferred) = &transport.inner.base_url {
             return Err(deferred.to_error());
         }
@@ -405,6 +443,7 @@ impl TransportBuilder {
         self,
         proxy: Option<ureq::Proxy>,
         roots: &[Root],
+        identity: Option<&crate::tls::UreqIdentity>,
         user_agent: HeaderValue,
     ) -> Transport {
         let base_url = checked_base_url(
@@ -424,7 +463,7 @@ impl TransportBuilder {
             .timeout_resolve(Some(connect))
             .timeout_connect(Some(connect))
             .timeout_global(Some(self.timeout.unwrap_or(REQUEST_TIMEOUT)));
-        config = crate::tls::ureq_tls(config, roots);
+        config = crate::tls::ureq_tls(config, roots, identity);
         // Without one, the proxy of the environment, by the async client's rules
         // (`proxy_env`), not ureq's own reading of it, which would also take a SOCKS
         // proxy and then panic on every request.

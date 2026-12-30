@@ -49,9 +49,10 @@ Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
 `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
 a public layer of calls that build requests and parse answers without I/O. Built so far:
 the calls layer (#162), core's blocking transport (#163), and the calls, blocking
-clients and `no_std` builds of personal (#164), acquiring (#165), installment (#166),
-corporate (#167) and business (#168). The other API crates follow one by one ("Per-API
-notes" says what each has); the device front-end is not built yet. Design: `plans/embedded-and-blocking.md`.
+clients and `no_std` builds of every API crate: personal (#164), acquiring (#165),
+installment (#166), corporate (#167), business (#168) and Open Banking (#174); "Per-API
+notes" says what each has. The device front-end is not built yet. Design:
+`plans/embedded-and-blocking.md`.
 
 ### Out of scope (each has an issue for votes and pull requests)
 
@@ -103,8 +104,8 @@ Rules:
   `portable-atomic`'s CAS on a chip without atomics, and only the firmware can choose
   single-core or critical-section mode (esp-hal turns one on). An API crate has
   the same `std`/`tokio`/`blocking` features, passed on to core (`monobank-personal`,
-  #164; `monobank-acquiring`, #165; `monobank-installment`, #166; `monobank-business`,
-  #168; `monobank-corporate`, #167), or turns on core's `tokio` until it gets them (#174).
+  #164; `monobank-acquiring`, #165; `monobank-installment`, #166; `monobank-corporate`,
+  #167; `monobank-business`, #168; `monobank-openbanking`, #174).
   A third feature, `blocking` (off by default, implies `std`; #163), is the blocking
   front-end on ureq 3: `blocking::Transport`, the `BlockingRateLimiter` trait. It pulls
   no tokio and no reqwest: `cargo tree -p monobank-core --no-default-features
@@ -143,7 +144,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. Also a dev-dependency of the facade: today's date in Kyiv in the business, installment and Open Banking examples, with the time-zone database features (`tzdb-zoneinfo`, `tzdb-bundle-platform`, whose crates are already in the tree). The same for `monobank-laravel`, as a dev-dependency of its examples: the installment one dates the order in Kyiv, which needs the time-zone database. |
 | `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
 | `http` 1 | `HeaderMap` and `StatusCode` in the framework-agnostic webhook APIs, and the types reqwest speaks. Not in core's pure layer (`http` 1.6 does not build `no_std`): errors, `ApiRequest` and `Call` use core's own `Method`, `StatusCode` and `Headers`, which convert to and from `http`'s with the `std` feature (#162). |
-| `futures-util` | `Stream` for paginators (business: with `tokio`). |
+| `futures-util` | `Stream` for paginators (in the API crates: with their `tokio` feature). |
 | `h2` 0.4 (core) | Only to recognise the HTTP/2 refusals (`REFUSED_STREAM`, graceful `GOAWAY`) in reqwest's error chain, for the retry rule forced after `configure_reqwest_0_13`. Already in the tree through reqwest's `http2`. Not public. |
 | `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
@@ -153,7 +154,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in the facade, the router of the `web_axum` example; in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. The installment signature (with `alloc` only in the `no_std` build). Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
-| `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; business, corporate and installment: with `std`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; business, corporate, installment and Open Banking: with `std`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
@@ -166,6 +167,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `libfuzzer-sys` 0.4, `arbitrary` 1 (`fuzz/` only) | The fuzz targets (see "Tests"). `fuzz/` is its own package and workspace, never published, so no crate of the SDK depends on them. |
 | `criterion` 0.8 (`monobank-personal`, dev, no default features) | The decoding benchmark of a 500-row statement page, a row and a webhook event (`cargo bench -p monobank-personal`). A dev-dependency only, so no user's build sees it; without its default features there are no plots and no rayon. Not run in CI: a shared runner's numbers say nothing. |
 | `zeroize` (core, with `rustls`; `monobank-laravel`, with `corporate` or `openbanking`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. `monobank-laravel` wipes the buffer a key or certificate file is read into, before the key goes into its `Secret`. |
+| `rustls` 0.23 (core, optional: only with its `rustls` feature) | Check a blocking mTLS identity with the same provider ureq uses before it opens a connection. |
 | `rcgen`, `tokio-rustls` (openbanking, dev) | A test CA, server and client certificates made in the test, and a local TLS server that requires a client certificate: the mTLS identity is checked over real TLS with each backend, with no key committed. Both use aws-lc-rs, already in the tree through reqwest's rustls. |
 
 TLS features: the workspace entries of `reqwest`, `monobank-core` and the API crates
@@ -195,7 +197,7 @@ its breaking release would be ours too. So the public API names only crates that
 
 | Crate | Where it is public | Why it may be |
 |---|---|---|
-| `http` 1 | `HeaderMap` and `StatusCode` in webhook receivers; with core's `std` feature, `From`/`PartialEq` between core's `Method`, `StatusCode`, `HeaderName`, `HeaderValue`, `Headers` and `http`'s. Errors, `ApiRequest` and `Call` use core's own types since #162, so the pure layer builds `no_std` | The common vocabulary of Rust HTTP; 1.x since 2023. |
+| `http` 1 | `HeaderMap` and `StatusCode` in webhook receivers; `http::Response<Vec<u8>>` from the business `IssuedToken::response`; with core's `std` feature, `From`/`PartialEq` between core's `Method`, `StatusCode`, `HeaderName`, `HeaderValue`, `Headers` and `http`'s. Errors, `ApiRequest` and `Call` use core's own types since #162, so the pure layer builds `no_std` | The common vocabulary of Rust HTTP; 1.x since 2023. |
 | `bytes` 1 | `Bytes` of the installment PDF documents (async client only, `tokio` feature) and of the personal relay API's answers (`http::Response<Bytes>`) | 1.x; what HTTP bodies are made of. |
 | `serde` 1, `serde_json` 1 | `Serialize`/`Deserialize` of the models, `Value` in a few | 1.x; users interoperate with serde anyway. |
 | `jiff` 1 | `Timestamp`, `civil::Date`, `civil::DateTime` (installment); each API crate re-exports the ones its API uses (#297) | 1.x; time in the API. |
@@ -375,12 +377,10 @@ Decided (maintainer, 2026-12-17; `plans/embedded-and-blocking.md`, section 2), b
 - The blocking `Transport` (`blocking` feature, #163) runs calls on the calling thread:
   the same base URL rules, retries, limits, body limits (it reads at most the limit
   plus one byte) and `TransportError`s as the async one. Not there: reports of
-  undocumented behaviour (they need the async client), a client certificate (ureq panics
-  on a key that does not match its certificate, so it waits for Open Banking's blocking
-  client), and `configure_reqwest_0_13`. Its `root_certificate` trusts the given roots
+  undocumented behaviour (they need the async client), and `configure_reqwest_0_13`. Its `root_certificate` trusts the given roots
   instead of the system's, since ureq cannot add a root to the platform's verifier.
-- The async `Transport` executes calls and still takes a bare `ApiRequest` for the API
-  crates that have not moved; their async signatures do not change. Reports of
+- The async `Transport` executes calls and still takes a bare `ApiRequest`; every API
+  crate runs its calls as `Call`s, with the async signatures it had before. Reports of
   undocumented behaviour stay in the async front-end: `Call::json` keeps the report check
   of the model it decodes, so `map` does not lose it.
 
@@ -1723,7 +1723,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `into_actix_resource` (actix-web, #299) add 405, 413 and 408 (and actix-web a JSON
   400, reported, for a header it gives that `http` 1 refuses), and both build their
   answers with the same private functions (`answer`, `method_not_allowed`), so the
-  statuses, headers and bodies cannot drift; the same tests run on both. A host that
+  statuses, headers and bodies cannot drift; the same tests run on both.
+  `IssuedToken::response()` is the only place the 200 is built: axum, actix-web and the
+  Laravel route all answer with it, and so can a user's handler.
+  `TokenCredentials::problem()` says why a pair would be refused, as a non-exhaustive
+  `CredentialsProblem` (`EmptyLogin`, `EmptySecret`, `ShortSecret`); `build` and Laravel's
+  start both use it, so the rules are in one place. The build error itself carries only
+  text (#345): typed data in it needed a boxed detail in core's `InvalidRequest`, which
+  cost that type its `Clone` and printed the reason twice in an error chain, while the
+  caller already holds each pair next to its variable names and needs no index. A host that
   reads the body itself (the axum router, the Laravel route, the actix-web resource, a
   user's handler) reports the 413 and 408 it makes before `issue` runs with
   `refuse_too_large` and `refuse_incomplete_body` (#322), so `on_rejected` and the log
@@ -1950,7 +1958,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `tests/blocking.rs` runs every endpoint through both clients against one mock and
   compares the requests and results. Docs shared by every build link the client's
   methods through a private `LinkClient` alias, as in business.
-- **openbanking**: mTLS via `reqwest::Identity` (QWAC PEM, given to
+- **openbanking**: the pure `calls` and `TransactionsPager` use `no_std` + `alloc`.
+  A device must supply its own mTLS connector. The blocking client uses ureq with
+  a QWAC. With rustls it checks the key against the certificate before handing it
+  to ureq, which would panic on a mismatch. The async client uses mTLS via `reqwest::Identity` (QWAC PEM, given to
   `ClientBuilder::identity`); there is no `Client::new`: `build` needs a certificate or
   the user's own `reqwest::Client`. `Debug` shows the certificate's SHA-256
   fingerprint. Base URLs include `/ext` (the spec's servers), routes are the spec's
