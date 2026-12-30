@@ -21,6 +21,7 @@
 
 import WHERE from '../report/where.json' with { type: 'json' };
 import FIELDS from '../report/fields.json' with { type: 'json' };
+import HIDDEN from '../report/hidden.json' with { type: 'json' };
 
 export const REPORT_PATH = '/report/v1';
 
@@ -292,9 +293,12 @@ export function check(text, now = Date.now()) {
   if (kind === 'unknown-value' && (!isEnum || expected.type !== 'string')) fail('expected');
   if (kind === 'new-field' && expected.type !== 'object') fail('expected');
 
-  const got = keys(report.got, 'got', kind === 'unknown-value' ? ['type', 'class', 'length'] : ['type']);
+  // An unknown value is told by its class and length, but for a field that describes a
+  // person: nothing about its value is sent, so those two are refused.
+  const told = kind === 'unknown-value' && !describesAPerson(expected.path);
+  const got = keys(report.got, 'got', told ? ['type', 'class', 'length'] : ['type']);
   singleType(got.type, 'got');
-  if (kind === 'unknown-value') {
+  if (told) {
     oneOf(got.class, ENUM_CLASSES, 'got');
     int(got.length, 0, MAX_ENUM_LENGTH, 'got');
   }
@@ -303,12 +307,17 @@ export function check(text, now = Date.now()) {
 
 // --- the text of the issue ------------------------------------------------------------------
 
+// The field a path ends in, such as `accounts[].gender`, is one of report/hidden.json.
+function describesAPerson(path) {
+  return HIDDEN.includes(path.split('.').at(-1).replace(/(\[\])+$/, ''));
+}
+
 function canonicalExpected(expected) {
   return JSON.stringify(expected.enum ? { enum: true, path: expected.path, type: expected.type } : { path: expected.path, type: expected.type });
 }
 
 function canonicalGot(kind, got) {
-  return JSON.stringify(kind === 'unknown-value' ? { class: got.class, length: got.length, type: got.type } : { type: got.type });
+  return JSON.stringify(kind === 'unknown-value' && got.class !== undefined ? { class: got.class, length: got.length, type: got.type } : { type: got.type });
 }
 
 export async function signature(report) {
@@ -330,14 +339,15 @@ function article(type) {
 }
 
 // The SDKs' reason sentence, from the parts on the wire: no value is sent, so an unknown
-// value is told by its class and length.
+// value is told by its class and length, or for a field that describes a person not at all.
 export function reason(report) {
   let out = report.where;
   out += report.webhook ? ' delivered an event' : ` answered ${report.response.status}`;
   const p = report.expected.path || 'the body';
   switch (report.kind) {
     case 'unknown-value':
-      out += `, and ${p} was a value the SDK does not know (${report.got.class}, ${report.got.length} characters)`;
+      out += `, and ${p} was a value the SDK does not know`;
+      if (report.got.class !== undefined) out += ` (${report.got.class}, ${report.got.length} characters)`;
       break;
     case 'unparsed':
       out += `, and ${p} was ${article(report.got.type)} where the SDK expects ${article(report.expected.type)}`;
