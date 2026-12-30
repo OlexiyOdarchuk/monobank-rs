@@ -278,17 +278,19 @@ pub(crate) const QUERY_NAMES: [&str; 29] = [
 
 /// The client options a Rust report may name, by their own names (the Worker's list
 /// also has Go's).
-pub(crate) const OPTION_NAMES: [&str; 10] = [
+pub(crate) const OPTION_NAMES: [&str; 12] = [
     "base-url",
     "client-identity",
     "connect-timeout",
     "http-client",
     "insecure-base-url",
+    "max-response-size",
     "proxy",
     "rate-limiter",
     "retry",
     "root-certificate",
     "timeout",
+    "user-agent",
 ];
 
 /// The values of `std::env::consts::OS` a report may give; any other build sends

@@ -1056,8 +1056,8 @@ a known error format) and `new-field` (a key the model does not have).
 - The report holds names and JSON types only: where (an endpoint template from the spec,
   or `webhook:statement`, `webhook:acquiring`, `webhook:installment`,
   `webhook:business`), the client crate,
-  the names of the options set (not `user_agent`: the vocabulary shared with Go and the
-  Worker has no word for it, and an unknown one is refused), query names, header names
+  the names of the options set (from the list shared with Go and the Worker, which refuses
+  an unknown one; never a value), query names, header names
   from a short list, the body
   shapes (JSON type names as leaves, a model's keys in its order, any other key `?`),
   expected and got. For `unknown-value` the payload has the value's class and length,

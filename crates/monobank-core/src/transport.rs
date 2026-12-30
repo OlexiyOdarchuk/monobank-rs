@@ -693,12 +693,10 @@ impl TransportBuilder {
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
-    /// [`build`](Self::build). Not among the options a report names: the vocabulary Go,
-    /// Rust and the Worker share has no word for it, and the Worker refuses a report
-    /// with an unknown one.
+    /// [`build`](Self::build). A report says that it was set, never the value.
     pub fn user_agent(mut self, app: impl Into<String>) -> Self {
         self.user_agent = Some(app.into());
-        self
+        self.set("user-agent")
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
