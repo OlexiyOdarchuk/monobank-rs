@@ -7,8 +7,8 @@ use monobank_types::{Currency, Money};
 
 use crate::prelude::*;
 use crate::salary::{
-    NewSalaryContact, RecipientSearchResult, RegistryReference, RegistryTypeAlias, SalaryRecipient,
-    SalaryRegistryBatch, SalaryRegistryRequest,
+    NewSalaryContact, RecipientSearch, RecipientSearchResult, RegistryReference, RegistryTypeAlias,
+    SalaryRecipient, SalaryRegistryBatch, SalaryRegistryRequest,
 };
 use crate::{CardNumber, Iban, Inn};
 
@@ -88,6 +88,15 @@ fn salary_registries_hide_their_names() {
         &[NAME, "Тарас", "Премія", INN, IBAN],
         &["reg-ref-1", "registry_name: Some(***)"],
     );
+}
+
+#[test]
+fn a_recipient_search_shows_nothing() {
+    let search = RecipientSearch::new(
+        RegistryReference::new("salary-acme").into(),
+        Inn::new(INN).into(),
+    );
+    assert_eq!(format!("{search:?}"), "***");
 }
 
 #[test]

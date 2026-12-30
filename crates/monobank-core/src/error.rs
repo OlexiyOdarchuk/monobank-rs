@@ -553,9 +553,18 @@ struct ApiErrorInner {
     body: String,
     html: bool,
     edge_block: bool,
+    /// What the SDK knows beyond the answer, added to `Display`.
+    note: Option<&'static str>,
 }
 
 impl ApiError {
+    /// Adds `note` to the error's text.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
+        self
+    }
+
     /// Reads an error answer to `method route`; `path` is the route filled in, without
     /// the query string. `now` reads a `Retry-After` given as a date; without it only
     /// one in seconds counts.
@@ -592,6 +601,7 @@ impl ApiError {
             body: truncated_text(body),
             html,
             edge_block,
+            note: None,
         }))
     }
 
@@ -769,7 +779,11 @@ impl fmt::Display for ApiError {
             (Some(code), None) => write!(f, ": {code}"),
             (None, Some(text)) => write!(f, ": {text}"),
             (None, None) => Ok(()),
+        }?;
+        if let Some(note) = e.note {
+            write!(f, "; {note}")?;
         }
+        Ok(())
     }
 }
 

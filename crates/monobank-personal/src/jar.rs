@@ -7,7 +7,7 @@
 //! | Call | Endpoint | Takes |
 //! |---|---|---|
 //! | [`JarClient::by_long_id`] | `GET https://api.monobank.ua/bank/jar/{longJarId}` | the long id (32 characters) |
-//! | [`JarClient::by_short_id`] | `POST https://send.monobank.ua/api/handler` | the short id of the share link (10 characters) |
+//! | [`JarClient::by_short_id`] | `POST https://send.monobank.ua/api/handler` | the short id of the share link (9 or 10 characters) |
 //!
 //! **Unofficial.** Neither endpoint is in the bank's published specs. They are known
 //! from the bank's API community chat and go-monobank-sdk, and checked by hand on
@@ -42,9 +42,10 @@
 //!
 //! // Then, as often as the widget refreshes.
 //! let jar = client.by_long_id(&long).await?;
+//! let amount = jar.amount().ok_or("no balance in the answer")?;
 //! match jar.goal() {
-//!     Some(goal) => println!("{}: {} of {goal}", jar.title, jar.amount()),
-//!     None => println!("{}: {}", jar.title, jar.amount()),
+//!     Some(goal) => println!("{}: {amount} of {goal}", jar.title),
+//!     None => println!("{}: {amount}", jar.title),
 //! }
 //! # Ok(())
 //! # }
@@ -88,7 +89,7 @@ id_type! {
 id_type! {
     /// The short id of a jar: the last part of its share link
     /// `https://send.monobank.ua/jar/<id>` (`clientId` in the request of
-    /// [`JarClient::by_short_id`], `jarId` in [`Jar`]), 10 characters.
+    /// [`JarClient::by_short_id`], `jarId` in [`Jar`]), 9 or 10 characters.
     #[doc(alias = "clientId")]
     #[doc(alias = "jarId")]
     pub struct ShortJarId;
@@ -101,7 +102,7 @@ impl ShortJarId {
     ///
     /// `None` if `link` is not a jar link of `send.monobank.ua`: another host, another
     /// page of the site (`/terms`), or an id that is not letters and digits. An older
-    /// link without `/jar/` counts only when its id has the 10 characters of jar ids.
+    /// link without `/jar/` counts only when its id has 9 or 10 characters, as jar ids do.
     ///
     /// ```
     /// use monobank_personal::jar::ShortJarId;
@@ -113,9 +114,6 @@ impl ShortJarId {
     /// ```
     #[must_use]
     pub fn from_link(link: &str) -> Option<Self> {
-        /// The length of every short id seen so far; used only for links without
-        /// `/jar/`, to tell an id from another page of the site.
-        const OLD_LINK_ID_LEN: usize = 10;
         let link = link.trim();
         // The default port of the scheme may be written out; no other port.
         let (rest, default_port) = match link.split_once("://") {
@@ -134,7 +132,8 @@ impl ShortJarId {
         let path = path.strip_suffix('/').unwrap_or(path);
         let id = match path.strip_prefix("jar/") {
             Some(id) => id,
-            None if path.len() == OLD_LINK_ID_LEN => path,
+            // The lengths of every short id seen so far tell it from another page of the site.
+            None if matches!(path.len(), 9 | 10) => path,
             None => return None,
         };
         is_share_id(id).then(|| Self::new(id))
@@ -573,7 +572,9 @@ mod with_tokio {
     /// # async fn run() -> monobank_personal::Result<()> {
     /// let client = JarClient::new();
     /// let jar = client.by_long_id(&LongJarId::new("2zQL6sqnKgTYi7e69271YYWKTXTfMK8g")).await?;
-    /// println!("{}: {}", jar.title, jar.amount());
+    /// if let Some(amount) = jar.amount() {
+    ///     println!("{}: {amount}", jar.title);
+    /// }
     /// # Ok(())
     /// # }
     /// ```

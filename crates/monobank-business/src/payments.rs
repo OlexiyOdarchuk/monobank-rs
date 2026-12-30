@@ -24,16 +24,13 @@ const STATE_BY_REFERENCE: &str = "/ext/v1/payment/state";
 /// spec: 100 000 000.00 UAH).
 pub(crate) const MAX_AMOUNT: i64 = 10_000_000_000;
 
-/// Refuses an amount outside `1..=MAX_AMOUNT` minor units, as the spec bounds it: zero
-/// or less is a bug of the caller, not a payment.
-pub(crate) fn check_amount(minor: i64) -> Result<()> {
-    if (1..=MAX_AMOUNT).contains(&minor) {
-        Ok(())
-    } else {
-        Err(invalid(
-            "an amount must be 1 to 10000000000 minor units (0.01 to 100000000.00)",
-        ))
-    }
+pub(crate) const AMOUNT_RULE: &str =
+    "an amount must be 1 to 10000000000 minor units (0.01 to 100000000.00)";
+
+/// Whether the amount is within `1..=MAX_AMOUNT` minor units, as the spec bounds it:
+/// zero or less is a bug of the caller, not a payment.
+pub(crate) fn is_amount(minor: i64) -> bool {
+    (1..=MAX_AMOUNT).contains(&minor)
 }
 
 /// Refuses a text whose length in characters is outside what the spec allows.
@@ -405,7 +402,9 @@ endpoints! {
                 "corp-api pays in hryvnias only (currency 980): use Currency::UAH",
             ));
         }
-        check_amount(payment.amount.minor())?;
+        if !is_amount(payment.amount.minor()) {
+            return Err(invalid(AMOUNT_RULE));
+        }
         require_text(payment.sender_iban.as_str(), "the sender's IBAN is empty")?;
         require_text(
             &payment.destination,
@@ -455,11 +454,11 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is empty;
-    ///   nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is empty or
+    ///   blank; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400, 403, 406 as the spec lists them.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::Decode`](crate::Error::Decode) (a blank `state` included),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/payment/{id}/state")]
     #[doc(alias = "get-payment-state")]
@@ -479,7 +478,8 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// As [`payment_state`](crate::LinkClient::payment_state).
+    /// As [`payment_state`](crate::LinkClient::payment_state): an empty or blank
+    /// `reference` is refused before sending.
     #[doc(alias = "/ext/v1/payment/state")]
     #[doc(alias = "get-payment-state-by-external-reference")]
     pub fn payment_state_by_reference(
@@ -497,11 +497,11 @@ mod tests {
 
     #[test]
     fn amounts_out_of_range_are_refused() {
-        assert!(check_amount(1).is_ok());
-        assert!(check_amount(MAX_AMOUNT).is_ok());
-        assert!(check_amount(0).is_err());
-        assert!(check_amount(-100).is_err());
-        assert!(check_amount(MAX_AMOUNT + 1).is_err());
+        assert!(is_amount(1));
+        assert!(is_amount(MAX_AMOUNT));
+        assert!(!is_amount(0));
+        assert!(!is_amount(-100));
+        assert!(!is_amount(MAX_AMOUNT + 1));
     }
 
     #[test]

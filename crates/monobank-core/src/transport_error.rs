@@ -44,6 +44,8 @@ struct Kind {
     connect: bool,
     request: bool,
     body: bool,
+    /// The answer to a change was not read: the change may have been made.
+    changed: bool,
     /// The SDK's own HTTP client could not be built; nothing was sent.
     setup: bool,
     /// The answer came from another URL than the request: not read.
@@ -87,6 +89,14 @@ impl TransportError {
         self.kind.body
     }
 
+    /// Marks the answer to a change, which [`Display`](fmt::Display) then says may have
+    /// been done.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn after_write(mut self) -> Self {
+        self.kind.changed = true;
+        self
+    }
+
     /// Whether a front-end may repeat the request after this failure; `replay_safe`
     /// is [`ApiRequest::is_replay_safe`](crate::ApiRequest::is_replay_safe). Internal
     /// to the SDK's front-ends: the rules may change.
@@ -112,6 +122,7 @@ impl TransportError {
             // reqwest's `is_body` here is about the request's body: still sending.
             request: error.is_request() || error.is_body(),
             body: false,
+            changed: false,
             setup: error.is_builder(),
             redirected: error.is_redirect(),
             // Building the request or the client, a redirect, a status turned into an
@@ -329,7 +340,11 @@ impl TransportError {
 
 impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message())
+        f.write_str(self.message())?;
+        if self.kind.changed {
+            f.write_str("; the action may have been done: check before you repeat it")?;
+        }
+        Ok(())
     }
 }
 

@@ -193,7 +193,8 @@ endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the login or a secret
     ///   is empty, the two secrets are equal, or a URL is not an `https://` URL or has a
     ///   part the URL parser would correct or drop (a user name or password, a fragment,
-    ///   a backslash, a space, a line break or another control character); nothing was
+    ///   a backslash, a space, a line break or another control character, a `%` without two
+    ///   hex digits after it); nothing was
     ///   sent.
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl): a URL is plain `http://`
     ///   (to any host: the bank calls it, not this machine); nothing was sent.

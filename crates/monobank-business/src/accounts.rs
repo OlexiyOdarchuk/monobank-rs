@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::common::{AmountError, DecimalAmount, Iban, invalid, null_as_default, require_text};
+use crate::common::{
+    AmountError, DecimalAmount, Iban, invalid, lenient_date, null_as_default, require_text,
+};
 use crate::prelude::*;
 
 const ACCOUNTS: &str = "/ext/v1/accounts";
@@ -38,8 +40,8 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// [`AmountError`]: the currency is not in the SDK's ISO 4217 table (its decimals
-    /// are unknown), or the balance has more decimals than the currency or does not fit
+    /// [`AmountError`]: the currency is not in the SDK's ISO 4217 table or has no minor
+    /// unit there (its decimals are unknown), or the balance has more decimals than the currency or does not fit
     /// `i64` minor units.
     pub fn balance_money(&self) -> Result<Money, AmountError> {
         self.balance.to_money(self.currency)
@@ -53,8 +55,14 @@ impl Account {
 #[non_exhaustive]
 #[doc(alias = "BalancesResponse")]
 pub struct DailyBalance {
-    /// The day (`date`).
-    pub date: Date,
+    /// The day (`date`); `None` if the bank leaves it out or writes something that is
+    /// not a `YYYY-MM-DD` date, so that one row does not lose the others.
+    #[serde(
+        default,
+        deserialize_with = "lenient_date",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub date: Option<Date>,
     /// The balance on that day in whole currency units (`balance`), exactly as the
     /// bank wrote it; the currency is the account's. See
     /// [`balance_in`](Self::balance_in).

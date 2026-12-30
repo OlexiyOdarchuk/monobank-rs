@@ -55,6 +55,16 @@ impl fmt::Debug for RetryClass {
     }
 }
 
+/// What a 404 means on an attempt after one that went out, for a `DELETE` whose crate
+/// opted into repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Repeat404 {
+    /// The object the path names is gone: success.
+    Gone,
+    /// Still the error, with this added to its text.
+    Unknown(&'static str),
+}
+
 /// One request to an API: what to send, which statuses mean success, whether it may be
 /// repeated. The request half of a [`Call`](crate::Call).
 ///
@@ -100,6 +110,10 @@ pub struct ApiRequest {
     pub(crate) expect: Cow<'static, [StatusCode]>,
     pub(crate) limiter_key: Option<String>,
     pub(crate) max_body: Option<usize>,
+    /// The call changes something: an answer that breaks off leaves the outcome
+    /// unknown ([`Call::may_have_applied`](crate::Call::may_have_applied)).
+    pub(crate) changes: bool,
+    pub(crate) repeat_404: Option<Repeat404>,
 }
 
 impl fmt::Debug for ApiRequest {
@@ -145,6 +159,8 @@ impl ApiRequest {
             expect: Cow::Borrowed(&[StatusCode::OK]),
             limiter_key: None,
             max_body: None,
+            changes: false,
+            repeat_404: None,
         }
     }
 
@@ -266,6 +282,24 @@ impl ApiRequest {
     /// Sends `key` as `Idempotency-Key` and lets the request be repeated.
     pub fn idempotency_key(self, key: IdempotencyKey) -> Self {
         self.retry(RetryClass::Idempotent(key))
+    }
+
+    /// For a `DELETE` of the one object the path names, opted into repeats: a 404 on an
+    /// attempt after one that went out means it is gone, so the call succeeds. A 404 on
+    /// the first attempt stays an error.
+    #[doc(hidden)]
+    pub fn gone_if_repeated(mut self) -> Self {
+        self.repeat_404 = Some(Repeat404::Gone);
+        self
+    }
+
+    /// For a `DELETE` of a list, opted into repeats: a 404 on an attempt after one that
+    /// went out stays an error, since it may mean that nothing was deleted, and its text
+    /// ends with `note`, which says what to check.
+    #[doc(hidden)]
+    pub fn unknown_if_repeated(mut self, note: &'static str) -> Self {
+        self.repeat_404 = Some(Repeat404::Unknown(note));
+        self
     }
 
     /// The statuses that mean success (default: `200 OK`). Any other comes back as
@@ -393,6 +427,13 @@ impl ApiRequest {
     #[must_use]
     pub fn expects(&self, status: StatusCode) -> bool {
         self.expect.contains(&status)
+    }
+
+    /// Whether an answer with `status` that could not be read leaves a change that may
+    /// have been made.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn may_have_changed(&self, status: StatusCode) -> bool {
+        self.changes && self.expects(status)
     }
 
     /// The statuses that mean success.
