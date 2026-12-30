@@ -2,8 +2,9 @@
 
 #![cfg(all(feature = "blocking", feature = "tokio"))]
 #![allow(
+    clippy::panic,
     clippy::unwrap_used,
-    reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
+    reason = "helpers outside #[test] functions: clippy.toml allows these only inside them"
 )]
 
 mod support;
@@ -85,7 +86,7 @@ fn breaking_server() -> String {
             let mut chunk = [0; 4096];
             loop {
                 let read = stream.read(&mut chunk).unwrap();
-                request.extend_from_slice(&chunk[..read]);
+                request.extend_from_slice(chunk.get(..read).unwrap());
                 let text = String::from_utf8_lossy(&request).to_lowercase();
                 let Some(end) = text.find("\r\n\r\n") else {
                     assert!(read > 0);

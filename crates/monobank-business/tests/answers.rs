@@ -2,6 +2,12 @@
 //! list or a flag is expected, odd dates. The pure calls are read directly: both clients
 //! run them.
 
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "helpers outside #[test] functions: clippy.toml allows these only inside them"
+)]
+
 use monobank_business::payments::{PaymentReceiver, PaymentRequest, PreparedPayment};
 use monobank_business::payslips::{
     Identification, PayslipAttribute, PayslipBatch, PayslipEmployee, PayslipImport, PayslipUpload,
@@ -413,9 +419,7 @@ fn a_contact_may_have_a_tax_number_a_document_both_or_neither() {
     for blank in [
         neither.clone().inn(Inn::new(" ")),
         neither.clone().document(id_card("")),
-        neither
-            .clone()
-            .document(Document::new(DocumentType::from(""), "1")),
+        neither.document(Document::new(DocumentType::from(""), "1")),
         NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
             .document(id_card(" ")),
     ] {
