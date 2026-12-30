@@ -167,10 +167,31 @@ struct Pair {
 ///
 /// # Replacing the secret
 ///
-/// Add the new pair beside the old one ([`add_credentials`](TokenEndpointBuilder::add_credentials))
-/// in every instance, call `save_webhook` with the new pair, and remove the old pair
-/// 12 minutes later or more: until then tokens issued for it can still arrive. All
-/// pairs are of one company; for several companies build an endpoint for each.
+/// `save_webhook` replaces the token secret and the signing secret together.
+///
+/// 1. Add the new pair beside the old one
+///    ([`add_credentials`](TokenEndpointBuilder::add_credentials)) in every instance, and
+///    the new signing secret, if it changes too
+///    ([`add_signing_secret`](super::ReceiverBuilder::add_signing_secret)).
+/// 2. Wait 30 minutes after that rollout in which no instance was down and no delivery
+///    ended in a way the bank repeats (no answer within 15 s, 3xx, 408, 429, 5xx). Then
+///    call `save_webhook` with the new values.
+/// 3. If it returned an error, keep the old values and call it again: the old settings
+///    may still be in force. Once it succeeds, wait at least 30 minutes, then remove the
+///    old pair and the old signing secret.
+/// 4. Compare the statement with the payments received since before the change.
+///
+/// The old pair does not save a late repeat: a token is refused at most 12 minutes after
+/// it was issued, also while its pair is still here, and the bank does not repeat a
+/// delivery answered 401. The pair stays because the bank may still ask for a token with
+/// it. The bank does not document which token a repeated delivery carries.
+///
+/// If a secret has leaked, do not wait: call `save_webhook` as soon as every instance has
+/// the new values, and remove the old pair and the old signing secret right after it
+/// succeeds. If it returned an error, call it again at once; the old values go only after
+/// it succeeds. Find the payments lost in between in the statement.
+///
+/// All pairs are of one company; for several companies build an endpoint for each.
 ///
 /// # Answers
 ///
@@ -348,7 +369,8 @@ impl TokenEndpoint {
     /// what they return.
     ///
     /// Answer `Ok` with [`IssuedToken::response`]; answer `Err` with
-    /// [`TokenError::status`] and [`TokenError::body`], as `application/json`. Refusals have been logged and given to
+    /// [`TokenError::status`] and [`TokenError::body`], as `application/json`. Refusals
+    /// have been logged and given to
     /// [`on_rejected`](TokenEndpointBuilder::on_rejected) already.
     ///
     /// # Errors

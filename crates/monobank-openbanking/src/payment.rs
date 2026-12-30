@@ -609,7 +609,7 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): the spec lists no error answers for this
     ///   call; expect those of the others (400, 401, 500).
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
@@ -635,7 +635,7 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
@@ -660,7 +660,7 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (it cannot be cancelled any more, among
     ///   others), 401, 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be cancelled.
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}")]
@@ -691,7 +691,7 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent:
-    ///   `payment` is empty, or `preference` is neither [`ScaApproach::Redirect`] nor
+    ///   `payment` is blank, or `preference` is neither [`ScaApproach::Redirect`] nor
     ///   [`ScaApproach::Decoupled`] (the only values the spec allows).
     /// - [`Error::Transport`](crate::Error::Transport): no answer; list the payment's
     ///   authorisations ([`payment_authorisations`](Self::payment_authorisations))
@@ -737,7 +737,7 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
@@ -769,7 +769,7 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` or
-    ///   `authorisation` is empty; nothing sent.
+    ///   `authorisation` is blank; nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).

@@ -2,8 +2,7 @@
 
 Status: draft for the maintainer, 2026-12-17. Wanted in 1.0.0 (maintainer, 2026-12-17).
 Replaces the design part of #38; #69 (docs fixes) stays as it is and comes first.
-Checked against the source of `laravel-rust` 0.4.0 (2026-12-16, Rust 1.99; the package was
-ported to 0.5.0 on 2026-12-23, #160) and its
+Checked against the source of `laravel-rust` pinned in `Cargo.lock` (Rust 1.99) and its
 bundled docs (`docs/packages.md`, `routing.md`, `csrf.md`, `events.md`, `tasks.md`,
 `testing.md`). Laravel Go facts come from `.claude/research/sdk-practices-and-laravel.md`.
 
@@ -72,7 +71,7 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   route is mounted as `.../{secret}` with a route middleware that compares the segment
   (the time depends only on the expected length) and answers 404, the same for every
   wrong segment, before the body is read; so `route:list` and the route pattern show
-  `{secret}`. laravel-rust 0.5 still records the request's path, secret included, in
+  `{secret}`. laravel-rust still records the request's path, secret included, in
   every log line written during the request (`request.path`; also 5xx error reports and
   sync listeners' logs), in the `debug` access line and in OTel's `url.path`, as any
   proxy does; the docs name these places. Boot fails
@@ -131,7 +130,9 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   `monobank::business::webhook::TokenEndpoint` singleton the provider builds from
   `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (and a
   previous pair while the secret is replaced); its `active_tokens()` are the default
-  `BusinessWebhookTokens`. The endpoint's own `build` checks the credentials at the start.
+  `BusinessWebhookTokens`. The start asks each pair for its problem
+  (`TokenCredentials::problem`) and names the variable; the endpoint's `build` checks the
+  pairs again when the singleton is built.
   Answers as `TokenEndpoint::into_router`, except the 413 for a `Content-Length` over
   64 KiB and the 405, which Laravel gives first; a 413 or 408 from reading the body goes
   through `refuse_too_large` and `refuse_incomplete_body`, so `on_rejected` sees it (#322).
@@ -171,24 +172,23 @@ or others is a warning at startup, not an error (maintainer). A client the app r
 ## 2. Packaging
 
 - `crates/monobank-laravel`, a workspace member with `rust-version = "1.99"` (the exact
-  number `laravel-rust` 0.5.0 declares). It depends on `laravel-rust = { version = "0.5",
-  default-features = false }` and on the facade `monobank` with its features forwarded
+  number `laravel-rust` declares). It depends on `laravel-rust` without default features
+  and on the facade `monobank` with its features forwarded
   (`acquiring = ["monobank/acquiring"]`), so `Inject<monobank::acquiring::Client>` is
   the same type in the app.
 - **Features: every API opt-in** (maintainer, 2026-12-17). `default = ["rustls"]` only;
   the app lists its APIs (`features = ["acquiring"]`), and gets their clients and webhook
   routes and nothing else.
-- **Version.** Its own line that follows `laravel-rust`'s minor: `monobank-laravel`
-  0.5.x works with `laravel-rust` 0.5. Every 0.x minor of the framework may break (0.2.0,
+- **Version.** Its own line that follows `laravel-rust`'s minor. Every 0.x minor of the framework may break (0.2.0,
   0.3.0 and 0.4.0 all did, within 17 days; 0.5.0 needed no code change here), and our public types implement its
   traits, so each new minor is a new minor of ours. Lockstep with the SDK would force
   monobank 2.0 at every Laravel minor. It is published by the same release run, right
   after the facade. A weekly job (like spec-drift, `.github/workflows/laravel-watch.yml`) opens an issue when a new
   `laravel-rust` minor appears, linking its `docs/upgrade.md`.
 - **Separate crate, no facade feature** (maintainer, 2026-12-17). The app adds
-  `monobank-laravel = "0.5"`. While `laravel-rust` is 0.x, a `monobank = { features =
+  `monobank-laravel` directly. While `laravel-rust` is 0.x, a `monobank = { features =
   ["laravel"] }` would put a 0.x framework into monobank's 1.x promise: a `cargo update`
-  that moves the feature to `laravel-rust` 0.5 breaks an app still on 0.4 (two
+  that moves the feature to a new `laravel-rust` minor breaks an app on the previous minor (two
   `ServiceProvider` traits). Once `laravel-rust` reaches 1.0, the facade can get a
   `laravel` feature that re-exports `monobank-laravel`; adding a feature and a re-export
   breaks nobody, and apps that depend on `monobank-laravel` directly keep working.
@@ -256,7 +256,7 @@ minor during the work costs a port of a few hours; the small surface above keeps
 
 ## 6. Open questions
 
-1. **Version line.** Recommendation: follow `laravel-rust`'s minor (0.5.x). Other ways:
+1. **Version line.** Recommendation: follow `laravel-rust`'s minor. Other ways:
    an own 0.x line with a compatibility table, or lockstep 1.x (see section 2).
 2. **Routes by one line or by the provider itself?** Recommendation: the explicit line.
    Laravel registers providers explicitly so the startup stays visible; a provider that
@@ -271,8 +271,13 @@ minor during the work costs a port of a few hours; the small surface above keeps
   `crates/monobank-laravel/examples/guide.rs` (regions `app`, `provider`, `routes`, `errors`,
   `handler`, `listener_quick`, `listener_queued`), which CI compiles with the crate (`required-features`
   = personal, acquiring, installment) and never runs. The text names the tested `laravel-rust`
-  version, 0.5.0. It tells about the acquiring test token as `MONOBANK_ACQUIRING_TEST_TOKEN` (#94), not as
+  version. It tells about the acquiring test token as `MONOBANK_ACQUIRING_TEST_TOKEN` (#94), not as
   `MONOBANK_ACQUIRING_TOKEN` as the issue said before that decision.
+- **Documentation updates.** After updating the package and both framework requirements in
+  `crates/monobank-laravel/Cargo.toml`, refresh `Cargo.lock` and review the upgrade guide.
+  Run `python3 scripts/laravel-docs.py` from the workspace root. It copies the package minor
+  into installation examples and the locked framework version into the tested version notes.
+  CI runs the same command with `--check`.
 - **Version watch.** `scripts/laravel-watch.py`, run weekly (Mondays) by `.github/workflows/laravel-watch.yml`: it
   reads the line from the crate's `laravel-rust` requirement, takes the stable, not yanked
   versions from crates.io, and for each newer line (0.N while the major is 0, the major from 1.0) opens one

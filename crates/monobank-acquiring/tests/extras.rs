@@ -6,6 +6,7 @@
 //! bodies are the samples of go-monobank-sdk's tests, kept for the cases the spec has no
 //! example of (a failed card, a T2P answer with most fields missing, an empty 200).
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"

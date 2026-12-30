@@ -36,6 +36,94 @@ Rules, whichever framework you use:
    comment to its own order, and deduplicates. `ReceiverBuilder::accounts` does the first part
    (below).
 
+## Redeliveries and your own deduper
+
+| API | Bank waits | Delivers again |
+|---|---|---|
+| Personal | 5 s | The bank retries after 60 and 600 s, then disables the webhook after the third failure. Bank support confirmed on 2026-12-24 that sending stops after these failures, and said on 2026-12-30 that the webhook has to be registered again for later transactions. Once the endpoint is working, call `Client::set_webhook` again. |
+| Corporate | 5 s | at most 3 tries (at once, 60 s, 600 s); stays on |
+| Acquiring | not documented | up to 3 attempts in all, until it gets 200 (the spec is not consistent on this) |
+| corp-api | 15 s, no redirects | after timeout, connection error, 3xx, 408, 429, 5xx; never after another 4xx. Per bank support (2026-12-24): 5 attempts, one every 4 minutes (the spec says about every five minutes, and not to rely on the interval or a fixed number of attempts); `Retry-After` is ignored; `X-Bank-Delivery-Id` is new on every attempt (use the dedup key); changing the receiver's token stops sending; same-company transfers arrive as two events |
+
+Dedup keys: personal and corporate `account|id`; acquiring the whole invoice state
+(`invoiceId|modifiedDate|status|...`); corp-api `payment.id|status|reverse|X-Bank-Event-Type`;
+installment `order_id|state|order_sub_state`. In production implement `Deduper` over a
+store all instances share: `claim` takes a free key in one step (`Claim::Claimed(token)`,
+`InProgress` answered 503, `Done` answered 200), `confirm` marks it done for the window
+(no token), `release` frees it only if it still holds the claim's token. Tokens:
+`ClaimToken::random()`. A failed store is `Error::Deduper` (503). Lease 1 to 59 s
+(`dedup_lease`, default 30 s). The trait's docs give the Redis and SQL steps.
+
+<!-- example: monobank/webhook_dedup#deduper -->
+```rust
+/// The table behind a lock, as the `Deduper` a receiver calls. A real one runs the
+/// SQL of `Table`'s comments against a database every instance shares.
+struct TableDeduper {
+    table: Mutex<Table>,
+    started: Instant,
+    /// How long a done key is kept: at least the bank's redelivery span.
+    window: Duration,
+}
+
+impl TableDeduper {
+    fn new(window: Duration) -> Self {
+        Self {
+            table: Mutex::default(),
+            started: Instant::now(),
+            window,
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Each change above is one step, so a panic elsewhere leaves the table whole:
+    /// keep serving webhooks.
+    fn table(&self) -> MutexGuard<'_, Table> {
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Deduper for TableDeduper {
+    fn claim<'a>(
+        &'a self,
+        key: &'a str,
+        lease: Duration,
+    ) -> BoxFuture<'a, monobank::Result<Claim>> {
+        Box::pin(async move {
+            // Unique across instances. A store that fails returns `Error::Deduper`,
+            // which the receiver answers 503, so the bank delivers again later.
+            let token = ClaimToken::random()?;
+            let now = self.now();
+            let mut table = self.table();
+            // In one process the cleanup is cheap enough to run on every claim; a
+            // database runs it on a schedule instead.
+            table.sweep(now);
+            Ok(table.claim(key, token, now, lease))
+        })
+    }
+
+    fn confirm<'a>(&'a self, key: &'a str) -> BoxFuture<'a, monobank::Result<()>> {
+        Box::pin(async move {
+            self.table().confirm(key, self.now(), self.window);
+            Ok(())
+        })
+    }
+
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a ClaimToken,
+    ) -> BoxFuture<'a, monobank::Result<()>> {
+        Box::pin(async move {
+            self.table().release(key, token);
+            Ok(())
+        })
+    }
+}
+```
+
 ## What the SDK gives you
 
 - `Client::set_webhook` (personal): registers your `https` URL; `Client::delete_webhook` turns the
@@ -51,13 +139,10 @@ Rules, whichever framework you use:
   `Receiver::into_router` is a ready `axum::Router`, with the `actix-web` feature
   `Receiver::into_actix_resource(path, handler)` a ready `actix_web::Resource` with the same
   answers (set the URL without a trailing slash; clone the receiver into the `HttpServer::new`
-  factory). The acquiring, installment and business receivers have both too; the
-  business `TokenEndpoint` has only `into_router` so far, so on actix-web read the body
-  up to `MAX_TOKEN_REQUEST_BYTES`, call `TokenEndpoint::issue` and answer
-  `IssuedToken::body` or `TokenError::status` with `TokenError::body`
-  (`TokenEndpoint::refuse_too_large` and `refuse_incomplete_body` for a body not read
-  whole). A whole app on either framework (a client in the state, the
-  receiver, the relay's API, the relay stopped before the server on Ctrl+C):
+  factory). The acquiring, installment and business receivers have both too, and so does
+  the business `TokenEndpoint` (`into_router`, `into_actix_resource(path)`). A whole app on
+  either framework (a client in the state, the receiver, the relay's API, the business
+  token endpoint, the relay stopped before the server on Ctrl+C):
   `crates/monobank/examples/web_axum.rs` and `web_actix.rs`. Run
   the receiver in a task of its own, as its docs say. Read `cargo doc -p monobank --all-features`
   for the exact signatures. Other APIs (acquiring) and other frameworks: look for a `webhook`
@@ -112,6 +197,10 @@ Rules, whichever framework you use:
   business; and `TokenEndpoint`) reports what it refused before `handle` with
   `receiver.refuse_too_large()` (413) or `receiver.refuse_incomplete_body()` (408): each
   logs it, calls `on_rejected` and returns the error to answer with.
+- Your own handler for the business token endpoint (a server without a ready one): pass the
+  headers and the body (at most `MAX_TOKEN_REQUEST_BYTES`) to `TokenEndpoint::issue`. Answer
+  `Ok` with `IssuedToken::response()`, the whole 200 with `Cache-Control: no-store`; answer
+  `Err` with its `status()`, its `body()` and `Content-Type: application/json`.
 - Only some accounts in the handler (personal and corporate receivers):
   `ReceiverBuilder::accounts` with the ids of the accounts and jars from client-info
   (`AccountId::from(jar_id)` for a jar). An event of any other account is answered 200, never

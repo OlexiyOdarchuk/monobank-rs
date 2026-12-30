@@ -173,8 +173,8 @@ impl ApiRequest {
     }
 
     /// Fills the placeholder `{name}` of the route with `value`, percent-encoded as one
-    /// path segment. An empty value, `.` or `..` is refused when sending: each would
-    /// make the path point at another endpoint.
+    /// path segment. Blank values and the dot segments `.` and `..` are refused when
+    /// sending. Spaces in a nonblank value are preserved.
     pub fn param(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.params.push((name, value.into()));
         self
@@ -311,7 +311,7 @@ impl ApiRequest {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] if a parameter is missing, empty or a dot segment, or
+    /// [`Error::InvalidRequest`] if a parameter is missing, blank or a dot segment, or
     /// one is given that the route does not have.
     pub fn path(&self) -> Result<String> {
         fill_route(self.route, &self.params)
@@ -477,9 +477,9 @@ fn fill_route(route: &'static str, params: &[(&'static str, String)]) -> Result<
                 "route {route} needs the parameter {name}"
             )));
         };
-        if value.is_empty() || value == "." || value == ".." {
+        if value.trim().is_empty() || value == "." || value == ".." {
             return Err(Error::invalid(alloc::format!(
-                "the parameter {name} of {route} is empty or a dot segment"
+                "the parameter {name} of {route} is blank or a dot segment"
             )));
         }
         encode_segment(value, &mut out);
@@ -574,6 +574,23 @@ mod tests {
             ("a\u{7f}\n", "a%7F%0A"),
         ] {
             assert_eq!(path(value), format!("/x/{sent}"), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn refuses_blank_params() {
+        // Spaces, a tab, a newline, a no-break space, a mix of them.
+        for value in [" ", "   ", "\t", "\n", "\u{a0}", " \t\r\n\u{a0}"] {
+            let err = ApiRequest::get("/x/{id}").param("id", value).path();
+            assert!(matches!(err, Err(Error::InvalidRequest(_))), "{value:?}");
+        }
+        // Spaces around other text are part of the value.
+        for (value, sent) in [("a b", "a%20b"), (" a ", "%20a%20"), (" .. ", "%20..%20")] {
+            let path = ApiRequest::get("/x/{id}")
+                .param("id", value)
+                .path()
+                .unwrap();
+            assert_eq!(path, format!("/x/{sent}"), "{value:?}");
         }
     }
 

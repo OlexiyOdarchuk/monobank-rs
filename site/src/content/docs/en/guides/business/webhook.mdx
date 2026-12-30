@@ -28,15 +28,14 @@ Handle both events and make each action safe to repeat.
 A token lasts `expires_in`, 600 seconds, and the receiver accepts it a minute or two
 longer, also on a server whose clock is up to a minute behind. Keep the clocks
 synchronised: a delivery with a token out of force is answered 401 and not sent
-again. To replace the token secret, add the new pair beside the old one
-(`TokenEndpoint::builder(..).add_credentials(new)`), save the new settings, and drop
-the old pair 12 minutes later or more. Without axum, pass the headers and the body
-(at most 64 KiB) to `TokenEndpoint::issue` and answer with what it returns: a token
-with `IssuedToken::response()` (200, JSON, `Cache-Control: no-store`, as the ready
-endpoints send it), a refusal with its `status()` and `body()`. A longer body, or one
-cut off, never reaches `issue`: answer with what `refuse_too_large` or
-`refuse_incomplete_body` returns, and `on_rejected` sees the refusal. To name
-your own setting when a pair is wrong, ask it before `build`:
+again. Without axum, pass the headers and the body (at most 64 KiB) to
+`TokenEndpoint::issue`. Answer a token with `IssuedToken::response()` (200, JSON,
+`Cache-Control: no-store`, as the ready endpoints send it), and a refusal with its
+`status()`, its `body()` and `Content-Type: application/json`. A longer body, or one cut
+off, never reaches `issue`: answer the same way with the refusal that `refuse_too_large` or
+`refuse_incomplete_body` returns, and `on_rejected` sees it.
+
+To name your own setting when a pair is wrong, ask it before `build`:
 `TokenCredentials::problem()` says what the endpoint would refuse it for.
 
 On actix-web (the `actix-web` feature instead of `axum`), the same receiver gives
@@ -49,6 +48,31 @@ only, with the same answers and limits. The token address is served the same way
 Register `webhooks::WebhookSettings` with `Client::save_webhook` once both endpoints
 are running. The bank calls the token service immediately. Registering again
 replaces the previous settings.
+
+### Replace the token secret
+
+`save_webhook` replaces the token secret and the signing secret together.
+
+1. Add the new pair beside the old one in every instance
+   (`TokenEndpoint::builder(..).add_credentials(new)`). If the signing secret changes too, add
+   the new one the same way (`Receiver::builder(..).add_signing_secret(new)`).
+2. Wait 30 minutes after that rollout in which no instance was down and no delivery ended in a
+   way the bank repeats: no answer within 15 seconds, a 3xx, 408, 429 or 5xx. Then call
+   `save_webhook` with the new values.
+3. If it returned an error, keep the old values and call it again: the old settings may still
+   be in force. Once it succeeds, wait at least 30 minutes, then remove the old pair and the
+   old signing secret.
+4. Compare the statement with the payments received since before the change.
+
+Do not skip the wait in step 2: the old pair does not save a late repeat. A token is refused at
+most 12 minutes after it was issued, also while its pair is still configured, and the bank does
+not repeat a delivery answered with 401. The old pair stays because the bank may still ask for
+a token with it. The bank does not document which token a repeated delivery carries.
+
+If a secret has leaked, do not wait: call `save_webhook` as soon as every instance has the new
+values, and remove the old pair and the old signing secret right after it succeeds. If it
+returned an error, call it again at once; the old values go only after it succeeds. Find the
+payments lost in between in the statement.
 
 ## Handle a delivery
 

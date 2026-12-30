@@ -2,6 +2,7 @@
 //! server. The answers are built from the examples of the spec
 //! (`specs/installment.json`, the schemas' `example` values).
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -130,6 +131,23 @@ async fn create_qr_cart_errors() {
         client.create_qr_cart(&empty).await,
         Err(Error::InvalidRequest(_))
     ));
+    assert!(nothing_sent(&server).await);
+
+    // `count` is int32 in a QR cart too.
+    let too_many = QrCartRequest::new(
+        QrId::new("qr-abc-123"),
+        StoreOrderId::new(ORDER),
+        [Product::new("a", 2_147_483_648, uah(100))],
+        "https://x",
+    );
+    let error = client.create_qr_cart(&too_many).await.unwrap_err();
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .contains("a product count must be at most 2147483647"),
+        "{error}"
+    );
     assert!(nothing_sent(&server).await);
 }
 

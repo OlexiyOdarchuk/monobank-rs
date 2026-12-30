@@ -13,8 +13,8 @@
 //!    ([`InvoiceRequest::webhook_url`](crate::invoice::InvoiceRequest::webhook_url)).
 //! 3. At each change of the invoice's status the bank POSTs the invoice, in the form of
 //!    [`Client::invoice_status`](crate::Client::invoice_status), signed with `X-Sign`
-//!    ([`verify`]). Answer 200; anything else makes it try again (up to 3 times, no
-//!    timing given).
+//!    ([`verify`]). Answer 200; anything else makes it try again (up to 3 attempts in
+//!    all, no timing given).
 //!
 //! What to rely on:
 //!
@@ -60,7 +60,7 @@
 //! use monobank_acquiring::invoice::{Invoice, InvoiceStatus};
 //! use monobank_acquiring::webhook::Receiver;
 //!
-//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! # async fn run() -> Result<(), Box<dyn core::error::Error>> {
 //! let client = Client::new(std::env::var("MONO_ACQUIRING_TOKEN")?);
 //! let webhook = Receiver::new(client).into_router(|invoice: Invoice| async move {
 //!     if invoice.status == InvoiceStatus::Success {
@@ -129,7 +129,7 @@
 //!
 //! # Laravel for Rust
 //!
-//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.5.0)
+//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.7.0)
 //! runs on axum 0.8, http 1 and tokio 1, as the SDK does. Four things differ from a
 //! plain axum handler:
 //!
@@ -168,7 +168,7 @@
 //! mounts the receiver at the secret path from `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.
 //! By hand, the route file below is `monobank-laravel`'s
 //! [`examples/acquiring_by_hand.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank-laravel/examples/acquiring_by_hand.rs),
-//! compiled in CI against `laravel-rust` 0.5.0 (`tests/manual_pattern.rs` runs the same
+//! compiled in CI (`tests/manual_pattern.rs` runs the same
 //! pattern in each of the places above):
 //!
 //! ```ignore
@@ -262,19 +262,23 @@
 
 mod event;
 pub(crate) mod key;
+#[cfg(feature = "tokio")]
 mod receiver;
 mod verify;
 
 pub(crate) use event::BodyDigest;
 pub use event::parse;
 pub use key::{InvalidWebhookKey, WebhookKey};
+#[cfg(feature = "tokio")]
 pub use receiver::{DEFAULT_KEY_TIMEOUT, Receiver, ReceiverBuilder};
 pub use verify::verify;
 
+#[cfg(feature = "tokio")]
 pub use http::HeaderMap;
 pub use monobank_core::SignatureError;
+#[cfg(feature = "tokio")]
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL,
-    DedupKey, Deduper, Delivery, InvalidBody, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper,
-    Pending, WebhookError,
+    Deduper, Delivery, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
 };
+pub use monobank_core::webhook::{DedupKey, InvalidBody};

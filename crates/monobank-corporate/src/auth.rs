@@ -1,12 +1,19 @@
 //! Signing each request: `X-Time`, `X-Sign` and `X-Key-Id`.
+//!
+//! The signing itself is pure: the time comes in as an argument, so it builds without
+//! `std` and a device signs with its own clock. Only the front-ends' [`Authorizer`]
+//! reads the system clock.
 
-use std::sync::Arc;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+use alloc::sync::Arc;
 
-use http::header::{HeaderName, HeaderValue};
-use jiff::Timestamp;
-use monobank_core::{Authorizer, Error, InvalidRequest, Result, SignableRequest};
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+use monobank_core::{Authorizer, SignableRequest};
+use monobank_core::{Error, HeaderName, HeaderValue, Headers, InvalidRequest, Result};
 
+use crate::endpoints::{REGISTRATION, REGISTRATION_CANCEL, REGISTRATION_STATUS};
 use crate::key::CorporateKey;
+use crate::prelude::*;
 
 /// `X-Key-Id`: the id of the company's key.
 pub(crate) const X_KEY_ID: HeaderName = HeaderName::from_static("x-key-id");
@@ -28,69 +35,76 @@ pub(crate) fn string_to_sign(time: i64, actor: &str, path: &str) -> String {
     format!("{time}{actor}{path}")
 }
 
+/// Whether a call to `path` sends `X-Key-Id`. The registration calls do not: the spec
+/// lists none there (the key has no id at the bank yet; the bank checks the signature
+/// with `pubkey`).
+fn sends_key_id(path: &str) -> bool {
+    ![REGISTRATION, REGISTRATION_STATUS, REGISTRATION_CANCEL].contains(&path)
+}
+
+/// Signs a request for `path` at `time` (Unix seconds) with `key` and puts `X-Key-Id`
+/// (except for registration), `X-Time` and `X-Sign` into `headers`. The actor is read
+/// from the request's own `X-Request-Id` or `X-Permissions` in `headers`, so what is
+/// signed is what is sent.
+pub(crate) fn sign_into(
+    key: &CorporateKey,
+    path: &str,
+    time: i64,
+    headers: &mut Headers,
+) -> Result<()> {
+    let actor = actor(headers)?;
+    let message = string_to_sign(time, &actor, path);
+    let mut sign = HeaderValue::from_str(&key.sign(message.as_bytes()))
+        .map_err(|_| invalid("the signature is not a header value"))?;
+    // With its `X-Time` the signature is a valid request for 10 minutes: keep it out
+    // of HTTP/2 header tables and the `Debug` of the headers.
+    sign.set_sensitive(true);
+    if sends_key_id(path) {
+        let key_id = HeaderValue::from_str(key.key_id().as_str())
+            .map_err(|_| invalid("the key id is not a header value"))?;
+        headers.insert(X_KEY_ID, key_id);
+    }
+    headers.insert(X_TIME, HeaderValue::from(time));
+    headers.insert(X_SIGN, sign);
+    Ok(())
+}
+
 /// Signs every attempt of a request with the company's key.
 ///
 /// The transport calls it before each attempt, so a repeated request gets a new
 /// `X-Time` and a new signature (the bank refuses an `X-Time` more than 10 minutes off;
-/// go-audit C1). The actor is read from the request's own `X-Request-Id` or
-/// `X-Permissions` header, so what is signed is what is sent.
+/// go-audit C1).
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 #[derive(Debug, Clone)]
 pub(crate) struct CorporateAuth {
     key: Arc<CorporateKey>,
-    /// `false` for the registration calls: the spec lists no `X-Key-Id` there (the key
-    /// has no id at the bank yet; the bank checks the signature with `pubkey`).
-    send_key_id: bool,
 }
 
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 impl CorporateAuth {
-    /// Signs with `key` and sends its id.
+    /// Signs with `key`.
     pub(crate) fn new(key: Arc<CorporateKey>) -> Self {
-        Self {
-            key,
-            send_key_id: true,
-        }
+        Self { key }
     }
 
-    /// Signs with `key`, without `X-Key-Id` (registration).
-    pub(crate) fn without_key_id(key: Arc<CorporateKey>) -> Self {
-        Self {
-            key,
-            send_key_id: false,
-        }
-    }
-
-    /// The headers for `path` signed at `time` with `actor`; split out for tests with a
-    /// fixed time.
+    /// The headers for the request signed at `time`; split out for tests with a fixed
+    /// time.
     fn sign_at(&self, request: &mut SignableRequest<'_>, time: i64) -> Result<()> {
-        let actor = actor(request)?;
-        let message = string_to_sign(time, &actor, request.path());
-        let mut sign = HeaderValue::from_str(&self.key.sign(message.as_bytes()))
-            .map_err(|_| invalid("the signature is not a header value"))?;
-        // With its `X-Time` the signature is a valid request for 10 minutes: keep it out
-        // of HTTP/2 header tables and the `Debug` of the headers.
-        sign.set_sensitive(true);
-        let time = HeaderValue::from(time);
-        let headers = request.headers_mut();
-        if self.send_key_id {
-            let key_id = HeaderValue::from_str(self.key.key_id().as_str())
-                .map_err(|_| invalid("the key id is not a header value"))?;
-            headers.insert(X_KEY_ID, key_id);
-        }
-        headers.insert(X_TIME, time);
-        headers.insert(X_SIGN, sign);
-        Ok(())
+        // The path is borrowed from the request, the headers mutably: copy the path.
+        let path = request.path().to_owned();
+        sign_into(&self.key, &path, time, request.headers_mut())
     }
 }
 
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 impl Authorizer for CorporateAuth {
     fn authorize(&self, request: &mut SignableRequest<'_>) -> Result<()> {
-        self.sign_at(request, Timestamp::now().as_second())
+        self.sign_at(request, jiff::Timestamp::now().as_second())
     }
 }
 
 /// `X-Request-Id` if the request has it, else `X-Permissions`, else nothing.
-fn actor(request: &SignableRequest<'_>) -> Result<String> {
-    let headers = request.headers();
+fn actor(headers: &Headers) -> Result<String> {
     let value = headers
         .get(X_REQUEST_ID)
         .or_else(|| headers.get(X_PERMISSIONS));
@@ -108,6 +122,7 @@ fn invalid(message: &'static str) -> Error {
 }
 
 #[cfg(test)]
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
@@ -261,7 +276,7 @@ mod tests {
     #[test]
     fn the_signature_is_sensitive_and_registration_has_no_key_id() {
         let headers = sign(
-            &CorporateAuth::without_key_id(key()),
+            &CorporateAuth::new(key()),
             "/personal/auth/registration",
             None,
             "",

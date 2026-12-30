@@ -1,6 +1,7 @@
 //! Accounts, the statement and payments against a mock server. The answers are built
 //! from the examples of corp-api's spec (1.0.2) unless a test says otherwise.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -684,4 +685,22 @@ async fn prepare_payment_sends_additional_info_with_a_next_line_character() {
         body(&only_request(&server).await)["additionalInfo"],
         "за грудень\u{85}2026"
     );
+}
+
+#[tokio::test]
+async fn metadata_only_uses_the_successful_attempt() {
+    let (server, client) = setup_with(|b| b.retry(quick_retries())).await;
+    Mock::given(method("GET"))
+        .and(path("/ext/v1/accounts"))
+        .respond_with(ResponseTemplate::new(503).insert_header("x-rate-limit-remaining", "12"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount(&server, "GET", "/ext/v1/accounts", 200, "[]").await;
+    let response = client
+        .execute_with_metadata(monobank_business::calls::accounts().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(requests(&server).await.len(), 2);
+    assert_eq!(response.rate_limit_remaining, None);
 }
