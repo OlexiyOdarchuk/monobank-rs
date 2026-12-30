@@ -237,14 +237,24 @@ impl SignatureRequest {
     }
 
     /// Where the bank POSTs the status when it changes (`callbackUrl`): `https`, with
-    /// a host. Not authenticated: see the [module docs](self).
+    /// a host, sent as written (no spaces, line breaks, backslashes or `https:host`).
+    /// Not authenticated: see the [module docs](self).
     #[doc(alias = "callbackUrl")]
     pub fn callback_url(mut self, url: impl Into<String>) -> Self {
         self.callback_url = Some(url.into());
         self
     }
 
-    /// Where the client is sent after signing (`redirectUrl`).
+    /// Where the client is sent after signing (`redirectUrl`): `https`, with a host,
+    /// without a user name, password or fragment, or an application's own scheme
+    /// (`myapp://auth/done`, `com.example.app:/done`) to come back to the app. `http`,
+    /// `javascript`, `data`, `file`, `blob`, `vbscript`, `about`, `filesystem` and
+    /// `view-source` are refused, as are spaces, control characters and backslashes.
+    ///
+    /// Any application on the phone can register the same scheme and receive the
+    /// redirect, or open it without any signing. Do not take the redirect for a
+    /// signature: ask the bank with
+    /// [`Client::signature_status`](crate::LinkClient::signature_status).
     #[doc(alias = "redirectUrl")]
     pub fn redirect_url(mut self, url: impl Into<String>) -> Self {
         self.redirect_url = Some(url.into());
@@ -262,7 +272,7 @@ impl SignatureRequest {
             check::url(url, "the callback URL")?;
         }
         if let Some(url) = &self.redirect_url {
-            check::url(url, "the redirect URL")?;
+            check::redirect_url(url, "the redirect URL")?;
         }
         Ok(())
     }

@@ -21,3 +21,7 @@
 - monobank-corporate: webhook, callback, redirect and document URLs with anything the
   URL parser would correct or drop (`https:host`, backslashes, spaces, line breaks, an
   empty user name, a broken `%` escape) are refused before sending.
+- monobank-corporate: `SignatureRequest::redirect_url` may use an application's own
+  scheme (`myapp://auth/done`). `http`, loopback included, and the schemes a browser
+  runs or reads itself are refused; check the signature with the bank, as any
+  application can register the same scheme.

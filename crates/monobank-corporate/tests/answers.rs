@@ -363,3 +363,40 @@ async fn a_send_id_of_only_spaces_is_refused() {
     }
     assert_eq!(support::request_count(&server).await, 0);
 }
+
+/// The redirect goes out as written; the webhook and callback URLs stay `https`.
+#[tokio::test]
+async fn only_the_redirect_url_takes_an_applications_scheme() {
+    const APP: &str = "myapp://auth/s3cret";
+    let document = || Document::new("n", "a".repeat(64), DocumentType::Pdf);
+    let (server, client) = setup().await;
+    let body = r#"{"requestId":"r","deeplink":"https://mbnk.app/s"}"#;
+    mount(&server, "POST", "/personal/signature/create", 200, body).await;
+    let request = SignatureRequest::new([document()]).redirect_url(APP);
+    assert!(!format!("{request:?}").contains("s3cret"), "{request:?}");
+    client.create_signature(&request).await.unwrap();
+    let sent: Value = serde_json::from_slice(&support::only_request(&server).await.body).unwrap();
+    assert_eq!(sent["redirectUrl"], APP);
+
+    let (server, client) = setup().await;
+    let callback = SignatureRequest::new([document()]).callback_url(APP);
+    let results = [
+        client.create_signature(&callback).await.map(drop),
+        client
+            .request_access(&AccessRequest::new().callback(APP))
+            .await
+            .map(drop),
+        client.set_webhook(APP).await,
+        client
+            .create_signature(&SignatureRequest::new([document().link(APP)]))
+            .await
+            .map(drop),
+    ];
+    for result in results {
+        assert!(
+            matches!(result, Err(Error::InvalidRequest(_))),
+            "{result:?}"
+        );
+    }
+    assert_eq!(support::request_count(&server).await, 0);
+}

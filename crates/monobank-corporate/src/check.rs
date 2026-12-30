@@ -48,6 +48,57 @@ pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
     url_text(url, what)
 }
 
+/// Schemes a redirect may not use: a browser runs them or reads them itself.
+const BROWSER_SCHEMES: [&str; 9] = [
+    "http",
+    "javascript",
+    "data",
+    "file",
+    "blob",
+    "vbscript",
+    "about",
+    "filesystem",
+    "view-source",
+];
+
+/// `redirectUrl`, where the client's browser goes: `https` with the rules of [`url`],
+/// or an application's own scheme (`myapp://done`), of which only the text is checked:
+/// a scheme as RFC 3986 writes it that is not one of [`BROWSER_SCHEMES`], and no
+/// spaces, control characters or backslashes. Messages never quote the URL.
+pub(crate) fn redirect_url(redirect: &str, what: &'static str) -> Result<()> {
+    if redirect
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+        || redirect.contains('\\')
+    {
+        return Err(invalid(format!(
+            "{what} must not have spaces, line breaks, control characters or backslashes"
+        )));
+    }
+    let scheme = redirect
+        .split_once(':')
+        .map(|(scheme, _)| scheme)
+        .filter(|scheme| {
+            scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        })
+        .ok_or_else(|| invalid(format!("{what} is not a valid absolute URL")))?;
+    if scheme.eq_ignore_ascii_case("https") {
+        return url(redirect, what);
+    }
+    if BROWSER_SCHEMES
+        .iter()
+        .any(|refused| scheme.eq_ignore_ascii_case(refused))
+    {
+        return Err(invalid(format!(
+            "{what} must be https or an application's own scheme"
+        )));
+    }
+    Ok(())
+}
+
 /// The rules of [`url`] checked on the text, without a URL parser (`url` does not
 /// build for every chip). The host is letters, digits,
 /// `-` and `.` in labels that are not empty and do not start or end with `-`, four decimal numbers of 255 or less, or an IPv6
@@ -378,6 +429,74 @@ mod tests {
     const TAILS: [&str; 4] = ["", "/", "/cb?x=1", "?x"];
     #[cfg(feature = "std")]
     const SCHEMES: [&str; 3] = ["https://", "http://", "HTTPS://"];
+
+    /// `redirectUrl` takes an application's own scheme; what a browser runs or reads
+    /// itself is refused, and `https` keeps the rules of the other URLs.
+    #[test]
+    fn a_redirect_may_use_an_applications_scheme() {
+        for ok in [
+            "https://example.com/signed",
+            "HTTPS://example.com/signed?x=1",
+            "myapp://auth/done",
+            "com.example.app:/done",
+            "com.example.app:done",
+            "my-app+v2://done?state=1#part",
+            "MyApp://",
+        ] {
+            assert!(redirect_url(ok, "u").is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://example.com/s3cret",
+            "http://127.0.0.1/s3cret",
+            "HtTp://localhost/s3cret",
+            "javascript:s3cret()",
+            "JavaScript://s3cret",
+            "data:text/html,s3cret",
+            "DATA:,s3cret",
+            "file:///s3cret",
+            "File:/s3cret",
+            "blob:https://example.com/s3cret",
+            "vbscript:s3cret",
+            "VBScript:s3cret",
+            "about:s3cret",
+            "filesystem:https://example.com/s3cret",
+            "view-source:https://example.com/s3cret",
+            // `https` as the other URLs.
+            "https:example.com/s3cret",
+            "https:///s3cret",
+            "https://user@example.com/s3cret",
+            "https://example.com/s3cret#part",
+            // In every scheme.
+            "myapp://auth/s3 cret",
+            " myapp://s3cret",
+            "myapp://s3cret\n",
+            "myapp://s3\tcret",
+            "myapp://s3cret\u{0}",
+            "myapp://s3cret\u{a0}",
+            "myapp:\\s3cret",
+            "myapp://auth\\s3cret",
+            " javascript:s3cret",
+            "java\nscript:s3cret",
+            // No scheme.
+            "",
+            "s3cret",
+            "/s3cret",
+            "//example.com/s3cret",
+            "://s3cret",
+            "1app://s3cret",
+            "my_app://s3cret",
+            "my%61pp://s3cret",
+            "прог://s3cret",
+        ] {
+            let error = redirect_url(bad, "the redirect URL").expect_err(bad);
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{bad:?}: {error:?}"
+            );
+            let text = format!("{error} {error:?}");
+            assert!(!text.contains("s3"), "{bad:?}: {text}");
+        }
+    }
 
     /// What the parser would correct or drop is refused: the bank gets the text, not
     /// what was parsed from it. Both checks, with a parser and without one.
