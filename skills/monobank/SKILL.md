@@ -1,6 +1,6 @@
 ---
 name: monobank
-description: "Write correct Rust code for the monobank (Ukraine) APIs with the unofficial monobank-rs SDK: exchange rates, public jars, personal accounts and statements, acquiring payments, webhooks, errors, rate limits and money. Use when code has `use monobank::` or a monobank_* crate, calls api.monobank.ua or the acquiring API, handles a monobank webhook or X-Token, or uses the monobank-laravel package in a Laravel for Rust app."
+description: "Write correct Rust code for the monobank (Ukraine) APIs with the unofficial monobank-rs SDK: exchange rates, public jars, personal accounts and statements, acquiring payments, company accounts (corp-api), installments (Покупка частинами), the providers API, Open Banking, webhooks, errors, rate limits and money. Use when code has `use monobank::` or a monobank_* crate, calls api.monobank.ua or the acquiring API, handles a monobank webhook or X-Token, or uses the monobank-laravel package in a Laravel for Rust app."
 ---
 
 # monobank-rs
@@ -33,18 +33,16 @@ plus `monobank::types` and `monobank::webhook` (the parts of a webhook receiver)
 | Money, currencies, merchant categories | always | `monobank::{Money, Currency, Mcc}`, `monobank::types` |
 | Errors, retries, limiter, secrets | always | `monobank::{Error, RetryPolicy, IntervalLimiter, Secret}` |
 
-This skill covers what the table lists. For the `corporate`, `business`, `installment` and
-`openbanking` features read the docs of their module (`cargo doc -p monobank --all-features`) first
-and use only names you find there: never invent an API for them. Each has one compiled program in
-`crates/monobank/examples/`: `corporate_access`, `business_statement`, `installment_order` (sandbox
-only), `openbanking_accounts`.
+The other four APIs have a reference each; read it before you write code for them:
+`references/business.md` (corp-api for companies), `references/corporate.md` (providers API,
+monoКЕП), `references/installment.md` (Покупка частинами) and `references/openbanking.md`.
 
 In a Laravel for Rust app do not wire the clients by hand: add the
 `monobank-laravel` crate (`cargo add monobank-laravel --features personal`, one feature per
 API). `monobank_laravel::MonobankServiceProvider` builds the clients from `MONOBANK_*`
 variables, `monobank_laravel::webhooks` mounts the webhook routes outside the `web` group (its CSRF
 check would answer the bank 403), and each verified delivery is an event for a `#[listener]`
-(`#[listener(queued)]` for slow work: the bank waits 5 s). The webhook address ends in a secret
+(`#[listener(queued)]` for slow work, not for `BusinessWebhook`: the bank waits 5 s). The webhook address ends in a secret
 segment from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` or `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`:
 never print or log it. The corp-api route (`POST /webhooks/monobank/business`, event
 `BusinessWebhook`) needs `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` and the tokens of a token
@@ -52,7 +50,7 @@ endpoint: the package serves one at `POST /webhooks/monobank/business/token` fro
 `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (the same login
 and token secret as in `save_webhook`), or the app registers a `BusinessWebhookTokens`
 singleton for its own; with neither, `monobank_laravel::webhooks` leaves that route off (404),
-with one of the two the app does not start. Guide: <https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/>.
+with one of the two the app does not start. More: `references/laravel.md`. Guide: <https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/>.
 
 ## Rules that are easy to get wrong
 
@@ -90,8 +88,10 @@ with one of the two the app does not start. Guide: <https://monobank.ishawyha.de
 
 - Every name you use exists: `cargo doc -p monobank --all-features --open`, or grep the source. If a
   method is not in the references, check the source before using it.
-- Code you show compiles: copy from `crates/monobank/examples/` (`rates`, `jar_progress`, `jar_payments`,
-  `client_info`, `statements`, `errors`, `money`), do not rewrite from memory.
+- Code you write compiles: run `cargo check`. Start from a compiled example (`rates`, `jar_progress`,
+  `jar_payments`, `client_info`, `statements`, `errors`, `money` and others): they are in
+  `crates/monobank/examples/` of <https://github.com/OlexiyOdarchuk/monobank-rs>, not in the user's
+  project.
 - A live example needs `MONO_TOKEN` in the environment and prints no personal data.
 
 ## Read next
@@ -100,3 +100,6 @@ with one of the two the app does not start. Guide: <https://monobank.ishawyha.de
 - `references/errors-and-limits.md`: error handling, retries, limiter, the bank's limits.
 - `references/money.md`: `Money`, `Currency`, `Mcc`.
 - `references/webhooks.md`: rules for webhooks and the parts that exist.
+- `references/business.md`, `references/corporate.md`, `references/installment.md`,
+  `references/openbanking.md`: the other APIs, one file each.
+- `references/laravel.md`: the `monobank-laravel` package.
