@@ -98,9 +98,12 @@
 //! and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, the new one into the two
 //! variables above, in every instance. When to call `save_webhook`, when to remove the old
 //! pair and what to check then: "Replacing the secret" of
-//! `monobank::business::webhook::TokenEndpoint`. The variables hold one signing secret, so
-//! pass the same one to `save_webhook`; to replace it too, register your own `Receiver`
-//! with both (`ReceiverBuilder::add_signing_secret`) in `with_services`.
+//! `monobank::business::webhook::TokenEndpoint`.
+//!
+//! `save_webhook` replaces the signing secret together with the token pair. If it changes,
+//! put the old one into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` and the new
+//! one into `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` in the same rollout: the receiver
+//! accepts a delivery signed with either. Remove the old one with the old pair.
 //!
 //! An app's own `TokenEndpoint` in `with_services` (an `on_rejected` hook, more pairs)
 //! replaces the provider's for the route and for the receiver's tokens. An app's own

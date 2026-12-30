@@ -880,7 +880,12 @@ refuse, a blank credential, half of the installment pair, half of the Open Banki
 Open Banking environment that is neither `production` nor `stage`,
 `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` both set, or
 `MONOBANK_ACQUIRING_TOKEN` equal to `MONOBANK_PERSONAL_TOKEN` (a test token in the
-production slot), naming the variables. `MONOBANK_ACQUIRING_TEST_TOKEN` gives the
+production slot), naming the variables. It also fails on a `MONOBANK_*` variable of the
+process that is not valid UTF-8, which laravel-rust would leave out without a word (#440);
+not looked at under `APP_ENV=testing`. When the app's `Env` lacks any of the process's other
+variables (`replace_env`, or one overridden with no value) it only logs a warning with the
+names, so a test does not depend on the machine and the check never goes off in silence.
+`MONOBANK_ACQUIRING_TEST_TOKEN` gives the
 acquiring client built with `Mode::Test` (the mode travels with the credential, so no
 flag can be left on in production; a test token equal to the personal token is what it
 is, and allowed); the app starts, but logs a warning, when it is set while `APP_ENV` is
@@ -915,7 +920,9 @@ logged, and seen by the `on_rejected` of a receiver the app registers. Laravel r
 `MemoryDeduper`. A claim cut off by a deploy or a kill runs out with its lease.
 The corp-api route (#91), `business_routes`, is `POST /webhooks/monobank/business` with no
 secret segment (each event carries a Bearer token and an HMAC). Its receiver needs the
-`signingSecret`, `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, and the tokens of the token
+`signingSecret`, `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` (and an optional
+`..._PREVIOUS_SIGNING_SECRET` while it is replaced, only beside the current one and different
+from it), and the tokens of the token
 endpoint. The package serves that endpoint too (#248): with
 `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (and an
 optional `..._PREVIOUS_LOGIN`/`..._PREVIOUS_TOKEN_SECRET` pair while the secret is

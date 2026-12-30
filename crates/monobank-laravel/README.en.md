@@ -102,14 +102,17 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
   refusals before sending (`Error::InvalidRequest`), though they are the app's mistakes;
   match the error in the handler to answer those differently. Set another status in
   `with_errors`.
-- A variable set without its API's feature does not stop the start: the boot logs a
-  warning that names the variable and the feature.
-- The app does not start when `MONOBANK_USER_AGENT` holds anything but printable ASCII and
-  spaces, a variable is set but blank (only spaces), only one of the
-  installment pair or of the Open Banking certificate and key is set, both acquiring
-  tokens are set, the Open Banking environment is neither `production` nor `stage`, or
-  `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`. The message names the
-  variable, never its value. The package makes no call to the bank at startup.
+- A variable set without its API's feature does not stop the start (unless it is not valid
+  UTF-8): the boot logs a warning that names the variable and the feature.
+- The app does not start when a `MONOBANK_*` variable of the process is not valid UTF-8 (not
+  checked under `APP_ENV=testing`; only a warning when the app's `Env` does not look like the
+  process's), when `MONOBANK_USER_AGENT` holds anything but printable ASCII and spaces, a
+  variable is set but blank (only spaces), only one of the installment pair or of the Open
+  Banking certificate and key is set, both acquiring tokens are set, the business webhook's
+  previous signing secret is set without the current one or equals it, the Open Banking
+  environment is neither `production` nor `stage`, or `MONOBANK_ACQUIRING_TOKEN` equals
+  `MONOBANK_PERSONAL_TOKEN`. The message names the variable, never its value. The package
+  makes no call to the bank at startup.
 - Tokens are held as `Secret`, so `Debug` shows `***`.
 
 ## Webhooks
@@ -140,11 +143,13 @@ serves that endpoint: set the webhook's `login` and `token_secret` in
 32 bytes), mount `business_token_routes` (or `webhooks`), and give the bank
 `<origin>/webhooks/monobank/business/token` as `token_url`; the route's tokens are the ones
 the corp-api route accepts. While the secret is replaced, the old pair goes into
-`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`.
-With a token endpoint of your own, register a `BusinessWebhookTokens` in `with_services`
-instead. With neither the signing secret nor tokens, `monobank_laravel::webhooks` leaves
-this route off (404, one `info` line in the log); with only one of the two the app does not
-start. The token route under `webhooks` is off the same way without the token credentials.
+`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`,
+and the old `signingSecret`, if it changes too, into
+`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`: the receiver accepts deliveries signed with
+either. With a token endpoint of your own, register a `BusinessWebhookTokens` in `with_services`
+instead. With neither the signing secret nor tokens, `monobank_laravel::webhooks` leaves this
+route off (404, one `info` line in the log); with only one of the two the app does not start. The
+token route under `webhooks` is off the same way without the token credentials.
 
 The app's own `monobank::business::webhook::Receiver` turns the route on too, so it needs a
 `BusinessWebhook` listener. Make the webhook's `hook_url` from your origin and

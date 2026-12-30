@@ -89,7 +89,7 @@ middleware вашого API, і перевірка авторизації там
 | Покупка частинами | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
 | corporate (провайдери) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, за потреби `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
-| вебхук corp-api | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | підпис подій, див. [Вебхук corp-api](#вебхук-corp-api) |
+| вебхук corp-api | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, необов'язкова `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` | підпис подій, див. [Вебхук corp-api](#вебхук-corp-api) |
 | token endpoint corp-api | `MONOBANK_BUSINESS_WEBHOOK_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, необов'язкові `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET` | `monobank::business::webhook::TokenEndpoint`, див. [Вебхук corp-api](#вебхук-corp-api) |
 | назва застосунку | `MONOBANK_USER_AGENT`, необов'язкова | ваш застосунок у `User-Agent` кожного клієнта вище: `shop/2.0 monobank-rs/<version>` |
 | адреси вебхуків | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | секретний останній сегмент маршрутів, див. [Вебхуки](#вебхуки) |
@@ -190,9 +190,10 @@ routing.routes(monobank_laravel::webhook::business_token_routes);
   `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, нову — у дві змінні вище, у кожному
   екземплярі, а далі йдіть за [кроками гайду з вебхука
   business](/rust/guides/business/webhook/#замініть-секрет-токенів): коли викликати
-  `save_webhook` і коли прибрати стару пару. Змінні вміщують один секрет підпису, тож
-  передайте в `save_webhook` той самий; щоб замінити і його, додайте у `with_services` власний
-  `monobank::business::webhook::Receiver` з обома секретами (`add_signing_secret`).
+  `save_webhook` і коли прибрати стару пару. Якщо змінюється й секрет підпису, тим самим
+  оновленням запишіть старий у `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`, а новий у
+  `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`: маршрут приймає доставки, підписані будь-яким із
+  них. Старий прибирайте разом зі старою парою.
 - Token secret коротший за 32 байти чи пара без однієї половини зупиняють старт.
 - Власний `monobank::business::webhook::TokenEndpoint` у `with_services` (хук `on_rejected`,
   більше пар) замінює пакетний для обох маршрутів. Хук бачить усі відмови, крім двох, на які
@@ -389,6 +390,11 @@ panicked`), але не текст паніки: це довільний тек�
 Під час запуску пакет не звертається до банку. Він зупиняє запуск з повідомленням, що називає
 змінну й ніколи її значення, коли:
 
+- `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` задано без поточного секрету підпису або вона дорівнює йому;
+- значення змінної `MONOBANK_*` у середовищі процесу не є UTF-8: Laravel пропустив би її, ніби
+  вона не задана. Під `APP_ENV=testing` це не перевіряється. Якщо `Env` застосунку не схожий
+  на середовище процесу (`replace_env` або змінну процесу перевизначено порожнім значенням),
+  запуск триває з попередженням, що називає змінну;
 - змінну задано, але вона порожня (самі пробіли), або задано лише одну змінну з пари (ідентифікатор
   і секрет магазину Покупки частинами, сертифікат і ключ Open Banking);
 - у `MONOBANK_USER_AGENT` є щось, крім друкованих символів ASCII та пробілів;
@@ -402,8 +408,8 @@ panicked`), але не текст паніки: це довільний тек�
 - `MONOBANK_OPENBANKING_ENVIRONMENT` чи `MONOBANK_OPENBANKING_ROOT_CERT_FILE` задано без
   сертифіката й ключа.
 
-Змінна, задана без feature свого API, запуску не зупиняє: у журнал іде попередження з назвою
-змінної й feature.
+Змінна, задана без feature свого API, запуску не зупиняє (якщо вона є UTF-8): у журнал іде
+попередження з назвою змінної й feature.
 
 ## Без пакета
 
