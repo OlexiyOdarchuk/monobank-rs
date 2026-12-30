@@ -468,3 +468,57 @@ fn an_unknown_webhook_type_stays_out_of_the_payload_and_may_show_in_the_link() {
     assert!(!reports[0].payload().contains("Petrenko"));
     assert!(reports[0].warn(Sending::Off).contains("PetrenkoTransfer"));
 }
+
+/// `Call::map_with_headers` makes a value of the model and the answer's headers, so the
+/// call's type is not the model: the reports still check the model, also after `map`.
+#[tokio::test]
+async fn a_call_mapped_with_the_headers_reports_on_its_model() {
+    use crate::Call;
+
+    fn call() -> Call<(ClientInfo, Option<String>)> {
+        Call::<ClientInfo>::json(ApiRequest::get("/personal/client-info")).map_with_headers(
+            |info, headers| {
+                let note = headers.get_str("x-private-4149").map(str::to_owned);
+                (info, note)
+            },
+        )
+    }
+
+    let route = "/personal/client-info";
+    let place = "GET /personal/client-info";
+    let mock = server(
+        route,
+        200,
+        &client_info("withHeadersCard", "1"),
+        "application/json",
+    )
+    .await;
+    let (_, note) = transport(&mock)
+        .execute_call(call(), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(note.as_deref(), Some("leak-comment-7f3a"));
+    let reports = noticed(place, "unknown-value");
+    assert!(
+        reports.iter().any(|r| r.value == "withHeadersCard"),
+        "{reports:?}"
+    );
+
+    let mock = server(
+        route,
+        200,
+        &client_info("mappedCard", "1"),
+        "application/json",
+    )
+    .await;
+    let note = transport(&mock)
+        .execute_call(call().map(|(_, note)| note), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(note.as_deref(), Some("leak-comment-7f3a"));
+    let reports = noticed(place, "unknown-value");
+    assert!(
+        reports.iter().any(|r| r.value == "mappedCard"),
+        "{reports:?}"
+    );
+}

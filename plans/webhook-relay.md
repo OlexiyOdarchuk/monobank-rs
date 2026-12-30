@@ -197,7 +197,9 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
     (2026-12-30): the old URL gets events until the save commits, and goes on if it
     fails. Held, it would lose what comes during a save that succeeds: the old URL would
     drop it, and the new one gets only what comes after. What the old target still has
-    queued at the commit (a retry) is dropped with it, as before.
+    queued at the commit is dropped with it, as before: a retry, or any first attempt that
+    has not started. So an event is queued for exactly one URL, which does not mean it
+    reaches it. #436 is about moving what was not yet attempted to the new URL.
   - A hold starts nothing new: an attempt already sending when it begins is not stopped,
     and a job taken just before it goes back to its place in the queue, ahead of what came
     later. The queue's bound counts it: if the queue got full meanwhile, the oldest is
@@ -486,9 +488,9 @@ the ones the first draft left open decided by recommendation while the owner was
   the scope as it is when pulled; one that no longer passes is skipped and counted. The
   mailbox is removed once its key's revocation is saved (until then it keeps queueing and
   hands out nothing, and after a failed save it is kept); when the key expires, at the next
-  `drop_expired` or the 24 h tidy, and nothing reaches it meanwhile; and when it has not
-  pulled for 24 h (checked on the next event or pull, no timer). In memory only. It is not a
-  target: not in `/relay/v1/targets`, not counted in `max_targets`.
+  change, the first delivery due to a target of an expired key, or the 24 h tidy, and
+  nothing reaches it meanwhile; and when it has not pulled for 24 h (checked on the next
+  event or pull, no timer). In memory only. It is not a target: not in `/relay/v1/targets`, not counted in `max_targets`.
 - **Memory.** 256 keys × 1024 events bound the count; a byte cap bounds the memory: 64
   MiB in total over every mailbox by default (`max_pull_bytes`, at least the
   receiver's body limit), each distinct body counted once (bodies
@@ -558,6 +560,35 @@ the ones the first draft left open decided by recommendation while the owner was
   none).
 - Redirects are never followed. Environment proxies (`HTTP(S)_PROXY`) are never used.
 - A paused target gets nothing and queues nothing.
+- Who gets an event is decided where it is queued, in one step with the queueing: a change
+  of the targets or keys comes before all of it or after (Rust: under the lock of the
+  keys and targets). So an event that waits for the account check or the relay record
+  while a slot's URL is replaced is queued for exactly one of the two URLs (if that is the
+  old one, it may still be dropped before its first attempt, see "Hold, then release" and
+  #436). An earlier look
+  only spares an event nobody wants the account check and the record; one with no taker at
+  that moment is done, whatever is registered later. If nobody wants the event any more
+  when it is to be queued, its record is released, not confirmed, so the bank's redelivery
+  goes to whoever wants it then.
+- A removal of a target, or the revocation or expiry of its key, drops its queue with one
+  `warn`: the target's id and the number of deliveries, never the URL, the body or the
+  key. A pause says so in words of its own. An attempt in flight is finished; it is not
+  retried. After it the target's task ends. A delivery taken from the queue just before,
+  whose attempt had not started, and one whose attempt fails after it get a `warn` of the
+  same kind, one for all that end together: deliveries that succeeded, those in these
+  warnings and those dropped by the schedule add up to what was queued.
+- No warning about dropped events is written while the relay holds a lock that deliveries
+  or `Relay::targets` need (Rust: they are collected and written once it is free), so a
+  slow log does not hold up deliveries and a `tracing` subscriber may read the relay. A
+  change's warnings are written before the next change starts: a subscriber must not start
+  a change or `shutdown` and wait for it.
+- Nothing runs at the moment a key expires. The first delivery due after it removes the
+  key's targets and mailbox, as the next change would, so the whole queue goes at once
+  (Rust: in a task of its own, which waits for the change being saved; the target is held
+  meanwhile). A new expiry being saved at that moment wins: the queue is then delivered.
+  Nothing is written for it: a load, or the next change, drops the key from the file.
+- A delivery whose event its target no longer gets when it is due (the filter or the
+  key's scope changed) is dropped and counted, with a `debug` event: the target's id.
 
 ### Hops and loops
 

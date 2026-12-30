@@ -309,6 +309,78 @@ fn build_refuses_bad_credentials() {
 }
 
 #[test]
+fn a_pair_says_its_own_problem() {
+    let good = "s".repeat(32);
+    for (login, secret, problem) in [
+        ("l", good.clone(), None),
+        ("", good, Some(CredentialsProblem::EmptyLogin)),
+        ("l", String::new(), Some(CredentialsProblem::EmptySecret)),
+        ("l", "s".repeat(31), Some(CredentialsProblem::ShortSecret)),
+        // In bytes: 16 two-byte letters are enough, 15 and one byte are not.
+        ("l", "ї".repeat(16), None),
+        (
+            "l",
+            format!("{}s", "ї".repeat(15)),
+            Some(CredentialsProblem::ShortSecret),
+        ),
+        // The login is checked first.
+        ("", String::new(), Some(CredentialsProblem::EmptyLogin)),
+    ] {
+        assert_eq!(
+            pair(login, &secret).problem(),
+            problem,
+            "{login:?} {secret:?}"
+        );
+    }
+}
+
+#[test]
+fn a_build_error_names_the_first_bad_pair_by_its_place_and_problem() {
+    let good = "s".repeat(32);
+    let short = "s".repeat(31);
+    for (first, more, text) in [
+        (
+            pair("", &good),
+            vec![pair("", "")],
+            "token endpoint credentials 0: the login is empty",
+        ),
+        (
+            pair("l", &good),
+            vec![pair("l", "")],
+            "token endpoint credentials 1: the token secret is empty",
+        ),
+        (
+            pair("l", &good),
+            vec![pair("l", &good), pair("l", &short)],
+            "token endpoint credentials 2: the token secret is shorter than 32 bytes",
+        ),
+    ] {
+        let err = more
+            .into_iter()
+            .fold(
+                TokenEndpoint::builder(first),
+                TokenEndpointBuilder::add_credentials,
+            )
+            .build()
+            .unwrap_err();
+        assert_eq!(err.to_string(), format!("invalid request: {text}"));
+    }
+}
+
+#[test]
+fn the_answer_with_a_token_is_200_json_and_not_cached() {
+    let issued = endpoint()
+        .issue_at(&json_headers(), &request(LOGIN, SECRET), at(AT))
+        .unwrap();
+    let answer = issued.response();
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.headers()["content-type"], "application/json");
+    assert_eq!(answer.headers()["cache-control"], "no-store");
+    assert_eq!(answer.headers().len(), 2);
+    assert_eq!(answer.body(), &issued.body());
+}
+
+#[test]
 fn issues_the_token_of_the_minute() {
     let issued = endpoint()
         .issue_at(&json_headers(), &request(LOGIN, SECRET), at(AT))
