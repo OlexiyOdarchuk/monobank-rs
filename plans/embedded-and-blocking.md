@@ -261,10 +261,13 @@ Built in #163 (core). What the code showed:
   system's roots, as reqwest's rustls backend), `native-tls` to
   `native-tls-no-default`. A root certificate replaces the system's roots in the
   blocking client (ureq has no way to add one to the platform verifier).
-- Left for later: a client certificate in the blocking client (ureq 3.6 panics in the
-  handshake on a key that does not match its certificate; Open Banking's blocking
-  client checks the pair first or waits), and reports of undocumented behaviour from
-  the blocking client (they need the async client).
+- A client certificate in the blocking client came with Open Banking (#174). ureq 3.6
+  panics in the handshake on a key that does not match its certificate, so with
+  `rustls` core checks the pair when the client is built, with the provider ureq then
+  uses. With `native-tls` alone a wrong key fails the first request, and Windows refuses
+  the certificate at build.
+- Left for later: reports of undocumented behaviour from the blocking client (they need
+  the async client).
 
 Scope in 1.0: every API call and the personal statement stream (as an `Iterator`).
 Blocking webhook receivers: 1.x; `verify` and `parse` are already public pure functions,

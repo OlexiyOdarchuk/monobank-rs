@@ -96,8 +96,11 @@
 //!
 //! To replace the secret, put the old pair into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`
 //! and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, the new one into the two
-//! variables above, call `save_webhook` with the new pair, and remove the old pair 12
-//! minutes later or more: until then tokens issued for it can still arrive.
+//! variables above, in every instance. When to call `save_webhook`, when to remove the old
+//! pair and what to check then: "Replacing the secret" of
+//! `monobank::business::webhook::TokenEndpoint`. The variables hold one signing secret, so
+//! pass the same one to `save_webhook`; to replace it too, register your own `Receiver`
+//! with both (`ReceiverBuilder::add_signing_secret`) in `with_services`.
 //!
 //! An app's own `TokenEndpoint` in `with_services` (an `on_rejected` hook, more pairs)
 //! replaces the provider's for the route and for the receiver's tokens. An app's own
@@ -871,7 +874,6 @@ pub async fn business_token(
     delivery: RawDelivery,
 ) -> laravel::Result<laravel::axum::response::Response> {
     use laravel::axum::response::IntoResponse as _;
-    use laravel::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 
     let RawDelivery { headers, body } = delivery;
     let body = match body {
@@ -888,14 +890,10 @@ pub async fn business_token(
         Err(Unread::Failed(_)) => return Ok(endpoint.refuse_incomplete_body().into_response()),
     };
     Ok(match endpoint.issue(&headers, &body) {
-        Ok(issued) => (
-            StatusCode::OK,
-            [
-                (CONTENT_TYPE, "application/json"),
-                (CACHE_CONTROL, "no-store"),
-            ],
-            issued.body(),
-        )
+        // The answer the ready endpoints send, so the two cannot drift.
+        Ok(issued) => issued
+            .response()
+            .map(laravel::axum::body::Body::from)
             .into_response(),
         Err(error) => error.into_response(),
     })

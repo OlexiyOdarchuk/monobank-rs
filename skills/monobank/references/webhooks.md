@@ -139,13 +139,10 @@ impl Deduper for TableDeduper {
   `Receiver::into_router` is a ready `axum::Router`, with the `actix-web` feature
   `Receiver::into_actix_resource(path, handler)` a ready `actix_web::Resource` with the same
   answers (set the URL without a trailing slash; clone the receiver into the `HttpServer::new`
-  factory). The acquiring, installment and business receivers have both too; the
-  business `TokenEndpoint` has only `into_router` so far, so on actix-web read the body
-  up to `MAX_TOKEN_REQUEST_BYTES`, call `TokenEndpoint::issue` and answer
-  `IssuedToken::body` or `TokenError::status` with `TokenError::body`
-  (`TokenEndpoint::refuse_too_large` and `refuse_incomplete_body` for a body not read
-  whole). A whole app on either framework (a client in the state, the
-  receiver, the relay's API, the relay stopped before the server on Ctrl+C):
+  factory). The acquiring, installment and business receivers have both too, and so does
+  the business `TokenEndpoint` (`into_router`, `into_actix_resource(path)`). A whole app on
+  either framework (a client in the state, the receiver, the relay's API, the business
+  token endpoint, the relay stopped before the server on Ctrl+C or SIGTERM, within a time limit):
   `crates/monobank/examples/web_axum.rs` and `web_actix.rs`. Run
   the receiver in a task of its own, as its docs say. Read `cargo doc -p monobank --all-features`
   for the exact signatures. Other APIs (acquiring) and other frameworks: look for a `webhook`
@@ -200,6 +197,10 @@ impl Deduper for TableDeduper {
   business; and `TokenEndpoint`) reports what it refused before `handle` with
   `receiver.refuse_too_large()` (413) or `receiver.refuse_incomplete_body()` (408): each
   logs it, calls `on_rejected` and returns the error to answer with.
+- Your own handler for the business token endpoint (a server without a ready one): pass the
+  headers and the body (at most `MAX_TOKEN_REQUEST_BYTES`) to `TokenEndpoint::issue`. Answer
+  `Ok` with `IssuedToken::response()`, the whole 200 with `Cache-Control: no-store`; answer
+  `Err` with its `status()`, its `body()` and `Content-Type: application/json`.
 - Only some accounts in the handler (personal and corporate receivers):
   `ReceiverBuilder::accounts` with the ids of the accounts and jars from client-info
   (`AccountId::from(jar_id)` for a jar). An event of any other account is answered 200, never

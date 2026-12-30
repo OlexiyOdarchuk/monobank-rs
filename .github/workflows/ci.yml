@@ -48,9 +48,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # Users who turn the default features off must still get a crate that builds.
       - run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
-      # The tests of core and openbanking turn on `reqwest-0_13` for themselves (a
-      # dev-dependency on their own crate), so the runs above lint those crates with it
-      # on. The libraries alone, without dev-dependencies, are linted as users build them.
+      # The tests of core turn on `reqwest-0_13` for themselves (a dev-dependency on
+      # their own crate), so the runs above lint that crate with it on. The libraries
+      # alone, without dev-dependencies, are linted as users build them.
       - run: cargo clippy --workspace --lib --locked -- -D warnings
       - run: cargo clippy --workspace --lib --no-default-features --locked -- -D warnings
       # The workspace runs compile core with tokio; these compile the blocking client without it.
@@ -62,11 +62,15 @@ jobs:
       # `--lib`: the dev-dependencies (core's `__report-names`) would turn tokio back on.
       - name: Clippy of the builds without tokio
         run: |
-          for crate in monobank-acquiring monobank-business monobank-corporate monobank-installment monobank-personal; do
+          for crate in monobank-acquiring monobank-business monobank-corporate monobank-installment monobank-openbanking monobank-personal; do
             cargo clippy -p "$crate" --lib --no-default-features --locked -- -D warnings
             cargo clippy -p "$crate" --lib --no-default-features --features std --locked -- -D warnings
             cargo clippy -p "$crate" --lib --no-default-features --features blocking,rustls --locked -- -D warnings
           done
+      # Open Banking's blocking client holds a client certificate, with code of its own for
+      # native-tls and for no TLS feature.
+      - run: cargo clippy -p monobank-openbanking --lib --no-default-features --features blocking --locked -- -D warnings
+      - run: cargo clippy -p monobank-openbanking --lib --no-default-features --features blocking,native-tls --locked -- -D warnings
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.
@@ -104,7 +108,7 @@ jobs:
       - name: Tests of the builds without tokio
         if: runner.os == 'Linux'
         run: |
-          for crate in monobank-acquiring monobank-business monobank-corporate monobank-installment monobank-personal; do
+          for crate in monobank-acquiring monobank-business monobank-corporate monobank-installment monobank-openbanking monobank-personal; do
             cargo test -p "$crate" --no-default-features --locked
             cargo test -p "$crate" --no-default-features --features std --locked
             cargo test -p "$crate" --no-default-features --features blocking,rustls --locked
@@ -136,7 +140,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test -p monobank-core -p monobank-openbanking --no-default-features --features native-tls --locked
+      - run: cargo test -p monobank-core -p monobank-openbanking --no-default-features --features native-tls,tokio,blocking,reqwest-0_13 --locked
 
   doc:
     runs-on: ubuntu-24.04
@@ -257,7 +261,7 @@ jobs:
       # dependencies). A crate joins by its name in the list.
       - name: no_std build on riscv32imc
         run: |
-          for crate in monobank-acquiring monobank-business monobank-corporate monobank-installment monobank-personal; do
+          for crate in monobank-acquiring monobank-business monobank-corporate monobank-installment monobank-openbanking monobank-personal; do
             cargo build -p "$crate" --no-default-features --target riscv32imc-unknown-none-elf --locked
           done
         env:
@@ -296,7 +300,7 @@ jobs:
           fi
       - name: Check that the blocking client pulls no tokio and no reqwest, and native-tls no rustls
         run: |
-          for crate in monobank-core monobank-acquiring monobank-business monobank-corporate monobank-installment monobank-personal; do
+          for crate in monobank-core monobank-acquiring monobank-business monobank-corporate monobank-installment monobank-openbanking monobank-personal; do
             for tls in rustls native-tls; do
               cargo tree -p "$crate" --no-default-features --features "blocking,$tls" --edges normal,build --locked --prefix none > tree.txt
               if grep -E '^(tokio|reqwest|hyper) ' tree.txt; then

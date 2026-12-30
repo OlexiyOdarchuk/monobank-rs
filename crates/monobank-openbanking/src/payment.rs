@@ -18,23 +18,28 @@
 //!    failures.
 //! 4. [`Client::cancel_payment`] while it can still be cancelled.
 
-use std::fmt;
+use core::fmt;
 
-use http::StatusCode;
-use monobank_core::{ApiRequest, InvalidRequest, Result};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
 use monobank_types::Money;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-use crate::Client;
-use crate::client::header_text;
+#[allow(
+    unused_imports,
+    reason = "doc links, and the async impl when it is built"
+)]
+use crate::LinkClient as Client;
+#[cfg(feature = "blocking")]
+use crate::blocking;
 use crate::common::{
     Amount, AuthorisationId, Href, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
-    UrlOrigin, max_chars, redact_opt, require,
+    UrlOrigin, header_text, max_chars, redact_opt, require,
 };
 use crate::consent::{
     ASPSP_SCA_APPROACH, AccountReference, Authorisation, authorisation, with_redirect,
 };
+use crate::prelude::*;
 
 const PAYMENTS: &str = "/v2/payments/{paymentProduct}";
 const PAYMENT: &str = "/v2/payments/{paymentProduct}/{paymentId}";
@@ -509,7 +514,13 @@ fn by_payment(route: &'static str, product: PaymentProduct, payment: &PaymentId)
         .param("paymentId", payment.as_str())
 }
 
-impl Client {
+monobank_core::endpoints! {
+    /// The pure forms of the payment calls, gathered in [`calls`](crate::calls).
+    pub(crate) mod payment_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// Registers a payment from the customer's account. No money moves until they
     /// confirm it.
     ///
@@ -546,6 +557,7 @@ impl Client {
     /// # Examples
     ///
     /// ```no_run
+    /// # #[cfg(feature = "tokio")] mod example {
     /// use monobank_openbanking::consent::AccountReference;
     /// use monobank_openbanking::payment::{
     ///     CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct,
@@ -576,14 +588,15 @@ impl Client {
     /// }
     /// # Ok(())
     /// # }
+    /// # }
     /// ```
     #[doc(alias = "/v2/payments/{paymentProduct}")]
     #[doc(alias = "initiatePayment")]
-    pub async fn create_payment(
+    pub fn create_payment(
         &self,
         product: PaymentProduct,
         request: &CreatePaymentRequest,
-    ) -> Result<CreatedPayment> {
+    ) -> CreatedPayment {
         let body = request.body()?;
         let call = ApiRequest::post(PAYMENTS)
             .param("paymentProduct", product.as_str())
@@ -591,11 +604,10 @@ impl Client {
             .expect(CREATED);
         let call = request.psu.apply(call)?;
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
-        let response = self.send::<CreatedPayment>(call).await?;
-        let mut created = response.body;
-        created.sca_approach =
-            header_text(&response.headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
-        Ok(created)
+        Call::<CreatedPayment>::json(call).map_with_headers(|mut created, headers| {
+            created.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
+            created
+        })
     }
 
     /// Reads only the state of a payment: what to poll while the customer confirms.
@@ -610,19 +622,19 @@ impl Client {
     /// - [`Error::Api`](crate::Error::Api): the spec lists no error answers for this
     ///   call; expect those of the others (400, 401, 500).
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
-    ///   nothing sent.
+    ///   nothing sent (the pure form refuses it when the path is built).
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/status")]
     #[doc(alias = "getPaymentInitiationStatus")]
-    pub async fn payment_status(
+    pub fn payment_status(
         &self,
         product: PaymentProduct,
         payment: &PaymentId,
-    ) -> Result<TransactionStatus> {
+    ) -> TransactionStatus {
         let call = by_payment(PAYMENT_STATUS, product, payment);
-        Ok(self.send::<StatusBody>(call).await?.body.transaction_status)
+        Call::<StatusBody>::json(call).map(|body| body.transaction_status)
     }
 
     /// Reads a payment: its state, amount and both sides.
@@ -636,14 +648,14 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
-    ///   nothing sent.
+    ///   nothing sent (the pure form refuses it when the path is built).
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}")]
     #[doc(alias = "getPaymentInformation")]
-    pub async fn payment(&self, product: PaymentProduct, payment: &PaymentId) -> Result<Payment> {
-        Ok(self.send(by_payment(PAYMENT, product, payment)).await?.body)
+    pub fn payment(&self, product: PaymentProduct, payment: &PaymentId) -> Payment {
+        by_payment(PAYMENT, product, payment)
     }
 
     /// Cancels a payment, if the bank still can ([`TransactionStatus::Cancelled`]).
@@ -661,17 +673,16 @@ impl Client {
     /// - [`Error::Api`](crate::Error::Api): 400 (it cannot be cancelled any more, among
     ///   others), 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
-    ///   nothing sent.
+    ///   nothing sent (the pure form refuses it when the path is built).
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be cancelled.
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}")]
     #[doc(alias = "cancelPayment")]
-    pub async fn cancel_payment(&self, product: PaymentProduct, payment: &PaymentId) -> Result<()> {
+    pub fn cancel_payment(&self, product: PaymentProduct, payment: &PaymentId) -> () {
         let call = ApiRequest::delete(PAYMENT)
             .param("paymentProduct", product.as_str())
             .param("paymentId", payment.as_str())
             .expect(NO_CONTENT);
-        self.send::<IgnoredAny>(call).await?;
-        Ok(())
+        Call::<IgnoredAny>::json(call).map(drop)
     }
 
     /// Starts the customer's confirmation (SCA) of a payment.
@@ -691,7 +702,8 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent:
-    ///   `payment` is blank, or `preference` is neither [`ScaApproach::Redirect`] nor
+    ///   `payment` is blank (the pure form refuses it when the path is built), or
+    ///   `preference` is neither [`ScaApproach::Redirect`] nor
     ///   [`ScaApproach::Decoupled`] (the only values the spec allows).
     /// - [`Error::Transport`](crate::Error::Transport): no answer; list the payment's
     ///   authorisations ([`payment_authorisations`](Self::payment_authorisations))
@@ -700,12 +712,12 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/authorisations")]
     #[doc(alias = "startPaymentAuthorisation")]
-    pub async fn start_payment_authorisation(
+    pub fn start_payment_authorisation(
         &self,
         product: PaymentProduct,
         payment: &PaymentId,
         preference: Option<ScaApproach>,
-    ) -> Result<Authorisation> {
+    ) -> Authorisation {
         let call = ApiRequest::post(AUTHORISATIONS)
             .param("paymentProduct", product.as_str())
             .param("paymentId", payment.as_str())
@@ -723,7 +735,7 @@ impl Client {
             }
             None => call,
         };
-        authorisation(self.send(call).await?)
+        authorisation(call)
     }
 
     /// The ids of the authorisations started for a payment.
@@ -738,23 +750,19 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
-    ///   nothing sent.
+    ///   nothing sent (the pure form refuses it when the path is built).
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/authorisations")]
     #[doc(alias = "getPaymentInitiationAuthorisation")]
-    pub async fn payment_authorisations(
+    pub fn payment_authorisations(
         &self,
         product: PaymentProduct,
         payment: &PaymentId,
-    ) -> Result<Vec<AuthorisationId>> {
+    ) -> Vec<AuthorisationId> {
         let call = by_payment(AUTHORISATIONS, product, payment);
-        Ok(self
-            .send::<AuthorisationsBody>(call)
-            .await?
-            .body
-            .authorisation_ids)
+        Call::<AuthorisationsBody>::json(call).map(|body| body.authorisation_ids)
     }
 
     /// The state of one authorisation of a payment: what to poll when the customer
@@ -769,21 +777,22 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` or
-    ///   `authorisation` is blank; nothing sent.
+    ///   `authorisation` is blank; nothing sent (the pure form refuses it when the
+    ///   path is built).
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/authorisations/{authorisationId}")]
     #[doc(alias = "getPaymentInitiationScaStatus")]
-    pub async fn payment_authorisation_status(
+    pub fn payment_authorisation_status(
         &self,
         product: PaymentProduct,
         payment: &PaymentId,
         authorisation: &AuthorisationId,
-    ) -> Result<ScaStatus> {
+    ) -> ScaStatus {
         let call = by_payment(AUTHORISATION, product, payment)
             .param("authorisationId", authorisation.as_str());
-        Ok(self.send::<ScaStatusBody>(call).await?.body.sca_status)
+        Call::<ScaStatusBody>::json(call).map(|body| body.sca_status)
     }
 }
 
