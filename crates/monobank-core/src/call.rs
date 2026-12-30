@@ -101,10 +101,11 @@ type Parse<T> = Box<dyn FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T
 pub struct Call<T> {
     request: ApiRequest,
     parse: Parse<T>,
-    /// Whether `parse` looks at the body. Without it ([`empty`](Call::empty)) nothing that
-    /// came of a body that broke off can say that the call worked.
+    /// Whether the call has a model of its answer. Without one ([`empty`](Call::empty)) any
+    /// `errCode` in a success is a refusal
+    /// ([`ApiError::is_refusal`](crate::ApiError::is_refusal)).
     #[cfg_attr(not(any(feature = "tokio", feature = "blocking")), allow(dead_code))]
-    needs_body: bool,
+    reads_answer: bool,
     /// The report check of the model the body decodes into (`crate::report`).
     #[cfg(feature = "tokio")]
     pub(crate) model: Option<crate::report::ModelCheck>,
@@ -140,7 +141,7 @@ impl<T> Call<T> {
         Self {
             request,
             parse: Box::new(parse),
-            needs_body: true,
+            reads_answer: true,
             #[cfg(feature = "tokio")]
             model: None,
         }
@@ -250,7 +251,7 @@ impl<T> Call<T> {
             parse: Box::new(move |answer: &Answer<'_>, now| {
                 parse(answer, now).map(|value| f(value, answer.headers()))
             }),
-            needs_body: self.needs_body,
+            reads_answer: self.reads_answer,
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -265,7 +266,7 @@ impl<T> Call<T> {
         Call {
             request: self.request,
             parse: Box::new(move |answer: &Answer<'_>, now| parse(answer, now).and_then(f)),
-            needs_body: self.needs_body,
+            reads_answer: self.reads_answer,
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -309,8 +310,8 @@ impl<T> Call<T> {
     }
 
     #[cfg(any(feature = "tokio", feature = "blocking"))]
-    pub(crate) fn needs_body(&self) -> bool {
-        self.needs_body
+    pub(crate) fn reads_answer(&self) -> bool {
+        self.reads_answer
     }
 
     /// The request and the parse step apart, for a front-end that needs to keep the
@@ -325,7 +326,7 @@ impl Call<()> {
     /// A call that needs only the status: for an endpoint whose success has no body, or
     /// one that says nothing. Whatever body a success has is not looked at.
     ///
-    /// If the body breaks off, the call fails with
+    /// If the body breaks off before one complete JSON value came, the call fails with
     /// [`Error::Transport`](crate::Error::Transport)
     /// ([`is_body`](crate::TransportError::is_body)), although nothing would read it: some
     /// APIs send a refusal with a success status, and what is lost may be one. An empty
@@ -347,11 +348,11 @@ impl Call<()> {
 
     /// The same call for an endpoint whose success has no body, although its step looks at
     /// what comes, for a refusal
-    /// ([`ApiError::is_refusal`](crate::ApiError::is_refusal)): what came of a body that
-    /// broke off then does not make it a success, as with [`empty`](Self::empty).
+    /// ([`ApiError::is_refusal`](crate::ApiError::is_refusal)): any `errCode` in a body that
+    /// broke off is then one too, as with [`empty`](Self::empty).
     #[doc(hidden)]
     pub fn reads_no_answer(mut self) -> Self {
-        self.needs_body = false;
+        self.reads_answer = false;
         self
     }
 }

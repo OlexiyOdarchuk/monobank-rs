@@ -183,14 +183,14 @@ pub(crate) enum Verdict {
 }
 
 /// Judges an answer with `status`, `headers` and what was read of its body: at most the
-/// read limit, `end` says how it ended. `needs_body` is [`Call`](crate::Call)'s; `now`
+/// read limit, `end` says how it ended. `reads_answer` is [`Call`](crate::Call)'s; `now`
 /// reads a `Retry-After` given as a date.
 ///
 /// The status decides whatever became of the body: once it is known, the caller learns
 /// it, so a refusal does not look like an unknown outcome.
 pub(crate) fn judge(
     request: &ApiRequest,
-    needs_body: bool,
+    reads_answer: bool,
     status: StatusCode,
     headers: &Headers,
     body: &[u8],
@@ -205,7 +205,7 @@ pub(crate) fn judge(
                 // around the SDK may make a new key.
                 let write = !matches!(request.retry_class(), RetryClass::Safe);
                 // Only a refusal that came whole is one here: a cut one leaves it open.
-                if write && ApiError::is_refusal(body, needs_body) {
+                if write && ApiError::is_refusal(body, reads_answer) {
                     let error = request.error(&answer(status, headers, body), now);
                     return Verdict::Failed {
                         error,
@@ -214,7 +214,7 @@ pub(crate) fn judge(
                 }
                 let error = Error::Transport(error.after_status(status, write));
                 let repeat = !write && [Method::GET, Method::HEAD].contains(request.method());
-                if !repeat && needs_body && is_complete_json(body) {
+                if !repeat && is_complete_json(body) {
                     Verdict::Expected(Some(error))
                 } else {
                     Verdict::Broken { error, repeat }
@@ -956,19 +956,19 @@ mod tests {
         let none = Headers::new();
         let broken = || BodyEnd::Broken(TransportError::timeout_for_tests());
         let judged =
-            |needs_body, status| judge(&get, needs_body, status, &none, b"{", broken(), now());
-        for needs_body in [true, false] {
+            |reads_answer, status| judge(&get, reads_answer, status, &none, b"{", broken(), now());
+        for reads_answer in [true, false] {
             assert!(matches!(
-                judged(needs_body, StatusCode::BAD_GATEWAY),
+                judged(reads_answer, StatusCode::BAD_GATEWAY),
                 Verdict::Retry { .. }
             ));
             // Not whole: nothing to report as undocumented.
             assert!(matches!(
-                judged(needs_body, StatusCode::BAD_REQUEST),
+                judged(reads_answer, StatusCode::BAD_REQUEST),
                 Verdict::Failed { whole: false, .. }
             ));
             assert!(matches!(
-                judged(needs_body, StatusCode::OK),
+                judged(reads_answer, StatusCode::OK),
                 Verdict::Broken {
                     error: Error::Transport(_),
                     repeat: true

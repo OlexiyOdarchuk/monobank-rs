@@ -1163,16 +1163,21 @@ async fn a_403_whose_json_broke_off_is_not_an_edge_block() {
 }
 
 // The rule agreed with go-monobank-sdk (2026-12-30): what is lost could have been an
-// `errCode`, so a write that reads no answer is not known to be done, whatever came.
+// `errCode`, so a write that reads no answer is not known to be done, unless one complete
+// JSON value without an `errCode` came.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_without_an_answer_to_read_is_unknown_when_the_body_breaks_off() {
     for stall in [false, true] {
-        for body in [
-            "",
-            r#"{"errCode":"X","errText":"no""#,
-            r#"{"status":"ok"}"#,
-            r#"{"errCode":""}"#,
-        ] {
+        for body in ["{}", r#"{"status":"ok"}"#, r#"{"errCode":""}"#] {
+            let script = broken_answer("200 OK", body, stall);
+            for (result, connections) in
+                on_broken(vec![script], || Call::empty(ApiRequest::post("/x"))).await
+            {
+                assert!(result.is_ok(), "{body}: {result:?}");
+                assert_eq!(connections, 1);
+            }
+        }
+        for body in ["", r#"{"errCode":"X","errText":"no""#, r#"{"status":"ok""#] {
             let script = broken_answer("200 OK", body, stall);
             for (result, connections) in on_broken(vec![script], || {
                 Call::empty(ApiRequest::post("/x")).map(|()| "done")

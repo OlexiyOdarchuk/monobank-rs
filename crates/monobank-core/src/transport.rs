@@ -210,12 +210,12 @@ impl Transport {
     /// As [`execute_bytes`](Self::execute_bytes), and what the call's step returns for
     /// the body ([`Error::Decode`] for JSON of another shape).
     pub async fn execute_call<T>(&self, call: Call<T>, auth: &dyn Authorizer) -> Result<T> {
-        let needs_body = call.needs_body();
+        let reads_answer = call.reads_answer();
         let (mut request, parse, model) = call.into_parts();
         request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
         let (response, attempt, lost) = self
-            .send_attempts(&request, needs_body, auth, &span)
+            .send_attempts(&request, reads_answer, auth, &span)
             .instrument(span.clone())
             .await?;
         self.decode(&request, &response, attempt, parse, model, lost)
@@ -327,7 +327,7 @@ impl Transport {
     async fn send_attempts(
         &self,
         request: &ApiRequest,
-        needs_body: bool,
+        reads_answer: bool,
         auth: &dyn Authorizer,
         span: &tracing::Span,
     ) -> Result<(ApiResponse<Bytes>, u32, Option<Error>)> {
@@ -406,7 +406,7 @@ impl Transport {
             let own_headers = Headers::from(&response_headers);
             let verdict = judge(
                 request,
-                needs_body,
+                reads_answer,
                 status,
                 &own_headers,
                 &body,

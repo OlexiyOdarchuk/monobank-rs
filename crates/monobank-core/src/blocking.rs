@@ -137,7 +137,7 @@ impl Transport {
         let span = request_span(call.request());
         let _entered = span.enter();
         let (status, headers, body, lost) =
-            self.send_attempts(call.request(), call.needs_body(), auth, &span)?;
+            self.send_attempts(call.request(), call.reads_answer(), auth, &span)?;
         // The time, as for an unexpected status: an API that answers some errors with an
         // expected status may send a `Retry-After` date in them (`Call::new_at`).
         let read = call.parse_at(
@@ -152,7 +152,7 @@ impl Transport {
     fn send_attempts(
         &self,
         request: &ApiRequest,
-        needs_body: bool,
+        reads_answer: bool,
         auth: &dyn Authorizer,
         span: &tracing::Span,
     ) -> Result<(StatusCode, Headers, Vec<u8>, Option<Error>)> {
@@ -230,7 +230,7 @@ impl Transport {
             span.record("status", status.as_u16());
             match judge(
                 request,
-                needs_body,
+                reads_answer,
                 status,
                 &response_headers,
                 &body,
