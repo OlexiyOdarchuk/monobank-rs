@@ -13,6 +13,20 @@ def baseline(versions, repository):
     return max(stable, key=lambda s: tuple(map(int, s.split("+")[0].split("."))), default=None)
 
 
+def published_elsewhere(versions, repository):
+    # After a rename of the repository every release looks like another project's.
+    return bool(versions) and all(v["repository"] != repository for v in versions)
+
+
+def command(name, baseline_version, version):
+    args = ["cargo", "semver-checks", "-p", name, "--baseline-version", baseline_version]
+    # Between releases the manifest has the published version, which the tool reads as
+    # "nothing may be added". The next release may be a minor one.
+    if version == baseline_version:
+        args += ["--release-type", "minor"]
+    return args
+
+
 def releases(name):
     request = urllib.request.Request(
         f"https://crates.io/api/v1/crates/{name}",
@@ -35,12 +49,16 @@ def main():
             continue
         name = package["name"]
         time.sleep(1)  # Stay within the crates.io API request budget.
-        version = baseline(releases(name), package["repository"])
+        versions = releases(name)
+        if published_elsewhere(versions, package["repository"]):
+            raise SystemExit(f"{name}: crates.io has releases, but none from "
+                             f"{package['repository']}; if the repository was renamed, "
+                             "update scripts/semver.py")
+        version = baseline(versions, package["repository"])
         if version is None:
             print(f"{name}: no stable release of this project yet", flush=True)
             continue
-        subprocess.run(["cargo", "semver-checks", "-p", name, "--baseline-version", version],
-                       check=True)
+        subprocess.run(command(name, version, package["version"]), check=True)
 
 
 if __name__ == "__main__":

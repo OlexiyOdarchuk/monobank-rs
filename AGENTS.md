@@ -155,7 +155,7 @@ cargo test -p <crate> --all-features --locked
 ```
 
 Once before you say you are done, the main checks CI runs (CI also has the native-tls,
-public-deps, package, msrv, features and endpoints jobs; their commands are in
+public-deps, package, msrv, features, endpoints and semver jobs; their commands are in
 `.github/workflows/ci.yml`):
 
 ```sh
