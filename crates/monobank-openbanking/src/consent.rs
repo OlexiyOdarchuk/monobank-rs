@@ -842,6 +842,8 @@ monobank_core::endpoints! {
     ///   currency that is not three capital letters, a redirect URI that is not an
     ///   absolute URI (see
     ///   [`CreateConsentRequest::redirect_uri`]), a header value that cannot be sent.
+    /// - [`Error::MissingData`](crate::Error::MissingData): the answer began and broke
+    ///   off or timed out, so the outcome is unknown: the consent may exist.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the consent may
     ///   exist. A certificate the bank refuses usually ends here too, as the bank drops
     ///   the connection in the handshake.
@@ -914,6 +916,9 @@ monobank_core::endpoints! {
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is blank;
     ///   nothing sent (the pure form refuses it when the path is built).
+    /// - [`Error::MissingData`](crate::Error::MissingData): the answer began and broke
+    ///   off or timed out, so the outcome is unknown: read the consent's
+    ///   status before trying again.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; read the consent's
     ///   status before trying again.
     /// - [`Error::Decode`](crate::Error::Decode),

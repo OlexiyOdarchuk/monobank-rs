@@ -48,7 +48,8 @@ production a confirmed payment moves real money**, so the example's `create` als
 - A currency other than the accounts' gets `CURRENCY_MISMATCH` from the bank.
 - **Sent once.** The API has no idempotency key, so a repeat would register a second
   payment. After `Error::Transport` the payment may exist: do not send it again without
-  finding out.
+  finding out. The same holds for `Error::MissingData`: the answer began and then broke off
+  or timed out.
 
 ## Let the customer confirm
 

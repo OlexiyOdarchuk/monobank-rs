@@ -6,12 +6,12 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use futures_util::Stream;
-use monobank_core::{Call, InvalidRequest, Result, Secret, Transport, TransportBuilder};
+use monobank_core::{Call, InvalidRequest, Method, Result, Secret, Transport, TransportBuilder};
 
 use crate::account::{AccountDetails, Balances, Transaction, TransactionsPage, TransactionsQuery};
 use crate::calls::{self, TransactionsPager};
 use crate::common::{AccountId, ConsentId, Environment, RequestId};
-use crate::front::RequestIdHeader;
+use crate::front::{RequestIdHeader, unknown_outcome};
 use crate::identity::{Fingerprint, PemIdentity, fingerprint};
 
 /// A client for monobank's Open Banking API: account-access consents, account
@@ -165,7 +165,15 @@ impl Client {
     /// the same for the repeats of the call.
     pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
         let header = RequestIdHeader::for_call(self.call.request_id.as_ref())?;
-        self.inner.transport.execute_call(call, &header).await
+        let creates = *call.request().method() == Method::POST;
+        let answer = self.inner.transport.execute_call(call, &header).await;
+        answer.map_err(|error| {
+            if creates {
+                unknown_outcome(error)
+            } else {
+                error
+            }
+        })
     }
 }
 

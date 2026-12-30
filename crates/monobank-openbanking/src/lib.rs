@@ -101,6 +101,10 @@
 //! client's [`RetryPolicy`]. Nothing that creates or deletes is: the API has no
 //! idempotency key, so a repeat of a payment after a lost answer could make a second
 //! one. After [`Error::Transport`] on such a call, read the status before sending again.
+//! When the answer to a consent, payment or authorisation began and then broke off or
+//! timed out, the clients return [`Error::MissingData`] instead: the bank has the
+//! request and whether it was done is unknown, so a retry of timeouts must not send it
+//! again. A front-end of your own on [`calls`] has to tell this apart itself.
 //! A consent's `frequencyPerDay` is your budget of account calls a day; the spec does
 //! not say how the bank enforces it, and the account calls give the consent id to the
 //! client's rate limiter as its key, so

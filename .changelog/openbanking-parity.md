@@ -15,4 +15,7 @@
   cursor.
 - Open Banking: **breaking:** `Csr::from_pem` and `Csr::from_base64` return `Result`;
   only a certificate signing request is accepted.
+- Open Banking: when the answer to a new consent, payment or authorisation breaks off or
+  times out, the clients return `Error::MissingData` (the outcome is unknown) instead of
+  `Error::Transport`.
 - Open Banking docs: repeated reads may count towards a consent's `frequencyPerDay`.

@@ -548,6 +548,9 @@ monobank_core::endpoints! {
     ///   URI (see
     ///   [`CreateConsentRequest::redirect_uri`](crate::consent::CreateConsentRequest::redirect_uri)),
     ///   a header value that cannot be sent.
+    /// - [`Error::MissingData`](crate::Error::MissingData): the answer began and broke
+    ///   off or timed out, so the outcome is unknown: the payment may be
+    ///   registered.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the payment may be
     ///   registered.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -705,6 +708,9 @@ monobank_core::endpoints! {
     ///   `payment` is blank (the pure form refuses it when the path is built), or
     ///   `preference` is neither [`ScaApproach::Redirect`] nor
     ///   [`ScaApproach::Decoupled`] (the only values the spec allows).
+    /// - [`Error::MissingData`](crate::Error::MissingData): the answer began and broke
+    ///   off or timed out, so the outcome is unknown: list the payment's
+    ///   authorisations before starting another.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; list the payment's
     ///   authorisations ([`payment_authorisations`](Self::payment_authorisations))
     ///   before starting another.

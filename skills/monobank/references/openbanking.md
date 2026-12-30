@@ -29,7 +29,8 @@ Rules that are easy to get wrong:
   id form for its `CreditorIdType`, amounts, lengths); a refusal is `Error::InvalidRequest` and
   nothing is sent.
 - Nothing that creates or deletes is repeated: the API has no idempotency key, so a repeated
-  `create_payment` registers a second payment. After `Error::Transport`, read the state first.
+  `create_payment` registers a second payment. After `Error::Transport`, or `Error::MissingData`
+  (the answer to a create began and broke off), read the state first.
 - A payment moves no money until the customer confirms. `AcceptedSettlementCompleted` is debited
   from the payer, `AcceptedCreditSettlementCompleted` credited to the payee; `Rejected` and
   `Cancelled` are final failures.

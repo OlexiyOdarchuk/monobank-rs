@@ -1994,7 +1994,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `Client::with_psu_ip_address` adds it to account calls). Response headers
   (`ASPSP-SCA-Approach`, `Location`) are returned in the typed response structs, not
   through hooks. Once sent, create and delete calls are never repeated (the spec has no
-  idempotency key); `GET`s and the desk's status `POST` are. Account calls give the
+  idempotency key); `GET`s and the desk's status `POST` are. When the answer to one of
+  the bank's `POST`s (consent, payment, authorisation) begins and then breaks off or
+  times out, both clients return `Error::MissingData`, not `Error::Transport`: the
+  outcome is unknown and a general retry of transport failures must not send it again
+  (core's `TransportError` has no status, so this covers an error status too). Account calls give the
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
   Statement pages follow `_links.next` by its `pageId`, each page with its own
   `X-Request-ID`; a cursor seen before (the starting one included), or a `next` link

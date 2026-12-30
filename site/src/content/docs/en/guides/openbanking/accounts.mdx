@@ -111,7 +111,8 @@ state. The example revokes only with `MONO_ALLOW_OPENBANKING_REVOKE=yes-revoke-t
 
 Reads (`GET`) are repeated after a temporary failure. Nothing that creates or deletes is:
 the API has no idempotency key, so repeating a payment after a lost answer could make a
-second one. After `Error::Transport` on such a call, read the status before sending again.
+second one. After `Error::Transport` on such a call, or `Error::MissingData` (the answer
+began and then broke off), read the status before sending again.
 
 Payments the customer confirms in the bank are on
 [A payment](/rust/en/guides/openbanking/payment/).
