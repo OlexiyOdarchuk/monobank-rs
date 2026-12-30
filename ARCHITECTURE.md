@@ -48,9 +48,10 @@ Spec drift found on 2026-12-16 against the Go SDK's last check (2026-11-16):
 Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
 `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
 a public layer of calls that build requests and parse answers without I/O. Built so far:
-the calls layer (#162) and core's blocking transport (#163); the API crates' blocking
-clients and the device front-end are not built yet. Design:
-`plans/embedded-and-blocking.md`.
+the calls layer (#162), core's blocking transport (#163), and the calls, `no_std` build
+and blocking client of `monobank-installment` (#166). The other API crates follow one by
+one ("Per-API notes" says what each has); the device front-end is not built yet.
+Design: `plans/embedded-and-blocking.md`.
 
 ### Out of scope (each has an issue for votes and pull requests)
 
@@ -100,12 +101,14 @@ Rules:
   --no-default-features --target riscv32imc-unknown-none-elf` builds on Rust 1.89 with
   `RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core"`: `jiff` needs
   `portable-atomic`'s CAS on a chip without atomics, and only the firmware can choose
-  single-core or critical-section mode (esp-hal turns one on). The API crates turn on
-  core's `tokio` until their own `std`/`tokio` features come (#164 to #168, #174).
+  single-core or critical-section mode (esp-hal turns one on). An API crate has
+  the same `std`/`tokio`/`blocking` features, passed on to core (`monobank-installment`,
+  #166), or turns on core's `tokio` until it gets them (#164, #165, #167, #168, #174).
   A third feature, `blocking` (off by default, implies `std`; #163), is the blocking
   front-end on ureq 3: `blocking::Transport`, the `BlockingRateLimiter` trait. It pulls
   no tokio and no reqwest: `cargo tree -p monobank-core --no-default-features
-  --features blocking,rustls` shows neither (the `features` CI job checks it).
+  --features blocking,rustls` shows neither (the `features` CI job checks it, and the
+  same for each API crate that has the feature).
 - The facade has a feature per API (`personal`, `corporate`, `business`, `acquiring`,
   `installment`, `openbanking`), `axum` and `actix-web` for webhook handlers, `rustls` (default) or
   `native-tls`, and `reqwest-0_13` (see "Public dependencies"). Default features:
