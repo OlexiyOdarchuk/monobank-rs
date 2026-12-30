@@ -1787,10 +1787,9 @@ mod router {
         assert_eq!(sync_calls(&server).await, 0);
     }
 
-    /// POSTs a body that claims 100 bytes and hangs up its sending side after a few, as a
-    /// connection that breaks while the bank sends; returns the answer's status.
-    async fn post_broken_off(url: &str) -> u16 {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    /// Leave the write side open to simulate a stalled sender, or close it early.
+    async fn post_partial(url: &str, disconnect: bool) -> u16 {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
         let (host, path) = url
             .strip_prefix("http://")
             .unwrap()
@@ -1802,16 +1801,16 @@ mod router {
              Content-Length: 100\r\nConnection: close\r\n\r\n{{\"type\""
         );
         stream.write_all(request.as_bytes()).await.unwrap();
-        stream.shutdown().await.unwrap();
-        let mut answer = Vec::new();
-        stream.read_to_end(&mut answer).await.unwrap();
-        let answer = String::from_utf8_lossy(&answer);
+        if disconnect {
+            stream.shutdown().await.unwrap();
+        }
+        let mut answer = String::new();
+        BufReader::new(stream).read_line(&mut answer).await.unwrap();
         answer.split(' ').nth(1).unwrap().parse().unwrap()
     }
 
-    /// A body that breaks off is 408, which the bank may retry, and is reported (#334),
-    /// as in the business receiver: the framework's own answer would be 400.
-    async fn a_body_that_breaks_off_is_408_and_reported(framework: Framework) {
+    /// A closed connection (#334) and a stalled body (#389) get the same refusal.
+    async fn body_timeout_and_disconnect_are_408_and_reported(framework: Framework) {
         let server = bank(&key_one(), ID_ONE).await;
         let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
         let hook = Arc::clone(&rejected);
@@ -1819,6 +1818,7 @@ mod router {
         let handler_runs = Arc::clone(&runs);
         let router = Receiver::builder()
             .key_client(key_client(&server))
+            .body_timeout(Duration::from_millis(100))
             .on_rejected(move |error| {
                 hook.lock()
                     .unwrap()
@@ -1831,9 +1831,15 @@ mod router {
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
         let url = serve(framework, router).await;
-        assert_eq!(post_broken_off(&url).await, 408);
+        assert_eq!(post_partial(&url, true).await, 408);
+        let stalled = post_partial(&url, false);
+        // Only against a hang: a loaded machine may take seconds over 100 ms.
+        let status = tokio::time::timeout(Duration::from_secs(30), stalled)
+            .await
+            .expect("the receiver must answer before the client closes");
+        assert_eq!(status, 408);
         assert_eq!(runs.load(Ordering::SeqCst), 0);
-        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408)]);
+        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408); 2]);
     }
 
     async fn the_router_answers_the_bank(framework: Framework) {
@@ -2435,7 +2441,7 @@ mod router {
         a_panicking_on_rejected_hook_runs_once_and_keeps_the_answer,
         a_panicking_hook_on_a_body_over_the_limit_keeps_the_413,
         a_chunked_body_over_the_limit_is_413_and_reported,
-        a_body_that_breaks_off_is_408_and_reported,
+        body_timeout_and_disconnect_are_408_and_reported,
         a_deduper_that_fails_answers_503_and_is_reported,
         a_bank_that_hangs_up_does_not_lose_the_event,
         a_delivery_during_processing_is_503_and_the_next_one_a_duplicate,

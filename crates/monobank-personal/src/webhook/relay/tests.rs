@@ -1574,6 +1574,41 @@ async fn a_shutdown_while_the_apps_choice_works_refuses_the_event_and_records_no
     assert!(matches!(claim, monobank_core::webhook::Claim::Claimed(_)));
 }
 
+#[test]
+fn what_a_filter_dropped_is_timed_from_the_first_loss_not_logged() {
+    let first = Instant::now();
+    let later = first + Duration::from_secs(300);
+    let mut refused = Refused::default();
+    refused.add(RefusedBy::Filter, first);
+    refused.add(RefusedBy::Key, later);
+    refused.add(RefusedBy::Filter, later);
+    assert_eq!(refused.since, Some(first));
+    let id = TargetId::of_static("https://t.example/", 0);
+    let logged: Vec<_> = refused.take(&id).collect();
+    assert!(
+        matches!(
+            logged.as_slice(),
+            [
+                Notice::Refused {
+                    by: RefusedBy::Filter,
+                    lost: 2,
+                    ..
+                },
+                Notice::Refused {
+                    by: RefusedBy::Key,
+                    lost: 1,
+                    ..
+                },
+            ]
+        ),
+        "{logged:?}"
+    );
+    // Logged: the next loss starts the time again.
+    assert_eq!(refused.since, None);
+    refused.add(RefusedBy::Key, later);
+    assert_eq!(refused.since, Some(later));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queues() {
     // The record's claim takes 200 ms; shutdown starts 50 ms in. The event must be

@@ -1,0 +1,1 @@
+- Acquiring: `classify_charge` now takes the count of successful charges. `AwaitingFirstPayment` grants neither access nor grace.

@@ -192,7 +192,13 @@ impl Deduper for TableDeduper {
   timeout covers only reading the request's head).
   `ReceiverBuilder::on_rejected` sees every error `into_router` or
   `into_actix_resource` answers, the 413 for a body over the limit, the 408 for one that
-  broke off and a panic outside the handler included.
+  broke off or timed out and a panic outside the handler included.
+- Every ready axum and actix-web webhook route, business token endpoint and personal
+  relay API route allows 10 s to read the entire body from the first read. Set
+  `body_timeout(Duration)` on `ReceiverBuilder` or `TokenEndpointBuilder` to change it.
+  A zero duration disables it. Expiry is logged, sent to `on_rejected` and answered
+  408. Processing and waiting for a relay event are outside that limit.
+  `monobank-laravel` uses the framework's `SERVER_BODY_TIMEOUT` instead.
 - A host that reads the body itself (every receiver: personal, acquiring, installment,
   business; and `TokenEndpoint`) reports what it refused before `handle` with
   `receiver.refuse_too_large()` (413) or `receiver.refuse_incomplete_body()` (408): each

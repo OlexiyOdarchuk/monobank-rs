@@ -344,6 +344,7 @@ Every error answer has the bank's shape, `{"errCode": "...", "errText": "..."}`:
 | 403 | `FORBIDDEN` | Credential not accepted, or not allowed to do this |
 | 403 | `OUT_OF_SCOPE` | Filter disjoint from the key's scope |
 | 404 | `NOT_FOUND` | No such target or key (also: any `/bank/*` path) |
+| 408 | `BAD_REQUEST` | The body did not arrive whole: the connection broke or it took too long |
 | 409 | `KEY_FULL` | A key with `maxTargets > 1` is full |
 | 409 | `TOO_MANY_KEYS` | The relay holds as many keys as it may |
 | 409 | `TOO_MANY_TARGETS` | The relay holds as many targets as it may (static ones count) |
@@ -588,7 +589,14 @@ the ones the first draft left open decided by recommendation while the owner was
   meanwhile). A new expiry being saved at that moment wins: the queue is then delivered.
   Nothing is written for it: a load, or the next change, drops the key from the file.
 - A delivery whose event its target no longer gets when it is due (the filter or the
-  key's scope changed) is dropped and counted, with a `debug` event: the target's id.
+  key's scope changed) is dropped at that attempt and counted, so a filter widened again
+  before it is due loses nothing (#439). The target gathers what was dropped, apart for
+  its own filter and for the key's permissions, and writes one `warn` for each reason (the
+  target's id, the reason, the number) at the end of an attempt when it has nothing left
+  waiting or being sent, or when the longest retry pause plus one attempt (605 s) has
+  passed since the first loss not logged yet. A pause, a removal, a revocation or expiry
+  of the key and a shutdown also write what has gathered. Usually that is one `warn` for
+  each change; two close changes may share one.
 
 ### Hops and loops
 
