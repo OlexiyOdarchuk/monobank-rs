@@ -430,10 +430,10 @@ impl TransactionsPage {
     /// last page. The link may be absolute or relative to the API's host; only its
     /// query is read, as a form (`+` is a space, `%XX` a byte).
     ///
-    /// `None` also for a `next` link without a `pageId`, where the statement is not
-    /// complete: [`TransactionsPager`] and `transactions_stream` end with an error
-    /// there. A loop of your own can tell by
-    /// [`ReportLinks::next`], which is set then.
+    /// `None` also for a `next` link whose `href` has no `pageId`, where the statement
+    /// is not complete: [`TransactionsPager`] and `transactions_stream` end with an
+    /// error there. A loop of your own can tell by [`ReportLinks::next`], which then
+    /// has a non-empty `href`. An empty `href` is the end of the statement.
     #[must_use]
     pub fn next_page(&self) -> Option<PageId> {
         let next = self.transactions.as_ref()?.links.next.as_ref()?;
@@ -441,10 +441,13 @@ impl TransactionsPage {
         (!page.is_empty()).then(|| PageId::new(page))
     }
 
+    /// Whether `_links.next` leads anywhere: an empty (or `null`) `href` does not, as
+    /// a last page may look like that.
     fn has_next_link(&self) -> bool {
         self.transactions
             .as_ref()
-            .is_some_and(|report| report.links.next.is_some())
+            .and_then(|report| report.links.next.as_ref())
+            .is_some_and(|next| !next.href.is_empty())
     }
 
     /// The rows of the page, booked then pending.
@@ -666,8 +669,9 @@ pub(crate) mod account_calls {
 /// answer to [`take`](Self::take), which gives the page's rows, booked then pending,
 /// and remembers the next cursor. The walk ends when `next_call` gives `None`. A next
 /// cursor that was already followed (the bank looping), or a next link without a
-/// `pageId`, ends it with one [`Error::Decode`] from `next_call`, after that page's
-/// rows. If a call fails, stop: the pager has nothing to repeat.
+/// `pageId` (an empty `href` is the end instead), ends it with one [`Error::Decode`]
+/// from `next_call`, after that page's rows. If a call fails, stop: the pager has
+/// nothing to repeat.
 ///
 /// ```
 /// use monobank_openbanking::account::{BookingStatus, TransactionsQuery};

@@ -7,7 +7,7 @@
   64 KiB), not only the 4 KiB that `ApiError::body` shows.
 - Open Banking: with `rustls`, the async client's `build` refuses a private key that does
   not belong to the certificate, as the blocking one does.
-- Open Banking: a `_links.next` without a `pageId` now ends `transactions_stream` and
+- Open Banking: a non-empty `_links.next` without a `pageId` now ends `transactions_stream` and
   `TransactionsPager` with `Error::Decode`, not as if the statement were complete.
 - Open Banking: an amount or merchant code sent as a number, or a payment purpose that is
   not a list, no longer fails the answer. An amount keeps every digit.

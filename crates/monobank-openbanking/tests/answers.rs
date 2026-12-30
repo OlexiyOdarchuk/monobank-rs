@@ -359,9 +359,7 @@ fn a_next_link_without_a_page_id_is_an_error_after_the_rows() {
     for next in [
         r#"{"href":"/ext/v2/accounts/acc-1/transactions?bookingStatus=booked&secret=S-9"}"#,
         r#"{"href":"/x?pageId="}"#,
-        r#"{"href":""}"#,
-        r#"{"href":null}"#,
-        "{}",
+        r#"{"href":"/x"}"#,
     ] {
         let (rows, after) = walk(&page_with(&format!(r#"{{"next":{next}}}"#)));
         assert_eq!(rows, 1, "{next}");
@@ -381,6 +379,10 @@ fn a_page_without_a_next_link_is_the_last() {
         r#"{"next":null}"#,
         "null",
         r#"{"first":{"href":"/x"}}"#,
+        // A link to nowhere is how a last page may look too.
+        r#"{"next":{"href":""}}"#,
+        r#"{"next":{"href":null}}"#,
+        r#"{"next":{}}"#,
     ] {
         let (rows, after) = walk(&page_with(links));
         assert_eq!((rows, after.is_none()), (1, true), "{links}");

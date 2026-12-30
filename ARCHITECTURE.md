@@ -1999,7 +1999,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Statement pages follow `_links.next` by its `pageId`, each page with its own
   `X-Request-ID`; a cursor seen before (the starting one included), or a `next` link
   without a `pageId`, ends the stream, after that page's rows, with `Error::Decode`
-  (a bank-side fault: the statement is not complete). `PSU-IP-Address`
+  (a bank-side fault: the statement is not complete). An empty or `null` `href` is the
+  end of the statement, as a last page may look like that. `PSU-IP-Address`
   is IPv4 (`format: ipv4`; IPv4-mapped IPv6 is sent as IPv4, other IPv6 refused; whether
   the bank takes IPv6 is an open question to it). Request values are checked against the
   spec before sending: IBANs fit its pattern as a whole, `rights` and `creditorIdType`
