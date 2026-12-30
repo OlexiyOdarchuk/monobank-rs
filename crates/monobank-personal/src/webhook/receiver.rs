@@ -1000,7 +1000,9 @@ impl ReceiverBuilder {
     /// ([`user_agent`](crate::PublicClientBuilder::user_agent); the default client sends
     /// the SDK's only), or a test server. It must reach the bank's own `/bank/sync`: the key decides
     /// which events are genuine, so never point it at anything that also forwards or
-    /// receives events.
+    /// receives events. A rate limiter delays the key, after a failed fetch by one more
+    /// interval, and deliveries that need it are answered 503 meanwhile: give a client
+    /// without one unless it is shared with other calls.
     pub fn key_client(mut self, client: PublicClient) -> Self {
         self.key_client = Some(client);
         self

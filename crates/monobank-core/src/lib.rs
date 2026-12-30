@@ -23,10 +23,11 @@
 //!
 //! 1. The request is checked locally (ids in the path, header values); a bad one fails
 //!    with [`Error::InvalidRequest`] and nothing is sent.
-//! 2. The client's rate limiter, if any, is asked once.
+//! 2. The client's rate limiter, if any, is asked.
 //! 3. The request is sent with the credentials, and repeated after a temporary failure
-//!    if it is safe to repeat ([`RetryPolicy`] has the rules). Credentials are computed
-//!    again for each attempt, so signatures stay fresh.
+//!    if it is safe to repeat ([`RetryPolicy`] has the rules). Before each repeat the
+//!    limiter is asked again, and then the credentials are computed again, so signatures
+//!    stay fresh.
 //! 4. The answer is read up to a limit (8 MiB, 64 KiB for an error status; a call that
 //!    returns documents raises it): past it the SDK stops reading and discards the rest
 //!    (HTTP/1.1 closes the connection, HTTP/2 resets the stream), and returns

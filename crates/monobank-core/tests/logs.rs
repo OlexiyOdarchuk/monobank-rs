@@ -9,12 +9,15 @@
 )]
 
 use std::fmt::{self, Write as _};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use monobank_core::webhook::{InvalidBody, WebhookError};
-use monobank_core::{ApiRequest, RetryPolicy, Secret, TokenAuth, Transport};
+use monobank_core::{
+    ApiRequest, BoxFuture, Error, NoAuth, RateLimitContext, RateLimiter, RetryPolicy, Secret,
+    TokenAuth, Transport,
+};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
@@ -67,7 +70,9 @@ impl Subscriber for Capture {
     fn exit(&self, _: &Id) {}
 }
 
-const SECRETS: [&str; 7] = [
+const SECRETS: [&str; 9] = [
+    "LIMITER-KEY-SECRET",
+    "STORE-SECRET",
     "TOKEN-SECRET",
     "QUERY-SECRET",
     "PATH-SECRET",
@@ -77,8 +82,73 @@ const SECRETS: [&str; 7] = [
     "WEBHOOK-BODY-SECRET",
 ];
 
+/// Fails before a repeat, with an error that names the key and its store.
+#[derive(Default)]
+struct FailsOnRepeat(AtomicUsize);
+
+impl RateLimiter for FailsOnRepeat {
+    fn acquire<'a>(
+        &'a self,
+        call: RateLimitContext<'a>,
+    ) -> BoxFuture<'a, monobank_core::Result<()>> {
+        let first = self.0.fetch_add(1, Ordering::SeqCst) == 0;
+        let key = call.key().unwrap_or_default().to_owned();
+        Box::pin(async move {
+            if first {
+                return Ok(());
+            }
+            let error = format!("redis://STORE-SECRET is down, key {key}");
+            Err(Error::RateLimiter(error.into()))
+        })
+    }
+}
+
+/// A limiter that fails before a repeat is only logged: a `warn` without the error it
+/// wraps, which is the user's and may hold the key or the store's address.
+async fn a_limiter_that_fails_on_a_repeat_is_logged_without_its_source() {
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+    let server = MockServer::start().await;
+    Mock::given(path("/x/PATH-SECRET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let transport = Transport::builder("https://api.monobank.ua")
+        .base_url(server.uri())
+        .retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))
+        .rate_limiter(FailsOnRepeat::default())
+        .build()
+        .unwrap();
+    let request = ApiRequest::get("/x/{id}")
+        .param("id", "PATH-SECRET")
+        .query("q", "QUERY-SECRET")
+        .limiter_key("LIMITER-KEY-SECRET");
+    let err = transport
+        .execute::<serde_json::Value>(request, &NoAuth)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Api(_)), "{err:?}");
+
+    let lines = capture.lines.lock().unwrap();
+    let ours: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("the rate limiter failed before a repeat"))
+        .collect();
+    assert_eq!(ours.len(), 1, "{lines:?}");
+    assert!(
+        ours[0].contains("the client-side rate limiter failed"),
+        "{ours:?}"
+    );
+    for secret in SECRETS {
+        assert!(!lines.iter().any(|l| l.contains(secret)), "{secret}");
+    }
+}
+
 #[tokio::test]
 async fn nothing_private_in_logs() {
+    // In this test, not one of its own: see the top of the file.
+    a_limiter_that_fails_on_a_repeat_is_logged_without_its_source().await;
+
     let capture = Capture::default();
     let _guard = tracing::subscriber::set_default(capture.clone());
 

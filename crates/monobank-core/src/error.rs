@@ -49,7 +49,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 /// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
 /// | [`InsecureUrl`](Error::InsecureUrl) | A client, or a webhook relay target, was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly: `allow_insecure_base_url(true)` for a client, `allow_insecure_relay_targets(true)` for relay targets. |
 /// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
-/// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`][rate-limiter] failed (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
+/// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`][rate-limiter] failed before the first attempt (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
 /// | [`Deduper`](Error::Deduper) | Your own webhook [`Deduper`][deduper] failed (its store is down). | See its error; a webhook receiver answers 503 and the bank delivers again. |
 /// | [`PageOverflow`](Error::PageOverflow) | A paginator met a whole answer's worth of rows (or more) at one second, which no request can split; some rows of that second may be missing. It ends the stream; the rows before it are correct. | The stream's docs say what it read: the personal statement stops at [`PageOverflow::at`] (for older rows, start a new range that ends a second before it); the corp-api statement has read the rest of its period. |
 ///
@@ -146,7 +146,8 @@ pub enum Error {
 
     /// A [`RateLimiter`][rate-limiter] could not decide whether the call may go
     /// (a shared store is unreachable, say). Nothing was sent, so repeating the call
-    /// later is safe. The SDK's [`IntervalLimiter`][interval-limiter] never returns it;
+    /// later is safe: when the limiter fails only before a repeat, the call returns the
+    /// failure that caused the repeat instead. The SDK's [`IntervalLimiter`][interval-limiter] never returns it;
     /// your own limiter puts its error inside.
     ///
     #[cfg_attr(feature = "tokio", doc = "[rate-limiter]: crate::RateLimiter")]

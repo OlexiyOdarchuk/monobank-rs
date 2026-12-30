@@ -82,10 +82,10 @@ impl Transport {
         self.inner.base_url.as_ref().ok()
     }
 
-    /// Runs `call` on this thread: waits for the rate limiter once, makes up to the
-    /// retry policy's attempts if the request may be repeated (calling `auth` before
-    /// each), and reads the answer with the call's own step. The blocking front-end of
-    /// the `calls` layer.
+    /// Runs `call` on this thread: makes up to the retry policy's attempts if the request
+    /// may be repeated (before each it waits for the rate limiter and then calls `auth`),
+    /// and reads the answer with the call's own step. The blocking front-end of the
+    /// `calls` layer.
     ///
     /// The body is read only up to a limit: 8 MiB for an expected status unless the
     /// request sets [`max_body`](ApiRequest::max_body), 64 KiB for any other.
@@ -94,7 +94,9 @@ impl Transport {
     ///
     /// - [`Error::InvalidRequest`] if the route or a header is invalid, or `auth`
     ///   refuses; nothing is sent.
-    /// - [`Error::RateLimiter`] if the rate limiter fails; nothing is sent.
+    /// - [`Error::RateLimiter`] if the rate limiter fails before the first attempt;
+    ///   nothing is sent. If it fails before a repeat, the error is that of the attempt
+    ///   before.
     /// - [`Error::Transport`] if the last attempt got no answer.
     /// - [`Error::Api`] if the last answer had a status the request does not expect.
     /// - [`Error::ResponseTooLarge`] if the body of an expected answer is past the
@@ -130,16 +132,14 @@ impl Transport {
         let method = *request.method();
         let headers = request_headers(request, &inner.user_agent)?;
         let replay_safe = request.is_replay_safe();
-        if let Some(limiter) = &inner.limiter {
-            limiter.acquire_blocking(RateLimitContext::new(
-                &method,
-                request.route(),
-                request.limiter_key_str(),
-            ))?;
-        }
+        let slot = RateLimitContext::new(&method, request.route(), request.limiter_key_str());
+        let admit = || match &inner.limiter {
+            Some(limiter) => limiter.acquire_blocking(slot),
+            None => Ok(()),
+        };
         let body = request.body_bytes().unwrap_or_default();
 
-        run_blocking(&inner.retry, |attempt| {
+        run_blocking(&inner.retry, admit, |attempt| {
             span.record("attempt", attempt);
             let mut attempt_headers = headers.clone();
             if let Err(e) = auth.authorize(&mut SignableRequest::new(
