@@ -5,7 +5,7 @@ use core::fmt;
 use jiff::Timestamp;
 use monobank_core::Result;
 use monobank_personal::SendId;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::check::{self, invalid};
 use crate::permission::{Permission, Permissions};
@@ -244,15 +244,10 @@ impl AuthStatus {
 #[non_exhaustive]
 #[doc(alias = "RequestStatus")]
 pub struct Grant {
-    /// When the access ends (`validUntil`); `None` for an access without an end, or a
-    /// time the SDK could not read (the spec: RFC 3339). A confirmed access lasts 90
-    /// days; a day before the end the bank offers the client to prolong it.
-    #[serde(
-        default,
-        deserialize_with = "lenient_time",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub valid_until: Option<Timestamp>,
+    /// When the access ends (`validUntil`). A confirmed access lasts 90 days; a day
+    /// before the end the bank offers the client to prolong it.
+    #[serde(default, skip_serializing_if = "AccessEnd::is_never")]
+    pub valid_until: AccessEnd,
     /// Whether the bank has offered the client to prolong it (`prolongStatus`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prolong_status: Option<ProlongStatus>,
@@ -263,6 +258,86 @@ monobank_core::string_enum! {
     pub enum ProlongStatus {
         /// The offer was sent; the client has not answered yet.
         WaitDecision = "waitDecision",
+    }
+}
+
+/// When an access ends: [`Grant::valid_until`] and
+/// [`GrantInfo::expires_at`](crate::GrantInfo::expires_at).
+///
+/// An end the SDK cannot read is [`Unknown`](Self::Unknown), not
+/// [`Never`](Self::Never), so an access that ends never looks permanent, and one odd
+/// value does not fail the whole answer.
+///
+/// ```
+/// use monobank_corporate::{AccessEnd, Grant};
+///
+/// # fn main() -> Result<(), serde_json::Error> {
+/// let grant: Grant = serde_json::from_str(r#"{"validUntil":"2027-01-31T10:00:00Z"}"#)?;
+/// match &grant.valid_until {
+///     AccessEnd::Never => println!("no end"),
+///     AccessEnd::At(time) => println!("until {time}"),
+///     // Do not take it for a permanent access.
+///     AccessEnd::Unknown(text) => println!("an end the SDK cannot read: {text}"),
+///     _ => println!("an end this program does not know"),
+/// }
+/// # assert!(grant.valid_until.timestamp().is_some());
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum AccessEnd {
+    /// The access has no end: the field is missing or null.
+    #[default]
+    Never,
+    /// The access ends at this time.
+    At(Timestamp),
+    /// The bank sent something that is not an RFC 3339 time (a blank text too), as it
+    /// came; a value that is not a text is kept as its JSON.
+    Unknown(String),
+}
+
+impl AccessEnd {
+    /// The time the access ends, if the SDK knows it. `None` does not mean that the
+    /// access never ends: it is also the answer for [`Unknown`](Self::Unknown).
+    /// Compare with [`Never`](Self::Never) to learn that.
+    #[must_use]
+    pub fn timestamp(&self) -> Option<Timestamp> {
+        match self {
+            Self::At(time) => Some(*time),
+            Self::Never | Self::Unknown(_) => None,
+        }
+    }
+
+    pub(crate) fn is_never(&self) -> bool {
+        *self == Self::Never
+    }
+}
+
+/// [`Never`](AccessEnd::Never) as null, a time as RFC 3339 in UTC, an unknown value as
+/// the text it came as.
+impl Serialize for AccessEnd {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Never => serializer.serialize_none(),
+            Self::At(time) => time.serialize(serializer),
+            Self::Unknown(text) => serializer.serialize_str(text),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AccessEnd {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
+        use serde_json::Value;
+
+        Ok(match Option::<Value>::deserialize(deserializer)? {
+            None | Some(Value::Null) => Self::Never,
+            Some(Value::String(text)) => match text.parse() {
+                Ok(time) => Self::At(time),
+                Err(_) => Self::Unknown(text),
+            },
+            Some(other) => Self::Unknown(other.to_string()),
+        })
     }
 }
 
@@ -343,11 +418,54 @@ mod tests {
         assert_eq!(grant.prolong_status, Some(ProlongStatus::WaitDecision));
         assert_eq!(
             grant.valid_until,
-            Some("2027-01-31T10:00:00Z".parse().unwrap())
+            AccessEnd::At("2027-01-31T10:00:00Z".parse().unwrap())
         );
         let forever: Grant = serde_json::from_str("{}").unwrap();
         assert_eq!(forever, Grant::default());
-        let odd: Grant = serde_json::from_str(r#"{"validUntil":"31.01.2027"}"#).unwrap();
-        assert_eq!(odd.valid_until, None);
+        assert_eq!(forever.valid_until, AccessEnd::Never);
+    }
+
+    /// The spec: `validUntil` is RFC 3339 and absent for an access without an end. So
+    /// only a missing or null field means "never"; text the SDK cannot read is kept, or
+    /// an access that ends would look permanent.
+    #[test]
+    fn only_a_missing_or_null_end_is_never() {
+        let end = |body: &str| {
+            let grant: Grant = serde_json::from_str(body).unwrap();
+            grant.valid_until
+        };
+        for never in ["{}", r#"{"validUntil":null}"#] {
+            assert_eq!(end(never), AccessEnd::Never, "{never}");
+            assert_eq!(end(never).timestamp(), None);
+        }
+        let time: Timestamp = "2027-01-31T10:00:00Z".parse().unwrap();
+        for at in ["2027-01-31T10:00:00Z", "2027-01-31T12:00:00+02:00"] {
+            let end = end(&format!(r#"{{"validUntil":"{at}"}}"#));
+            assert_eq!(end, AccessEnd::At(time), "{at}");
+            assert_eq!(end.timestamp(), Some(time));
+        }
+        for odd in ["", " ", "2027-01-31", "31.01.2027", "2027-01-31T10:00:00"] {
+            let end = end(&format!(r#"{{"validUntil":"{odd}"}}"#));
+            assert_eq!(end, AccessEnd::Unknown(odd.to_owned()), "{odd:?}");
+            assert_eq!(end.timestamp(), None);
+        }
+        // Not a text: kept as its JSON.
+        assert_eq!(
+            end(r#"{"validUntil":1801389600}"#),
+            AccessEnd::Unknown("1801389600".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_end_is_written_as_it_came() {
+        for body in [
+            r#"{"validUntil":"2027-01-31T10:00:00Z"}"#,
+            r#"{"validUntil":"31.01.2027"}"#,
+            r#"{"validUntil":""}"#,
+            "{}",
+        ] {
+            let grant: Grant = serde_json::from_str(body).unwrap();
+            assert_eq!(serde_json::to_string(&grant).unwrap(), body);
+        }
     }
 }

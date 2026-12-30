@@ -6,8 +6,8 @@ mod support;
 
 use futures_util::TryStreamExt as _;
 use monobank_corporate::{
-    AccessDenied, AccessRequest, AccountId, AuthStatus, ClientId, CompanyUpdate, Error, Permission,
-    Permissions, ProlongStatus, RequestId, RetryPolicy, SendId,
+    AccessDenied, AccessEnd, AccessRequest, AccountId, AuthStatus, ClientId, CompanyUpdate, Error,
+    Permission, Permissions, ProlongStatus, RequestId, RetryPolicy, SendId,
 };
 use serde_json::json;
 use support::{
@@ -182,7 +182,7 @@ async fn access_status_granted_decodes_the_spec_example() {
     let AuthStatus::Granted(grant) = status else {
         panic!("{status:?}")
     };
-    assert_eq!(grant.valid_until, Some(at(1_801_389_600)));
+    assert_eq!(grant.valid_until, AccessEnd::At(at(1_801_389_600)));
     assert_eq!(grant.prolong_status, Some(ProlongStatus::WaitDecision));
     let body = assert_call(
         &only_request(&server).await,

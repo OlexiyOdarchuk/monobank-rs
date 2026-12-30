@@ -14,6 +14,7 @@ use crate::prelude::*;
 use crate::redact::Initial;
 
 monobank_core::string_enum! {
+    #[no_report_value]
     /// Kind of identity document returned by monoID.
     pub enum IdentityDocumentType {
         /// Passport booklet.
@@ -30,6 +31,7 @@ monobank_core::string_enum! {
 }
 
 monobank_core::string_enum! {
+    #[no_report_value]
     /// Gender returned by monoID.
     pub enum Gender {
         /// Man.
@@ -77,8 +79,13 @@ pub struct MonoIdInfo {
     /// Gender (monoID only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gender: Option<Gender>,
-    /// Tax identification number (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Tax identification number (monoID only). The spec types it as a string; a number
+    /// is read too.
+    #[serde(
+        default,
+        deserialize_with = "tin_from_string_or_number",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub inn: Option<Tin>,
     /// Document number (monoID only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,6 +96,37 @@ pub struct MonoIdInfo {
     /// Phone number (monoID only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_number: Option<String>,
+}
+
+impl MonoIdInfo {
+    /// Itself, or an error when no identity field has a value, which is what an access
+    /// without permission `d` gives. `clientId` does not count: other accesses have it.
+    pub(crate) fn with_identity(self) -> monobank_core::Result<Self> {
+        let fields = [
+            self.address_of_birth.as_deref(),
+            self.address_of_registration.as_deref(),
+            self.birth_day.as_deref(),
+            self.document_type
+                .as_ref()
+                .map(IdentityDocumentType::as_str),
+            self.email.as_deref(),
+            self.f_name.as_deref(),
+            self.l_name.as_deref(),
+            self.m_name.as_deref(),
+            self.gender.as_ref().map(Gender::as_str),
+            self.inn.as_ref().map(Tin::as_str),
+            self.passport_number.as_deref(),
+            self.passport_series.as_deref(),
+            self.phone_number.as_deref(),
+        ];
+        if fields.iter().flatten().any(|text| !text.trim().is_empty()) {
+            Ok(self)
+        } else {
+            Err(monobank_core::Error::MissingData(
+                "the grant has no monoID permission (`d`) and carries no identity data",
+            ))
+        }
+    }
 }
 
 impl fmt::Debug for MonoIdInfo {

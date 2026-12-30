@@ -84,9 +84,11 @@ monobank_core::endpoints! {
     /// `GET /personal/corp/grants`.
     /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1grants/get).
     /// Omit the cursor on the first call, then pass the previous page's
-    /// `next_cursor` until it is absent. The default limit is 100.
-    /// The bank counts even invalid requests toward 10 calls per minute per
-    /// `X-Key-Id`. The signature covers the time and path without the query.
+    /// `next_cursor` until it is `None`. The default limit is 100.
+    ///
+    /// The bank allows 10 requests a minute per key (`X-Key-Id`) and counts invalid
+    /// ones too. Repeated after a temporary failure; each repeat counts towards the 10.
+    /// The signature covers the time and path without the query.
     ///
     /// # Errors
     ///
@@ -102,8 +104,8 @@ monobank_core::endpoints! {
             non_empty(value.as_str().trim(), "grant cursor")?;
         }
         ApiRequest::get(GRANTS)
-            .query_opt("limit",limit.map(|n|n.to_string()))
-            .query_opt("cursor",cursor.map(GrantCursor::as_str))
+            .query_opt("limit", limit.map(|n| n.to_string()))
+            .query_opt("cursor", cursor.map(GrantCursor::as_str))
     }
 
     /// Sets the company's webhook: where the bank POSTs every new transaction of every
@@ -380,15 +382,22 @@ monobank_core::endpoints! {
     /// The bank omits ordinary account data for this permission.
     /// Keep the returned identity data out of logs, including serialized JSON.
     ///
+    /// Repeated after a temporary failure. The bank answers HTTP 500 for a client
+    /// without a registered address, which looks like one: the default
+    /// [`RetryPolicy`](monobank_core::RetryPolicy) repeats it before the error comes.
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`] for a missing registered address (500), refused access
     ///   or key (401 or 403), or an unknown request (404).
+    /// - [`Error::MissingData`] when the answer has no identity field: the grant has no
+    ///   monoID permission. Read it with [`client_info`](crate::LinkClient::client_info).
     /// - [`Error::InvalidRequest`] for an empty or invalid request ID.
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/client-info")]
     pub fn mono_id(&self, request_id: &RequestId) -> MonoIdInfo {
-        with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?
+        Call::<MonoIdInfo>::json(with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?)
+            .and_then(MonoIdInfo::with_identity)
     }
 
     /// Asks a client to sign 1 to 10 documents with monoКЕП: returns the deeplink the
@@ -690,7 +699,7 @@ fn window_request(request_id: &RequestId, account: &AccountId, from: i64, to: i6
 /// 2. Its answer goes to [`take`](Self::take), which returns the new rows, newest first;
 ///    or, to hold one row at a time, each row goes to [`row`](Self::row) and then
 ///    [`end_answer`](Self::end_answer).
-/// 3. Go back to 1. The spec documents no rate limit for this API.
+/// 3. Go back to 1. The spec documents no rate limit for statements.
 ///
 /// When a call fails, send it again (or stop: the rows given out so far are correct):
 /// [`next_call`](Self::next_call) gives the same call until an answer to it is taken.

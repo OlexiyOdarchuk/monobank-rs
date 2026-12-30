@@ -219,7 +219,11 @@ impl Transport {
         let decoded = parse(&answer, Some(jiff::Timestamp::now()));
         let unknown = watch.saw_unknown();
         drop(watch);
-        if let Some(model) = model {
+        // `MissingData` is an answer the bank documents, for another call: its fields are
+        // no news to report.
+        if let Some(model) = model
+            && !matches!(decoded, Err(Error::MissingData(_)))
+        {
             // What a report of undocumented behaviour may say about the request: names
             // and the body's shape only.
             let query: Vec<&'static str> = request.query_pairs().map(|(name, _)| name).collect();

@@ -265,4 +265,13 @@ pub mod __private {
         #[cfg(not(feature = "tokio"))]
         let _ = value;
     }
+
+    /// As [`note_unknown`], for an enum whose values a report leaves out.
+    #[inline]
+    pub fn note_unknown_unshown(value: &str) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_unknown_unshown(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
 }

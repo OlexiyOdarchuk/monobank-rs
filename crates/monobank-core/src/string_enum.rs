@@ -28,10 +28,20 @@
 ///
 /// Build values with `From`/`parse`, not with `Unknown("success".into())`: that would
 /// not equal `Success`.
+///
+/// With `#[no_report_value]` as the first line inside the macro, a report of
+/// undocumented behaviour leaves out an unknown value of the enum.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! string_enum {
+    (#[no_report_value] $($rest:tt)*) => {
+        $crate::string_enum! { @impl note_unknown_unshown $($rest)* }
+    };
+    ($(#[$meta:meta])* $vis:vis enum $($rest:tt)*) => {
+        $crate::string_enum! { @impl note_unknown $(#[$meta])* $vis enum $($rest)* }
+    };
     (
+        @impl $note:ident
         $(#[$meta:meta])*
         $vis:vis enum $name:ident {
             $(
@@ -120,7 +130,7 @@ macro_rules! string_enum {
                     )?,
                 );
                 if let Self::Unknown(unknown) = &value {
-                    $crate::__private::note_unknown(unknown);
+                    $crate::__private::$note(unknown);
                 }
                 ::core::result::Result::Ok(value)
             }

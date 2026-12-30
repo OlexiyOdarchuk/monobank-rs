@@ -19,6 +19,10 @@
 //!   cargo run -p monobank --example corporate_access --features corporate
 //! ```
 //!
+//! With `MONO_CORPORATE_LIST_GRANTS=1` it lists when each access in force ends, without
+//! names, and stops. With `MONO_CORPORATE_MONO_ID=1` it reads the identity data of an
+//! access that has permission `d` (monoID) and says only whether a document is on file.
+//!
 //! With `MONO_ALLOW_CORPORATE_REVOKE=yes-revoke-the-access` it then revokes the access: the
 //! client has to give it again.
 
@@ -26,7 +30,8 @@ use std::time::Duration;
 
 use futures_util::TryStreamExt as _;
 use monobank::corporate::{
-    AccessRequest, AuthStatus, Client, CorporateKey, Permission, RequestId, Timestamp,
+    AccessEnd, AccessRequest, AuthStatus, Client, CorporateKey, Error, Permission, RequestId,
+    Timestamp,
 };
 
 #[tokio::main]
@@ -35,6 +40,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let key = CorporateKey::from_pem_file(std::env::var("MONO_CORPORATE_KEY_FILE")?)?;
     let client = Client::new(key);
     // endregion
+
+    if std::env::var_os("MONO_CORPORATE_LIST_GRANTS").is_some() {
+        // region: grants
+        let mut cursor = None;
+        loop {
+            let page = client.grants(None, cursor.as_ref()).await?;
+            for grant in &page.grants {
+                match &grant.expires_at {
+                    AccessEnd::Never => println!("no end"),
+                    AccessEnd::At(time) => println!("until {time}"),
+                    // Not a permanent access: the end is there, but unreadable.
+                    _ => println!("an end the SDK cannot read"),
+                }
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+            // The bank allows 10 requests a minute per key.
+            tokio::time::sleep(Duration::from_secs(6)).await;
+        }
+        // endregion
+        return Ok(());
+    }
 
     // region: request
     let Ok(request_id) = std::env::var("MONO_CORPORATE_REQUEST_ID") else {
@@ -67,6 +96,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("an access state this example does not know".into()),
     }
     // endregion
+
+    if std::env::var_os("MONO_CORPORATE_MONO_ID").is_some() {
+        // region: mono_id
+        match client.mono_id(&request_id).await {
+            // Personal data: use it, but keep it out of logs.
+            Ok(identity) => println!("document on file: {}", identity.document_type.is_some()),
+            // The access has no permission `d`: read it with `client_info`.
+            Err(Error::MissingData(why)) => println!("{why}"),
+            Err(error) => return Err(error.into()),
+        }
+        // endregion
+        return Ok(());
+    }
 
     // region: read
     let info = client.client_info(&request_id).await?;

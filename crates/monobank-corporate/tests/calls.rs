@@ -15,8 +15,9 @@ use monobank_core::{Answer, Call, Headers, Method, StatusCode};
 use monobank_corporate::calls::{self, StatementPager};
 use monobank_corporate::signature::{Document, DocumentType, SignatureRequest, SignatureRequestId};
 use monobank_corporate::{
-    AccessDenied, AccessRequest, AccountId, AuthStatus, CompanyUpdate, CorporateKey, Error,
-    Permission, Registration, RegistrationStatus, RequestId, SendId, StatementItem, Timestamp,
+    AccessDenied, AccessEnd, AccessRequest, AccountId, AuthStatus, CompanyUpdate, CorporateKey,
+    Error, Permission, Registration, RegistrationStatus, RequestId, SendId, StatementItem,
+    Timestamp,
 };
 use serde_json::{Value, json};
 
@@ -302,7 +303,7 @@ fn access_calls() {
     let AuthStatus::Granted(grant) = granted else {
         panic!("{granted:?}")
     };
-    assert_eq!(grant.valid_until, Some(at(1_801_389_600)));
+    assert_eq!(grant.valid_until, AccessEnd::At(at(1_801_389_600)));
     assert!(finish_with(status(), 200, "{}").unwrap().is_granted());
     for text in ["X-Request-Id unauthorized", "Request is unauthorized yet"] {
         let body = json!({ "errorDescription": text }).to_string();
@@ -619,6 +620,7 @@ fn the_statement_pager_checks_before_the_first_call() {
 fn mono_id_roundtrips_without_debug_disclosure() {
     use monobank_corporate::ClientInfo;
     let mut data = serde_json::json!({
+        "clientId": "3MSaMMtczs",
         "addressOfBirth": "birthplace", "addressOfRegistration": "residence",
         "birthDay": "31.12.1990", "email": "client@example.com",
         "fName": "Іван", "lName": "Мазепа", "mName": "Степанович",
@@ -642,7 +644,8 @@ fn mono_id_roundtrips_without_debug_disclosure() {
         assert_eq!(format!("{client:?}"), format!("{anonymous:?}"));
         for (key, value) in data.as_object().unwrap() {
             assert_eq!(wire[key], *value, "{key}");
-            assert!(public.get(key).is_none());
+            // `clientId` is the one field both answers have.
+            assert_eq!(public.get(key).is_some(), key == "clientId", "{key}");
         }
     }
 }
@@ -685,12 +688,9 @@ fn grants_page_and_cursor() {
         grant.granted_at.unwrap().to_string(),
         "2026-05-01T09:00:00Z"
     );
-    assert_eq!(
-        grant.expires_at.unwrap().to_string(),
-        "2026-11-01T09:00:00Z"
-    );
+    assert_eq!(grant.expires_at, AccessEnd::At(at(1_793_523_600)));
     assert_eq!(grant.send_ids[0].as_str(), "masked-account");
-    assert!(page.grants[1].expires_at.is_none());
+    assert_eq!(page.grants[1].expires_at, AccessEnd::Never);
     let mask = grant.request_id_mask.as_ref().unwrap();
     assert_eq!(mask.as_str(), "uLkw…5C7A");
     let cursor = page.next_cursor.as_ref().unwrap();
@@ -714,4 +714,119 @@ fn grants_page_and_cursor() {
         assert!(invalid(&calls::grants(Some(n), None)));
     }
     assert!(invalid(&calls::grants(None, Some(&GrantCursor::new(" ")))));
+}
+
+/// The spec: the last page has a null `nextCursor`. A blank one is sent back as "from
+/// the start" by a loop that only looks for `None`, so it is the end too.
+#[test]
+fn a_blank_next_cursor_ends_the_list() {
+    for body in [
+        r#"{"grants":[],"nextCursor":""}"#,
+        r#"{"grants":[],"nextCursor":" "}"#,
+        r#"{"grants":[],"nextCursor":null}"#,
+        r#"{"grants":[]}"#,
+    ] {
+        let page = finish_with(calls::grants(None, None).unwrap(), 200, body).unwrap();
+        assert!(page.next_cursor.is_none(), "{body}");
+    }
+    // The bank wants a cursor exactly as it gave it.
+    let page = finish_with(
+        calls::grants(None, None).unwrap(),
+        200,
+        r#"{"nextCursor":" x "}"#,
+    )
+    .unwrap();
+    assert_eq!(page.next_cursor.unwrap().as_str(), " x ");
+}
+
+#[test]
+fn null_lists_of_a_grants_page_are_empty() {
+    let read = |body: &str| finish_with(calls::grants(None, None).unwrap(), 200, body).unwrap();
+    assert!(read(r#"{"grants":null}"#).grants.is_empty());
+    let page = read(r#"{"grants":[{"sendIds":null},{}]}"#);
+    assert_eq!(page.grants.len(), 2);
+    assert!(page.grants.iter().all(|grant| grant.send_ids.is_empty()));
+}
+
+/// One odd time does not hide the other grants, and an end that cannot be read does not
+/// look like an access without an end.
+#[test]
+fn an_odd_time_does_not_fail_the_grants_page() {
+    let body = r#"{"grants":[{"expiresAt":""},{"expiresAt":"2026-11-01","grantedAt":"01.05.2026"},
+        {"expiresAt":"2026-11-01T09:00:00"},{"expiresAt":"2026-11-01T09:00:00Z"},{}]}"#;
+    let page = finish_with(calls::grants(None, None).unwrap(), 200, body).unwrap();
+    let ends: Vec<_> = page.grants.iter().map(|g| g.expires_at.clone()).collect();
+    assert_eq!(
+        ends,
+        [
+            AccessEnd::Unknown(String::new()),
+            AccessEnd::Unknown("2026-11-01".to_owned()),
+            AccessEnd::Unknown("2026-11-01T09:00:00".to_owned()),
+            AccessEnd::At(at(1_793_523_600)),
+            AccessEnd::Never,
+        ]
+    );
+    assert_eq!(page.grants[1].granted_at, None);
+}
+
+/// The fields the spec marks "Лише monoID"; it does not return them without `d`.
+const IDENTITY_FIELDS: [&str; 13] = [
+    "addressOfBirth",
+    "addressOfRegistration",
+    "birthDay",
+    "documentType",
+    "email",
+    "fName",
+    "lName",
+    "mName",
+    "gender",
+    "inn",
+    "passportNumber",
+    "passportSeries",
+    "phoneNumber",
+];
+
+#[test]
+fn mono_id_without_identity_data_is_an_error() {
+    let read = |body: &str| {
+        finish_with(
+            calls::mono_id(&RequestId::new(REQUEST_ID)).unwrap(),
+            200,
+            body,
+        )
+    };
+    let blank = |value: Value| {
+        let mut data = json!({ "clientId": "private-id" });
+        for field in IDENTITY_FIELDS {
+            data[field] = value.clone();
+        }
+        data.to_string()
+    };
+    for body in [
+        "{}".to_owned(),
+        r#"{"clientId":"private-id"}"#.to_owned(),
+        r#"{"clientId":"private-id","name":"private-name","isAdult":true,"permissions":"psf",
+            "webHookUrl":"","accounts":[{"id":"private-account"}],"jars":[]}"#
+            .to_owned(),
+        blank(json!("")),
+        blank(json!(" ")),
+        blank(Value::Null),
+    ] {
+        let error = read(&body).unwrap_err();
+        assert!(matches!(error, Error::MissingData(_)), "{error:?}");
+        let text = format!("{error} {error:?}");
+        assert!(text.contains("monoID permission"), "{text}");
+        assert!(!text.contains("private-"), "{text}");
+    }
+    // Any one of them is enough.
+    for field in IDENTITY_FIELDS {
+        assert!(read(&json!({ field: "x" }).to_string()).is_ok(), "{field}");
+    }
+}
+
+#[test]
+fn mono_id_reads_a_numeric_inn() {
+    let call = calls::mono_id(&RequestId::new(REQUEST_ID)).unwrap();
+    let client = finish_with(call, 200, r#"{"inn":1234567890}"#).unwrap();
+    assert_eq!(client.inn.unwrap().as_str(), "1234567890");
 }

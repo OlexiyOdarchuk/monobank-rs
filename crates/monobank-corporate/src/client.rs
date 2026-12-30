@@ -253,7 +253,7 @@ impl Client {
     ///
     /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1statement~1{account}~1{from}~1{to}/get).
     ///
-    /// No rate limit is documented for this API, so the calls are not spaced unless the
+    /// No rate limit is documented for statements, so the calls are not spaced unless the
     /// client was built with [`statement_pacing`](ClientBuilder::statement_pacing); the
     /// client's rate limiter applies. `to = None` means the moment the stream is first
     /// polled. A `to` more than an hour after that moment is cut to that hour: the walk
@@ -331,7 +331,7 @@ impl ClientBuilder {
     monobank_core::transport_builder_methods!(transport);
 
     /// How long [`Client::statement_stream`] waits between its own calls (default
-    /// none: this API documents no rate limit).
+    /// none: the bank documents no limit for statements).
     pub fn statement_pacing(mut self, pacing: Duration) -> Self {
         self.statement_pacing = pacing;
         self

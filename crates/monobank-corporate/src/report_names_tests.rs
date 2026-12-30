@@ -40,6 +40,21 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
     );
 }
 
+/// Unknown values of these two fields are reported without the value.
+#[test]
+fn unknown_gender_and_document_type_are_reported_without_the_value() {
+    let body = br#"{"gender":"future","documentType":"future"}"#;
+    let mut found = monobank_core::report::__misread_by::<crate::MonoIdInfo>(body);
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            "unknown value, not shown: documentType",
+            "unknown value, not shown: gender"
+        ]
+    );
+}
+
 /// Every model at the top level that derives `Deserialize` is walked above, or left out
 /// there with its reason in a comment ("Not `path::Name`: ...").
 #[test]
