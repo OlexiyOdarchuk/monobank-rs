@@ -204,9 +204,8 @@ pub(crate) fn judge(
                 // Not `is_replay_safe`: a key makes the SDK's own repeat safe, but a loop
                 // around the SDK may make a new key.
                 let write = !matches!(request.retry_class(), RetryClass::Safe);
-                // A call that reads no answer cannot see a refusal in one either.
-                let complete = needs_body && is_complete_json(body);
-                if write && complete && is_error_body(body) {
+                // Only a refusal that came whole is one here: a cut one leaves it open.
+                if write && ApiError::is_refusal(body, needs_body) {
                     let error = request.error(&answer(status, headers, body), now);
                     return Verdict::Failed {
                         error,
@@ -215,7 +214,7 @@ pub(crate) fn judge(
                 }
                 let error = Error::Transport(error.after_status(status, write));
                 let repeat = !write && [Method::GET, Method::HEAD].contains(request.method());
-                if !repeat && complete {
+                if !repeat && needs_body && is_complete_json(body) {
                     Verdict::Expected(Some(error))
                 } else {
                     Verdict::Broken { error, repeat }
@@ -251,22 +250,6 @@ pub(crate) fn judge(
 fn is_complete_json(body: &[u8]) -> bool {
     matches!(body.trim_ascii_start().first(), Some(b'{' | b'[' | b'"'))
         && serde_json::from_slice::<serde::de::IgnoredAny>(body).is_ok()
-}
-
-/// Whether the JSON `body` is a refusal the bank sends with a success status: an `errCode`
-/// with its `errText`, or alone. Other keys next to an `errCode` make it a model's own: an
-/// invoice says so why its payment failed.
-fn is_error_body(body: &[u8]) -> bool {
-    use serde_json::{Map, Value};
-    let Ok(map) = serde_json::from_slice::<Map<String, Value>>(body) else {
-        return false;
-    };
-    let refused = match map.get("errCode") {
-        None | Some(Value::Null) => false,
-        Some(Value::String(code)) => !code.is_empty(),
-        Some(_) => true,
-    };
-    refused && (map.contains_key("errText") || map.len() == 1)
 }
 
 /// The error of a call whose step returned `error`, `lost` being [`Verdict::Expected`]'s.

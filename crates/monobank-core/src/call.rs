@@ -342,9 +342,17 @@ impl Call<()> {
     /// # }
     /// ```
     pub fn empty(request: ApiRequest) -> Self {
-        let mut call = Self::new(request, |_| Ok(()));
-        call.needs_body = false;
-        call
+        Self::new(request, |_| Ok(())).reads_no_answer()
+    }
+
+    /// The same call for an endpoint whose success has no body, although its step looks at
+    /// what comes, for a refusal
+    /// ([`ApiError::is_refusal`](crate::ApiError::is_refusal)): what came of a body that
+    /// broke off then does not make it a success, as with [`empty`](Self::empty).
+    #[doc(hidden)]
+    pub fn reads_no_answer(mut self) -> Self {
+        self.needs_body = false;
+        self
     }
 }
 

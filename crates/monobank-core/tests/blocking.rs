@@ -1171,7 +1171,7 @@ async fn a_write_without_an_answer_to_read_is_unknown_when_the_body_breaks_off()
             "",
             r#"{"errCode":"X","errText":"no""#,
             r#"{"status":"ok"}"#,
-            r#"{"errCode":"X","errText":"no"}"#,
+            r#"{"errCode":""}"#,
         ] {
             let script = broken_answer("200 OK", body, stall);
             for (result, connections) in on_broken(vec![script], || {
@@ -1246,6 +1246,12 @@ async fn a_complete_error_body_before_the_break_is_an_api_error() {
             assert_eq!((api.status().as_u16(), api.code()), (200, Some("X")));
             assert_eq!(connections, 1);
         }
+    }
+    // No answer is expected here, so any `errCode` is a refusal.
+    let script = broken_answer("200 OK", r#"{"errCode":"X","id":"1"}"#, false);
+    for (result, _) in on_broken(vec![script], || Call::empty(ApiRequest::post("/x"))).await {
+        let err = result.unwrap_err();
+        assert_eq!(err.api_error().and_then(|e| e.code()), Some("X"), "{err:?}");
     }
     // A model's own `errCode` (why an invoice failed) or an empty one is no error body.
     for (body, code) in [

@@ -557,10 +557,13 @@ size, and the limit also counts what a user's HTTP client decompresses.
   transfer is missing (agreed with go-monobank-sdk, 2026-12-30). A bare number, `true` or
   `null` does not count, as it does not show its end. If that value is a refusal (`errCode`
   with `errText`, or alone), it is an `ApiError`. A write that reads no answer
-  (`Call::empty`) has nothing to go by: a broken body is always the error, whatever came,
-  also when nothing of an announced body did, since it could have been an `errCode`; a body
-  that is really empty (`Content-Length: 0`, a finished chunked one, 204) is a success. An answer past the size limit is not
-  asked again; to a write its error says that the operation may have been done.
+  (`Call::empty`) has nothing to go by: a broken body is never a success. It is an
+  `ApiError` if a whole object with an `errCode` came (any: no model has one here;
+  `ApiError::is_refusal` judges both kinds, and a crate's step can ask it about a whole
+  body), else the error, also when nothing of an announced body did, since it could have
+  been an `errCode`. A body that is really empty (`Content-Length: 0`, a finished chunked
+  one, 204) is a success. An answer past the size limit is not asked again; to a write its
+  error says that the operation may have been done.
 - A success to a write whose body is lost must not look like an ordinary failure to a retry
   loop around the SDK: its text names the status and says that the operation may have been
   done, and `is_timeout()` is false for it even when the time ran out. A write here is any

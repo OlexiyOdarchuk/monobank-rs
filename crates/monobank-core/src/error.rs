@@ -558,6 +558,24 @@ struct ApiErrorInner {
 }
 
 impl ApiError {
+    /// Whether the `body` of a success status is a refusal: a JSON object with an `errCode`,
+    /// as `send.monobank.ua` sends. `reads_answer` for a call with a model of its answer,
+    /// which may have an `errCode` of its own (an acquiring invoice: why its payment
+    /// failed); there only one with an `errText`, or alone, is a refusal.
+    ///
+    /// The front-ends ask it about a body that broke off, a crate's own step about a whole
+    /// one, so both are judged alike.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_refusal(body: &[u8], reads_answer: bool) -> bool {
+        serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body).is_ok_and(
+            |map| {
+                map.get("errCode").and_then(code_text).is_some()
+                    && (!reads_answer || map.len() == 1 || map.contains_key("errText"))
+            },
+        )
+    }
+
     /// Reads an error answer to `method route`; `path` is the route filled in, without
     /// the query string. `now` reads a `Retry-After` given as a date; without it only
     /// one in seconds counts.
@@ -1730,5 +1748,39 @@ mod tests {
     fn error_stays_small() {
         // Results of every call carry it: keep it two words wide or so.
         assert!(size_of::<Error>() <= 40);
+    }
+
+    // Monobank's `{"errCode","errText"}` with a success status. A model may have an `errCode`
+    // of its own (an acquiring invoice: why its payment failed); no answer at all may not.
+    #[test]
+    fn a_refusal_is_told_from_a_models_own_code() {
+        let cases = [
+            // body, for a call that reads a model, for one that reads nothing
+            (r#"{"errCode":"X","errText":"no"}"#, true, true),
+            (r#"{"errCode":"X"}"#, true, true),
+            (r#"{"errCode":1001}"#, true, true),
+            (r#"{"errCode":"X","errText":"no","id":"1"}"#, true, true),
+            (r#"{"errCode":"59","invoiceId":"i"}"#, false, true),
+            (r#"{"errCode":"","errText":""}"#, false, false),
+            (r#"{"errCode":null}"#, false, false),
+            (r#"{"errText":"no"}"#, false, false),
+            ("{}", false, false),
+            ("", false, false),
+            (r#"[{"errCode":"X"}]"#, false, false),
+            // Cut: not known to be a refusal.
+            (r#"{"errCode":"X""#, false, false),
+        ];
+        for (body, with_model, without) in cases {
+            assert_eq!(
+                ApiError::is_refusal(body.as_bytes(), true),
+                with_model,
+                "{body}"
+            );
+            assert_eq!(
+                ApiError::is_refusal(body.as_bytes(), false),
+                without,
+                "{body}"
+            );
+        }
     }
 }
