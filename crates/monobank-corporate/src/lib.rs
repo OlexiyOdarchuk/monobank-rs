@@ -178,8 +178,8 @@
 //! `grants` has a limit of 10 requests a minute per key, invalid requests and repeats
 //! included. For statements and the other calls the spec documents no limit, only 429
 //! for too many requests from one IP. Give the client a [`RateLimiter`] if you need one.
-//! It counts calls, not repeats: with the default [`RetryPolicy`] one `grants` call can
-//! spend 3 of the 10, so leave room or turn retries off.
+//! It is asked before every request, the client's own repeats included. Without one, a
+//! `grants` call can spend 3 of the 10 with the default [`RetryPolicy`].
 //!
 //! The calls that only read
 //! (grants, settings, access status, client info, statements, registration status, signature
