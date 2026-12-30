@@ -281,7 +281,8 @@ impl Relay {
         };
         // Nothing was sent: the bank has its old webhook for sure. This holds because
         // `authorize` runs on every attempt and a static `TokenAuth` fails on the first
-        // or never, the rate limiter is asked once before the first attempt, and
+        // or never, `Error::RateLimiter` comes only from the first attempt (a limiter that
+        // fails before a repeat gives the failure before it instead), and
         // `set_webhook` (a POST) is never retried after it was sent. A custom
         // `Authorizer` that fails only on a retry would break it.
         if let Some(why) = not_sent(&error) {

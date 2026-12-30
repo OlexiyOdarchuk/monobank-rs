@@ -91,7 +91,7 @@ One variable per credential, only for the APIs you use:
 | Покупка частинами (installments) | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
 | corporate (providers) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
-| corp-api webhook | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | the key of the events' signature, see [The corp-api webhook](#the-corp-api-webhook) |
+| corp-api webhook | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, optional `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` | the key of the events' signature, see [The corp-api webhook](#the-corp-api-webhook) |
 | corp-api token endpoint | `MONOBANK_BUSINESS_WEBHOOK_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, optional `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET` | `monobank::business::webhook::TokenEndpoint`, see [The corp-api webhook](#the-corp-api-webhook) |
 | application name | `MONOBANK_USER_AGENT`, optional | your app in the `User-Agent` of every client above: `shop/2.0 monobank-rs/<version>` |
 | webhook addresses | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | the secret last segment of the routes, see [Webhooks](#webhooks) |
@@ -107,7 +107,7 @@ One variable per credential, only for the APIs you use:
   so your own (a proxy, another base URL), registered in `with_services` or in a provider
   added after this one, serves the route too. Point it only at the bank or a proxy you
   trust: the key that checks the events comes through it. A rate limiter on this client
-  also delays the webhook key: give rates their own client if you limit them. Jars are
+  paces the rates only: the receiver fetches the key past it. Jars are
   `monobank::personal::jar::JarClient`, which the package does not register.
 - The corporate key and the Open Banking certificate are files: the variable holds a path,
   absolute or relative to the app's base path (the directory it starts from, or
@@ -190,10 +190,10 @@ restart.
   and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, the new one into the two above,
   in every instance, then follow [the steps of the business webhook
   guide](/rust/en/guides/business/webhook/#replace-the-token-secret): when to call
-  `save_webhook` and when to remove the old pair. The variables hold one signing secret, so pass
-  the same one to `save_webhook`; to replace it too, put your own
-  `monobank::business::webhook::Receiver` with both secrets (`add_signing_secret`) in
-  `with_services`.
+  `save_webhook` and when to remove the old pair. If the signing secret changes too, in the same
+  rollout put the old one into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` and the new one into
+  `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`: the route accepts deliveries signed with either.
+  Remove the old one with the old pair.
 - A token secret shorter than 32 bytes, or a pair with one half missing, stops the start.
 - Your own `monobank::business::webhook::TokenEndpoint` in `with_services` (an
   `on_rejected` hook, more pairs) replaces the package's for both routes. The hook sees
@@ -390,6 +390,11 @@ What the SDK does about a failure (retries, `429`, a payment whose answer was lo
 The package makes no call to the bank at startup. It stops the start, with a message that names
 the variable and never its value, when:
 
+- `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` is set without the current signing secret, or equals it;
+- a `MONOBANK_*` variable of the process is not valid UTF-8: Laravel would leave it out as if it
+  were not set. This is not checked under `APP_ENV=testing`. When the app's `Env` does not look
+  like the process's (`replace_env`, or a process variable overridden with no value), the start
+  goes on with a warning that names the variable;
 - a variable is set but blank (only spaces), or only one of a pair is set (the installment
   store id and secret, the Open Banking certificate and key);
 - `MONOBANK_USER_AGENT` holds anything but printable ASCII and spaces;
@@ -403,8 +408,8 @@ the variable and never its value, when:
 - `MONOBANK_OPENBANKING_ENVIRONMENT` or `MONOBANK_OPENBANKING_ROOT_CERT_FILE` is set without
   the certificate and key.
 
-A variable set without the feature of its API does not stop the start: the log gets a warning
-that names the variable and the feature.
+A variable set without the feature of its API does not stop the start (unless it is not valid
+UTF-8): the log gets a warning that names the variable and the feature.
 
 ## Without the package
 

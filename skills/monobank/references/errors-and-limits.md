@@ -120,7 +120,8 @@ The acquiring crate sends its `POST` calls once, so after `Error::Transport` rea
 before trying again. Waits: the bank's `Retry-After` if at most `max_delay`, else exponential backoff
 with full jitter (base 500 ms, cap 30 s, 3 attempts). A longer wait than the cap is not waited out:
 the error comes back with `retry_after()`. The personal API sends no `Retry-After`, so its 429 is
-retried after about 0.5 s and 1 s, which does not outwait its 60 s window: use a limiter.
+retried after about 0.5 s and 1 s, which does not outwait its 60 s window: use a limiter, and the
+retries wait for it too.
 
 <!-- example: monobank/errors#policy -->
 ```rust
@@ -167,7 +168,12 @@ An unlisted limit is unknown, not absent.
 `IntervalLimiter::new(interval)` spaces all calls of a client; `IntervalLimiter::per_key(interval)`
 spaces each key separately. Corporate statements use the access and account together. Personal statements
 share a key across accounts. Jars use the jar id. Calls without
-a key share one interval. It is asked once per call, not per retry. Make one client per token and share it:
+a key share one interval. It is asked before every attempt, retries included: a retry waits for its
+pause and then for the limiter (the longer one decides, they do not add up). So a retried call takes
+longer, up to (attempts - 1) × interval: turn retries off with `RetryPolicy::none()` when the interval is
+long. Webhook receivers fetch the bank's key past the client's limiter. If
+your own limiter fails before the first attempt, the call returns `Error::RateLimiter` and nothing was
+sent; before a retry it returns the failure that caused the retry. Make one client per token and share it:
 clones share the limiter. To share a limit between different clients of one token, wrap the limiter in an `Arc`; never share
 a `per_key` limiter between tokens, or their statements wait for each other.
 For several processes implement `RateLimiter` over Redis or a database.
@@ -176,7 +182,9 @@ For several processes implement `RateLimiter` over Redis or a database.
 ```rust
 // A safety net on top of the cache: if some loop asks too often, the client waits
 // instead of the bank answering HTTP 429 (and, for a flood, blocking the address).
+// No repeats: they would wait for the limiter too, 5 minutes each.
 let client = PublicClient::builder()
+    .retry(RetryPolicy::none())
     .rate_limiter(IntervalLimiter::new(Duration::from_secs(5 * 60)))
     .build()?;
 ```

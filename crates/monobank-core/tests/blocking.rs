@@ -351,7 +351,166 @@ async fn one_limiter_paces_an_async_and_a_blocking_client() {
     assert_eq!(requests(&server).await, 2);
 }
 
-/// Refuses every call, to show the limiter is asked once per call and its error stops it.
+/// Lets every request through, counts them and keeps their keys.
+#[derive(Default)]
+struct CountingLimiter(std::sync::Mutex<Vec<String>>);
+
+impl BlockingRateLimiter for CountingLimiter {
+    fn acquire_blocking(&self, call: RateLimitContext<'_>) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(call.key().unwrap_or_default().to_owned());
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_limiter_is_asked_before_every_attempt() {
+    // A GET is repeated up to the policy's three attempts; a POST is sent once.
+    for (verb, sent) in [(Method::GET, 3), (Method::POST, 1)] {
+        let server = MockServer::start().await;
+        Mock::given(path("/x"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let limiter = Arc::new(CountingLimiter::default());
+        let client = blocking::Transport::builder("https://api.monobank.ua")
+            .base_url(server.uri())
+            .retry(fast_retries())
+            .rate_limiter(Arc::clone(&limiter))
+            .build()
+            .unwrap();
+        off_runtime(move || {
+            let request = ApiRequest::new(verb, "/x").limiter_key("acc");
+            client.execute_call(Call::<serde_json::Value>::json(request), &NoAuth)
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(requests(&server).await, sent, "{verb}");
+        assert_eq!(*limiter.0.lock().unwrap(), vec!["acc"; sent], "{verb}");
+    }
+}
+
+/// Writes to one log when the limiter is asked and when a request is signed.
+#[derive(Clone, Default)]
+struct OneLog(Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+impl OneLog {
+    fn write(&self, what: &'static str) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(what);
+    }
+}
+
+impl Authorizer for OneLog {
+    fn authorize(&self, _: &mut SignableRequest<'_>) -> Result<()> {
+        self.write("sign");
+        Ok(())
+    }
+}
+
+impl BlockingRateLimiter for OneLog {
+    fn acquire_blocking(&self, _: RateLimitContext<'_>) -> Result<()> {
+        self.write("limit");
+        Ok(())
+    }
+}
+
+/// However long the limiter waits, the signature is made after it: it covers the time.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_attempt_is_signed_after_the_limiter() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let log = OneLog::default();
+    let client = blocking::Transport::builder("https://api.monobank.ua")
+        .base_url(server.uri())
+        .retry(fast_retries().max_attempts(2))
+        .rate_limiter(log.clone())
+        .build()
+        .unwrap();
+    let auth = log.clone();
+    off_runtime(move || {
+        let call = Call::<serde_json::Value>::json(ApiRequest::get("/x"));
+        client.execute_call(call, &auth)
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(*log.0.lock().unwrap(), ["limit", "sign", "limit", "sign"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_keeps_the_interval_of_the_limiter() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    let interval = Duration::from_millis(200);
+    let client = blocking::Transport::builder("https://api.monobank.ua")
+        .base_url(server.uri())
+        .retry(fast_retries())
+        .rate_limiter(IntervalLimiter::new(interval))
+        .build()
+        .unwrap();
+    let elapsed = off_runtime(move || {
+        let started = Instant::now();
+        let call = Call::<serde_json::Value>::json(ApiRequest::get("/x"));
+        assert!(client.execute_call(call, &NoAuth).is_err());
+        started.elapsed()
+    })
+    .await;
+    assert_eq!(requests(&server).await, 3);
+    assert!(elapsed >= interval * 2, "{elapsed:?}");
+}
+
+/// Lets the first request through; then its store is down.
+#[derive(Default)]
+struct FailsOnRepeat(AtomicUsize);
+
+impl BlockingRateLimiter for FailsOnRepeat {
+    fn acquire_blocking(&self, _: RateLimitContext<'_>) -> Result<()> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(())
+        } else {
+            Err(Error::RateLimiter("store down".into()))
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limiter_that_fails_on_a_repeat_gives_the_banks_answer() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let client = blocking::Transport::builder("https://api.monobank.ua")
+        .base_url(server.uri())
+        .retry(fast_retries())
+        .rate_limiter(FailsOnRepeat::default())
+        .build()
+        .unwrap();
+    let err = off_runtime(move || {
+        let call = Call::<serde_json::Value>::json(ApiRequest::get("/x"));
+        client.execute_call(call, &NoAuth)
+    })
+    .await
+    .unwrap_err();
+    // Not `RateLimiter`, which says that nothing was sent.
+    let Error::Api(e) = err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(e.status().as_u16(), 503);
+    assert_eq!(requests(&server).await, 1);
+}
+
+/// Refuses every call, to show its error stops the call before anything is sent.
 struct Refusing(AtomicUsize);
 
 impl BlockingRateLimiter for Refusing {

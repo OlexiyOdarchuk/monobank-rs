@@ -48,6 +48,7 @@ pub struct Client {
     inner: Arc<Inner>,
 }
 
+#[derive(Clone)]
 struct Inner {
     transport: Transport,
     auth: TokenAuth,
@@ -112,6 +113,16 @@ impl Client {
             cms: None,
             mode: Mode::Production,
             split_on_test_token: false,
+        }
+    }
+
+    /// The same client without its rate limiter, for the webhook receiver's key fetch,
+    /// which the receiver's key cache limits.
+    pub(crate) fn without_rate_limiter(&self) -> Self {
+        let mut inner = Inner::clone(&self.inner);
+        inner.transport = inner.transport.without_rate_limiter();
+        Self {
+            inner: Arc::new(inner),
         }
     }
 
