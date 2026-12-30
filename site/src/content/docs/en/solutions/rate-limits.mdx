@@ -11,7 +11,7 @@ import Example from '~/components/Example.astro';
 
 monobank's limits are tight and mostly per token. The SDK does not hide them: it gives you
 a limiter that makes calls wait their turn, and it documents for each call what is known
-about its limit. This is a client for statements in which each account has its own minute:
+about its limit. This is a client that makes one statement call a minute:
 
 <Example example="monobank/statements#client" />
 
@@ -57,7 +57,7 @@ What the key is depends on the call, and each call documents it:
 
 | Call | Key |
 |---|---|
-| Statement | The account id, so each account has its own minute. To keep one statement call a minute per token, use `IntervalLimiter::new` |
+| Statement | One for all accounts (`/personal/statement`), as the bank counts statements per token |
 | Jar calls | The jar's id |
 | Accounts, setting the webhook, rates | None: the calls of the same client share one interval |
 | Corporate statement | The account id. `"0"` (the default account) of different accesses shares one key: give each access its own `Client` to space them apart |
@@ -84,6 +84,8 @@ the **limiter**. So:
   allowance twice.
 - To share one limit between different clients (two parts of a program that
   use the same token), wrap the limiter in an `Arc` and give every builder a clone of it.
+- Do not share a `per_key` limiter between clients with **different** tokens: the key does
+  not depend on the token, so their statements would wait for each other.
 - A limiter lives in one process. If several processes or machines use one token, they
   need a limit they share. `RateLimiter` is a trait for that: implement it on top of Redis
   or a database, and return `Error::RateLimiter` when the store is down.
