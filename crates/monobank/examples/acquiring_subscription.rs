@@ -80,17 +80,18 @@ fn access(subscription: &Subscription, payments: &[SubscriptionPayment], now: Ti
         .wallet_data
         .as_ref()
         .map(|wallet| &wallet.status);
-    let health = classify_charge(latest, card);
     // `totalPaid` counts every charge ever paid, also those older than the ones read here:
     // it does not say that the current interval is paid. A paid charge counts even before
     // the summary does.
-    let ever_paid = subscription
-        .summary
-        .is_some_and(|summary| summary.total_paid > 0)
-        || payments.iter().any(|payment| paid(&payment));
-    if !health.retain_access() {
+    let total_paid = if payments.iter().any(|payment| paid(&payment)) {
+        1
+    } else {
+        subscription.summary.map_or(0, |summary| summary.total_paid)
+    };
+    let health = classify_charge(latest, card, total_paid);
+    if health.terminal() {
         Access::Stop
-    } else if !ever_paid {
+    } else if !health.retain_access() {
         Access::NotPaid
     } else if health.grace_eligible() {
         Access::Grace
@@ -289,6 +290,21 @@ mod tests {
             "amount": 9900, "ccy": 980, "status": status, "chargedAt": at,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn absent_history_does_not_start_access() {
+        let fresh = subscription("active", Some("created"));
+        for status in ["new", "failed", "future"] {
+            assert_eq!(
+                access(&fresh, &[charge(status, "")], now()),
+                Access::NotPaid
+            );
+        }
+        assert_eq!(
+            access(&fresh, &[charge("success", "")], now()),
+            Access::Grant
+        );
     }
 
     #[test]
@@ -582,9 +598,9 @@ mod tests {
 
     #[test]
     fn the_sdks_reading_of_a_failed_charge_is_a_grace_period() {
-        assert!(classify_charge(&charge("failed", "").status, None).grace_eligible());
+        assert!(classify_charge(&charge("failed", "").status, None, 1).grace_eligible());
         assert_eq!(
-            classify_charge(&charge("success", "").status, None),
+            classify_charge(&charge("success", "").status, None, 1),
             SubscriptionHealth::Active
         );
     }

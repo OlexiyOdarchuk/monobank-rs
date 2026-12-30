@@ -43,8 +43,11 @@ cargo run -p monobank --features acquiring --example acquiring_subscription -- s
 
 <Example example="monobank/acquiring_subscription#status" />
 
-`classify_charge` із SDK читає статус списання разом зі статусом картки. Приклад
-застосовує його до останнього списання:
+Передайте в `classify_charge` кількість успішних списань (`summary.total_paid`).
+Якщо зведення немає, приклад передає нуль. До першої успішної оплати незавершене,
+невдале або невідоме списання не дає доступу чи пільгового періоду.
+Успішне списання враховується, навіть якщо зведення ще не оновилося: якщо воно є в
+списку, передайте щонайменше 1.
 
 <Example example="monobank/acquiring_subscription#access" />
 
