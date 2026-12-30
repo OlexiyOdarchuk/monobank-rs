@@ -77,7 +77,7 @@ impl fmt::Debug for GrantInfo {
 }
 
 /// `null` read as an empty list, like a missing field.
-fn null_as_empty<'de, D, T>(deserializer: D) -> core::result::Result<Vec<T>, D::Error>
+fn null_as_empty<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -89,7 +89,7 @@ where
 /// a loop that drops it would start over.
 fn blank_as_none<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> core::result::Result<Option<GrantCursor>, D::Error> {
+) -> Result<Option<GrantCursor>, D::Error> {
     Ok(Option::<GrantCursor>::deserialize(deserializer)?
         .filter(|cursor| !cursor.as_str().trim().is_empty()))
 }
