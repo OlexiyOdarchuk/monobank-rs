@@ -3,6 +3,8 @@
 use monobank_core::Error;
 use monobank_core::StatusCode;
 
+use crate::prelude::Vec;
+
 /// Why the bank refused a client's access (`X-Request-Id`): read from an
 /// [`Error`] of [`client_info`](crate::LinkClient::client_info),
 /// [`statement`](crate::LinkClient::statement) or
