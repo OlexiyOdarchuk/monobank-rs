@@ -26,8 +26,8 @@ use crate::payments::{AMOUNT_RULE, is_amount};
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, initial_opt, redact_opt};
 
-const CONTACTS: &str = "/ext/v1/salary-contacts";
-const CONTACTS_SEARCH: &str = "/ext/v1/salary-contacts/search";
+pub(crate) const CONTACTS: &str = "/ext/v1/salary-contacts";
+pub(crate) const CONTACTS_SEARCH: &str = "/ext/v1/salary-contacts/search";
 const CONTACT: &str = "/ext/v1/salary-contacts/{id}";
 const CONTACTS_BATCH: &str = "/ext/v1/salary-contacts/batch";
 const REGISTRIES: &str = "/ext/v1/payments/salary/registries";
@@ -1513,8 +1513,9 @@ impl Client {
     /// The offset grows until the bank says there are no more (`hasMore: false`; without `hasMore`, a page that is
     /// not full) or sends an empty page. The list is read by offset: a contact added or
     /// deleted while the stream runs can shift the rest, so one may be skipped; one
-    /// that comes twice is yielded once. Nothing is fetched until the stream is polled;
-    /// dropping it stops it.
+    /// that comes twice is yielded once. A third equal page in a row is an
+    /// [`Error::Decode`](crate::Error::Decode), whatever `hasMore` says: the offset is not
+    /// followed. Nothing is fetched until the stream is polled; dropping it stops it.
     ///
     /// # Errors
     ///
@@ -1538,7 +1539,7 @@ impl Client {
         &self,
     ) -> impl Stream<Item = Result<SalaryContact>> + Send + 'static {
         let client = self.clone();
-        pages::contact_rows(Page::MAX_LIMIT, move |page| {
+        pages::contact_rows(Page::MAX_LIMIT, CONTACTS, move |page| {
             let client = client.clone();
             async move { client.salary_contacts(page).await }
         })
@@ -1562,7 +1563,7 @@ impl Client {
     ) -> impl Stream<Item = Result<SalaryContact>> + Send + 'static {
         let client = self.clone();
         let query = query.to_owned();
-        pages::contact_rows(Page::MAX_LIMIT, move |page| {
+        pages::contact_rows(Page::MAX_LIMIT, CONTACTS_SEARCH, move |page| {
             let client = client.clone();
             let query = query.clone();
             async move { client.search_salary_contacts(&query, page).await }

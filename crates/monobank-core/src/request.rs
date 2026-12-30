@@ -458,12 +458,12 @@ impl ApiRequest {
     /// [`read_limit`](Self::read_limit).
     #[must_use]
     pub fn too_large(&self, status: StatusCode) -> Error {
-        Error::ResponseTooLarge(ResponseTooLarge::new(
-            self.method,
-            self.route,
-            status,
-            self.read_limit(status),
-        ))
+        let mut error =
+            ResponseTooLarge::new(self.method, self.route, status, self.read_limit(status));
+        if self.may_have_changed(status) {
+            error = error.after_write();
+        }
+        Error::ResponseTooLarge(error)
     }
 
     /// The error for an answer with a status the request does not expect. `now` reads

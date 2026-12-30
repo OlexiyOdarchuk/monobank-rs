@@ -48,6 +48,8 @@ use crate::common::Page;
 use crate::common::{Iban, invalid, require_text, second};
 use crate::prelude::*;
 #[cfg(any(feature = "tokio", feature = "blocking"))]
+#[cfg(test)]
+use crate::salary::CONTACTS as CONTACTS_ROUTE;
 use crate::salary::{SalaryContact, SalaryContactId, SalaryContactPage};
 use crate::statement::StatementItem;
 
@@ -731,10 +733,15 @@ fn check_answer(answer: &[StatementItem], from: i64, to: i64) -> Result<Order> {
 /// An answer that decoded but breaks what the stream relies on. Nothing of the body is
 /// kept: rows hold personal data.
 fn unexpected(message: &'static str) -> Error {
+    unexpected_at(STATEMENT_ROUTE, message)
+}
+
+/// [`unexpected`] for an answer of the `GET` call to `route`.
+fn unexpected_at(route: &'static str, message: &'static str) -> Error {
     let source = <serde_json::Error as serde::de::Error>::custom(message);
     Error::Decode(DecodeError::new(
         Method::GET,
-        STATEMENT_ROUTE,
+        route,
         StatusCode::OK,
         source,
         b"",
@@ -746,21 +753,26 @@ fn unexpected(message: &'static str) -> Error {
 #[cfg(feature = "tokio")]
 pub(crate) fn contact_rows<F, Fut>(
     limit: u16,
+    route: &'static str,
     fetch: F,
 ) -> impl Stream<Item = Result<SalaryContact>>
 where
     F: FnMut(Page) -> Fut,
     Fut: Future<Output = Result<SalaryContactPage>>,
 {
-    let state = (ContactWalk::new(limit), fetch, Vec::new().into_iter());
+    let state = (
+        ContactWalk::new(limit, route),
+        fetch,
+        Vec::new().into_iter(),
+    );
     futures_util::stream::unfold(state, |(mut walk, mut fetch, mut rows)| async move {
         loop {
             if let Some(row) = rows.next() {
                 return Some((Ok(row), (walk, fetch, rows)));
             }
             let page = walk.next_page()?;
-            match fetch(page).await {
-                Ok(answer) => rows = walk.take(answer).into_iter(),
+            match fetch(page).await.and_then(|answer| walk.take(answer)) {
+                Ok(new) => rows = new.into_iter(),
                 Err(e) => {
                     walk.stop();
                     return Some((Err(e), (walk, fetch, rows)));
@@ -778,18 +790,26 @@ where
 #[derive(Debug)]
 pub(crate) struct ContactWalk {
     limit: u16,
+    /// The path the pages come from, for errors.
+    route: &'static str,
     /// The offset of the next call; `None` once the list is read or stopped.
     offset: Option<u32>,
     given: BTreeSet<SalaryContactId>,
+    /// The last page, and how many in a row before it were equal to it.
+    previous: Vec<SalaryContact>,
+    repeats: u8,
 }
 
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 impl ContactWalk {
-    pub(crate) fn new(limit: u16) -> Self {
+    pub(crate) fn new(limit: u16, route: &'static str) -> Self {
         Self {
             limit,
+            route,
             offset: Some(0),
             given: BTreeSet::new(),
+            previous: Vec::new(),
+            repeats: 0,
         }
     }
 
@@ -800,11 +820,25 @@ impl ContactWalk {
 
     /// The answer to [`next_page`](Self::next_page): its contacts not given before.
     /// Ignored when no page is waiting for it.
-    pub(crate) fn take(&mut self, answer: SalaryContactPage) -> Vec<SalaryContact> {
+    pub(crate) fn take(&mut self, answer: SalaryContactPage) -> Result<Vec<SalaryContact>> {
         let Some(offset) = self.offset.take() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let count = u32::try_from(answer.contacts.len()).unwrap_or(u32::MAX);
+        // One page may come twice (the list moved under the offsets); a third equal one
+        // means the offset is not followed, and the walk would never end.
+        if count > 0 && answer.contacts == self.previous {
+            self.repeats += 1;
+            if self.repeats == 2 {
+                return Err(unexpected_at(
+                    self.route,
+                    "the contact list gives the same page again and again",
+                ));
+            }
+        } else {
+            self.repeats = 0;
+            self.previous.clone_from(&answer.contacts);
+        }
         let more = answer
             .has_more
             .unwrap_or_else(|| count >= u32::from(self.limit));
@@ -812,11 +846,11 @@ impl ContactWalk {
         if more && count > 0 {
             self.offset = offset.checked_add(count);
         }
-        answer
+        Ok(answer
             .contacts
             .into_iter()
             .filter(|contact| self.given.insert(contact.id.clone()))
-            .collect()
+            .collect())
     }
 
     /// Ends the walk (the caller met an error).
@@ -1269,56 +1303,101 @@ mod tests {
             rows.iter().map(|c| c.id.to_string()).collect()
         }
 
+        /// Takes the pages one after another; the last result.
+        fn take_pages(pages: &[&str]) -> Result<Vec<SalaryContact>> {
+            let mut walk = ContactWalk::new(2, CONTACTS_ROUTE);
+            let mut last = Ok(Vec::new());
+            for page in pages {
+                assert!(walk.next_page().is_some(), "the walk ended early");
+                last = walk.take(contact_page(page));
+            }
+            if last.is_err() {
+                assert_eq!(walk.next_page(), None);
+            }
+            last
+        }
+
+        const SAME: &str = r#"{"hasMore":true,"contacts":[{"id":"a"},{"id":"b"}]}"#;
+        const LAST: &str = r#"{"hasMore":false,"contacts":[{"id":"a"},{"id":"b"}]}"#;
+        const OTHER: &str = r#"{"hasMore":true,"contacts":[{"id":"b"},{"id":"a"}]}"#;
+
+        #[test]
+        fn one_repeated_page_is_allowed_by_the_contact_walk() {
+            assert!(take_pages(&[SAME, SAME]).unwrap().is_empty());
+            // Not in a row: the count starts over.
+            assert!(take_pages(&[SAME, SAME, OTHER, OTHER, SAME, SAME]).is_ok());
+        }
+
+        #[test]
+        fn a_third_equal_page_in_a_row_is_an_error_whatever_has_more_says() {
+            for third in [SAME, LAST] {
+                let error = take_pages(&[SAME, SAME, third]).unwrap_err();
+                assert!(matches!(error, Error::Decode(_)), "{error:?}");
+            }
+        }
+
         #[test]
         fn the_contact_walk_follows_has_more() {
-            let mut walk = ContactWalk::new(2);
+            let mut walk = ContactWalk::new(2, CONTACTS_ROUTE);
             assert_eq!(walk.next_page(), Some(Page::new(2, 0)));
             // The same page until its answer is taken.
             assert_eq!(walk.next_page(), Some(Page::new(2, 0)));
-            let rows = walk.take(contact_page(
-                r#"{"hasMore":true,"contacts":[{"id":"a"},{"id":"b"}]}"#,
-            ));
+            let rows = walk
+                .take(contact_page(
+                    r#"{"hasMore":true,"contacts":[{"id":"a"},{"id":"b"}]}"#,
+                ))
+                .unwrap();
             assert_eq!(contact_ids(&rows), ["a", "b"]);
             assert_eq!(walk.next_page(), Some(Page::new(2, 2)));
             // `hasMore` wins over a page that is not full.
-            let rows = walk.take(contact_page(r#"{"hasMore":true,"contacts":[{"id":"c"}]}"#));
+            let rows = walk
+                .take(contact_page(r#"{"hasMore":true,"contacts":[{"id":"c"}]}"#))
+                .unwrap();
             assert_eq!(contact_ids(&rows), ["c"]);
             assert_eq!(walk.next_page(), Some(Page::new(2, 3)));
             assert!(
                 walk.take(contact_page(r#"{"hasMore":false,"contacts":[]}"#))
+                    .unwrap()
                     .is_empty()
             );
             assert_eq!(walk.next_page(), None);
             // An answer with no page waiting for it is ignored.
             assert!(
                 walk.take(contact_page(r#"{"contacts":[{"id":"z"}]}"#))
+                    .unwrap()
                     .is_empty()
             );
         }
 
         #[test]
         fn without_has_more_the_contact_walk_goes_on_while_pages_are_full() {
-            let mut walk = ContactWalk::new(2);
-            walk.take(contact_page(r#"{"contacts":[{"id":"a"},{"id":"b"}]}"#));
+            let mut walk = ContactWalk::new(2, CONTACTS_ROUTE);
+            walk.take(contact_page(r#"{"contacts":[{"id":"a"},{"id":"b"}]}"#))
+                .unwrap();
             assert_eq!(walk.next_page(), Some(Page::new(2, 2)));
             // "b" again: the list moved under the offsets.
-            let rows = walk.take(contact_page(r#"{"contacts":[{"id":"b"},{"id":"c"}]}"#));
+            let rows = walk
+                .take(contact_page(r#"{"contacts":[{"id":"b"},{"id":"c"}]}"#))
+                .unwrap();
             assert_eq!(contact_ids(&rows), ["c"]);
             assert_eq!(walk.next_page(), Some(Page::new(2, 4)));
-            let rows = walk.take(contact_page(r#"{"contacts":[{"id":"d"}]}"#));
+            let rows = walk
+                .take(contact_page(r#"{"contacts":[{"id":"d"}]}"#))
+                .unwrap();
             assert_eq!(contact_ids(&rows), ["d"]);
             assert_eq!(walk.next_page(), None);
         }
 
         #[test]
         fn the_contact_walk_ends_on_an_empty_page_that_claims_more_or_when_stopped() {
-            let mut walk = ContactWalk::new(2);
+            let mut walk = ContactWalk::new(2, CONTACTS_ROUTE);
             assert!(
                 walk.take(contact_page(r#"{"hasMore":true,"contacts":[]}"#))
+                    .unwrap()
                     .is_empty()
             );
             assert_eq!(walk.next_page(), None);
-            let mut walk = ContactWalk::new(2);
+            let mut walk = ContactWalk::new(2, CONTACTS_ROUTE);
             walk.stop();
             assert_eq!(walk.next_page(), None);
         }
@@ -1900,7 +1979,7 @@ mod tests {
                 let page: SalaryContactPage = serde_json::from_str(body).unwrap();
                 async move { Ok(page) }
             };
-            let got: Vec<_> = contact_rows(2, pages).collect().await;
+            let got: Vec<_> = contact_rows(2, CONTACTS_ROUTE, pages).collect().await;
             let ids: Vec<String> = got.into_iter().map(|c| c.unwrap().id.to_string()).collect();
             assert_eq!(ids, ["a", "b", "c"]);
             assert_eq!(*calls.lock().unwrap(), [(2, 0), (2, 2), (2, 3)]);
@@ -1920,7 +1999,7 @@ mod tests {
                 let page: SalaryContactPage = serde_json::from_str(body).unwrap();
                 async move { Ok(page) }
             };
-            let got: Vec<_> = contact_rows(2, pages).collect().await;
+            let got: Vec<_> = contact_rows(2, CONTACTS_ROUTE, pages).collect().await;
             let ids: Vec<String> = got.into_iter().map(|c| c.unwrap().id.to_string()).collect();
             assert_eq!(ids, ["a", "b", "c", "d"]);
             assert_eq!(*calls.lock().unwrap(), [0, 2, 4]);
@@ -1928,7 +2007,7 @@ mod tests {
 
         #[tokio::test]
         async fn an_empty_page_that_claims_more_ends_the_list() {
-            let got: Vec<_> = contact_rows(5, |_| async {
+            let got: Vec<_> = contact_rows(5, CONTACTS_ROUTE, |_| async {
                 Ok(
                     serde_json::from_str::<SalaryContactPage>(r#"{"hasMore":true,"contacts":[]}"#)
                         .unwrap(),

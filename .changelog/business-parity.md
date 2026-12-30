@@ -18,5 +18,9 @@
 - `monobank-business`: the deletes of contacts, imports and payslips are repeated after a
   temporary failure. For one contact or an import a 404 on a repeat is success; for a list
   it stays an error that says the outcome is unknown.
+- `monobank-business`: the contact streams end with an error at a third equal page in a
+  row instead of walking on.
+- `monobank-core`: an answer to a change that is larger than the limit says the action may
+  have been done.
 - `monobank-core`: `IdempotencyKey` takes any text of 3 to 256 characters without
   whitespace at its ends or control characters, as the spec of `payment/prepare` says.
