@@ -16,6 +16,9 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
         crate::access::AccessRequestCreated,
         crate::access::Grant,
         crate::client_info::ClientInfo,
+        crate::client_info::MonoIdInfo,
+        crate::grants::GrantsPage,
+        crate::grants::GrantInfo,
         crate::client_info::Account,
         crate::client_info::ManagedClient,
         crate::company::StatusOnly,
@@ -34,6 +37,21 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
         outside.is_empty(),
         "add these to edge/report/fields.json and its crate copy \
          (scripts/report-vocab.py): {outside:#?}"
+    );
+}
+
+/// Unknown values of these two fields are reported without the value.
+#[test]
+fn unknown_gender_and_document_type_are_reported_without_the_value() {
+    let body = br#"{"gender":"future","documentType":"future"}"#;
+    let mut found = monobank_core::report::__misread_by::<crate::MonoIdInfo>(body);
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            "unknown value, not shown: documentType",
+            "unknown value, not shown: gender"
+        ]
     );
 }
 

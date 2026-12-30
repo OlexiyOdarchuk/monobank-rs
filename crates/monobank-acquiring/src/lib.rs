@@ -39,7 +39,8 @@
 //!
 //! # First invoice
 //!
-//! ```no_run
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! use monobank_acquiring::invoice::InvoiceRequest;
 //! use monobank_acquiring::order::{BasketItem, MerchantPaymInfo};
 //! use monobank_acquiring::{Client, Currency, Decimal, Money};
@@ -94,7 +95,8 @@
 //!    [`statement`](Client::statement) with your records and finds payments you
 //!    missed, records the bank does not know, and refunds made elsewhere.
 //!
-//! ```no_run
+#![cfg_attr(feature = "tokio", doc = "```no_run")]
+#![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! use monobank_acquiring::invoice::InvoiceStatus;
 //! use monobank_acquiring::webhook::{HeaderMap, Receiver};
 //! use monobank_acquiring::Client;
@@ -182,18 +184,66 @@
 //!
 //! # Features
 //!
+//! - `std` (default): the standard library. Without it the crate is `no_std` + `alloc`,
+//!   for devices: the models, [`calls`] (each call as a request and the step that reads
+//!   its answer, sent by a front-end of your own), [`poll::InvoicePoll`] (the steps of
+//!   an invoice poll) and webhook [`verify`](webhook::verify) and
+//!   [`parse`](webhook::parse).
+//! - `tokio` (default): the async client, [`Client`], on tokio and reqwest, with
+//!   `poll_invoice` and the webhook `Receiver`.
+//! - `blocking`: the blocking client, `blocking::Client`, on ureq: the same calls, made
+//!   on the calling thread, with the same checks, retries, limits and test-mode
+//!   refusals. It adds no tokio and no reqwest of its own, but `tokio` is a default
+//!   feature: to be without them, turn the defaults off. It needs `rustls` or
+//!   `native-tls`; without one every call to the bank fails.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
-//!   drop rustls.
+//!   drop rustls. Alone it brings no client: name `tokio` or `blocking` next to it.
 //! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` as an axum response.
+//! - `actix-web`: `webhook::Receiver::into_actix_resource`, and `WebhookError` as an
+//!   actix-web response.
+//! - `autoreport`: sends reports of undocumented API behaviour to the SDK's report
+//!   server (see the README). Off by default: turning it on is the consent.
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
+//!
+//! With the defaults off, name the client and its TLS (in `Cargo.toml`):
+//!
+//! ```toml
+//! # The async client, TLS through the platform's library:
+//! monobank-acquiring = { version = "1", default-features = false, features = ["tokio", "native-tls"] }
+//! # The blocking client, no tokio:
+//! monobank-acquiring = { version = "1", default-features = false, features = ["blocking", "rustls"] }
+//! ```
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
+// The unit tests always have the standard library (their harness needs it); what the
+// features gate stays gated in them.
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
+// Without `tokio` there is no async `Client`, and the docs name it (and its methods)
+// some 150 times as the main way in. Those links go nowhere only in such a build; the
+// docs with every feature (docs.rs, CI's doc job with `--all-features`) check them all.
+#![cfg_attr(not(feature = "tokio"), allow(rustdoc::broken_intra_doc_links))]
+
+extern crate alloc;
+
+/// What the modules of this crate take from `alloc`, the same with and without `std`.
+/// With `std` the standard prelude has some of these already, so a module may not use
+/// every name.
+#[allow(unused_imports)]
+mod prelude {
+    pub(crate) use alloc::borrow::ToOwned;
+    pub(crate) use alloc::format;
+    pub(crate) use alloc::string::{String, ToString};
+    pub(crate) use alloc::vec::Vec;
+}
 
 pub mod basket;
+#[cfg(feature = "blocking")]
+pub mod blocking;
+#[cfg(feature = "tokio")]
 mod client;
 mod common;
 pub mod error_code;
@@ -205,14 +255,53 @@ pub mod order;
 pub mod poll;
 pub mod pos;
 pub mod qr;
+#[cfg(feature = "std")]
 pub mod reconcile;
 mod redact;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+mod settings;
 pub mod split;
 pub mod subscription;
 pub mod t2p;
 pub mod wallet;
 pub mod webhook;
 
+/// Every call of the API as a pure function: it checks the arguments and returns a
+/// [`Call`](monobank_core::Call), the request and the step that reads its answer, and
+/// sends nothing.
+///
+/// For a front-end of your own (a device, another HTTP client): send
+/// [`Call::request`](monobank_core::Call::request), then give the answer to
+/// [`Call::finish`](monobank_core::Call::finish). The clients run the same functions,
+/// so a call made here is the call they make. What the clients add is theirs alone: the
+/// `X-Token` header (put the merchant's token there), the CMS headers
+/// (`ClientBuilder::cms`) and the test-mode refusals ([`Mode`]).
+///
+/// ```
+/// use monobank_acquiring::{InvoiceId, calls};
+///
+/// # fn main() -> monobank_acquiring::Result<()> {
+/// let call = calls::invoice_status(&InvoiceId::new("p2_9ZgpZVsl3"))?;
+/// let request = call.request();
+/// assert_eq!(request.method().as_str(), "GET");
+/// assert_eq!(request.path()?, "/api/merchant/invoice/status");
+/// assert!(calls::invoice_status(&InvoiceId::new(" ")).is_err());
+/// # Ok(())
+/// # }
+/// ```
+pub mod calls {
+    pub use crate::invoice::calls::*;
+    pub use crate::merchant::calls::*;
+    pub use crate::monopay::calls::*;
+    pub use crate::pos::calls::*;
+    pub use crate::qr::calls::*;
+    pub use crate::split::calls::*;
+    pub use crate::subscription::calls::*;
+    pub use crate::t2p::calls::*;
+    pub use crate::wallet::calls::*;
+}
+
+#[cfg(feature = "tokio")]
 pub use client::{Client, ClientBuilder};
 pub use common::{
     CardToken, Decimal, Email, Iban, InitiationKind, InvoiceId, MaskedPan, ParseDecimalError,
@@ -224,9 +313,15 @@ pub use mode::Mode;
 #[allow(deprecated)]
 pub use common::EmployeeId;
 
+#[cfg(feature = "blocking")]
+pub use monobank_core::BlockingRateLimiter;
+#[cfg(feature = "std")]
+pub use monobank_core::IntervalLimiter;
+#[cfg(feature = "tokio")]
+pub use monobank_core::RateLimiter;
 pub use monobank_core::{
-    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,
-    RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
+    ApiError, BoxFuture, DecodeError, Error, InvalidRequest, RateLimitContext, ResponseTooLarge,
+    Result, RetryPolicy, Secret, TransportError,
 };
 pub use monobank_types::{Currency, Money};
 

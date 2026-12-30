@@ -2,10 +2,11 @@
 //! Start with [`Client::create_payment`](crate::Client::create_payment).
 //! The bank chooses the source card and asks the client to confirm in the app.
 
-use std::fmt;
+use core::fmt;
 
 use serde::Deserialize;
 
+use crate::prelude::*;
 use crate::{Currency, Iban, MaskedPan, Money, Secret, Timestamp};
 
 monobank_core::id_type! {

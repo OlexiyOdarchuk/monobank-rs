@@ -148,6 +148,121 @@ async fn an_unknown_value_is_reported_and_the_call_succeeds() {
     assert!(!report.payload().contains("platinumCard"));
 }
 
+crate::string_enum! {
+    #[no_report_value]
+    /// An enum whose unknown values are reported without the value.
+    pub enum Quiet {
+        /// Known.
+        Known = "known",
+    }
+}
+
+#[tokio::test]
+async fn an_enum_can_be_reported_without_its_value() {
+    #[derive(Debug, Deserialize)]
+    struct Model {
+        gender: Quiet,
+    }
+    // Its own route: new fields are looked for once per route in the process.
+    let route = "/api/merchant/wallet";
+    let server = server(route, 200, r#"{"gender":"quietword"}"#, "application/json").await;
+    let answer = transport(&server)
+        .execute::<Model>(ApiRequest::get(route), &NoAuth)
+        .await
+        .unwrap();
+    // The caller still gets it.
+    assert_eq!(answer.body.gender, Quiet::Unknown("quietword".to_owned()));
+    let reports = noticed("GET /api/merchant/wallet", "unknown-value");
+    let report = reports
+        .iter()
+        .find(|r| payload(r)["expected"]["path"] == "gender")
+        .expect("a report");
+    for text in [
+        report.payload(),
+        &report.issue_url(),
+        &report.warn(Sending::Off),
+    ] {
+        assert!(!text.contains("quietword"), "{text}");
+    }
+}
+
+/// An answer the bank documents for another call is no news about the bank.
+#[tokio::test]
+async fn an_answer_without_the_calls_data_is_not_reported() {
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code, reason = "only decoded")]
+    struct Model {
+        kind: Option<AccountType>,
+    }
+    let route = "/personal/corp/grants";
+    let server = server(route, 200, r#"{"kind":"missingword"}"#, "application/json").await;
+    let call = crate::Call::<Model>::json(ApiRequest::get(route))
+        .and_then::<()>(|_| Err(Error::MissingData("the data")));
+    let error = transport(&server)
+        .execute_call(call, &NoAuth)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::MissingData(_)), "{error:?}");
+    assert!(noticed("GET /personal/corp/grants", "unknown-value").is_empty());
+}
+
+/// A call that decodes its answers itself (`Call::new_at`, as corporate's access
+/// status: 200 is the model, an expected 401 an error text) reports what the model
+/// does not read once it names the model, and checks no other status against it.
+#[tokio::test]
+async fn a_call_with_its_own_parse_step_reports_on_its_model() {
+    use crate::{Answer, Call, StatusCode};
+
+    fn call(route: &'static str) -> Call<Option<ClientInfo>> {
+        let request = ApiRequest::get(route).expect(&[StatusCode::OK, StatusCode::UNAUTHORIZED]);
+        Call::new_at(request, |answer: &Answer<'_>, _| {
+            if answer.status() == StatusCode::OK {
+                Ok(Some(serde_json::from_slice(answer.body()).unwrap()))
+            } else {
+                Ok(None)
+            }
+        })
+        .with_model_on::<ClientInfo>(StatusCode::OK)
+    }
+
+    let route = "/personal/auth/request";
+    let mock = server(
+        route,
+        200,
+        &client_info("goldCard", "1"),
+        "application/json",
+    )
+    .await;
+    let info = transport(&mock)
+        .execute_call(call(route), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(
+        info.unwrap().accounts[0].kind,
+        AccountType::Unknown("goldCard".to_owned())
+    );
+    let reports = noticed("GET /personal/auth/request", "unknown-value");
+    assert!(reports.iter().any(|r| r.value == "goldCard"), "{reports:?}");
+
+    // A 401 is not the model: nothing about it is checked against it.
+    let route = "/personal/corp/settings";
+    let mock = server(
+        route,
+        401,
+        r#"{"errorDescription":"X-Request-Id unauthorized","goldCard":1}"#,
+        "application/json",
+    )
+    .await;
+    let none = transport(&mock)
+        .execute_call(call(route), &NoAuth)
+        .await
+        .unwrap();
+    assert!(none.is_none());
+    let place = "GET /personal/corp/settings";
+    assert!(noticed(place, "unparsed").is_empty());
+    assert!(noticed(place, "new-field").is_empty());
+}
+
 #[tokio::test]
 async fn a_body_that_does_not_decode_is_reported_with_the_decode_error() {
     // Statement is a different route from the other tests: its signatures are its own.

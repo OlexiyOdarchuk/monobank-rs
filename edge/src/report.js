@@ -74,8 +74,8 @@ const OPTIONS = [
   'client-identity', 'connect-timeout', 'proxy', 'root-certificate', 'timeout',
 ];
 const QUERY = [
-  'bookingStatus', 'cancelRef', 'cardToken', 'code', 'dateFrom', 'dateTo', 'direction', 'email',
-  'externalPaymentId', 'externalReference', 'from', 'id', 'identification', 'invoiceId', 'limit',
+  'bookingStatus', 'cancelRef', 'cardToken', 'code', 'cursor', 'dateFrom', 'dateTo', 'direction',
+  'email', 'externalPaymentId', 'externalReference', 'from', 'id', 'identification', 'invoiceId', 'limit',
   'offset', 'page', 'pageId', 'period', 'qrId', 'query', 'requestId', 'splitReceiverId', 'status',
   'subscriptionId', 'to', 'walletId', 'withBalance',
 ];

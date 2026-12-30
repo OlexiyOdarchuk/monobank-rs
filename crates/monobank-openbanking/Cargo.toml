@@ -21,6 +21,7 @@ std = [
     "serde_json/std",
     "jiff/std",
     "base64/std",
+    "base64/simd-unsafe",
     "dep:url",
     "dep:sha2",
 ]
@@ -45,7 +46,7 @@ serde_json = { workspace = true, features = ["alloc"] }
 jiff = { workspace = true, features = ["alloc", "serde"] }
 # The redirect URI check and `Debug` of URLs (their origin). Not without `std`: it does
 # not build for riscv32imc; there the redirect URI is checked on its text.
-url = { workspace = true, optional = true }
+url = { workspace = true, features = ["std"], optional = true }
 futures-util = { workspace = true, optional = true }
 # The test desk's base64 CSR; with `std`, the certificate's SHA-256 fingerprint for
 # `Debug` of the clients.
