@@ -5,6 +5,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
 )]
 
@@ -20,6 +21,8 @@ use monobank_laravel::MonobankServiceProvider;
 /// Set in the second process only: which application it builds.
 const CASE: &str = "LARAVEL_TEST_CASE";
 const VARIABLE: &str = "MONOBANK_PERSONAL_TOKEN";
+/// A variable of the second process that one application overrides with no value.
+const OTHER: &str = "LARAVEL_TEST_OTHER";
 
 fn not_utf8() -> OsString {
     #[cfg(unix)]
@@ -56,6 +59,7 @@ fn run(case: &str) {
     let output = command
         .env(CASE, case)
         .env("APP_ENV", "local")
+        .env(OTHER, "1")
         .env(VARIABLE, not_utf8())
         .output()
         .unwrap();
@@ -66,6 +70,26 @@ fn run(case: &str) {
     );
     assert!(output.status.success(), "{said}");
     assert!(said.contains("1 passed"), "{said}");
+}
+
+/// The app starts, and one warning names the variable and not its value.
+async fn starts_with_a_warning(app: laravel::foundation::ApplicationBuilder) {
+    let capture = support::Capture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+
+    app.create().boot().await.unwrap();
+
+    let warnings: Vec<String> = capture
+        .warnings()
+        .into_iter()
+        .filter(|warning| warning.contains(VARIABLE))
+        .collect();
+    let [warning] = warnings.as_slice() else {
+        panic!("one warning names {VARIABLE}: {:?}", capture.warnings());
+    };
+    assert!(warning.contains("not valid UTF-8"), "{warning}");
+    assert!(!warning.contains("private"), "{warning}");
+    assert!(!warning.contains("from-dotenv"), "{warning}");
 }
 
 #[laravel::test]
@@ -89,7 +113,12 @@ async fn the_second_process() {
         }
         "own" => {
             let app = Application::configure().replace_env(Env::from_iter([("APP_NAME", "x")]));
-            providers(app).create().boot().await.unwrap();
+            starts_with_a_warning(providers(app)).await;
+        }
+        // Reads the process, but no longer looks like it does.
+        "overridden" => {
+            starts_with_a_warning(providers(Application::configure().with_env(OTHER, "null")))
+                .await;
         }
         "testing" => support::configure().create().boot().await.unwrap(),
         other => panic!("no case {other}"),
@@ -104,6 +133,11 @@ fn a_value_that_is_not_utf8_stops_the_start() {
 #[test]
 fn an_app_with_its_own_environment_starts() {
     run("own");
+}
+
+#[test]
+fn an_env_that_looks_hand_made_is_warned_about() {
+    run("overridden");
 }
 
 #[test]

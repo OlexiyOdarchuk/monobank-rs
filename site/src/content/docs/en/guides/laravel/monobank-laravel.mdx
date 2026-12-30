@@ -388,8 +388,9 @@ the variable and never its value, when:
 
 - `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` is set without the current signing secret, or equals it;
 - a `MONOBANK_*` variable of the process is not valid UTF-8: Laravel would leave it out as if it
-  were not set (not checked under `APP_ENV=testing` or with an `Env` of the app's own,
-  `replace_env`);
+  were not set. This is not checked under `APP_ENV=testing`. When the app's `Env` does not look
+  like the process's (`replace_env`, or a process variable overridden with no value), the start
+  goes on with a warning that names the variable;
 - a variable is set but blank (only spaces), or only one of a pair is set (the installment
   store id and secret, the Open Banking certificate and key);
 - `MONOBANK_USER_AGENT` holds anything but printable ASCII and spaces;
@@ -403,8 +404,8 @@ the variable and never its value, when:
 - `MONOBANK_OPENBANKING_ENVIRONMENT` or `MONOBANK_OPENBANKING_ROOT_CERT_FILE` is set without
   the certificate and key.
 
-A variable set without the feature of its API does not stop the start: the log gets a warning
-that names the variable and the feature.
+A variable set without the feature of its API does not stop the start (unless it is not valid
+UTF-8): the log gets a warning that names the variable and the feature.
 
 ## Without the package
 

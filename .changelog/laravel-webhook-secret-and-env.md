@@ -4,4 +4,5 @@
   secret, or equal to it (#438).
 - `monobank-laravel`: a `MONOBANK_*` variable of the process that is not valid UTF-8 stops
   the start and is named, never its value. Before, it read as unset or was taken from `.env`.
-  Not checked under `APP_ENV=testing` or with an `Env` of the app's own (#440).
+  Not checked under `APP_ENV=testing`; only a warning when the app's `Env` does not look like
+  the process's (`replace_env`, or a process variable overridden with no value) (#440).

@@ -60,7 +60,8 @@ replaces the previous settings.
    variables: the new pair in `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and
    `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, the old one in `..._PREVIOUS_LOGIN` and
    `..._PREVIOUS_TOKEN_SECRET`; the new signing secret in
-   `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, the old one in `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`.
+   `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, the old one in
+   `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`.
 2. Wait 30 minutes after that rollout in which no instance was down and no delivery ended in a
    way the bank repeats: no answer within 15 seconds, a 3xx, 408, 429 or 5xx. Then call
    `save_webhook` with the new values.

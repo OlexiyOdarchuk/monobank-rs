@@ -117,8 +117,8 @@ pub struct MonobankConfig {
     /// The previous `signingSecret`, while it is replaced: the business receiver accepts
     /// a delivery signed with either. It needs
     /// [`business_webhook_signing_secret`](Self::business_webhook_signing_secret) and
-    /// must differ from it. Remove it 30 minutes or more after `save_webhook` got the new
-    /// one.
+    /// must differ from it. Remove it 30 minutes or more after `save_webhook` succeeded
+    /// with the new one; if the secret leaked, remove it right after that.
     #[env("MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET")]
     pub business_webhook_previous_signing_secret: Option<Secret>,
 
@@ -136,8 +136,9 @@ pub struct MonobankConfig {
     pub business_webhook_token_secret: Option<Secret>,
 
     /// The previous `login`, while the credentials are replaced: the token endpoint takes
-    /// both pairs, and the receiver accepts the tokens of both. Remove the pair 12
-    /// minutes or more after `save_webhook` got the new one.
+    /// both pairs, and the receiver accepts the tokens of both. Remove the pair 30
+    /// minutes or more after `save_webhook` succeeded with the new one; if the secret
+    /// leaked, remove it right after that.
     #[env("MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN")]
     pub business_webhook_previous_login: Option<Secret>,
 
@@ -247,20 +248,28 @@ pub(crate) fn exposed(secret: Option<&Secret>) -> Option<&str> {
     secret.map(Secret::expose_secret)
 }
 
-/// The names [`unreadable_variables`] found, kept from the time the config is read until
-/// the boot refuses them.
-pub(crate) struct Unreadable(pub(crate) Vec<String>);
+/// What [`unreadable_variables`] found, kept from the time the config is read until the
+/// boot.
+pub(crate) struct Unreadable {
+    /// Sorted.
+    pub(crate) names: Vec<String>,
+    /// Whether the `Env` looks like the process's: the start is refused then, and only a
+    /// warning is logged otherwise.
+    pub(crate) reads_process: bool,
+}
 
-/// The `MONOBANK_*` variables of the process whose value is not valid UTF-8, sorted, or
-/// none when `env` is not read from the process.
+/// The `MONOBANK_*` variables of the process whose value is not valid UTF-8, and whether
+/// `env` is read from the process.
 ///
 /// laravel-rust leaves such a variable out of its `Env` without a word, so it would read
 /// as unset, or be taken from `.env` instead.
 ///
 /// `Env` does not say where it was read from, so it counts as the process's when it has
 /// every variable of the process that it can have. One made by hand (`replace_env` in a
-/// test) does not, and the machine's variables are then none of the app's.
-pub(crate) fn unreadable_variables(env: &Env, process: &[(OsString, OsString)]) -> Vec<String> {
+/// test) does not, and the machine's variables must not fail such an app. An app that
+/// reads the process and overrides one of its other variables with no value looks the
+/// same, so the names are kept either way, for a warning.
+pub(crate) fn unreadable_variables(env: &Env, process: &[(OsString, OsString)]) -> Unreadable {
     let reads_process = process
         .iter()
         .filter_map(|(name, value)| Some((name.to_str()?, value.to_str()?)))
@@ -273,9 +282,6 @@ pub(crate) fn unreadable_variables(env: &Env, process: &[(OsString, OsString)]) 
                 .is_some()
         })
         .all(|(name, _)| env.get::<String>(name).is_some());
-    if !reads_process {
-        return Vec::new();
-    }
     let mut names: Vec<String> = process
         .iter()
         .filter(|(_, value)| value.to_str().is_none())
@@ -284,7 +290,10 @@ pub(crate) fn unreadable_variables(env: &Env, process: &[(OsString, OsString)]) 
         .map(str::to_owned)
         .collect();
     names.sort_unstable();
-    names
+    Unreadable {
+        names,
+        reads_process,
+    }
 }
 
 /// Refuses the variables [`unreadable_variables`] found, by name.
@@ -861,7 +870,9 @@ mod tests {
     #[test]
     fn a_value_that_is_not_utf8_is_named_and_not_quoted() {
         let process = [text("PATH", "/bin"), (PERSONAL_TOKEN.into(), not_utf8())];
-        let names = unreadable_variables(&env_of(&process, &[]), &process);
+        let found = unreadable_variables(&env_of(&process, &[]), &process);
+        assert!(found.reads_process);
+        let names = found.names;
         assert_eq!(names, [PERSONAL_TOKEN]);
         let error = check_unreadable(&names).unwrap_err();
         assert!(
@@ -879,7 +890,7 @@ mod tests {
             // One the package does not read has the prefix all the same.
             ("MONOBANK_MISTYPED".into(), not_utf8()),
         ];
-        let names = unreadable_variables(&env_of(&process, &[]), &process);
+        let names = unreadable_variables(&env_of(&process, &[]), &process).names;
         assert_eq!(names, ["MONOBANK_MISTYPED", PERSONAL_TOKEN]);
         let error = check_unreadable(&names).unwrap_err();
         assert!(
@@ -899,7 +910,7 @@ mod tests {
             // A name that is not text is none the package reads.
             (not_utf8(), not_utf8()),
         ];
-        let names = unreadable_variables(&env_of(&process, &[]), &process);
+        let names = unreadable_variables(&env_of(&process, &[]), &process).names;
         assert!(names.is_empty(), "{names:?}");
         assert_eq!(check_unreadable(&names), Ok(()));
     }
@@ -914,13 +925,15 @@ mod tests {
             (PERSONAL_TOKEN.into(), not_utf8()),
         ];
         let env = env_of(&process, &[(PERSONAL_TOKEN, "from-dotenv")]);
-        assert_eq!(unreadable_variables(&env, &process), [PERSONAL_TOKEN]);
+        let found = unreadable_variables(&env, &process);
+        assert!(found.reads_process);
+        assert_eq!(found.names, [PERSONAL_TOKEN]);
     }
 
     /// `replace_env` in a test: the app does not read the process's variables, so the
     /// machine's cannot stop it.
     #[test]
-    fn an_environment_of_the_apps_own_ignores_the_machines_variables() {
+    fn an_environment_of_the_apps_own_is_not_refused_for_the_machines_variables() {
         let process = [
             text("PATH", "/bin"),
             text("HOME", "/home/dev"),
@@ -928,8 +941,10 @@ mod tests {
         ];
         for own in [vec![], vec![("APP_ENV", "local")], vec![("PATH", "/bin")]] {
             let env = Env::from_iter(own.clone());
-            let names = unreadable_variables(&env, &process);
-            assert!(names.is_empty(), "{own:?}: {names:?}");
+            let found = unreadable_variables(&env, &process);
+            assert!(!found.reads_process, "{own:?}");
+            // Still named, for the warning.
+            assert_eq!(found.names, [PERSONAL_TOKEN], "{own:?}");
         }
     }
 

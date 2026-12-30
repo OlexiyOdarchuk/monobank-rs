@@ -100,8 +100,9 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// registers itself is not changed: give it its own `user_agent`.
 ///
 /// The app does not start (its `boot` fails, with no call to the bank) when a `MONOBANK_*`
-/// variable of the process is not valid UTF-8 (not looked at under `APP_ENV=testing`, or
-/// with an `Env` of the app's own, `replace_env`), when
+/// variable of the process is not valid UTF-8 (not looked at under `APP_ENV=testing`; only
+/// a warning when the app's `Env` does not look like the process's, as with `replace_env`
+/// or a process variable overridden with no value), when
 /// `MONOBANK_USER_AGENT` holds anything but printable ASCII and spaces or only spaces, a
 /// variable of a compiled-in API is set but blank, only one of the installment pair is set,
 /// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, both
@@ -113,7 +114,8 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// secret is shorter than 32 bytes, or a webhook path secret is set but not at least 32
 /// characters of `A-Z a-z 0-9 - _` (or is missing while its route is mounted; see
 /// [`webhook`](crate::webhook#the-path-secret)). The message names the variable and never
-/// its value. A variable set while its API's feature is off is not an error: the boot logs
+/// its value. A variable set while its API's feature is off is not an error (unless it is
+/// not valid UTF-8): the boot logs
 /// a warning that names the variable and the feature. So does
 /// `MONOBANK_ACQUIRING_TEST_TOKEN` set while `APP_ENV` is `production` (the default): the
 /// app starts, because the variable may be there on purpose (a staging copy that kept the
@@ -126,7 +128,7 @@ impl ServiceProvider for MonobankServiceProvider {
         config.discover(env!("CARGO_CRATE_NAME"), env);
         // Looked at here, the only place that has the `Env`; refused in `boot`.
         let process: Vec<_> = std::env::vars_os().collect();
-        config.set(Unreadable(unreadable_variables(env, &process)));
+        config.set(unreadable_variables(env, &process));
     }
 
     fn register(&self, app: &mut Registrar) {
@@ -162,9 +164,19 @@ impl ServiceProvider for MonobankServiceProvider {
         // (`for_testing` reads the process too), where the machine's variables must not
         // fail the app.
         if app.config().app.env != Environment::Testing
-            && let Some(Unreadable(names)) = app.config().get()
+            && let Some(found) = app.config().get::<Unreadable>()
         {
-            check_unreadable(names).map_err(laravel::Error::msg)?;
+            if found.reads_process {
+                check_unreadable(&found.names).map_err(laravel::Error::msg)?;
+            } else if !found.names.is_empty() {
+                let variables = found.names.join(", ");
+                tracing::warn!(
+                    variables,
+                    "not valid UTF-8, so not read: {variables}. The start goes on because \
+                     the app's environment does not look like the process's (`replace_env`, \
+                     or a process variable overridden with no value)"
+                );
+            }
         }
         if let Some(config) = app.config().get::<MonobankConfig>() {
             // Not an error: one `.env` may serve builds with different features.

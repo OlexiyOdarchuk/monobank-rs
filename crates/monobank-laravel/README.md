@@ -105,15 +105,17 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
   відмов самого SDK до надсилання (`Error::InvalidRequest`), хоч це помилки застосунку;
   щоб відповісти на них інакше, розберіть помилку в обробнику. Інший статус задається в
   `with_errors`.
-- Змінна, задана без feature свого API, не зупиняє запуск: у журнал іде попередження з
-  назвою змінної й feature.
+- Змінна, задана без feature свого API, не зупиняє запуск (якщо вона є UTF-8): у журнал іде
+  попередження з назвою змінної й feature.
 - Застосунок не запускається, якщо значення змінної `MONOBANK_*` у середовищі процесу не є
-  UTF-8 (не перевіряється під `APP_ENV=testing` і з власним `Env` застосунку), якщо в `MONOBANK_USER_AGENT` є щось, крім друкованих символів
-  ASCII та пробілів, змінна задана, але порожня (самі пробіли), задано
-  лише одну з пари Покупки частинами або лише сертифікат чи лише ключ Open Banking,
-  задано обидва токени еквайрингу, середовище Open Banking не `production` і не `stage`
-  або `MONOBANK_ACQUIRING_TOKEN` дорівнює `MONOBANK_PERSONAL_TOKEN`. Повідомлення
-  називає змінну й ніколи її значення. Під час запуску пакет не звертається до банку.
+  UTF-8 (під `APP_ENV=testing` це не перевіряється; якщо `Env` застосунку не схожий на
+  середовище процесу, є лише попередження), якщо в `MONOBANK_USER_AGENT` є щось, крім
+  друкованих символів ASCII та пробілів, змінна задана, але порожня (самі пробіли), задано
+  лише одну з пари Покупки частинами або лише сертифікат чи лише ключ Open Banking, задано
+  обидва токени еквайрингу, попередній секрет підпису вебхука business задано без поточного
+  або він дорівнює йому, середовище Open Banking не `production` і не `stage` або
+  `MONOBANK_ACQUIRING_TOKEN` дорівнює `MONOBANK_PERSONAL_TOKEN`. Повідомлення називає змінну
+  й ніколи її значення. Під час запуску пакет не звертається до банку.
 - Токени зберігаються як `Secret`, тож `Debug` показує `***`.
 
 ## Вебхуки
@@ -146,12 +148,11 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 маршрут corp-api. Поки секрет замінюють, стара пара йде в
 `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` і `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`,
 а старий `signingSecret`, якщо він теж змінюється, в
-`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`: приймач пропускає доставки з будь-яким із двох.
-Якщо token endpoint у вас свій, зареєструйте натомість `BusinessWebhookTokens` у
-`with_services`. Якщо немає ні секрету підпису, ні токенів, `monobank_laravel::webhooks`
-лишає цей маршрут вимкненим (404, один рядок `info` у лозі); якщо є лише щось одне,
-застосунок не стартує. Маршрут токенів під `webhooks` так само вимкнений без облікових
-даних token endpoint.
+`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`: приймач пропускає доставки з будь-яким із
+двох. Якщо token endpoint у вас свій, зареєструйте натомість `BusinessWebhookTokens` у
+`with_services`. Якщо немає ні секрету підпису, ні токенів, `monobank_laravel::webhooks` лишає
+цей маршрут вимкненим (404, один рядок `info` у лозі); якщо є лише щось одне, застосунок не
+стартує. Маршрут токенів під `webhooks` так само вимкнений без облікових даних token endpoint.
 
 Власний `monobank::business::webhook::Receiver` застосунку теж вмикає маршрут, тож потрібен
 слухач `BusinessWebhook`. `hook_url` вебхука складайте з вашого домену та

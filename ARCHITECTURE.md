@@ -868,8 +868,9 @@ Open Banking environment that is neither `production` nor `stage`,
 `MONOBANK_ACQUIRING_TOKEN` equal to `MONOBANK_PERSONAL_TOKEN` (a test token in the
 production slot), naming the variables. It also fails on a `MONOBANK_*` variable of the
 process that is not valid UTF-8, which laravel-rust would leave out without a word (#440);
-not under `APP_ENV=testing`, and not when the app's `Env` lacks the process's other
-variables (`replace_env`), so a test does not depend on the machine.
+not looked at under `APP_ENV=testing`. When the app's `Env` lacks any of the process's other
+variables (`replace_env`, or one overridden with no value) it only logs a warning with the
+names, so a test does not depend on the machine and the check never goes off in silence.
 `MONOBANK_ACQUIRING_TEST_TOKEN` gives the
 acquiring client built with `Mode::Test` (the mode travels with the credential, so no
 flag can be left on in production; a test token equal to the personal token is what it

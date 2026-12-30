@@ -103,7 +103,8 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   an upstream failure, not the app's own 500. The app overrides it in `with_errors`.
 - **Boot checks**, no network calls. A `MONOBANK_*` variable of the process that is not
   valid UTF-8 stops the start (#440; `vars_os`, since laravel-rust's `Env` leaves it out);
-  not under `APP_ENV=testing` or with an `Env` of the app's own. The app does not start when a mounted route needs
+  not under `APP_ENV=testing`, and only a warning when the app's `Env` does not look like the
+  process's. The app does not start when a mounted route needs
   a client whose variables are missing (the error names the variable, for example
   `MONOBANK_ACQUIRING_TOKEN is not set`), when no listener takes its event (the events would be confirmed and lost;
   `event::has_listeners` exists, whether it works inside `boot` is still to check), or
