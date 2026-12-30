@@ -149,6 +149,8 @@ impl ClientBuilder {
     ///
     /// # Errors
     ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the store id is
+    ///   blank or has characters not allowed in an HTTP header.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the base URL is not
     ///   an absolute `http` or `https` URL, or has a user name, password, query or
     ///   fragment.
@@ -160,10 +162,12 @@ impl ClientBuilder {
     ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
     ///   ASCII and spaces.
     pub fn build(self) -> Result<Client> {
+        let auth = StoreAuth::new(self.store_id, self.secret);
+        auth.store_id_header()?;
         Ok(Client {
             inner: Arc::new(Inner {
                 transport: self.transport.build()?,
-                auth: StoreAuth::new(self.store_id, self.secret),
+                auth,
             }),
         })
     }

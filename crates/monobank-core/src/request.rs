@@ -100,6 +100,8 @@ pub struct ApiRequest {
     pub(crate) expect: Cow<'static, [StatusCode]>,
     pub(crate) limiter_key: Option<String>,
     pub(crate) max_body: Option<usize>,
+    /// See [`note_when_unknown`](Self::note_when_unknown).
+    unknown_note: Option<&'static str>,
 }
 
 impl fmt::Debug for ApiRequest {
@@ -145,6 +147,7 @@ impl ApiRequest {
             expect: Cow::Borrowed(&[StatusCode::OK]),
             limiter_key: None,
             max_body: None,
+            unknown_note: None,
         }
     }
 
@@ -285,6 +288,15 @@ impl ApiRequest {
     /// stream). An error answer has its own fixed limit of 64 KiB, whatever this says.
     pub fn max_body(mut self, bytes: usize) -> Self {
         self.max_body = Some(bytes);
+        self
+    }
+
+    /// For a call that changes something: `note` goes into the text of an error answer
+    /// that leaves open whether it was done (408, 429, a 5xx, or a 2xx the request does
+    /// not expect). Any other 4xx is a refusal and gets no note.
+    #[doc(hidden)]
+    pub fn note_when_unknown(mut self, note: &'static str) -> Self {
+        self.unknown_note = Some(note);
         self
     }
 
@@ -437,7 +449,18 @@ impl ApiRequest {
         now: Option<jiff::Timestamp>,
     ) -> ApiError {
         let path = self.path().unwrap_or_else(|_| String::from(self.route));
-        ApiError::from_answer(self.method, self.route, &path, answer, now)
+        let error = ApiError::from_answer(self.method, self.route, &path, answer, now);
+        let status = answer.status();
+        match self.unknown_note {
+            Some(note)
+                if status.is_success()
+                    || status.is_server_error()
+                    || matches!(status.as_u16(), 408 | 429) =>
+            {
+                error.with_note(note)
+            }
+            _ => error,
+        }
     }
 
     /// Whether a front-end repeats the request after `error`: it may be repeated

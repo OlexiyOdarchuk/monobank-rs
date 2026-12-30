@@ -277,9 +277,9 @@ type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
 /// the end whatever happens to the request.
 ///
 /// Answer the bank with 200 when they succeed (a duplicate too), and with
-/// [`WebhookError::status`] when they fail. A GET to the same URL is answered 200 by
-/// `into_router`; the docs describe no such request, so it is only for checking the
-/// URL yourself.
+/// [`WebhookError::status`] when they fail. The docs name only `POST`, so
+/// `into_router` answers other methods, `GET` and `HEAD` too, with 405 and
+/// `Allow: POST`.
 ///
 /// **A callback is a hint, not proof.** Its signature covers only the body, so a
 /// captured callback can be posted again, also after the deduper forgot it. Before you
@@ -314,12 +314,6 @@ type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
 /// restarts; then a redelivery is processed twice, and a callback someone captured can
 /// be replayed (callbacks carry no one-time token). In production use a persistent
 /// deduper shared by all instances, and make the handler safe to repeat.
-///
-/// **A callback whose `order_id` is empty is the exception to "once per state".** It
-/// has no dedup key, so it is always new and never recorded: the handler runs on every
-/// delivery of it, a replay included, and a failed handler has nothing to release. The
-/// bank always sends an id, so this is a signed but malformed body; if it matters,
-/// check [`OrderStateInfo::order_id`] in your handler.
 ///
 /// Cheap to clone (an [`Arc`] inside); clones share the deduper. `Send + Sync +
 /// 'static`, needs no framework: make one when the app starts and put it into your
@@ -431,8 +425,7 @@ impl Receiver {
         }
     }
 
-    /// Checks a callback and runs `handler` on its state, once per state (a callback
-    /// with an empty `order_id` is never deduplicated, see [`Receiver`]): the
+    /// Checks a callback and runs `handler` on its state, once per state: the
     /// recommended way to receive.
     ///
     /// `headers` and `body` are those of the bank's POST, the body as it came. Returns
@@ -828,7 +821,7 @@ mod with_axum {
     use axum::Router;
     use axum::extract::DefaultBodyLimit;
     use axum::response::IntoResponse as _;
-    use axum::routing::get;
+    use axum::routing::post as post_only;
     use http::{HeaderMap, StatusCode};
     use monobank_core::webhook::__body::{BodyError, read_axum};
 
@@ -836,7 +829,7 @@ mod with_axum {
     use crate::order::OrderStateInfo;
 
     impl Receiver {
-        /// A ready [`axum::Router`] for the callback URL: GET answers 200, POST runs
+        /// A ready [`axum::Router`] for the callback URL: POST runs
         /// [`handle`](Self::handle) with `handler`.
         ///
         /// The route is `/`: mount it where `result_callback` points with
@@ -846,7 +839,8 @@ mod with_axum {
         /// released, allowing a later retry; other failures answer
         /// [`WebhookError::status`](crate::webhook::WebhookError::status) with a short
         /// fixed text (503 for a delivery of a
-        /// state another one is processing). Other methods get 405.
+        /// state another one is processing). Other methods, `GET` and `HEAD` too, get 405
+        /// with `Allow: POST`.
         /// `nest("/webhooks/monobank/installment", ..)` answers that path but not the
         /// path with a trailing slash, so give `result_callback` without one.
         ///
@@ -914,7 +908,7 @@ mod with_axum {
                 }
             };
             Router::new()
-                .route("/", get(async || StatusCode::OK).post(post))
+                .route("/", post_only(post))
                 .layer(DefaultBodyLimit::max(limit))
         }
     }
