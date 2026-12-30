@@ -100,6 +100,9 @@ pub struct ApiRequest {
     pub(crate) expect: Cow<'static, [StatusCode]>,
     pub(crate) limiter_key: Option<String>,
     pub(crate) max_body: Option<usize>,
+    /// The call changes something: an answer that breaks off leaves the outcome
+    /// unknown ([`Call::may_have_applied`](crate::Call::may_have_applied)).
+    pub(crate) changes: bool,
 }
 
 impl fmt::Debug for ApiRequest {
@@ -145,6 +148,7 @@ impl ApiRequest {
             expect: Cow::Borrowed(&[StatusCode::OK]),
             limiter_key: None,
             max_body: None,
+            changes: false,
         }
     }
 
@@ -393,6 +397,13 @@ impl ApiRequest {
     #[must_use]
     pub fn expects(&self, status: StatusCode) -> bool {
         self.expect.contains(&status)
+    }
+
+    /// Whether an answer with `status` that could not be read leaves a change that may
+    /// have been made.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn may_have_changed(&self, status: StatusCode) -> bool {
+        self.changes && self.expects(status)
     }
 
     /// The statuses that mean success.

@@ -180,16 +180,18 @@ impl<T> Call<T> {
         self
     }
 
-    /// The same call for a change: the error of an answer that cannot be read says the
-    /// change may have been done all the same.
+    /// The same call for a change: the error of an answer that breaks off or cannot be
+    /// read says the change may have been done all the same.
     #[doc(hidden)]
     pub fn may_have_applied(self) -> Self
     where
         T: 'static,
     {
         let parse = self.parse;
+        let mut request = self.request;
+        request.changes = true;
         Call {
-            request: self.request,
+            request,
             parse: Box::new(move |answer: &Answer<'_>, now| {
                 parse(answer, now).map_err(|error| match error {
                     Error::Decode(e) => Error::Decode(e.after_write()),

@@ -379,9 +379,11 @@ impl Transport {
                 Ok(read) => read,
                 // The answer began: the host has the request, so it is not repeated.
                 Err(e) => {
-                    return Attempt::Done(Err(Error::Transport(
-                        TransportError::from_reqwest_body(e),
-                    )));
+                    let mut error = TransportError::from_reqwest_body(e);
+                    if request.may_have_changed(status) {
+                        error = error.after_write();
+                    }
+                    return Attempt::Done(Err(Error::Transport(error)));
                 }
             };
             span.record("status", status.as_u16());
