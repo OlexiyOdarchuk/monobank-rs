@@ -23,7 +23,7 @@ monobank-personal = { path = "../crates/monobank-personal", default-features = f
 monobank-acquiring = { path = "../crates/monobank-acquiring", default-features = false }
 monobank-installment = { path = "../crates/monobank-installment", default-features = false, features = ["tokio"] }
 monobank-corporate = { path = "../crates/monobank-corporate", default-features = false }
-monobank-business = { path = "../crates/monobank-business", default-features = false }
+monobank-business = { path = "../crates/monobank-business", default-features = false, features = ["tokio"] }
 # What the targets sign and check with; all already in the SDK's tree.
 serde = "1"
 serde_json = "1"
