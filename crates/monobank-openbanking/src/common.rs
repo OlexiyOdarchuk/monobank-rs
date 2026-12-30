@@ -6,8 +6,8 @@ use core::net::IpAddr;
 
 use monobank_core::{ApiError, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
+use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::value::RawValue;
 #[cfg(feature = "std")]
 use url::Url;
 
@@ -255,17 +255,74 @@ impl Amount {
 }
 
 /// A string, or a number as its own text, so that no digit goes through a float.
+///
+/// The text of a number is there only when `serde_json` reads the input or a `Value`:
+/// asked for a `RawValue`, it hands it over. A value serde has buffered first
+/// (`flatten`, a tagged enum) is a string, an integer or already a float, and a float
+/// is refused.
 fn decimal_text<'de, D>(deserializer: D) -> core::result::Result<String, D::Error>
 where
     D: Deserializer<'de>,
 {
-    use serde::de::Error as _;
-    let raw = <Box<RawValue>>::deserialize(deserializer)?;
-    let text = raw.get();
-    match text.bytes().next() {
-        Some(b'"') => serde_json::from_str(text).map_err(D::Error::custom),
-        Some(b'-' | b'0'..=b'9') => Ok(text.to_owned()),
-        _ => Err(D::Error::custom("expected an amount as text or a number")),
+    deserializer.deserialize_newtype_struct(RAW_VALUE, DecimalText)
+}
+
+/// The name under which `serde_json` recognises a request for a `RawValue`. Private to
+/// it: were it renamed, a number sent as a fraction would be refused, which the tests
+/// of amounts sent as numbers catch.
+const RAW_VALUE: &str = "$serde_json::private::RawValue";
+
+struct DecimalText;
+
+impl<'de> Visitor<'de> for DecimalText {
+    type Value = String;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an amount as text or a number")
+    }
+
+    /// `serde_json`'s raw text, as a map of one entry.
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> core::result::Result<String, A::Error> {
+        match map.next_key::<String>()? {
+            Some(key) if key == RAW_VALUE => {}
+            _ => return Err(A::Error::custom("expected an amount as text or a number")),
+        }
+        let text: String = map.next_value()?;
+        match text.bytes().next() {
+            Some(b'"') => serde_json::from_str(&text).map_err(A::Error::custom),
+            Some(b'-' | b'0'..=b'9') => Ok(text),
+            _ => Err(A::Error::custom("expected an amount as text or a number")),
+        }
+    }
+
+    /// A buffered value, or a format without raw text.
+    fn visit_newtype_struct<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> core::result::Result<String, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_str<E: serde::de::Error>(self, text: &str) -> core::result::Result<String, E> {
+        Ok(text.to_owned())
+    }
+
+    fn visit_string<E: serde::de::Error>(self, text: String) -> core::result::Result<String, E> {
+        Ok(text)
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, number: i64) -> core::result::Result<String, E> {
+        Ok(number.to_string())
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, number: u64) -> core::result::Result<String, E> {
+        Ok(number.to_string())
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> core::result::Result<String, E> {
+        Err(E::custom(
+            "an amount that is already a float may have lost digits",
+        ))
     }
 }
 

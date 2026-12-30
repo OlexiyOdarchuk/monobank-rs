@@ -14,7 +14,7 @@ use monobank_openbanking::consent::{
     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest, Recurrence,
 };
 use monobank_openbanking::payment::{
-    CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct,
+    CreatePaymentRequest, Creditor, CreditorIdType, Payment, PaymentProduct,
 };
 use monobank_openbanking::{
     AccountId, Amount, CertificateRequest, ConsentId, Csr, Currency, Error, Iban, Mcc, Money,
@@ -511,4 +511,59 @@ fn an_amount_is_read_from_a_json_value_too() {
         let read: Amount = serde_json::from_value(value).unwrap();
         assert_eq!(read.amount, "100.02");
     }
+}
+
+/// Where serde buffers the value first (`flatten`, a tagged enum) and from a
+/// `serde_json::Value`, an application's own types read the public models too.
+#[test]
+fn an_amount_is_read_inside_flatten_a_tagged_enum_and_from_a_value() {
+    #[derive(Debug, serde::Deserialize)]
+    struct Row {
+        #[serde(flatten)]
+        transaction: Transaction,
+    }
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(tag = "kind")]
+    enum Stored {
+        Row(Transaction),
+        Paid(Payment),
+    }
+
+    // Text is the spec's form; a whole number is exact however it arrives.
+    for (sent, text) in [
+        (r#""100.02""#, "100.02"),
+        (r#""99999999999999.999""#, "99999999999999.999"),
+        ("100", "100"),
+        ("-9223372036854775808", "-9223372036854775808"),
+        ("18446744073709551615", "18446744073709551615"),
+    ] {
+        let amount = format!(r#"{{"currency":"UAH","amount":{sent}}}"#);
+        let row = format!(r#"{{"transactionAmount":{amount}}}"#);
+        let flat: Row = serde_json::from_str(&row).unwrap();
+        assert_eq!(flat.transaction.transaction_amount.amount, text);
+        let tagged = format!(r#"{{"kind":"Row","transactionAmount":{amount}}}"#);
+        let Stored::Row(tagged) = serde_json::from_str(&tagged).unwrap() else {
+            panic!("a row");
+        };
+        assert_eq!(tagged.transaction_amount.amount, text);
+        let paid = format!(
+            r#"{{"kind":"Paid","transactionStatus":"ACSC","paymentId":"p","instructedAmount":{amount}}}"#
+        );
+        let Stored::Paid(paid) = serde_json::from_str(&paid).unwrap() else {
+            panic!("a payment");
+        };
+        assert_eq!(paid.instructed_amount.unwrap().amount, text);
+        let value: serde_json::Value = serde_json::from_str(&row).unwrap();
+        let read: Transaction = serde_json::from_value(value).unwrap();
+        assert_eq!(read.transaction_amount.amount, text);
+    }
+
+    // A fraction sent as a number: a `Value` still has its text, a buffered one is a
+    // float already, which is refused rather than rounded.
+    let row = r#"{"transactionAmount":{"currency":"UAH","amount":100.02}}"#;
+    let value: serde_json::Value = serde_json::from_str(row).unwrap();
+    let read: Transaction = serde_json::from_value(value).unwrap();
+    assert_eq!(read.transaction_amount.amount, "100.02");
+    let error = serde_json::from_str::<Row>(row).unwrap_err().to_string();
+    assert!(error.contains("float"), "{error}");
 }
