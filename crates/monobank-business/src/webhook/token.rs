@@ -160,8 +160,10 @@ struct Pair {
 /// delivery answered 401. The pair stays because the bank may still ask for a token with
 /// it. The bank does not document which token a repeated delivery carries.
 ///
-/// If a secret has leaked, replace it at once, without the wait in step 2, and find the
-/// payments you missed in the statement.
+/// If a secret has leaked, do not wait: call `save_webhook` as soon as every instance has
+/// the new values, and remove the old pair and the old signing secret right after it
+/// succeeds. If it returned an error, call it again at once; the old values go only after
+/// it succeeds. Find the payments lost in between in the statement.
 ///
 /// All pairs are of one company; for several companies build an endpoint for each.
 ///
