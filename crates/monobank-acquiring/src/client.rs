@@ -1,23 +1,16 @@
 //! The acquiring client and how its calls are sent.
 
-use crate::common::PaymentType;
 use std::fmt;
 use std::sync::Arc;
 
-use http::header::{HeaderName, HeaderValue};
-use monobank_core::{
-    ApiRequest, Error, InvalidRequest, Result, Secret, TokenAuth, Transport, TransportBuilder,
-};
-use serde::de::DeserializeOwned;
+use monobank_core::{Call, Result, Secret, TokenAuth, Transport, TransportBuilder};
 use tracing::Instrument;
 
 use crate::mode::Mode;
+use crate::settings::{Settings, settings_builder_methods};
 
 /// Where the acquiring API lives (`servers` of the spec).
 pub(crate) const API_BASE_URL: &str = "https://api.monobank.ua";
-
-const X_CMS: HeaderName = HeaderName::from_static("x-cms");
-const X_CMS_VERSION: HeaderName = HeaderName::from_static("x-cms-version");
 
 /// A client for the acquiring API (`/api/merchant/*`) of one merchant.
 ///
@@ -58,10 +51,7 @@ pub struct Client {
 struct Inner {
     transport: Transport,
     auth: TokenAuth,
-    cms: Option<(HeaderValue, Option<HeaderValue>)>,
-    mode: Mode,
-    /// Whether a test client may send the split calls it would otherwise refuse.
-    split_on_test_token: bool,
+    settings: Settings,
 }
 
 impl fmt::Debug for Client {
@@ -70,9 +60,7 @@ impl fmt::Debug for Client {
         f.debug_struct("Client")
             .field("transport", &self.inner.transport)
             .field("auth", &self.inner.auth)
-            .field("cms", &self.inner.cms.is_some())
-            .field("mode", &self.inner.mode)
-            .field("split_on_test_token", &self.inner.split_on_test_token)
+            .field("settings", &self.inner.settings)
             .finish()
     }
 }
@@ -89,16 +77,14 @@ impl Client {
     /// no rate limiter.
     ///
     /// A token a header cannot carry (an empty one, one with a line break) is not
-    /// refused here: each call returns [`Error::InvalidRequest`] and sends nothing.
+    /// refused here: each call returns [`Error::InvalidRequest`](crate::Error::InvalidRequest) and sends nothing.
     #[must_use]
     pub fn new(token: impl Into<Secret>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 transport: Transport::new(API_BASE_URL),
                 auth: TokenAuth::new(token.into()),
-                cms: None,
-                mode: Mode::Production,
-                split_on_test_token: false,
+                settings: Settings::production(),
             }),
         }
     }
@@ -127,26 +113,38 @@ impl Client {
         }
     }
 
-    /// Sends `request` and decodes the answer.
-    pub(crate) async fn send<T: DeserializeOwned>(&self, request: ApiRequest) -> Result<T> {
+    /// Runs a call of [`calls`](crate::calls): the client's CMS headers first, then the
+    /// transport. The test-mode refusals come before, in the guards below.
+    pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
         let inner = &*self.inner;
-        let call = inner.transport.execute(request, &inner.auth);
-        Ok(call.instrument(self.span()).await?.body)
+        let call = inner.settings.prepare(call)?;
+        let run = inner.transport.execute_call(call, &inner.auth);
+        run.instrument(self.span()).await
     }
 
-    /// Sends `request` and ignores the body of a success: the calls whose answer the
-    /// spec documents as empty.
-    pub(crate) async fn send_empty(&self, request: ApiRequest) -> Result<()> {
-        let inner = &*self.inner;
-        let call = inner.transport.execute_bytes(request, &inner.auth);
-        call.instrument(self.span()).await?;
-        Ok(())
+    /// The test-mode refusals, named by the guarded endpoints' `#[guard(..)]`: run
+    /// before the call is built, so a refused call says so even when an argument of it
+    /// is wrong too.
+    pub(crate) fn guard_split(&self, method: &'static str) -> Result<()> {
+        self.inner.settings.guard_split(method)
+    }
+
+    pub(crate) fn guard_split_lines(
+        &self,
+        method: &'static str,
+        info: Option<&crate::order::MerchantPaymInfo>,
+    ) -> Result<()> {
+        self.inner.settings.guard_split_lines(method, info)
+    }
+
+    pub(crate) fn guard_receipt(&self, method: &'static str) -> Result<()> {
+        self.inner.settings.guard_receipt(method)
     }
 
     /// The span of one call, parent of the transport's `monobank.request`: it carries
     /// the mode, so a log line of a test call says so. Nothing else, and never the token.
     fn span(&self) -> tracing::Span {
-        tracing::info_span!("monobank.acquiring", mode = %self.inner.mode)
+        tracing::info_span!("monobank.acquiring", mode = %self.inner.settings.mode())
     }
 
     /// The mode the client was built with; [`Mode::Production`] unless
@@ -160,25 +158,7 @@ impl Client {
     /// ```
     #[must_use]
     pub fn mode(&self) -> Mode {
-        self.inner.mode
-    }
-
-    /// Whether a test client may send the split calls: it opted out with
-    /// [`ClientBuilder::allow_split_on_test_token`].
-    pub(crate) fn splits_allowed(&self) -> bool {
-        self.inner.split_on_test_token
-    }
-
-    /// Adds `X-Cms` and `X-Cms-Version`, if the client has them, to a call whose spec
-    /// lists them: the ones that create a payment.
-    pub(crate) fn with_cms(&self, mut request: ApiRequest) -> ApiRequest {
-        if let Some((name, version)) = &self.inner.cms {
-            request = request.header(X_CMS, name.clone());
-            if let Some(version) = version {
-                request = request.header(X_CMS_VERSION, version.clone());
-            }
-        }
-        request
+        self.inner.settings.mode()
     }
 }
 
@@ -199,140 +179,35 @@ pub struct ClientBuilder {
 impl ClientBuilder {
     monobank_core::transport_builder_methods!(transport);
 
-    /// Sends `X-Cms: <name>` and `X-Cms-Version: <version>` with the calls whose spec
-    /// lists them ([`create_invoice`](Client::create_invoice),
-    /// [`payment_direct`](Client::payment_direct),
-    /// [`wallet_payment`](Client::wallet_payment),
-    /// [`sync_payment`](Client::sync_payment)). The bank asks for them when you build a
-    /// payment module for a CMS (`WooCommerce`, `OpenCart`, ...). An empty version is not
-    /// sent.
-    #[doc(alias = "X-Cms")]
-    #[doc(alias = "X-Cms-Version")]
-    pub fn cms(mut self, name: impl Into<String>, version: impl Into<String>) -> Self {
-        self.cms = Some((name.into(), version.into()));
-        self
-    }
-
-    /// Declares what kind of token this is: [`Mode::Test`] for a test token from
-    /// <https://api.monobank.ua/>. The default is [`Mode::Production`].
-    ///
-    /// Nothing changes on the wire: the bank tells a test payment from a real one by the
-    /// token alone, and the SDK cannot check your declaration. A test client refuses, before
-    /// sending, the split calls and the receipt calls, with
-    /// [`Error::InvalidRequest`]; see [`Mode`] for the list and the reasons. A
-    /// production token declared `Test` still moves real money.
-    ///
-    /// ```
-    /// use monobank_acquiring::{Client, Mode};
-    ///
-    /// # fn run() -> monobank_acquiring::Result<()> {
-    /// let client = Client::builder("test token").mode(Mode::Test).build()?;
-    /// assert_eq!(client.mode(), Mode::Test);
-    /// # Ok(())
-    /// # }
-    /// # run().unwrap();
-    /// ```
-    pub fn mode(mut self, mode: Mode) -> Self {
-        self.mode = mode;
-        self
-    }
-
-    /// Lets a [`Mode::Test`] client send the split calls it refuses otherwise
-    /// ([`split_receivers`](Client::split_receivers),
-    /// [`split_receiver`](Client::split_receiver), and an invoice or payment whose basket
-    /// has a split receiver).
-    ///
-    /// Split mode cannot be switched off on a test token: after one split invoice, or one
-    /// call of `split-receiver/list`, every later invoice needs `basketOrder`, and a new
-    /// test token does not reset it (reported in monobank's developer chat; the bank
-    /// documents nothing). Use this only with a test token you can spare. It does not
-    /// allow [`receipt`](Client::receipt) or [`send_receipt`](Client::send_receipt), and
-    /// it changes nothing on a [`Mode::Production`] client, which refuses nothing.
-    /// The order of the builder calls does not matter.
-    pub fn allow_split_on_test_token(mut self) -> Self {
-        self.split_on_test_token = true;
-        self
-    }
+    settings_builder_methods!();
 
     /// Makes the client. Its HTTP client is built on the first call, or here with
     /// `configure_reqwest_0_13` (`reqwest-0_13` feature).
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`] if the base URL is not an absolute `http` or `https`
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the base URL is not an absolute `http` or `https`
     ///   URL, or has a user name, password, query or fragment; or if a CMS name or
     ///   version is empty (the name) or has characters a header cannot carry.
-    /// - [`Error::InsecureUrl`] if the base URL is plain `http` to a host other than
+    /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain `http` to a host other than
     ///   this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
     pub fn build(self) -> Result<Client> {
-        let cms = match self.cms {
-            None => None,
-            Some((name, version)) => Some(cms_headers(&name, &version)?),
-        };
+        let settings = Settings::new(self.cms, self.mode, self.split_on_test_token)?;
         Ok(Client {
             inner: Arc::new(Inner {
                 transport: self.transport.build()?,
                 auth: TokenAuth::new(self.token),
-                cms,
-                mode: self.mode,
-                split_on_test_token: self.split_on_test_token,
+                settings,
             }),
         })
     }
 }
 
-fn cms_headers(name: &str, version: &str) -> Result<(HeaderValue, Option<HeaderValue>)> {
-    if name.trim().is_empty() {
-        return Err(InvalidRequest::new("the CMS name is empty").into());
-    }
-    let value = |text: &str, what: &'static str| {
-        HeaderValue::from_str(text).map_err(|_| -> Error { InvalidRequest::new(what).into() })
-    };
-    let name = value(name, "the CMS name has characters not allowed in a header")?;
-    let version = if version.is_empty() {
-        None
-    } else {
-        Some(value(
-            version,
-            "the CMS version has characters not allowed in a header",
-        )?)
-    };
-    Ok((name, version))
-}
-
-/// Refuses an id that is empty or blank before anything is sent: in a query string the
-/// transport would send it as is, and the bank would answer a vague 400.
-pub(crate) fn require_id(value: &str, what: &'static str) -> Result<()> {
-    if value.trim().is_empty() {
-        Err(InvalidRequest::new(what).into())
-    } else {
-        Ok(())
-    }
-}
-
-/// Refuses an amount that is not positive: the bank's endpoints that take one move that
-/// much money, and zero or less is a bug of the caller, not a request.
-pub(crate) fn require_positive(amount: i64, what: &'static str) -> Result<()> {
-    if amount > 0 {
-        Ok(())
-    } else {
-        Err(InvalidRequest::new(what).into())
-    }
-}
-
-/// Refuses `verification` where the spec's `paymentType` is `debit` or `hold` only:
-/// the calls that pay with card data or a saved card.
-pub(crate) fn require_no_verification(payment_type: Option<&PaymentType>) -> Result<()> {
-    if payment_type.is_some_and(|kind| kind.as_str() == PaymentType::Verification.as_str()) {
-        Err(InvalidRequest::new("paymentType here is debit or hold, not verification").into())
-    } else {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use monobank_core::Error;
+
     use super::*;
 
     #[test]
@@ -355,14 +230,5 @@ mod tests {
         assert!(!debug.contains("secret-token-123"), "{debug}");
         let builder = Client::builder("secret-token-123");
         assert!(!format!("{builder:?}").contains("secret-token-123"));
-    }
-
-    #[test]
-    fn checks() {
-        assert!(require_id("a", "x").is_ok());
-        assert!(require_id(" ", "x").is_err());
-        assert!(require_positive(1, "x").is_ok());
-        assert!(require_positive(0, "x").is_err());
-        assert!(require_positive(-1, "x").is_err());
     }
 }

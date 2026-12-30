@@ -1,0 +1,1 @@
+- Examples: `statement_csv`'s tests no longer depend on the clock, and the start and end of the exported period come from one reading of it.

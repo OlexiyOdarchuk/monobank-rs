@@ -148,15 +148,11 @@
 //!   `alloc`: the models, the key ([`CorporateKey::from_pem`]), request signing at a
 //!   time the caller gives ([`calls::signature_headers`]), the pure calls and the
 //!   statement walk ([`calls::StatementPager`]). Without `std` the URL checks run on
-//!   the text, and `Debug` hides a whole URL rather than show its origin. The device
-//!   build waits on `monobank-personal`, whose models this crate uses, building
-//!   without `std` too.
+//!   the text, and `Debug` hides a whole URL rather than show its origin.
 //! - `tokio` (default): the async [`Client`] on tokio and reqwest, its statement
 //!   stream and [`webhook::Receiver`].
 //! - `blocking`: [`blocking::Client`], the same calls on the calling thread, on ureq.
-//!   This crate's own code then needs no tokio or reqwest, but `monobank-personal`,
-//!   whose models and statement walk it uses, still brings both until its own split
-//!   (#164).
+//!   With defaults off, the blocking client needs neither tokio nor reqwest.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.

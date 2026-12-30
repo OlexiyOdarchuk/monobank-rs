@@ -1,18 +1,22 @@
 //! The bank's key for acquiring webhooks, as `GET /api/merchant/pubkey` gives it.
 
-use std::fmt;
-use std::str::FromStr;
+use core::fmt;
+use core::str::FromStr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use monobank_core::{ApiRequest, Result};
+#[cfg(feature = "tokio")]
+use monobank_core::{ApiRequest, Call};
 use p256::ecdsa::VerifyingKey;
 use p256::pkcs8::DecodePublicKey as _;
+#[cfg(feature = "tokio")]
 use serde::{Deserialize, Deserializer};
 
+#[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::merchant::MerchantPubKey;
 
+#[cfg(feature = "tokio")]
 const PUBKEY: &str = "/api/merchant/pubkey";
 
 /// The public key the bank signs acquiring webhooks with: an ECDSA key on the P-256
@@ -48,12 +52,12 @@ impl WebhookKey {
     ///
     /// [`InvalidWebhookKey`] if the text is not base64, the result is not a PEM
     /// `PUBLIC KEY`, or the key is not an ECDSA key on P-256.
-    pub fn from_base64_pem(key: &str) -> std::result::Result<Self, InvalidWebhookKey> {
+    pub fn from_base64_pem(key: &str) -> Result<Self, InvalidWebhookKey> {
         let pem = STANDARD
             .decode(key.trim().as_bytes())
             .map_err(|_| InvalidWebhookKey("the key is not base64"))?;
         let pem =
-            std::str::from_utf8(&pem).map_err(|_| InvalidWebhookKey("the key is not a PEM"))?;
+            core::str::from_utf8(&pem).map_err(|_| InvalidWebhookKey("the key is not a PEM"))?;
         // The PEM parser skips text before the armour; the bank sends none, so any is a
         // sign of something else answering.
         if !pem.starts_with("-----BEGIN PUBLIC KEY-----") {
@@ -87,7 +91,7 @@ impl FromStr for WebhookKey {
     type Err = InvalidWebhookKey;
 
     /// As [`WebhookKey::from_base64_pem`].
-    fn from_str(key: &str) -> std::result::Result<Self, Self::Err> {
+    fn from_str(key: &str) -> Result<Self, Self::Err> {
         Self::from_base64_pem(key)
     }
 }
@@ -96,7 +100,7 @@ impl TryFrom<&MerchantPubKey> for WebhookKey {
     type Error = InvalidWebhookKey;
 
     /// As [`WebhookKey::from_base64_pem`] of the answer's `key`.
-    fn try_from(answer: &MerchantPubKey) -> std::result::Result<Self, Self::Error> {
+    fn try_from(answer: &MerchantPubKey) -> Result<Self, Self::Error> {
         Self::from_base64_pem(&answer.key)
     }
 }
@@ -112,31 +116,32 @@ impl fmt::Display for InvalidWebhookKey {
     }
 }
 
-impl std::error::Error for InvalidWebhookKey {}
+impl core::error::Error for InvalidWebhookKey {}
 
 /// The answer of `GET /api/merchant/pubkey` with the key already read, so a key the SDK
 /// cannot use is an [`Error::Decode`](crate::Error::Decode) of that call.
+#[cfg(feature = "tokio")]
 #[derive(Deserialize)]
 pub(crate) struct PubKeyAnswer {
     #[serde(deserialize_with = "webhook_key")]
     key: WebhookKey,
 }
 
-fn webhook_key<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<WebhookKey, D::Error> {
+#[cfg(feature = "tokio")]
+fn webhook_key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<WebhookKey, D::Error> {
     use serde::de::Error as _;
     let text = String::deserialize(deserializer)?;
     // The reason is fixed text: nothing of the key goes into the message.
     WebhookKey::from_base64_pem(&text).map_err(|e| D::Error::custom(e.0))
 }
 
+#[cfg(feature = "tokio")]
 impl Client {
     /// `GET /api/merchant/pubkey`, read into a [`WebhookKey`]: what the receiver's key
     /// cache calls.
-    pub(crate) async fn webhook_key(&self) -> Result<WebhookKey> {
-        let answer: PubKeyAnswer = self.send(ApiRequest::get(PUBKEY)).await?;
-        Ok(answer.key)
+    pub(crate) async fn webhook_key(&self) -> monobank_core::Result<WebhookKey> {
+        let call = Call::json(ApiRequest::get(PUBKEY)).map(|answer: PubKeyAnswer| answer.key);
+        self.send(call).await
     }
 }
 
