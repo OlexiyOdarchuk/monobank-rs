@@ -9,7 +9,7 @@ use url::{Host, Url};
 
 use crate::call::Answer;
 use crate::error::{ApiError, Error, Result};
-use crate::request::ApiRequest;
+use crate::request::{ApiRequest, Repeat404};
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
 use crate::url_text::{ensure_explicit_host, has_explicit_host};
@@ -163,6 +163,23 @@ pub(crate) enum Verdict {
         #[cfg_attr(not(feature = "tokio"), allow(dead_code))]
         whole: bool,
     },
+}
+
+/// The verdict on an answer with `status` to an attempt of `request`, given that an
+/// earlier attempt went out: a 404 then means what the request's crate said it means
+/// ([`ApiRequest::gone_if_repeated`], [`ApiRequest::unknown_if_repeated`]).
+pub(crate) fn after_repeat(request: &ApiRequest, status: StatusCode, verdict: Verdict) -> Verdict {
+    if status != StatusCode::NOT_FOUND {
+        return verdict;
+    }
+    match (request.repeat_404, verdict) {
+        (Some(Repeat404::Gone), _) => Verdict::Expected,
+        (Some(Repeat404::Unknown(note)), Verdict::Failed { error, whole }) => Verdict::Failed {
+            error: error.with_note(note),
+            whole,
+        },
+        (_, verdict) => verdict,
+    }
 }
 
 /// Judges an answer with `status`, `headers` and `body` (at most the read limit;
