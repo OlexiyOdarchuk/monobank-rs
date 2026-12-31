@@ -364,7 +364,10 @@ async fn the_server_must_be_trusted() {
         .build()
         .unwrap();
     let err = ask(&client).await.unwrap_err();
-    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+    assert!(
+        matches!(&err, Error::Transport(e) if e.is_permanent()),
+        "{err:?}"
+    );
 }
 
 #[cfg(feature = "reqwest-0_13")]
@@ -642,9 +645,15 @@ async fn system_roots_child() {
     blocking_answer(None).await.unwrap().unwrap();
 
     let error = ask(&asynchronous(Some(own.pem()))).await.unwrap_err();
-    assert!(matches!(error, Error::Transport(_)), "{error:?}");
+    assert!(
+        matches!(&error, Error::Transport(e) if e.is_permanent()),
+        "{error:?}"
+    );
     let error = blocking_answer(Some(own.pem())).await.unwrap().unwrap_err();
-    assert!(matches!(error, Error::Transport(_)), "{error:?}");
+    assert!(
+        matches!(&error, Error::Transport(e) if e.is_permanent()),
+        "{error:?}"
+    );
 }
 
 /// The blocking client refuses it too, not only at the first handshake.

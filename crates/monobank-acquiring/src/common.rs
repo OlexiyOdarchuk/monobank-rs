@@ -6,6 +6,7 @@ use core::str::FromStr;
 
 use jiff::Timestamp;
 use monobank_core::{ApiRequest, Call, InvalidRequest, Secret, StatusCode, id_type};
+use monobank_types::Currency;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::prelude::*;
@@ -440,11 +441,28 @@ pub(crate) fn require_id(value: &str, what: &'static str) -> monobank_core::Resu
     }
 }
 
-/// Refuses an address the bank calls (`webHookUrl`, `chargeUrl`) whose text a URL parser
-/// would read another way than it is written: the bank gets the text. `None` passes.
+/// Refuses an address the bank calls (`webHookUrl`, `chargeUrl`, `statusUrl`) that is not
+/// `http` or `https`, or not [as written](check_written). `None` passes.
+pub(crate) fn check_url(url: Option<&str>, what: &str) -> monobank_core::Result<()> {
+    check_written(url, what)?;
+    let web = |url: &str| {
+        url.split_once("://").is_some_and(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+        })
+    };
+    if url.is_none_or(web) {
+        Ok(())
+    } else {
+        let text = format!("{what} must be https or http: the bank calls it");
+        Err(InvalidRequest::new(text).into())
+    }
+}
+
+/// Refuses an address whose text a URL parser would read another way than it is written:
+/// the bank gets the text. `None` passes.
 ///
 /// A build without `std` has no such parser and checks only that a host is there.
-pub(crate) fn check_url(url: Option<&str>, what: &str) -> monobank_core::Result<()> {
+fn check_written(url: Option<&str>, what: &str) -> monobank_core::Result<()> {
     #[cfg(not(feature = "std"))]
     use monobank_core::ensure_explicit_host as ensure;
     #[cfg(feature = "std")]
@@ -452,7 +470,7 @@ pub(crate) fn check_url(url: Option<&str>, what: &str) -> monobank_core::Result<
     url.map_or(Ok(()), |url| ensure(url, what))
 }
 
-/// [`check_url`] for an address the buyer's browser opens (`redirectUrl`): it may be an
+/// [`check_written`] for an address the buyer's browser opens (`redirectUrl`): it may be an
 /// application's own (`myshop://paid`) and may end with a fragment (`#/orders/42`),
 /// which a browser keeps.
 pub(crate) fn check_return_url(url: Option<&str>, what: &str) -> monobank_core::Result<()> {
@@ -466,7 +484,7 @@ pub(crate) fn check_return_url(url: Option<&str>, what: &str) -> monobank_core::
         let text = format!("{what} must not have spaces, line breaks or other control characters");
         return Err(InvalidRequest::new(text).into());
     }
-    check_url(Some(address), what)
+    check_written(Some(address), what)
 }
 
 /// Refuses an amount that is not positive: the bank's endpoints that take one move that
@@ -476,6 +494,15 @@ pub(crate) fn require_positive(amount: i64, what: &'static str) -> monobank_core
         Ok(())
     } else {
         Err(InvalidRequest::new(what).into())
+    }
+}
+
+/// Refuses the currency 0, which is no currency (a field that was never filled in).
+pub(crate) fn require_currency(currency: Currency) -> monobank_core::Result<()> {
+    if currency.numeric() == 0 {
+        Err(InvalidRequest::new("the currency is 0, which is no currency").into())
+    } else {
+        Ok(())
     }
 }
 

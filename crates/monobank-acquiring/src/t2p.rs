@@ -7,7 +7,7 @@ use monobank_core::{ApiRequest, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::answer;
+use crate::answer::{self, Tells};
 #[cfg(feature = "blocking")]
 use crate::blocking;
 #[cfg(feature = "tokio")]
@@ -219,6 +219,23 @@ pub struct T2pPayment {
     pub error_message: Option<String>,
 }
 
+/// The one list the bank says may be missing: when the merchant has no terminals.
+#[derive(Deserialize)]
+pub(crate) struct TerminalsBody {
+    #[serde(default, deserialize_with = "crate::answer::null_as_default")]
+    list: Vec<T2pTerminal>,
+}
+
+impl Tells for T2pPayment {
+    fn tells(&self) -> bool {
+        self.status.is_some()
+            || self.amount.is_some()
+            || self.external_payment_id.is_some()
+            || self.internal_payment_id.is_some()
+            || self.transaction_id.is_some()
+    }
+}
+
 impl T2pPayment {
     /// The currency, read from its alpha-3 or numeric code.
     #[must_use]
@@ -256,7 +273,7 @@ monobank_core::endpoints! {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/t2p/terminal/list")]
     pub fn t2p_terminals(&self) -> Vec<T2pTerminal> {
-        answer::list(ApiRequest::get(TERMINALS))
+        answer::json(ApiRequest::get(TERMINALS)).map(|body: TerminalsBody| body.list)
     }
 
     /// A T2P payment of the last 90 days, by your id of it.
@@ -275,8 +292,10 @@ monobank_core::endpoints! {
     ///   `NOT_FOUND` (not in the last 90 days); 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
     ///   nothing was sent.
+    /// - [`Error::Decode`](crate::Error::Decode): also an answer about another payment
+    ///   (two UUIDs are compared without the case of their letters), or one with no status, id
+    ///   or amount.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/t2p/terminal/payment/external/status")]
     pub fn t2p_payment_status(&self, payment: &ExternalPaymentId) -> T2pPayment {
@@ -284,7 +303,18 @@ monobank_core::endpoints! {
         let api = ApiRequest::get(PAYMENT_STATUS)
             .query("externalPaymentId", payment.as_str())
             .limiter_key(payment.as_str());
-        answer::json(api)
+        let asked = payment.clone();
+        answer::telling(api).and_then(move |answer: T2pPayment| {
+            let other = answer
+                .external_payment_id
+                .as_ref()
+                .is_some_and(|id| !monobank_core::is_same_id(asked.as_str(), id.as_str()));
+            if other {
+                Err(answer::another_object(PAYMENT_STATUS).into())
+            } else {
+                Ok(answer)
+            }
+        })
     }
 }
 

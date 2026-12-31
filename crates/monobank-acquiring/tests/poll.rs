@@ -4,7 +4,8 @@
 #![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
-    reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
+    clippy::panic,
+    reason = "helpers outside #[test] functions: clippy.toml allows them only inside them"
 )]
 
 mod support;
@@ -12,7 +13,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use monobank_acquiring::invoice::InvoiceStatus;
-use monobank_acquiring::poll::{PollOptions, PollOutcome};
+use monobank_acquiring::poll::{PollOptions, PollOutcome, PollTimeout};
 use monobank_acquiring::{Error, IntervalLimiter, InvoiceId};
 use support::{query, setup, setup_with};
 use wiremock::matchers::{method, path};
@@ -28,6 +29,72 @@ fn answer(status: u16, body: &str) -> ResponseTemplate {
 
 fn options() -> PollOptions {
     PollOptions::new(Duration::from_secs(20)).interval(Duration::from_millis(500))
+}
+
+/// The error of a poll that ran out of time with no state.
+fn cause(outcome: PollOutcome) -> Error {
+    match outcome {
+        PollOutcome::TimedOut(PollTimeout {
+            last: None,
+            error: Some(error),
+            ..
+        }) => error,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The mock bank speaks plain HTTP: no wait makes it speak TLS.
+#[cfg(any(feature = "rustls", feature = "native-tls"))]
+#[tokio::test]
+async fn a_host_that_does_not_speak_tls_ends_the_poll_at_once() {
+    let server = wiremock::MockServer::start().await;
+    let base = server.uri().replace("http://", "https://");
+    let client = monobank_acquiring::Client::builder(support::TOKEN)
+        .base_url(&base)
+        .retry(monobank_acquiring::RetryPolicy::none())
+        .build()
+        .unwrap();
+    let options = PollOptions::new(Duration::from_secs(600)).interval(Duration::from_secs(300));
+    let id = InvoiceId::new("p2_9ZgpZVsl3");
+    let started = Instant::now();
+    let failed = client.poll_invoice(&id, options).await.unwrap_err();
+    assert!(matches!(failed.error, Error::Transport(_)), "{failed:?}");
+    #[cfg(feature = "blocking")]
+    {
+        let failed = tokio::task::spawn_blocking(move || {
+            monobank_acquiring::blocking::Client::builder(support::TOKEN)
+                .base_url(&base)
+                .retry(monobank_acquiring::RetryPolicy::none())
+                .build()
+                .unwrap()
+                .poll_invoice(&id, options)
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(matches!(failed.error, Error::Transport(_)), "{failed:?}");
+    }
+    assert!(started.elapsed() < Duration::from_secs(300));
+}
+
+#[tokio::test]
+async fn an_unreadable_answer_ends_the_poll_with_the_state_before_it() {
+    let (server, client) = setup().await;
+    for (body, times) in [(invoice("processing"), 1), ("{}".to_owned(), 9)] {
+        Mock::given(method("GET"))
+            .and(path("/api/merchant/invoice/status"))
+            .respond_with(answer(200, &body))
+            .up_to_n_times(times)
+            .mount(&server)
+            .await;
+    }
+    let failed = client
+        .poll_invoice(&InvoiceId::new("p2_9ZgpZVsl3"), options())
+        .await
+        .unwrap_err();
+    assert!(matches!(failed.error, Error::Decode(_)), "{failed:?}");
+    let last = failed.last.unwrap();
+    assert_eq!(last.status, InvoiceStatus::Processing);
 }
 
 #[tokio::test]
@@ -106,7 +173,7 @@ async fn a_429_is_waited_out_and_other_errors_end_the_poll() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, Error::Api(e) if e.is_not_found()),
+        matches!(&error.error, Error::Api(e) if e.is_not_found()),
         "{error:?}"
     );
 
@@ -116,7 +183,7 @@ async fn a_429_is_waited_out_and_other_errors_end_the_poll() {
             .poll_invoice(&InvoiceId::new(" "), options)
             .await
             .unwrap_err();
-        assert!(matches!(error, Error::InvalidRequest(_)));
+        assert!(matches!(error.error, Error::InvalidRequest(_)));
     }
 }
 
@@ -136,7 +203,7 @@ async fn a_retry_after_past_any_deadline_ends_the_poll_without_a_panic() {
         .poll_invoice(&InvoiceId::new("p2_9ZgpZVsl3"), options())
         .await
         .unwrap();
-    assert_eq!(outcome, PollOutcome::TimedOut(None));
+    assert!(matches!(cause(outcome), Error::Api(e) if e.is_rate_limited()));
     assert!(started.elapsed() < Duration::from_secs(5), "no wait at all");
 }
 
@@ -185,7 +252,7 @@ async fn a_5xx_is_read_again_and_one_lasting_to_the_deadline_keeps_the_last_stat
         )
         .await
         .unwrap();
-    assert_eq!(outcome, PollOutcome::TimedOut(None));
+    assert!(matches!(cause(outcome), Error::Api(e) if e.status() == 500));
     assert!(server.received_requests().await.unwrap().len() >= 6);
 }
 
@@ -201,11 +268,12 @@ async fn a_bank_that_cannot_be_reached_is_read_again_until_the_deadline() {
     let outcome = client
         .poll_invoice(
             &InvoiceId::new("p2_9ZgpZVsl3"),
-            PollOptions::new(Duration::from_millis(1800)).interval(Duration::from_millis(500)),
+            // Windows takes 2 seconds to refuse a connection.
+            PollOptions::new(Duration::from_secs(6)).interval(Duration::from_millis(500)),
         )
         .await
         .unwrap();
-    assert_eq!(outcome, PollOutcome::TimedOut(None));
+    assert!(matches!(cause(outcome), Error::Transport(e) if e.is_connect()));
     assert!(started.elapsed() >= Duration::from_millis(1000));
 }
 
@@ -229,7 +297,10 @@ async fn the_rate_limiter_paces_the_reads_and_its_wait_counts_against_the_timeou
         )
         .await
         .unwrap();
-    let PollOutcome::TimedOut(Some(last)) = outcome else {
+    let PollOutcome::TimedOut(PollTimeout {
+        last: Some(last), ..
+    }) = outcome
+    else {
         panic!("{outcome:?}");
     };
     assert_eq!(last.status, InvoiceStatus::Created);

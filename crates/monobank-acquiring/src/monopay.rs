@@ -164,6 +164,13 @@ pub(crate) struct ResultBody<T> {
     result: T,
 }
 
+/// The list of keys, which must be there; `null` is an empty one.
+#[derive(Deserialize)]
+pub(crate) struct KeysBody {
+    #[serde(deserialize_with = "crate::answer::null_as_default")]
+    result: Vec<MonopayKey>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct KeyIdBody<'a> {
@@ -263,7 +270,6 @@ monobank_core::endpoints! {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/monopay/pubkey-list")]
     pub fn monopay_keys(&self) -> Vec<MonopayKey> {
-        answer::json(ApiRequest::get(LIST))
-            .map(|body: ResultBody<Option<Vec<MonopayKey>>>| body.result.unwrap_or_default())
+        answer::json(ApiRequest::get(LIST)).map(|body: KeysBody| body.result)
     }
 }

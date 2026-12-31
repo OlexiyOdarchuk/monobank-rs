@@ -17,7 +17,8 @@
 //! p2_Kq7Pw2mZx1,420.00,UAH,reversed,420.00
 //! ```
 //!
-//! `status` and `refunded` may be empty. Export the same period the program asks the
+//! `refunded` may be empty: nothing was refunded. `status` is needed: `success` for an order
+//! you treat as paid. Export the same period the program asks the
 //! bank for, or the edges show up as differences.
 
 use std::collections::HashMap;
@@ -65,14 +66,11 @@ fn parse_records(text: &str) -> Result<HashMap<InvoiceId, LocalPayment>, String>
             Money::parse_major(text, currency)
                 .map_err(|error| format!("line {at}: {text}: {error}"))
         };
-        let mut payment = LocalPayment::new(money(amount)?);
-        if !status.is_empty() {
-            let status = InvoiceStatus::from(*status);
-            if matches!(status, InvoiceStatus::Unknown(_)) {
-                return Err(format!("line {at}: {status} is not a status of the bank"));
-            }
-            payment = payment.status(status);
+        let status = InvoiceStatus::from(*status);
+        if matches!(status, InvoiceStatus::Unknown(_)) {
+            return Err(format!("line {at}: {status:?} is not a status of the bank"));
         }
+        let mut payment = LocalPayment::new(money(amount)?, status);
         if !refunded.is_empty() {
             payment = payment.refunded(money(refunded)?);
         }
@@ -207,22 +205,21 @@ mod tests {
         assert_eq!(records.len(), 2);
         assert_eq!(
             records[&InvoiceId::new("p2_9ZgpZVsl3")],
-            LocalPayment::new(Money::new(135000, Currency::UAH)).status(InvoiceStatus::Success)
+            LocalPayment::new(Money::new(135000, Currency::UAH), InvoiceStatus::Success)
         );
         assert_eq!(
             records[&InvoiceId::new("p2_Kq7Pw2mZx1")],
-            LocalPayment::new(Money::new(42000, Currency::UAH))
-                .status(InvoiceStatus::Reversed)
+            LocalPayment::new(Money::new(42000, Currency::UAH), InvoiceStatus::Reversed)
                 .refunded(Money::new(42000, Currency::UAH))
         );
     }
 
     #[test]
-    fn empty_status_and_refund_mean_not_compared_and_none() {
-        let records = parse_records(&format!("{HEADER}p2_a,10.50,UAH,,\n")).unwrap();
+    fn an_empty_refund_means_none() {
+        let records = parse_records(&format!("{HEADER}p2_a,10.50,UAH,success,\n")).unwrap();
         assert_eq!(
             records[&InvoiceId::new("p2_a")],
-            LocalPayment::new(Money::new(10_50, Currency::UAH))
+            LocalPayment::new(Money::new(10_50, Currency::UAH), InvoiceStatus::Success)
         );
         // Blank lines and a file with only the header are fine.
         assert!(parse_records(&format!("{HEADER}\n")).unwrap().is_empty());
@@ -232,6 +229,7 @@ mod tests {
     fn a_bad_line_is_named_and_nothing_is_guessed() {
         for bad in [
             "p2_a,10.50,UAH,success",   // a column missing
+            "p2_a,10.50,UAH,,",         // no status
             "p2_a,10.505,UAH,success,", // more decimals than the currency has
             "p2_a,ten,UAH,success,",
             "p2_a,10.50,uah,success,",
@@ -243,7 +241,7 @@ mod tests {
             let error = parse_records(&text).unwrap_err();
             assert!(error.contains("line 2"), "{bad}: {error}");
         }
-        let twice = format!("{HEADER}p2_a,1.00,UAH,,\np2_a,1.00,UAH,,\n");
+        let twice = format!("{HEADER}p2_a,1.00,UAH,success,\np2_a,1.00,UAH,success,\n");
         assert!(parse_records(&twice).unwrap_err().contains("line 3"));
         assert!(
             parse_records("id,amount\n").is_err(),

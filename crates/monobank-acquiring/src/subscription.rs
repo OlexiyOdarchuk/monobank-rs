@@ -5,7 +5,7 @@ use core::fmt;
 use core::time::Duration;
 
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, InvalidRequest, Result, id_type};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +16,7 @@ use crate::blocking;
 use crate::client::Client;
 use crate::common::empty;
 use crate::common::{CardToken, WalletId, instant};
-use crate::common::{check_return_url, check_url, require_id, require_positive};
+use crate::common::{check_return_url, check_url, require_currency, require_id, require_positive};
 use crate::invoice::WalletStatus;
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 use crate::pages::{self, PageWalk};
@@ -587,19 +587,53 @@ impl SubscriptionPayment {
     }
 }
 
+/// The rows of a page. A page without them would read as "nothing", so it is an error unless
+/// the bank says beside it that there are none (`totalItems: 0`).
+fn page_rows<T>(
+    rows: Option<Vec<T>>,
+    pagination: Option<&Pagination>,
+    missing: &'static str,
+) -> core::result::Result<Vec<T>, &'static str> {
+    match rows {
+        Some(rows) => Ok(rows),
+        None if pagination.is_some_and(|p| p.total_items == Some(0)) => Ok(Vec::new()),
+        None => Err(missing),
+    }
+}
+
+/// [`SubscriptionPayments`] as the bank sends it.
+#[derive(Deserialize)]
+pub(crate) struct SubscriptionPaymentsBody {
+    #[serde(default, deserialize_with = "crate::answer::maybe_list")]
+    payments: Option<Vec<SubscriptionPayment>>,
+    #[serde(default, deserialize_with = "crate::answer::nested")]
+    pagination: Option<Pagination>,
+}
+
+impl TryFrom<SubscriptionPaymentsBody> for SubscriptionPayments {
+    type Error = &'static str;
+
+    fn try_from(body: SubscriptionPaymentsBody) -> core::result::Result<Self, Self::Error> {
+        Ok(Self {
+            payments: page_rows(
+                body.payments,
+                body.pagination.as_ref(),
+                "missing field `payments`",
+            )?,
+            pagination: body.pagination,
+        })
+    }
+}
+
 /// A page of charges, from [`Client::subscription_payments`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SubscriptionPaymentsBody")]
 #[non_exhaustive]
 pub struct SubscriptionPayments {
     /// The charges (`payments`).
-    #[serde(deserialize_with = "crate::answer::null_as_default")]
     pub payments: Vec<SubscriptionPayment>,
     /// Paging (`pagination`).
-    #[serde(
-        default,
-        deserialize_with = "crate::answer::nested",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pagination: Option<Pagination>,
 }
 
@@ -739,19 +773,35 @@ impl SubscriptionListItem {
     }
 }
 
+/// [`SubscriptionList`] as the bank sends it.
+#[derive(Deserialize)]
+pub(crate) struct SubscriptionListBody {
+    #[serde(default, deserialize_with = "crate::answer::maybe_list")]
+    list: Option<Vec<SubscriptionListItem>>,
+    #[serde(default, deserialize_with = "crate::answer::nested")]
+    pagination: Option<Pagination>,
+}
+
+impl TryFrom<SubscriptionListBody> for SubscriptionList {
+    type Error = &'static str;
+
+    fn try_from(body: SubscriptionListBody) -> core::result::Result<Self, Self::Error> {
+        Ok(Self {
+            list: page_rows(body.list, body.pagination.as_ref(), "missing field `list`")?,
+            pagination: body.pagination,
+        })
+    }
+}
+
 /// A page of subscriptions, from [`Client::subscriptions`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SubscriptionListBody")]
 #[non_exhaustive]
 pub struct SubscriptionList {
     /// The subscriptions (`list`).
-    #[serde(default, deserialize_with = "crate::answer::null_as_default")]
     pub list: Vec<SubscriptionListItem>,
     /// Paging (`pagination`).
-    #[serde(
-        default,
-        deserialize_with = "crate::answer::nested",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pagination: Option<Pagination>,
 }
 
@@ -800,8 +850,9 @@ monobank_core::endpoints! {
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
     ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not
-    ///   positive, the interval is 0, or an address is not a URL to be sent as written;
-    ///   nothing was sent.
+    ///   positive, the currency is 0, the interval is 0, an address is not a URL to be sent
+    ///   as written, or `chargeUrl` or `statusUrl` is not `https` or `http`; nothing was
+    ///   sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the subscription may
     ///   exist.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -813,6 +864,7 @@ monobank_core::endpoints! {
         request: &SubscriptionRequest,
     ) -> CreatedSubscription {
         require_positive(request.amount, "the subscription amount must be positive")?;
+        require_currency(request.ccy)?;
         if request.interval.count == 0 {
             return Err(InvalidRequest::new("the subscription interval is 0").into());
         }
@@ -841,13 +893,20 @@ monobank_core::endpoints! {
     ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `subscription` is
     ///   blank; nothing was sent.
+    /// - [`Error::Decode`](crate::Error::Decode): also an answer about another
+    ///   subscription.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/subscription/status")]
     pub fn subscription_status(&self, subscription: &SubscriptionId) -> Subscription {
         require_id(subscription.as_str(), "the subscription id is empty")?;
-        answer::json(ApiRequest::get(STATUS).query("subscriptionId", subscription.as_str()))
+        let api = ApiRequest::get(STATUS).query("subscriptionId", subscription.as_str());
+        Call::json_about(
+            api,
+            subscription.as_str(),
+            |answer: &Subscription| answer.subscription_id.as_str(),
+            "the state of another subscription",
+        )
     }
 
     /// A page of a subscription's charges.
@@ -1156,7 +1215,8 @@ pub enum SubscriptionHealth {
     /// [`next_charge_date`](Subscription::next_charge_date) you stored after the last
     /// paid charge.
     Cancelled,
-    /// A status this version does not know: do not cut access on it alone.
+    /// A buyer who has paid, and a status this version does not know: do not cut access on
+    /// it alone.
     Unknown,
 }
 
@@ -1253,10 +1313,13 @@ pub fn classify_charge(
 /// |---|---|---|---|
 /// | `cancelled` | any | any | [`Cancelled`](SubscriptionHealth::Cancelled) |
 /// | any other | `failed` | any | [`WalletFailed`](SubscriptionHealth::WalletFailed) |
-/// | `active` | other or absent | zero | [`AwaitingFirstPayment`](SubscriptionHealth::AwaitingFirstPayment) |
+/// | any other | other or absent | zero or missing | [`AwaitingFirstPayment`](SubscriptionHealth::AwaitingFirstPayment) |
 /// | `active` | other or absent | one or more | [`Active`](SubscriptionHealth::Active) |
-/// | `active` | other or absent | missing | [`Unknown`](SubscriptionHealth::Unknown) |
-/// | unknown | other or absent | any | [`Unknown`](SubscriptionHealth::Unknown) |
+/// | unknown | other or absent | one or more | [`Unknown`](SubscriptionHealth::Unknown) |
+///
+/// The spec requires `totalPaid`; without it nothing shows that the buyer has paid. If you
+/// know of a successful charge ([`Client::subscription_payments`] shows them), go by
+/// [`classify_charge`] instead.
 ///
 /// [`Active`](SubscriptionHealth::Active) says that the subscription still charges, not
 /// that the last charge went through: that is [`classify_charge`]'s to say.
@@ -1285,10 +1348,12 @@ pub fn classify_subscription(subscription: &Subscription) -> SubscriptionHealth 
         return SubscriptionHealth::WalletFailed;
     }
     let paid = subscription.summary.as_ref().and_then(|s| s.total_paid);
-    match paid {
-        Some(0) if is(SubscriptionStatus::Active) => SubscriptionHealth::AwaitingFirstPayment,
-        Some(_) if is(SubscriptionStatus::Active) => SubscriptionHealth::Active,
-        _ => SubscriptionHealth::Unknown,
+    if paid.unwrap_or(0) == 0 {
+        SubscriptionHealth::AwaitingFirstPayment
+    } else if is(SubscriptionStatus::Active) {
+        SubscriptionHealth::Active
+    } else {
+        SubscriptionHealth::Unknown
     }
 }
 
@@ -1305,8 +1370,15 @@ mod tests {
         let absent = r#""summary":null"#;
         for (status, sums) in [
             ("cancelled", [H::Cancelled, H::Cancelled, H::Cancelled]),
-            ("active", [H::AwaitingFirstPayment, H::Active, H::Unknown]),
-            ("paused", [H::Unknown, H::Unknown, H::Unknown]),
+            // No payment is known of: no access, whatever the status is.
+            (
+                "active",
+                [H::AwaitingFirstPayment, H::Active, H::AwaitingFirstPayment],
+            ),
+            (
+                "paused",
+                [H::AwaitingFirstPayment, H::Unknown, H::AwaitingFirstPayment],
+            ),
         ] {
             for (summary, expected) in [zero, paid, absent].into_iter().zip(sums) {
                 for (card, lost) in [
@@ -1327,6 +1399,7 @@ mod tests {
                     };
                     let health = classify_subscription(&subscription);
                     assert_eq!(health, expected, "{status} {summary} {card}");
+                    assert!(summary == paid || !health.retain_access());
                 }
             }
         }
