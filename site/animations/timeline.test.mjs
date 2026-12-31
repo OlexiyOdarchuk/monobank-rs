@@ -172,3 +172,15 @@ test('follow(): the motion starts at the still and comes back to it', () => {
   assert.throws(() => new Track('k', 4, { x: 5 }).follow(() => ({ x: 0 })), /still/);
   assert.throws(() => new Track('k', 4, {}).follow((t) => ({ x: t })), /still/);
 });
+
+test('at(): where the browser has the part at a second, between two frames by their ease', () => {
+  const t = new Track('k', 10, { x: 10 });
+  t.to(1, 2, { x: 110 }, 'lin').to(3, 4, { x: 10 }, 'io').to(5, 6, { x: 110 }, 'out');
+  assert.equal(t.at(0).x, 10);
+  near(t.at(1.25).x, 35);
+  assert.equal(t.at(2.5).x, 110);
+  near(t.at(3.5).x, 60, 1e-4); // 'io' is the same from both ends
+  // cubic-bezier(.16,.8,.4,1) at p = 1/2: x = (3 * .16 + 3 * .4 + 1) / 8 = .335, y = (3 * .8 + 3 + 1) / 8 = .8
+  near(t.at(5.335).x, 90, 1e-3);
+  assert.equal(t.at(10).x, 110);
+});

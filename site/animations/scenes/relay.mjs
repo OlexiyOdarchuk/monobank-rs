@@ -142,5 +142,6 @@ export default function relay() {
   f.face.to(11.4, 11.8, { x: 0, y: 0 });
   g.look.to(11.4, 11.8, { x: 0, y: 0 });
   f.blink(12.4);
+  s.cast = { g };
   return s;
 }

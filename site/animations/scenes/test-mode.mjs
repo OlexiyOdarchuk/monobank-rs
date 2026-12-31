@@ -91,5 +91,6 @@ export default function testMode() {
   });
   f.face.to(t + 2.7, t + 3.0, { x: 0, y: 0 });
   g.look.to(t + 3.0, t + 3.3, { x: 0, y: 0 });
+  s.cast = { g };
   return s;
 }

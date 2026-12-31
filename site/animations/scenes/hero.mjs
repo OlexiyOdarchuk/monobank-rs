@@ -10,7 +10,8 @@ const LOOP = 4.2;
 const FLOOR = 763;
 const TOP = { x: 1000, y: 190, r: -8 };
 const FERRIS = 460;
-const JUMP = 63;
+// How high the gopher's feet are over the floor in the still.
+const JUMP = 40;
 
 // The flight, 1.2 s from hand to hand, through three points: over Ferris's shell, the TOP
 // of the picture, and the gopher's left paw. The card moves evenly across, so with X the
@@ -37,9 +38,9 @@ const loop = (...keys) => curve(LOOP, keys);
 const wave = (turns, size) => (t) => size * Math.sin((2 * Math.PI * turns * t) / LOOP);
 const GRAVITY = 1000;
 /** The keys of a jump `height` high that is at its top at `t`: up and down as a thrown thing. */
-const jump = (t, height) => {
-  const half = Math.sqrt((2 * height) / GRAVITY);
-  const v = half * GRAVITY;
+const jump = (t, height, gravity = GRAVITY) => {
+  const half = Math.sqrt((2 * height) / gravity);
+  const v = half * gravity;
   return { up: [t - half, 0, 0, -v], down: [t + half, 0, v, 0] };
 };
 /** What is squeezed gets wider. */
@@ -52,7 +53,7 @@ export default function hero() {
   const f = s.ferris(FERRIS, FLOOR, 1000);
   // In the picture he is in the middle of a jump.
   const g = s.gopher(1610, FLOOR, 740, { y: -JUMP });
-  s.add(at(1636, FLOOR + 10, g.shadow.svg), f.back);
+  s.add(at(1629, FLOOR + 10, g.shadow.svg), f.back);
   // Between Ferris and his claws, and behind the gopher, so that both are seen to hold it.
   // The three arcs of the signal, from the card outwards, go with it, but do not turn.
   const card = s.part({ r: TOP.r }, BRAND.card);
@@ -85,19 +86,21 @@ export default function hero() {
   // ---- The gopher: jumps for it, lands with it, winds up, throws and jumps after it.
   // The still is a tenth of a second before the top of his jump, on the way up.
   const RISE = 0.1;
-  const high = JUMP + (GRAVITY * RISE ** 2) / 2;
-  const gUp = jump(LOOP + RISE, high).up;
-  const gDown = jump(RISE, high).down;
+  // Lighter than the throw's hop, so that he comes down just as he gets the card.
+  const FLOAT = 700;
+  const high = JUMP + (FLOAT * RISE ** 2) / 2;
+  const gUp = jump(LOOP + RISE, high, FLOAT).up;
+  const gDown = jump(RISE, high, FLOAT).down;
   const gHop = jump(G_THROW + 0.17, 46);
-  const gY = loop([0, -JUMP, -GRAVITY * RISE], gDown, gHop.up, gHop.down, gUp);
+  const gY = loop([0, -JUMP, -FLOAT * RISE], gDown, gHop.up, gHop.down, gUp);
   const gSquash = loop(
     [0, 1, 0.12], [gDown[0], 1.03], [G_CATCH + 0.14, 0.86], [G_CATCH + 0.38, 1.02], [G_THROW - 0.22, 0.88], [G_THROW, 1.07], [G_THROW + 0.2, 1.0], [gHop.down[0], 1.02],
     [gHop.down[0] + 0.1, 0.92], [gHop.down[0] + 0.35, 1.015], [2.75, 0.985], [3.2, 1.015], [gUp[0] - 0.14, 0.9], [gUp[0] + 0.02, 1.05],
   );
   const gLean = loop([0, 0, -14], [G_CATCH - 0.1, -2], [G_CATCH + 0.16, 3], [G_CATCH + 0.42, 0.5], [G_THROW - 0.22, 5], [G_THROW + 0.12, -7], [2.1, 1.6], [2.65, -1.8], [3.2, 1.6], [gUp[0], 0.8]);
   g.root.follow((t) => ({ y: gY(t), r: gLean(t), ...squash(gSquash(t)) }));
-  g.shadow.follow((t) => ({ s: 1.25 + (0.25 * gY(t)) / JUMP }));
-  const armL = loop([0, 0, 70], [G_CATCH - 0.12, 24], [G_CATCH + 0.1, -8], [G_CATCH + 0.4, -4], [G_THROW - 0.2, -20], [G_THROW + 0.06, 46], [2.1, -4], [2.6, 14], [3.02, -6], [3.5, 12]);
+  g.shadow.follow((t) => ({ s: 1.4 + (0.4 * gY(t)) / JUMP }));
+  const armL = loop([0, 0, 70], [G_CATCH - 0.12, 24], [G_CATCH + 0.1, -8], [G_CATCH + 0.4, -4], [G_THROW - 0.2, -20], [G_THROW - 0.09, -6], [G_THROW + 0.06, 46], [2.1, -4], [2.6, 14], [3.02, -6], [3.5, 12]);
   const armR = loop([0, 0, -50], [0.3, -14], [G_CATCH + 0.15, 10], [G_CATCH + 0.45, -4], [G_THROW - 0.2, 12], [G_THROW + 0.08, -18], [2.1, 8], [2.6, -12], [3.02, 10], [3.45, -12]);
   g.armL.follow((t) => ({ r: armL(t) }));
   g.armR.follow((t) => ({ r: armR(t) }));
@@ -110,7 +113,7 @@ export default function hero() {
   const [hold, paw] = HANDS;
   const fall = climb(paw.x);
   const pawX = loop([G_CATCH, paw.x, SPEED], [G_CATCH + 0.17, paw.x + 26], [G_CATCH + 0.42, paw.x + 12], [G_THROW - 0.2, paw.x + 28], [G_THROW, paw.x, -SPEED]);
-  const pawY = loop([G_CATCH, paw.y, fall], [G_CATCH + 0.16, 516], [G_CATCH + 0.42, 486], [G_THROW - 0.2, 524], [G_THROW, paw.y, -fall]);
+  const pawY = loop([G_CATCH, paw.y, fall], [G_CATCH + 0.16, 502], [G_CATCH + 0.42, 460], [G_THROW - 0.2, 502], [G_THROW, paw.y, -fall]);
   // Where the shell carries it, and the speed of that point.
   const carried = (t) => FLOOR + fY(t) - (FLOOR - hold.y) * fSquash(t);
   const drift = (t) => (carried(t + 1e-4) - carried(t - 1e-4)) / 2e-4;
@@ -154,5 +157,6 @@ export default function hero() {
   const right = loop([0, 1, 0], [0.15, 1], [G_CATCH + 0.1, 0], [G_THROW + 0.05, 0], [OVER - 0.05, 1], [OVER + 0.15, 1], [OVER + 0.6, 0], [LOOP - 0.3, 0], [LOOP - 0.02, 1]);
   lines[0].follow((t) => ({ o: left(t) }));
   lines[1].follow((t) => ({ o: right(t) }));
+  s.cast = { g, card, flight, at: TOP, times: { catch: G_CATCH, throw: G_THROW } };
   return s;
 }

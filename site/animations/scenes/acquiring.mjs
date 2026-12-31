@@ -140,5 +140,6 @@ export default function acquiring() {
   step(5, t + 0.1);
   f.face.to(t, t + 0.3, { x: 0, y: 0 });
   g.look.to(t, t + 0.3, { x: 0, y: 0 });
+  s.cast = { g };
   return s;
 }

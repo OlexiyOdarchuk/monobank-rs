@@ -17,6 +17,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LEG, STAND, body, legs } from './legs.mjs';
 import { Track } from './timeline.mjs';
 import { MONO_WORD } from './word.mjs';
 
@@ -90,9 +91,21 @@ const GOPHER = (() => {
   const armL = path('M145\\.834,257', 'left arm');
   const armR = path('M455\\.557,256', 'right arm');
   const pupils = path('M238\\.963,178', 'pupil') + path('M228\\.338,169', 'glint') + path('M337\\.634,180', 'pupil') + path('M327\\.485,172', 'glint');
+  // In the drawing he jumps; his legs are drawn anew, so that he can stand (legs.mjs).
+  path('M193\\.645,447', 'left foot');
+  path('M446\\.759,415', 'right foot');
   const shadow = cut(/<ellipse [^>]*\/>/, "the gopher's shadow");
   return { armL, armR, pupils, shadow, body: trim(body) };
 })();
+
+// The gopher's own legs: the outline of the leg goes under the foot, its colour over it, so
+// the two are one shape. The left foot points left.
+const SKIN = '#d6c295';
+const OUTLINE = 6.73;
+const shin = (width, color) => `<path d="M0 0V${LEG}" fill="none" stroke="${color}" stroke-width="${width}"/>`;
+const SHIN = [shin(16 + 2 * OUTLINE, '#000'), shin(16, SKIN)];
+const foot = (side) =>
+  `<path d="M${13 * side} 2C${13 * side}-9 ${5 * side}-13 ${-6 * side}-12.5C${-24 * side}-12 ${-40.6 * side}-11 ${-40.6 * side} 2C${-40.6 * side} 10 ${-37 * side} 14 ${-30 * side} 14H${6 * side}C${11 * side} 14 ${13 * side} 9 ${13 * side} 2Z" fill="${SKIN}" stroke="#000" stroke-width="${OUTLINE}"/>`;
 
 /** The card of the pictures, 400 x 252, drawn around its middle, its signal and its flight lines. */
 export const BRAND = (() => {
@@ -195,6 +208,7 @@ export class Scene {
     Object.assign(this, { name, viewBox, duration, loops });
     this.body = '';
     this.tracks = [];
+    this.last = [];
   }
 
   /** Puts markup, or parts, on top of what is there. */
@@ -300,7 +314,11 @@ export class Scene {
     });
   }
 
-  /** The gopher on (x, y), `w` wide; `rest` is his still, such as over the floor in a jump. */
+  /**
+   * The gopher on (x, y), `w` wide; `rest` is his still, such as over the floor in a jump.
+   * His `root` says where he is as if he had no legs: `y` is 0 while he stands. finish()
+   * puts the body on its legs, and the feet where the floor or the jump has them.
+   */
   gopher(x, y, w, rest) {
     const k = w / 600;
     const armL = this.#joint(200, 280, GOPHER.armL);
@@ -309,22 +327,50 @@ export class Scene {
     const shadow = this.part({}, `<ellipse rx="${r1(67 * k)}" ry="${r1(8 * k)}" fill="var(--shadow)" fill-opacity="var(--shadow-opacity)"/>`);
     // The pupils go over the eyes, under nothing else: the end of the body will do.
     const g = this.#character(x, y, k, 300, 470, armL.svg + GOPHER.body + look.svg, armR.svg, rest);
+    const pose = legs(g.root.rest, k);
+    const draw = (markup) => `<g transform="scale(${Math.round(k * 1000) / 1000})" style="${STYLE}">${markup}</g>`;
+    const shins = pose.map((p) => this.part(p.leg, draw(SHIN[0])));
+    const feet = pose.map((p, i) => this.part(p.foot, draw(foot(i ? -1 : 1))));
+    const skin = shins.map((p) => p.svg.replace(draw(SHIN[0]), draw(SHIN[1])));
+    g.back = at(x, y, [...shins, ...feet].map((p) => p.svg).join('') + skin.join('')) + g.back;
+    this.last.push(() => {
+      const poses = new Map();
+      const at = (t) => poses.get(t) ?? poses.set(t, legs(g.root.at(t), k)).get(t);
+      [0, 1].forEach((i) => {
+        feet[i].follow((t) => at(t)[i].foot);
+        shins[i].follow((t) => at(t)[i].leg);
+      });
+      g.root.map((state) => body(state, k));
+    });
     return Object.assign(g, {
-      armL, armR, look, shadow,
+      armL, armR, look, shadow, feet, shins, x, y, k,
+      /** The middle of his left paw, in the drawing. */
+      grip: [152, 246],
       /** A jump that is over the floor from `t` to `t` + 0.5. */
       hop(t, height = 18) {
-        g.root.to(t - 0.18, t, { sy: 0.91, sx: 1.05 }).to(t, t + 0.25, { y: -height, sy: 1.03, sx: 0.98 }, 'out').to(t + 0.25, t + 0.5, { y: 0 }, 'in').to(t + 0.5, t + 0.58, { sy: 0.94, sx: 1.03 }, 'out').to(t + 0.58, t + 0.85, { sy: 1, sx: 1 }, 'back');
+        // Down over his feet, up on his toes, off; and down on his feet, with a bend.
+        g.root.to(t - 0.2, t - 0.06, { sy: 0.88, sx: 1.06 }).to(t - 0.06, t + 0.02, { sy: 1.06, sx: 0.97 }, 'in');
+        g.root.to(t + 0.02, t + 0.26, { y: -height, sy: 1, sx: 1 }, 'out').to(t + 0.26, t + 0.5, { y: 0 }, 'in');
+        g.root.to(t + 0.5, t + 0.6, { sy: 0.88, sx: 1.06 }, 'out').to(t + 0.6, t + 0.9, { sy: 1, sx: 1 }, 'back');
         shadow.to(t, t + 0.25, { s: 0.72 }, 'out').to(t + 0.25, t + 0.5, { s: 1 }, 'in');
       },
       /** Where his right paw is, for a thing he holds. */
-      paw: [r1(x + 152 * k), r1(y - 232 * k)],
-      pawL: [r1(x - 150 * k), r1(y - 230 * k)],
-      shadowSvg: at(x, y + 2, shadow.svg),
+      paw: [r1(x + 152 * k), r1(y - (232 + STAND) * k)],
+      pawL: [r1(x - 150 * k), r1(y - (230 + STAND) * k)],
+      // Under both feet; their middle is a little to the right of his axis.
+      shadowSvg: at(x + 15 * k, y + 2, shadow.svg, ' scale(1.3 1)'),
     });
+  }
+
+  /** What follows from the moves, when all of them are made; render() does it. */
+  finish() {
+    for (const step of this.last.splice(0)) step();
+    return this;
   }
 
   /** The SVG for one theme. `credits` goes into a comment, never into the picture. */
   render(theme, credits) {
+    this.finish();
     // Only the colours the scene uses.
     const vars = Object.entries(THEMES[theme]).filter(([k]) => this.body.includes(`var(--${k}`)).map(([k, v]) => `--${k}:${v}`).join(';');
     // A part that never moves keeps its place as an attribute of its rule, with no keyframes.

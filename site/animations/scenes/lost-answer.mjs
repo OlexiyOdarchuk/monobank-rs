@@ -103,5 +103,6 @@ export default function lostAnswer() {
   f.face.to(back + 0.2, back + 0.5, { x: 0, y: 0 });
   g.look.to(back + 0.2, back + 0.5, { x: 0, y: 0 });
   f.blink(back + 1.1);
+  s.cast = { g };
   return s;
 }

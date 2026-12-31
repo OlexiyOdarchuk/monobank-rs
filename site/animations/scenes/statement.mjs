@@ -107,5 +107,6 @@ export default function statement() {
   });
   g.hop(t + 0.6, 24);
   g.look.to(t + 0.6, t + 0.9, { x: 0, y: 0 });
+  s.cast = { g };
   return s;
 }

@@ -138,5 +138,6 @@ export default function dedup() {
   }
   f.blink(t - 0.3);
   g.look.to(t - 0.3, t, { x: 0, y: 0 });
+  s.cast = { g };
   return s;
 }
