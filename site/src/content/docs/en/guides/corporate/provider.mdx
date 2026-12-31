@@ -88,6 +88,9 @@ client gives access again.
 
 The name is in the agreement, so `Client::rename` asks for a new one: the owner signs it in
 the monobank app, then the bank's operator reviews it, and the old name stays until then.
+The answer shows the request with its state; if the state is already declined, unsigned,
+cancelled, expired or failed, the call is an error that says so, and so is an answer about another name. A state
+the SDK does not know is `RenameStatus::Unknown` and may be a refusal.
 Follow it in `Settings::rename_request`. `Client::cancel_rename` withdraws it while it
 waits; a request whose document is still being made cannot be cancelled, and the bank
 says to try again a second later.

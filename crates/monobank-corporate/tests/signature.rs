@@ -103,7 +103,10 @@ async fn signature_status_signs_the_path_without_the_query() {
     let document = &status.documents[0];
     assert_eq!(document.hash_type, Some(HashType::Dstu256));
     assert_eq!(document.status, DocumentStatus::Signed);
-    assert_eq!(document.signers[0].tin.as_str(), "1234567890");
+    assert_eq!(
+        document.signers[0].tin.as_ref().unwrap().as_str(),
+        "1234567890"
+    );
 
     let body = assert_call(
         &only_request(&server).await,

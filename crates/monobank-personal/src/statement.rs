@@ -88,7 +88,7 @@ pub struct StatementItem {
     )]
     pub operation_amount: Option<i64>,
     /// The currency of the operation, that of `operationAmount` (`currencyCode`;
-    /// corporate spec v261113, and checked live 2026-12-16; the personal spec `v250818`
+    /// corporate spec v261113, and checked live 2026-12-16; the personal spec `v261218`
     /// says account currency).
     pub currency_code: Currency,
     /// The commission in minor units (`commissionRate`).
@@ -130,7 +130,7 @@ pub struct StatementItem {
     pub receipt_id: Option<String>,
     /// `invoiceId`, only for money credited to a sole proprietor's (ФОП) account. The
     /// corporate spec v261113 calls it the id of an acquiring invoice; the personal
-    /// spec `v250818` calls it the sole proprietor's receipt number.
+    /// spec `v261218` calls it the sole proprietor's receipt number.
     #[serde(
         default,
         deserialize_with = "crate::wire::readable",

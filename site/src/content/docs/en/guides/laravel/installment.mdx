@@ -60,7 +60,8 @@ order's state, and confirm only when the bank says the order waits for the store
 <Example example="monobank-laravel/installment_app#listener" />
 
 - A listener gets a client with `laravel::resolve`, as a handler does with `Inject`.
-- Hand over the goods only when the confirmation comes back as `SUCCESS`.
+- The goods may be handed over once the order waits for the store: the bank's docs hand them over
+  and then confirm. The example confirms first and hands over when `is_paid()` is true.
 - The callback can come again: act on it once.
 
 The example's test checks the order's JSON:

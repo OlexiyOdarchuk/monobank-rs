@@ -70,9 +70,8 @@ impl PaymentRequest {
     ///
     /// If omitted, the bank sends that POST to the token's webhook, if one is set
     /// ([`Client::set_webhook`](crate::Client::set_webhook)). There
-    /// [`webhook::Receiver`](crate::webhook::Receiver), which expects statement
-    /// events, hands it to your handler as
-    /// [`WebhookEvent::Unparsed`](crate::webhook::WebhookEvent::Unparsed), or answers
+    /// [`webhook::Receiver`](crate::webhook::Receiver) hands it to your handler as
+    /// [`WebhookEvent::Payment`](crate::webhook::WebhookEvent::Payment), or answers
     /// 401 if the callback comes unsigned. Whether and how the bank signs payment
     /// callbacks is not documented and needs a live check, so set a separate URL here
     /// and confirm the status through [`Client::payment_status`](crate::Client::payment_status).
@@ -87,7 +86,7 @@ impl PaymentRequest {
 ///
 /// ```
 /// use monobank_personal::{Iban, payment::{IbanPayee, Payee}};
-/// let receiver = Payee::Iban(IbanPayee::new(Iban::new("UA213223130000026007233566001"))
+/// let receiver = Payee::iban(IbanPayee::new(Iban::new("UA213223130000026007233566001"))
 ///     .name("ТОВ Ромашка")
 ///     .code("12345678"));
 /// ```
@@ -123,7 +122,8 @@ impl IbanPayee {
 }
 
 /// Destination of a client payment (`receiver` on the wire). Only fields for the
-/// chosen type go on the wire.
+/// chosen type go on the wire. Make one with [`iban`](Self::iban), [`card`](Self::card) or
+/// [`phone`](Self::phone).
 ///
 /// The wire representation may contain a full card number. Serialization is
 /// restricted to the client.
@@ -135,20 +135,45 @@ impl IbanPayee {
 /// # }
 /// ```
 #[derive(Clone)]
+#[non_exhaustive]
 #[doc(alias = "ClientPaymentReceiver")]
 pub enum Payee {
     /// A Ukrainian IBAN.
     Iban(IbanPayee),
     /// A card by its full number.
+    #[non_exhaustive]
     Card {
         /// 13 to 19 digits with a Luhn check digit.
         card: Secret,
     },
     /// A recipient by Ukrainian phone number.
+    #[non_exhaustive]
     Phone {
         /// `0XXXXXXXXX` or `380XXXXXXXXX`.
         phone: Secret,
     },
+}
+
+impl Payee {
+    /// A Ukrainian IBAN.
+    #[must_use]
+    pub fn iban(payee: IbanPayee) -> Self {
+        Self::Iban(payee)
+    }
+
+    /// A card by its full number: 13 to 19 digits with a Luhn check digit.
+    #[must_use]
+    pub fn card(card: impl Into<Secret>) -> Self {
+        Self::Card { card: card.into() }
+    }
+
+    /// A recipient by Ukrainian phone number: `0XXXXXXXXX` or `380XXXXXXXXX`.
+    #[must_use]
+    pub fn phone(phone: impl Into<Secret>) -> Self {
+        Self::Phone {
+            phone: phone.into(),
+        }
+    }
 }
 
 monobank_core::string_enum! {

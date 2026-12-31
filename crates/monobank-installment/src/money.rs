@@ -152,7 +152,7 @@ fn parse_exponent(text: &str) -> Result<i64, AmountError> {
 }
 
 /// The text of a JSON number or the contents of a JSON string, as the bank sent it.
-fn scalar_text(raw: &RawValue) -> Result<String, serde_json::Error> {
+pub(crate) fn scalar_text(raw: &RawValue) -> Result<String, serde_json::Error> {
     let text = raw.get();
     if text.starts_with('"') {
         serde_json::from_str::<String>(text)

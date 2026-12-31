@@ -4,6 +4,10 @@
 //! secret); a test passes without calling the bank when they are not set. Nothing
 //! personal is printed.
 //!
+//! To run only the read-only checks for #270, filter with `--test live live_read_ -- --ignored`.
+//! Set `MONO_INSTALLMENT_ORDER_ID` to an existing sandbox order and
+//! `MONO_INSTALLMENT_REPORT_DATE` to a known quiet day (YYYY-MM-DD).
+//!
 //! The sandbox answers by the phone's last digit: 1 approved, 2 waiting for the
 //! buyer, 3 not enough limit, 4 waiting for the store's confirmation.
 
@@ -15,7 +19,7 @@
 
 use jiff::civil::date;
 use monobank_installment::order::{CreateOrderRequest, OrderInvoice, Product, SalesChannel};
-use monobank_installment::{Client, Currency, Environment, Money, Phone, StoreOrderId};
+use monobank_installment::{Client, Currency, Environment, Money, OrderId, Phone, StoreOrderId};
 
 fn client() -> Option<Client> {
     let (Ok(store), Ok(secret)) = (
@@ -61,4 +65,28 @@ async fn live_order_waiting_for_the_store() {
     let state = client.order_state(&created.order_id).await.unwrap();
     assert!(!state.order_id.as_str().is_empty());
     client.reject_order(&created.order_id).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "reads the payment status of an existing sandbox order"]
+async fn live_read_paid_status() {
+    let Some(client) = client() else { return };
+    let Ok(order) = std::env::var("MONO_INSTALLMENT_ORDER_ID") else {
+        eprintln!("MONO_INSTALLMENT_ORDER_ID is not set");
+        return;
+    };
+    // Decoding succeeds for either boolean value, but requires fully_paid.
+    client.check_paid(&OrderId::new(order)).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "reads the sandbox report for a day with no operations"]
+async fn live_read_empty_daily_report() {
+    let Some(client) = client() else { return };
+    let Ok(day) = std::env::var("MONO_INSTALLMENT_REPORT_DATE") else {
+        eprintln!("MONO_INSTALLMENT_REPORT_DATE is not set");
+        return;
+    };
+    let orders = client.daily_report(day.parse().unwrap()).await.unwrap();
+    assert!(orders.is_empty(), "expected a day without operations");
 }

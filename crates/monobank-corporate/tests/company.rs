@@ -181,7 +181,7 @@ async fn settings_decodes_the_spec_example() {
 
     let settings = client.settings().await.unwrap();
     assert_eq!(settings.name, "Компанія");
-    assert_eq!(settings.permission, Permissions::from_letters("psf"));
+    assert_eq!(settings.permission, Some(Permissions::from_letters("psf")));
     assert_eq!(
         settings.permissions_pending,
         Some(Permissions::from_letters("psfj"))
@@ -347,7 +347,7 @@ async fn rename_and_its_cancellation() {
         "POST",
         "/personal/corp/rename/cancel",
         200,
-        PROVIDER_INFO_EXAMPLE,
+        r#"{"renameRequest":{"id":"r","status":"canceled"}}"#,
     )
     .await;
 
@@ -394,7 +394,7 @@ async fn revoke_grant_sends_the_request_id() {
     .await;
     let id = RequestId::new("uLkwh3NzFAfEkj7urj5C7AU_");
     let revoked = client.revoke_grant(&id).await.unwrap();
-    assert_eq!(revoked.request_id, Some(id));
+    assert_eq!(revoked.request_id, id);
 
     let body = assert_call(
         &only_request(&server).await,

@@ -69,9 +69,11 @@ same key work again. This is not in the official docs.
 <Example example="monobank/corporate_access#status" />
 
 `access_status` returns `AuthStatus::Pending` until the client confirms, and
-`AuthStatus::Granted` after. Its `valid_until` is `AccessEnd::At(time)`, `AccessEnd::Never`
-for an access without an end, or `AccessEnd::Unknown(text)` when the SDK cannot read what
-the bank sent: do not take that for a permanent access. The bank sends no notice when a client declines or revokes the
+`AuthStatus::Granted` after. Its `valid_until` is `AccessEnd::At(time)`, or
+`AccessEnd::Never` for an access without an end. The time may have passed: compare it with
+the current time (after it the bank answers HTTP 401). A status whose fields the SDK cannot
+read is an error. `AccessEnd::Unknown(text)` comes only in the list of grants
+(`GrantInfo::expires_at`): do not take it for a permanent access. The bank sends no notice when a client declines or revokes the
 access: the next call fails with HTTP 401 (404 for `NotFound`), and
 `AccessDenied::of(&error)` says which case it is:
 

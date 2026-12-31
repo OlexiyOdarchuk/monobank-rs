@@ -39,9 +39,11 @@ async fn every_write_says_whether_it_may_have_been_done() {
         cancel_registration() => Never, 200, r#"{"status":"New"}"#;
         set_webhook("https://example.com/hook") => Never, 200;
         delete_webhook() => Never, 200;
-        update(&update) => Never, 200, r#"{"name":"name"}"#;
-        rename("name") => Never, 200, r#"{"name":"name"}"#;
-        cancel_rename() => Never, 200, r#"{"name":"name"}"#;
+        update(&update) => Never, 200, r#"{"email":"a@example.com"}"#;
+        rename("name") =>
+            Never, 200, r#"{"renameRequest":{"status":"review","name":"name"}}"#;
+        cancel_rename() =>
+            Never, 200, r#"{"renameRequest":{"status":"canceled","name":"name"}}"#;
         revoke_grant(&id) => Never, 200, r#"{"requestId":"request"}"#;
         request_access(&access) =>
             Never, 200, r#"{"tokenRequestId":"r","acceptUrl":"https://mbnk.app/auth/r"}"#;

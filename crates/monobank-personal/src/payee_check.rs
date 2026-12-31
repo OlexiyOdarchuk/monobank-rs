@@ -1,4 +1,4 @@
-//! The receiver formats the personal spec (`v250818`, `ClientPaymentReceiver`) states
+//! The receiver formats the personal spec (`v261218`, `ClientPaymentReceiver`) states
 //! for `POST /personal/payment/create`, checked before sending. Pure: no I/O. The
 //! messages never quote the value: it is a card number, a phone or an account.
 
@@ -85,15 +85,11 @@ mod tests {
     }
 
     fn card(value: &str) -> Payee {
-        Payee::Card {
-            card: Secret::new(value),
-        }
+        Payee::card(Secret::new(value))
     }
 
     fn phone(value: &str) -> Payee {
-        Payee::Phone {
-            phone: Secret::new(value),
-        }
+        Payee::phone(Secret::new(value))
     }
 
     // The spec: "IBAN отримувача (UA + 27 цифр)", example UA213223130000026007233566001.

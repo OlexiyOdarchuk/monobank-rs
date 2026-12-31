@@ -28,7 +28,7 @@
 
 use core::fmt;
 
-use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode, is_uuid};
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "blocking")]
@@ -40,7 +40,9 @@ use crate::client::Client;
 #[cfg(not(feature = "tokio"))]
 #[allow(unused_imports, reason = "only doc links use it")]
 use crate::LinkClient as Client;
-use crate::common::{OrderId, QrId, StoreOrderId, UrlOrigin, not_blank, require_id};
+use crate::common::{
+    OrderId, QrId, StoreOrderId, UrlOrigin, check_callback_url, not_blank, require_id,
+};
 use crate::order::Product;
 use crate::order::acting;
 use crate::prelude::*;
@@ -72,6 +74,8 @@ pub struct QrCartRequest {
     store_order_id: StoreOrderId,
     products: Vec<Product>,
     result_callback: String,
+    #[serde(skip)]
+    allow_insecure_callback: bool,
 }
 
 impl fmt::Debug for QrCartRequest {
@@ -81,6 +85,7 @@ impl fmt::Debug for QrCartRequest {
             .field("store_order_id", &self.store_order_id)
             .field("products", &self.products)
             .field("result_callback", &UrlOrigin(&self.result_callback))
+            .field("allow_insecure_callback", &self.allow_insecure_callback)
             .finish()
     }
 }
@@ -88,7 +93,8 @@ impl fmt::Debug for QrCartRequest {
 impl QrCartRequest {
     /// Puts `products` (`products`, at least one) behind the QR code `qr` (`qr_id`) as
     /// your order `store_order_id` (`store_order_id`, a UUID, new for every cart); the
-    /// bank posts the order's state to `result_callback` (`result_callback`).
+    /// bank posts the order's state to `result_callback` (`result_callback`), an `https`
+    /// URL (plain `http` only to this machine), sent as written.
     pub fn new(
         qr: QrId,
         store_order_id: StoreOrderId,
@@ -100,36 +106,40 @@ impl QrCartRequest {
             store_order_id,
             products: products.into_iter().collect(),
             result_callback: result_callback.into(),
+            allow_insecure_callback: false,
         }
+    }
+
+    /// Lets `result_callback` be plain `http` to another machine, such as
+    /// `http://dev.lan:8080/callback`. Default: `false`, `https` only; this machine
+    /// (`localhost`, a loopback IP) needs no permission. Every other check of the URL stays.
+    ///
+    /// For development only. The bank's callbacks then cross the network unencrypted: the
+    /// order's id and state, the message about it and the `signature` header can be read on
+    /// the way. The choice is not sent to the bank.
+    pub fn allow_insecure_result_callback(mut self, allow: bool) -> Self {
+        self.allow_insecure_callback = allow;
+        self
     }
 
     fn check(&self) -> Result<()> {
         require_id(self.qr_id.as_str(), "the QR id is empty")?;
         require_id(self.store_order_id.as_str(), "the store order id is empty")?;
-        if !is_uuid(self.store_order_id.as_str()) {
+        // The nil UUID (all zeros) is no order's id.
+        let id = self.store_order_id.as_str();
+        if !is_uuid(id) || id.bytes().all(|b| matches!(b, b'0' | b'-')) {
             return Err(InvalidRequest::new(
                 "the store order id of a QR cart is not a UUID (8-4-4-4-12 hexadecimal digits, not nil)",
             )
             .into());
         }
         require_id(&self.result_callback, "the result callback URL is empty")?;
+        check_callback_url(&self.result_callback, self.allow_insecure_callback)?;
         if self.products.is_empty() {
             return Err(InvalidRequest::new("a QR cart needs at least one product").into());
         }
         self.products.iter().try_for_each(Product::check)
     }
-}
-
-/// The textual form of a UUID, as the spec's `format: uuid` and RFC 9562 mean it:
-/// 8-4-4-4-12 hexadecimal digits, in either case; no braces, no `urn:uuid:` prefix,
-/// hyphens required. The nil UUID (all zeros) is refused too: it is no order's id.
-fn is_uuid(text: &str) -> bool {
-    text.len() == 36
-        && text.bytes().any(|b| b != b'0' && b != b'-')
-        && text.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
 }
 
 /// A new QR cart, as [`Client::create_qr_cart`] returns it.
@@ -180,7 +190,8 @@ monobank_core::endpoints! {
     ///   A 201 with an `errCode` is this error too: the cart may exist, and
     ///   [`ApiError::id`](crate::ApiError::id) names it if the bank sent its id.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
-    ///   QR id, store order id or callback URL, a store order id that is not a UUID
+    ///   QR id, store order id or callback URL, a callback URL that is not `https` with a
+    ///   host or that a URL parser would not read as written, a store order id that is not a UUID
     ///   (`format: uuid`: 8-4-4-4-12 hexadecimal digits, not the nil UUID), no
     ///   products, or a product with an empty name, count 0, count over `i32::MAX` or a
     ///   price that is not a positive number of hryvnias.
@@ -237,18 +248,30 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (the QR code is not your store's); 401;
-    ///   500.
+    ///   500. After a 408, a 5xx, or a success other than 200, the cart may be cleared (the
+    ///   error's text says so), see below.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `qr` is blank; nothing
     ///   sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the cart may be
     ///   cleared.
-    /// - [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    /// - [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): it is cleared.
+    ///
+    /// When it may be cleared, read [`order_state`](crate::LinkClient::order_state) by the
+    /// cart's id to see whether the buyer has scanned the code, then put a new cart on it:
+    /// a 409 means that the old one is still there.
     #[doc(alias = "/api/v1/qr/cart/cancel")]
     #[doc(alias = "cancelQrCart")]
     pub fn cancel_qr_cart(&self, qr: &QrId) -> () {
         require_id(qr.as_str(), "the QR id is empty")?;
         // The spec gives the answer no body, so whatever comes is not read as JSON.
-        Call::empty(ApiRequest::post(CANCEL).json(&CancelBody { qr_id: qr })?)
+        let request = ApiRequest::post(CANCEL)
+            .json(&CancelBody { qr_id: qr })?
+            .changes_state(
+                "the cart may have been cleared: read order_state by the cart's id to see \
+                 whether the buyer has scanned the code, then put a new cart on it (409: the \
+                 old one is still there)",
+            );
+        Call::empty(request)
     }
 }
 

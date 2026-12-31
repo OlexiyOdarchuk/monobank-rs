@@ -105,7 +105,7 @@ impl core::error::Error for InvalidPublicKey {}
 
 #[cfg(test)]
 mod tests {
-    //! Expected values: the spec's `SyncInfo` example key (`v250818`), and SEC1's
+    //! Expected values: the spec's `SyncInfo` example key (`v261218`), and SEC1's
     //! rules (SEC 1 v2, 2.3.3 and 2.3.4: the compressed prefix is `0x02` for an even
     //! `Y`, `0x03` for an odd one).
 

@@ -16,6 +16,7 @@ default = ["std", "tokio", "rustls"]
 # request signing and the pure calls (`calls`), for devices.
 std = [
     "monobank-core/std",
+    "monobank-core/__url-check",
     "monobank-types/std",
     "serde/std",
     "serde_json/std",
@@ -55,8 +56,8 @@ http = { workspace = true, optional = true }
 # The PDF of the async client stays `Bytes`, as before the calls layer.
 bytes = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
-# The origin of a callback URL in `Debug`. Only with `std`: url does not build for a
-# chip without atomic read-modify-write (riscv32imc).
+# The check of a callback URL and its origin in `Debug`. Only with `std`: url does not
+# build for a chip without atomic read-modify-write (riscv32imc).
 url = { workspace = true, features = ["std"], optional = true }
 # Only for the router's spawned tasks (feature `axum`).
 tokio = { workspace = true, optional = true }

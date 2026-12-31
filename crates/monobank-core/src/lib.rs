@@ -212,7 +212,7 @@ pub mod write_answers;
 
 pub use call::{Answer, Call};
 #[doc(hidden)]
-pub use call::{decode_json, read_json};
+pub use call::{Object, decode_json, read_json};
 pub use error::{
     ApiError, DecodeError, Error, InvalidRequest, PageOverflow, ResponseTooLarge, Result,
     SignatureError,
@@ -242,6 +242,8 @@ pub use front::{USER_AGENT, ensure_secure_url};
 #[cfg(feature = "std")]
 pub use id::uuid_v4;
 #[doc(hidden)]
+pub use id::{is_same_id, is_uuid};
+#[doc(hidden)]
 pub use retry::{is_retryable_status, retry_after};
 #[doc(hidden)]
 #[cfg(feature = "tokio")]
@@ -250,7 +252,9 @@ pub use transport::{ApiResponse, Transport, TransportBuilder};
 #[doc(hidden)]
 pub use url_text::ensure_url_as_written;
 #[doc(hidden)]
-pub use url_text::{ensure_explicit_host, ensure_url_text_as_written, is_this_machine};
+pub use url_text::{
+    WebUrl, ensure_explicit_host, ensure_url_text_as_written, is_this_machine, web_url_of_text,
+};
 #[doc(hidden)]
 pub use walk::statement_walk_end;
 
@@ -354,6 +358,26 @@ pub mod __private {
         return crate::report::__leniently(read);
         #[cfg(not(feature = "tokio"))]
         return read();
+    }
+
+    /// [`leniently`], for a decoder that calls [`note_misfit`] when no report reads the
+    /// body: a report then names the place of what does not fit.
+    #[inline]
+    pub fn leniently_noted<R>(read: impl FnOnce() -> R) -> R {
+        #[cfg(feature = "tokio")]
+        return crate::report::__leniently_noted(read);
+        #[cfg(not(feature = "tokio"))]
+        return read();
+    }
+
+    /// For a value of another form than its field's, which the model reads as missing:
+    /// reported with its JSON type only, neither its class nor its length.
+    #[inline]
+    pub fn note_misfit(value: &serde_json::Value) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_misfit(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
     }
 
     /// As [`note_unknown`], for an enum whose values a report leaves out.

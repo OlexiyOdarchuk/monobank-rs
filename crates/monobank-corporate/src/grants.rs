@@ -9,7 +9,7 @@ use sha2::{Digest as _, Sha256};
 use crate::access::grant_time;
 use crate::endpoints::grants_walk_call;
 use crate::prelude::*;
-use crate::wire::{lenient, lenient_list, not_blank, null_as_default};
+use crate::wire::{not_blank, null_as_default, readable, readable_list};
 use crate::{AccessEnd, Permissions, SendId, Timestamp, calls};
 
 monobank_core::id_type! {
@@ -135,17 +135,17 @@ pub struct GrantInfo {
     #[serde(default, deserialize_with = "grant_time")]
     pub granted_at: Option<Timestamp>,
     /// Full or abbreviated name, possibly empty.
-    #[serde(default, deserialize_with = "lenient")]
+    #[serde(default, deserialize_with = "readable")]
     pub name: Option<String>,
     /// Permissions granted to the provider.
-    #[serde(default, deserialize_with = "lenient")]
+    #[serde(default, deserialize_with = "readable")]
     pub permissions: Option<Permissions>,
     /// Partial ID for matching against stored access IDs (`requestIdMask`). Masks may
     /// collide. A row without one is not a grant.
     #[serde(deserialize_with = "not_blank")]
     pub request_id_mask: RequestIdMask,
     /// Allowed accounts and jars with permission `j`.
-    #[serde(default, deserialize_with = "lenient_list")]
+    #[serde(default, deserialize_with = "readable_list")]
     pub send_ids: Vec<SendId>,
 }
 

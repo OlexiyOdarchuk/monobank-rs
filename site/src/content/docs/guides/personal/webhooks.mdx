@@ -40,7 +40,7 @@ MONO_TOKEN=... cargo run -p monobank --features axum --example personal_webhook 
 
 [`Receiver`](https://docs.rs/monobank-personal/latest/monobank_personal/webhook/struct.Receiver.html)
 перевіряє підпис банку (`X-Sign`) за ключем із `GET /bank/sync`, читає подію й відсіює
-повторні доставки. Специфікація особистого API (`v250818`) не описує підпис: 2026-12-16
+повторні доставки. Специфікація особистого API (`v261218`) не описує підпис: 2026-12-16
 кожна подія в живій перевірці була підписана, тож приймач вимагає підпис. Те, що це
 спостереження, а не обіцянка банку, варто мати на увазі.
 

@@ -154,7 +154,7 @@ monobank_core::string_enum! {
         /// without saying what product it is.
         MadeInUkraine = "madeInUkraine",
         /// A Diia card (Дія.Картка). Only the corporate spec `v261113` lists it; the
-        /// personal spec `v250818` does not.
+        /// personal spec `v261218` does not.
         Diia = "diia",
     }
 }

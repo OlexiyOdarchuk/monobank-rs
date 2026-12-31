@@ -21,10 +21,12 @@ use monobank::installment::{Client, Currency, Environment, Money, OrderId};
 use monobank::types::MoneyError;
 
 // region: totals
-/// What a day's report adds up to. A row without an amount adds nothing to it.
+/// What a day's report adds up to. A missing amount adds nothing, so the
+/// rows that lack one are counted.
 #[derive(Debug, PartialEq)]
 struct Totals {
     rows: usize,
+    incomplete: usize,
     transferred: Money,
     commission: Money,
 }
@@ -33,12 +35,17 @@ fn totals(rows: &[ReportOrder]) -> Result<Totals, MoneyError> {
     let zero = Money::new(0, Currency::UAH);
     let mut transferred = zero;
     let mut commission = zero;
+    let mut incomplete = 0;
     for row in rows {
+        if row.transferred_sum.is_none() || row.commission.is_none() {
+            incomplete += 1;
+        }
         transferred = transferred.checked_add(row.transferred_sum.unwrap_or(zero))?;
         commission = commission.checked_add(row.commission.unwrap_or(zero))?;
     }
     Ok(Totals {
         rows: rows.len(),
+        incomplete,
         transferred,
         commission,
     })
@@ -103,8 +110,8 @@ async fn report(
     }
     let totals = totals(&rows)?;
     println!(
-        "{} operations, transferred {}, commission {}",
-        totals.rows, totals.transferred, totals.commission
+        "{} operations ({} without an amount), transferred {}, commission {}",
+        totals.rows, totals.incomplete, totals.transferred, totals.commission
     );
     // endregion
     Ok(())
@@ -123,12 +130,13 @@ mod tests {
         let day = rows(serde_json::json!([
             {"order_id": "a", "transferred_sum": 2437.49, "commission": 62.50},
             {"order_id": "b", "transferred_sum": 0.10, "commission": 0.20},
-            {"order_id": "c"}
+            {"order_id": "c", "total_sum": 5}
         ]));
         assert_eq!(
             totals(&day),
             Ok(Totals {
                 rows: 3,
+                incomplete: 1,
                 transferred: Money::new(243_759, Currency::UAH),
                 commission: Money::new(6270, Currency::UAH),
             })
@@ -141,6 +149,7 @@ mod tests {
             totals(&[]),
             Ok(Totals {
                 rows: 0,
+                incomplete: 0,
                 transferred: Money::new(0, Currency::UAH),
                 commission: Money::new(0, Currency::UAH),
             })

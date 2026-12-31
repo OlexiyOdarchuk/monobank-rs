@@ -61,12 +61,12 @@
 //! let created = client.create_order(&order).await?;
 //!
 //! // Later, woken by the callback or by polling. A callback is only a hint (a
-//! // captured one can be posted again), so ask the bank, then confirm, and hand over
-//! // the goods only when the confirmation came back as SUCCESS.
+//! // captured one can be posted again), so ask the bank. The docs have the goods handed
+//! // over in this state and the order confirmed after; here it is confirmed first.
 //! let state = client.order_state(&created.order_id).await?;
 //! if state.is_waiting_for_store_confirm() {
 //!     let confirmed = client.confirm_order(&created.order_id).await?;
-//!     if confirmed.state.is_success() {
+//!     if confirmed.is_paid() {
 //!         // Hand over the goods.
 //!     }
 //! }
