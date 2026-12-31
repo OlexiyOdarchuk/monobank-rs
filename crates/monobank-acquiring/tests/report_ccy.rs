@@ -16,7 +16,7 @@ use std::fmt::{self, Write as _};
 use std::sync::{Arc, Mutex};
 
 use monobank_acquiring::Client;
-use monobank_acquiring::invoice::InvoiceRequest;
+use monobank_acquiring::invoice::{CardData, DirectPaymentRequest, InvoiceRequest};
 use monobank_acquiring::merchant::StatementQuery;
 use monobank_types::{Currency, Money};
 use tracing::field::{Field, Visit};
@@ -212,4 +212,13 @@ async fn an_optional_ccy_that_is_no_code_is_an_unknown_value() {
         &got,
         "cancelList[].ccy was a value, which the SDK does not know",
     );
+
+    let request = DirectPaymentRequest::new(
+        Money::new(4200, Currency::UAH),
+        CardData::new("4242424242424242", "1230", "123"),
+    );
+    let got = warned!(capture, "POST" "/api/merchant/invoice/payment-direct",
+        r#"{"invoiceId":"i","status":"success","amount":1,"ccy":0}"#,
+        |c| c.payment_direct(&request));
+    says(&got, "ccy was a value, which the SDK does not know");
 }

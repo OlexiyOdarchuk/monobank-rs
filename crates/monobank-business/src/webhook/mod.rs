@@ -232,6 +232,8 @@ pub struct Payment {
     /// (`UAH`). Kept as sent, in any form, so a new form never loses the event; parse it
     /// as a [`Currency`](crate::Currency) to look it up. Never blank and never a number
     /// that is no code (`"0"`, `"1000"`): such an event is [`WebhookEvent::Unparsed`].
+    /// Other odd text is not refused (`"980 "`, `"0.0"`, `"1e3"`, a name the SDK does not
+    /// know), so before crediting money compare the text with the currency you expect.
     #[serde(deserialize_with = "currency_code")]
     pub currency_code: String,
     /// Receipt number.

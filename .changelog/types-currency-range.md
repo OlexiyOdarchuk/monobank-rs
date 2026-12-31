@@ -7,4 +7,5 @@
 - **Breaking:** `corporate::Account::currency_code` and `business::Account::currency` are `Option`s,
   so that one account with an odd currency does not lose the others. `AmountError::NoCurrency` is new.
 - An optional currency that is no code (0, 1000) reads as `None` and is reported as undocumented
-  behaviour. A business webhook whose `currencyCode` is such a number is `Unparsed`, not a payment.
+  behaviour. Acquiring's `QrDetails::ccy` became lenient with it: any unreadable value there is
+  `None`, where it failed the answer before. A business webhook whose `currencyCode` is such a number is `Unparsed`, not a payment.

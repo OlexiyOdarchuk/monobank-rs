@@ -894,6 +894,10 @@ mod tests {
             Money::new(1505, Currency::BHD)
         );
         let d: DecimalAmount = serde_json::from_str("12.34").unwrap();
+        assert_eq!(
+            AmountError::NoCurrency.to_string(),
+            "the account has no currency code"
+        );
         let unlisted = Currency::new(1).unwrap();
         assert_eq!(
             d.to_money(unlisted),

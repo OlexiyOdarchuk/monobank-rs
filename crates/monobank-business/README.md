@@ -24,10 +24,13 @@ corp-api monobank для юридичних осіб і ФОП: рахунки �
 ```rust
 use monobank_business::Client;
 
-async fn balances() -> Result<(), Box<dyn std::error::Error>> {
+async fn balances() -> monobank_business::Result<()> {
     let client = Client::new("company token");
     for account in client.accounts().await? {
-        println!("{:?}: {}", account.iban, account.balance_money()?);
+        match account.currency {
+            Some(currency) => println!("{:?}: {} {currency}", account.iban, account.balance),
+            None => println!("{:?}: {} (unknown currency)", account.iban, account.balance),
+        }
     }
     Ok(())
 }

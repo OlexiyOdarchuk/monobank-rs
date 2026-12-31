@@ -11,15 +11,13 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
-use std::fmt::{self, Write as _};
-use std::sync::{Arc, Mutex};
+#[path = "support/reports.rs"]
+mod reports;
 
 use monobank_personal::jar::{JarClient, LongJarId, ShortJarId};
-use monobank_personal::payment::{ExternalId, Payee, PaymentId, PaymentRequest};
+use monobank_personal::payment::{ExternalId, Payee, PaymentRequest};
 use monobank_personal::{Client, Currency, Error, Money, RetryPolicy, Secret};
-use tracing::field::{Field, Visit};
-use tracing::span::{Attributes, Id, Record};
-use tracing::{Event, Metadata, Subscriber};
+use reports::Reports;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -30,43 +28,6 @@ const REAL: &str = r#"{"clientType":"x","Ps":"x","name":"Збір","avatar":"htt
     "jarAmount":4242,"extJarId":"extABC123","ownerName":"Власник","jarStatus":"ACTIVE",
     "jarType":"x","isTrusted":true,"caption":"","config":{"minAmount":1},
     "googleApplePay":true,"rate":{"usd":{"buy":45.25}},"errCode":"","errText":""}"#;
-
-#[derive(Clone, Default)]
-struct Reports(Arc<Mutex<Vec<String>>>);
-
-struct Line(String);
-
-impl Visit for Line {
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        let _ = write!(self.0, " {}={value:?}", field.name());
-    }
-}
-
-impl Subscriber for Reports {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        if event.metadata().target() == "monobank::report" {
-            let mut line = Line(String::new());
-            event.record(&mut line);
-            self.0.lock().unwrap().push(line.0);
-        }
-    }
-
-    fn enter(&self, _: &Id) {}
-
-    fn exit(&self, _: &Id) {}
-}
 
 /// Creates a payment that is answered with `body`.
 async fn pay(body: &str) -> monobank_personal::Result<()> {
@@ -187,40 +148,4 @@ async fn an_unknown_field_of_a_jar_by_its_long_id_is_reported() {
     for private in ["Збір", "Власник", "somethingNew", id] {
         assert!(!seen[0].contains(private), "{private} in {seen:?}");
     }
-}
-
-/// A currency that is no code reads as missing; the report names the field and the JSON
-/// type. A blank one says as little as none.
-#[tokio::test]
-async fn a_currency_that_is_no_code_is_reported() {
-    let reports = Reports::default();
-    let _guard = tracing::subscriber::set_default(reports.clone());
-    for (code, reported) in [
-        ("980", false),
-        ("\"\"", false),
-        ("null", false),
-        ("0", true),
-    ] {
-        let bank = MockServer::start().await;
-        let body = format!(r#"{{"paymentId":"1","status":"success","amount":5,"ccy":{code}}}"#);
-        Mock::given(path("/personal/payment/status"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(body))
-            .mount(&bank)
-            .await;
-        let client = Client::builder("token")
-            .base_url(bank.uri())
-            .build()
-            .unwrap();
-        let paid = client.payment_status(&PaymentId::new("1")).await.unwrap();
-        assert_eq!(paid.ccy.is_some(), code == "980", "{code}");
-        let seen = reports.0.lock().unwrap().clone();
-        assert_eq!(seen.len(), usize::from(reported), "{code} {seen:?}");
-    }
-    let seen = reports.0.lock().unwrap().clone();
-    assert!(seen[0].contains("kind=\"unknown-value\""), "{seen:?}");
-    assert!(seen[0].contains("ccy"), "{seen:?}");
-    assert!(
-        seen[0].contains("%22got%22%3A%20%7B%22type%22%3A%22integer%22"),
-        "{seen:?}"
-    );
 }

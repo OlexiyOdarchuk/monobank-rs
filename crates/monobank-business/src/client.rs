@@ -25,10 +25,13 @@ pub(crate) const API_BASE_URL: &str = "https://corp-api.monobank.ua";
 /// ```no_run
 /// use monobank_business::Client;
 ///
-/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// # async fn run() -> monobank_business::Result<()> {
 /// let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN").unwrap_or_default());
 /// for account in client.accounts().await? {
-///     println!("{:?} {}", account.iban, account.balance_money()?);
+///     match account.currency {
+///         Some(currency) => println!("{:?} {} {currency}", account.iban, account.balance),
+///         None => println!("{:?} {} (unknown currency)", account.iban, account.balance),
+///     }
 /// }
 /// # Ok(())
 /// # }

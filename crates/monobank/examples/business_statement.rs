@@ -20,8 +20,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
     let accounts = client.accounts().await?;
     for account in &accounts {
-        // `balance` is the bank's exact decimal; this is `Money`, never a float.
-        println!("{:?} {}", account.iban, account.balance_money()?);
+        // The balance is the bank's exact decimal, never a float.
+        match account.currency {
+            Some(currency) => println!("{:?} {} {currency}", account.iban, account.balance),
+            None => println!("{:?} {} (unknown currency)", account.iban, account.balance),
+        }
     }
     // endregion
 

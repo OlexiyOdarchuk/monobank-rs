@@ -2488,7 +2488,9 @@ mod before_the_body {
 #[test]
 fn a_currency_number_out_of_range_is_unparsed() {
     let with = |code: &str| BODY.replacen("\"UAH\"", &format!("\"{code}\""), 1);
-    for code in ["UAH", "980", "1", "008", "999", "QQQ"] {
+    for code in [
+        "UAH", "980", "1", "008", "999", "QQQ", "980 ", " 0", "0.0", "1e3",
+    ] {
         assert_eq!(read(&with(code)).currency_code, code);
     }
     for code in [

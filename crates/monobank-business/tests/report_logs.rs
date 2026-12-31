@@ -16,7 +16,8 @@ mod support;
 use std::fmt::{self, Write as _};
 use std::sync::{Arc, Mutex};
 
-use monobank_business::Error;
+use monobank_business::statement::StatementQuery;
+use monobank_business::{Error, Timestamp};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
@@ -91,30 +92,45 @@ async fn an_answer_of_another_shape_is_reported_once() {
     }
 }
 
-/// The account stays, and the report names the field and the JSON type it came as.
+/// The account or the row stays, and the report names the field and the JSON type it came
+/// as.
 #[tokio::test]
 async fn a_currency_that_is_no_code_is_reported() {
-    let warnings = Warnings::default();
-    let _guard = tracing::subscriber::set_default(warnings.clone());
     let (server, client) = support::setup().await;
-    let route = format!("/ext/v1/accounts/{PRIVATE}");
+    let account = format!("/ext/v1/accounts/{PRIVATE}");
     let body = format!(r#"{{"iban":"{PRIVATE}","currency":0,"balance":1.5}}"#);
-    support::mount(&server, "GET", &route, 200, &body).await;
+    support::mount(&server, "GET", &account, 200, &body).await;
+    let statement = format!("/ext/v1/statement/{PRIVATE}/1/2");
+    let body = r#"[{"id":"p","time":1,"amount":5,"currencyCode":0}]"#;
+    support::mount(&server, "GET", &statement, 200, body).await;
 
-    let account = client.account(&PRIVATE.into()).await.unwrap();
-    assert_eq!(account.currency, None);
+    for field in ["currency", "[].currencyCode"] {
+        let warnings = Warnings::default();
+        let _guard = tracing::subscriber::set_default(warnings.clone());
+        let read = if field == "currency" {
+            client.account(&PRIVATE.into()).await.unwrap().currency
+        } else {
+            let at = |second| Timestamp::from_second(second).unwrap();
+            let query = StatementQuery::since(at(1)).to(at(2));
+            let rows = client.statement(&PRIVATE.into(), &query).await.unwrap();
+            rows[0].currency_code
+        };
+        assert_eq!(read, None, "{field}");
 
-    let lines = warnings.0.lock().unwrap().clone();
-    let reports: Vec<&String> = lines
-        .iter()
-        .filter(|line| line.starts_with("monobank::report"))
-        .collect();
-    assert_eq!(reports.len(), 1, "{lines:#?}");
-    assert!(reports[0].contains("kind=\"unknown-value\""), "{reports:?}");
-    assert!(reports[0].contains("currency"), "{reports:?}");
-    assert!(
-        reports[0].contains("%22got%22%3A%20%7B%22type%22%3A%22integer%22"),
-        "{reports:?}"
-    );
-    assert!(!reports[0].contains(PRIVATE), "{reports:?}");
+        let lines = warnings.0.lock().unwrap().clone();
+        let reports: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("monobank::report"))
+            .collect();
+        assert_eq!(reports.len(), 1, "{lines:#?}");
+        let report = reports[0];
+        assert!(report.contains("kind=\"unknown-value\""), "{report}");
+        let named = format!("and {field} was a value");
+        assert!(report.contains(&named), "{named} {report}");
+        assert!(
+            report.contains("%22got%22%3A%20%7B%22type%22%3A%22integer%22"),
+            "{report}"
+        );
+        assert!(!report.contains(PRIVATE), "{report}");
+    }
 }
