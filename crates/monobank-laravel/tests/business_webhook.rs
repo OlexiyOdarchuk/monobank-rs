@@ -311,7 +311,7 @@ async fn a_strangers_body_is_not_read_and_the_refusal_is_json() {
         let polled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let seen = Arc::clone(&polled);
         let body = Body::from_stream(futures_util::stream::once(async move {
-            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            seen.store(true, Ordering::SeqCst);
             Ok::<_, std::io::Error>("{}")
         }));
         let mut request = Request::post(BUSINESS_PATH).header("sec-fetch-site", "cross-site");
@@ -335,7 +335,7 @@ async fn a_strangers_body_is_not_read_and_the_refusal_is_json() {
             .await
             .unwrap();
         assert_eq!(&text[..], b"{\"error\":\"invalid signature\"}\n");
-        assert_eq!(polled.load(std::sync::atomic::Ordering::SeqCst), read);
+        assert_eq!(polled.load(Ordering::SeqCst), read);
     }
     assert!(runs.seen().is_empty());
 }

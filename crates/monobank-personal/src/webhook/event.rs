@@ -541,8 +541,9 @@ mod tests {
                 "data.statementItem.amount: repeated",
             ),
             (
+                // The reason is the first thing that stops the reader, here the `null`.
                 SPEC_EVENT.replacen(r#""data":{"#, r#""data":null,"data":{"#, 1),
-                "data: repeated",
+                "data: expected an object, got null",
             ),
             (
                 r#"{"type":"Other","data":{"id":1,"id":2}}"#.to_owned(),

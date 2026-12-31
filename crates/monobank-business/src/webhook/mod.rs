@@ -136,8 +136,8 @@ impl WebhookEvent {
     }
 }
 
-/// The key under which the receiver's deduper remembers an event, the same as
-/// go-monobank-sdk's, so the two SDKs can share a store:
+/// The key under which the receiver's deduper remembers an event. The receiver puts
+/// `business|` before it, so a store can also hold the events of other APIs:
 ///
 /// - a [`Payment`](WebhookEvent::Payment):
 ///   `<payment.id>|<payment.status>|<payment.reverse>|<X-Bank-Event-Type>`, each part

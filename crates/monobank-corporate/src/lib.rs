@@ -141,7 +141,7 @@
 //! # The company's webhook
 //!
 //! One webhook serves every client who gave access. Serve it first
-//! ([`webhook::Receiver`]), then set it: the bank POSTs to the URL with no body to test
+//! (a [`webhook::Receiver`] built with `.corporate()`), then set it: the bank POSTs to the URL with no body to test
 //! it, and the receiver answers that 200 by itself. A new URL replaces the old one.
 //! [`Client::settings`](LinkClient::settings) returns the current URL (`webhook`), the only way to read it.
 //!

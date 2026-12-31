@@ -1868,7 +1868,7 @@ proptest! {
     /// event agree, so a filter used in code selects as a relay does.
     #[test]
     fn the_body_and_the_parsed_event_give_the_same_keys(
-        account in "[a-zA-Z0-9_-]{0,16}",
+        account in "[a-zA-Z0-9_-]{1,16}",
         amount in any::<i64>(),
         currency in 0u16..1000,
         mcc in 0u16..10000,

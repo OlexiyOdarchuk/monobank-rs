@@ -118,7 +118,7 @@ impl Subject for Acquiring {
             but(r#"4200"#, r#"null"#),
             but(r#"4200"#, r#""4200""#),
             but(r#","ccy":980"#, r#""#),
-            but(r#"980"#, r#""UAH""#),
+            but(r#"980"#, r#"null"#),
             but(r#""amount":4200"#, r#""amount":4200,"amount":1"#),
             but(
                 r#""status":"processing""#,

@@ -783,8 +783,9 @@ since the resource reads the `Payload` itself), the same statuses and texts
 `on_rejected`, and `run_detached` for each POST. `GET` and `HEAD` are 200 on the personal
 webhook alone, whose spec describes a `GET` before the URL is accepted; corporate,
 acquiring, installment, business and its token endpoint answer them 405 with `Allow: POST`
-(#446, #456). A request with two `Content-Type` headers is taken like any other: the
-signature covers the body, not its type. One difference is the framework's own:
+(#446, #456). A request with two `Content-Type` headers is taken like any other, as the
+signature covers the body, not its type; on a real socket actix-web's parser (actix-http)
+refuses it with 400 before the receiver sees it, which the SDK cannot change. One difference is the framework's own:
 actix-web does not drop a request whose client closes its side (it notices only when it
 writes), where axum drops it; the task finishes the delivery either way. A stopping server does
 cancel it: at the shutdown timeout each actix-web worker's runtime is dropped with its

@@ -32,7 +32,7 @@ const PAST_THE_LEASE: Duration = Duration::from_secs(61);
 
 type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Framework {
     Axum,
     Actix,
@@ -748,7 +748,8 @@ pub(crate) async fn only_the_personal_webhook_answers_get<S: Subject>(on: Framew
 }
 
 /// The signature says whose the body is, not its `Content-Type`: a delivery with two is
-/// handled like any other, and a forged one refused.
+/// handled like any other, and a forged one refused. actix-web's own parser refuses such a
+/// request on a real socket (400, actix-http), before the receiver can see it.
 pub(crate) async fn two_content_types_are_accepted<S: Subject>(on: Framework) {
     let on = [
         Some(on),
@@ -761,6 +762,13 @@ pub(crate) async fn two_content_types_are_accepted<S: Subject>(on: Framework) {
             headers.append("content-type", "text/plain".parse().unwrap());
             (headers, body)
         };
+        if on == Framework::ActixSocket {
+            let status = route.send(twice(S::signed(Event::First))).await;
+            assert_eq!((status, script.runs()), (400, 0));
+            assert_eq!(route.send(S::signed(Event::First)).await, 200);
+            tokio::time::resume();
+            continue;
+        }
         for forged in S::forged(Event::First) {
             assert_refused(route.send(twice(forged)).await);
         }
