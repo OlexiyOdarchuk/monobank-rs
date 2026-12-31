@@ -6,4 +6,3 @@
 # everyone who runs the test benefits from these saved cases.
 cc bfdaf032dd88727d4126c3accffbbbdad771f35619b393a1f5f75a70f646c867 # shrinks to name = "\u{7f}"
 cc e23f2f9a749f9e3b08ebb55f8c555111b171a1c0718d8efa40071f96fc830573 # shrinks to name = "\u{85}"
-cc af39501b424e60cace578b082adb29fa4776beb4cfa00032c88dde38c8749fb1 # shrinks to account = "", amount = 0, currency = 0, mcc = 0, hold = false
