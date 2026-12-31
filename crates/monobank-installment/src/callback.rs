@@ -90,7 +90,9 @@ impl Client {
     ///
     /// This checks one delivery and keeps no state. To run a handler once per state,
     /// use the [`Receiver`](crate::webhook::Receiver), which calls this and
-    /// deduplicates.
+    /// deduplicates. It also reports a value the SDK does not know (see
+    /// [`monobank_core::report`]); this method reports only a body it cannot read, as it
+    /// does not learn what you answer.
     ///
     /// # Errors
     ///
@@ -137,17 +139,20 @@ impl Client {
         headers: &HeaderMap,
         body: &[u8],
     ) -> std::result::Result<OrderStateInfo, WebhookError> {
-        self.receive_callback_within(headers, body, DEFAULT_MAX_BODY_BYTES)
+        let (state, _not_answered) =
+            self.receive_callback_within(headers, body, DEFAULT_MAX_BODY_BYTES)?;
+        Ok(state)
     }
 
     /// [`receive_callback`](Self::receive_callback) with the body limit the
-    /// [`Receiver`](crate::webhook::Receiver) was given.
+    /// [`Receiver`](crate::webhook::Receiver) was given, and with what is to be reported
+    /// of the state once the bank is answered.
     pub(crate) fn receive_callback_within(
         &self,
         headers: &HeaderMap,
         body: &[u8],
         max_body: usize,
-    ) -> std::result::Result<OrderStateInfo, WebhookError> {
+    ) -> std::result::Result<(OrderStateInfo, Option<report::Sighting>), WebhookError> {
         check_body_size(body, max_body)?;
         let signature = headers
             .get(SIGNATURE_HEADER.as_str())
@@ -163,20 +168,20 @@ impl Client {
         let parsed = parse_callback(body);
         let unknown = watch.saw_unknown();
         drop(watch);
-        let (answer, failed) = match parsed {
-            Ok(_) => (200, None),
-            Err(_) => (400, Some(report::Action::Answered400)),
-        };
-        report::webhook::<OrderStateInfo>(
-            "webhook:installment",
-            &self.callback_report_via(),
-            headers,
-            body,
-            answer,
-            failed,
-            unknown,
-        );
-        parsed
+        const WHERE: &str = "webhook:installment";
+        let via = &self.callback_report_via();
+        match parsed {
+            Ok(state) => {
+                let seen =
+                    report::Sighting::read::<OrderStateInfo>(WHERE, via, headers, body, unknown);
+                Ok((state, seen))
+            }
+            // Known at once: no handler gets it.
+            Err(error) => {
+                report::Sighting::unread::<OrderStateInfo>(WHERE, via, headers, body).answered(400);
+                Err(error)
+            }
+        }
     }
 }
 

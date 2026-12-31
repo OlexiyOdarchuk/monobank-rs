@@ -125,8 +125,8 @@ missing field, an empty id, a field that came twice) or an event type it does no
 succeeds, so the event is not lost. Store `body()` and alert someone; `report()`
 gives a link to the issue form so the SDK learns the new format. The report holds
 no value from the body. The receiver also logs such a body once at `warn` with that
-link; with the `autoreport` feature, turned on in the final application, it sends the
-report by itself, names and JSON types only (see
+link. It never sends that report by itself, not even with the `autoreport` feature: the signing
+secret is your application's, so the event may not be the bank's (see
 [Answers the SDK does not describe](/rust/en/solutions/errors-and-retries/#answers-the-sdk-does-not-describe)).
 
 Before crediting funds, check that `event.kind` is `EventType::Incoming`, the

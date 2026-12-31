@@ -888,7 +888,8 @@ serde's derived readers refuse a repeated key, the readers that keep raw JSON ch
 themselves, and the first or the last value is never taken. All of it runs after the
 signature, so a forged odd body is a plain 401 with no line about the body and no key;
 `an_odd_body_is_no_payment` in `webhook_once.rs` holds every receiver to that on both
-frameworks, with a missing, a wrong and a foreign signature.
+frameworks, with a missing, a wrong and a foreign signature. `webhook_report.rs` holds them to
+the report: nothing kept of a forged body, and of a signed one the answer it got.
 
 **Keys (#456).** `Deliveries` puts the API's name before the key of every event, so receivers
 of several APIs can share one store: `personal|`, `corporate|`, `acquiring|`, `business|`,
@@ -1235,7 +1236,16 @@ a known error format) and `new-field` (a key the model does not have).
   A value that comes in a header (`ASPSP-SCA-Approach`) has no path and is left out, as
   in Go.
   Webhook receivers (statement, acquiring, installment, business) report a signed body
-  they cannot read; the statement receiver also an event of an unknown type.
+  they cannot read and a value they do not know; the statement receiver also an event of
+  an unknown type. A report names the answer the bank got, so the receiver keeps what it
+  saw (`report::Sighting`, made after the signature check, never before) and gives it once
+  the handler's result is known: 200 or 500; 400 for an installment callback at once.
+  Nothing is reported for a stale event, a repeat that ran no handler, a 503, or a handler
+  that panicked or was cut. With `receive` the application answers, so `confirm` reports
+  200 and `release` nothing: an unreadable event an application always releases is never
+  reported. `installment::Client::receive_callback` returns the state and hears no more of
+  it, so it reports only the 400. The report is made on a blocking thread of the runtime;
+  the answer does not wait for it.
 - The report holds names and JSON types only: where (an endpoint template from the spec,
   or `webhook:statement`, `webhook:acquiring`, `webhook:installment`,
   `webhook:business`), the client crate,

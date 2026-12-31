@@ -21,6 +21,7 @@ use tokio::time::Instant;
 
 use super::dedup::Deduper;
 use super::{Delivery, Pending, WebhookError, WebhookNotice, claim_held, key_of};
+use crate::report::Sighting;
 use crate::webhook_body::DedupKey;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -132,6 +133,7 @@ impl Deliveries {
         Origin {
             running: Some(self.start(false)),
             wait: Wait::Until(Instant::now() + DIRECT_WAIT),
+            seen: None,
         }
     }
 
@@ -143,6 +145,7 @@ impl Deliveries {
         let origin = Origin {
             running: None,
             wait: Wait::WhileRequested(gone),
+            seen: None,
         };
         (request, origin, Detached(self.start(true)))
     }
@@ -219,6 +222,7 @@ impl Deliveries {
             }))),
             expiry: None,
             running: None,
+            seen: origin.seen.take(),
         };
         let dedup = Arc::clone(&self.shared.dedup);
         claim_held(dedup, event, key, self.shared.lease, Some(held)).await
@@ -322,6 +326,8 @@ pub struct Origin {
     /// task of its own, whose [`Detached`] counts.
     running: Option<Running>,
     wait: Wait,
+    /// What is to be reported of the event, given to its [`Pending`] if it is new.
+    seen: Option<Sighting>,
 }
 
 enum Wait {
@@ -337,6 +343,13 @@ enum Wait {
 }
 
 impl Origin {
+    /// With what the receiver saw in the event, whose signature it has checked: reported
+    /// once a handler's result is the answer, and not at all without one.
+    pub fn with_sighting(mut self, seen: Option<Sighting>) -> Self {
+        self.seen = seen;
+        self
+    }
+
     /// `wait`'s result, for a repeat, or `None` when it is not worth waiting any more.
     async fn repeat<F: Future>(&mut self, wait: F) -> Option<F::Output> {
         let gone = match &mut self.wait {
@@ -420,6 +433,7 @@ pub(super) struct Held {
     expiry: Option<Expiry>,
     /// Set for a `Pending` given to the caller, which outlives the call that made it.
     running: Option<Running>,
+    seen: Option<Sighting>,
 }
 
 /// The locks of an event and of its object, let go in this order.
@@ -437,6 +451,13 @@ impl Drop for Expiry {
 }
 
 impl Held {
+    /// The event is answered with `status`: gives what was seen in it.
+    pub(super) fn answered(&mut self, status: u16) {
+        if let Some(seen) = self.seen.take() {
+            seen.answered(status);
+        }
+    }
+
     pub(super) fn notify(&self, notice: &WebhookNotice) {
         self.deliveries.notify(notice);
     }

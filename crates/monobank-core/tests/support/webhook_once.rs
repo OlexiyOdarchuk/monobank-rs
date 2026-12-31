@@ -1,10 +1,14 @@
 //! One delivery, one run of the handler (#456): what the ready route of every receiver
-//! promises, on axum and actix-web alike. Each API crate's `tests/webhook_once.rs`
+//! promises, on axum and actix-web alike. Each API crate's `tests/support/webhook_subject.rs`
 //! includes this file by its path and says how its bank signs ([`Subject`]).
 //!
 //! The routes run in process, so the tests use tokio's paused clock, and dropping the
 //! future of a request is a sender that hung up.
 
+#![allow(
+    dead_code,
+    reason = "each test binary that includes this file uses a part of it"
+)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -127,6 +131,9 @@ pub(crate) trait Subject {
     /// Bodies that are no whole event: not JSON, a field of another type, one that is
     /// needed and missing or empty, a key that came twice.
     fn odd_bodies() -> Vec<String>;
+
+    /// The body of `First` with `value` in the place of a field of another JSON type.
+    fn misread(value: &str) -> String;
 
     /// `event` as the bank sends it.
     fn signed(event: Event) -> (HeaderMap, String) {
@@ -695,6 +702,113 @@ pub(crate) async fn an_odd_body_is_no_payment<S: Subject>(on: Framework) {
     // Whole events are told from them.
     assert_eq!(route.send(S::signed(Event::First)).await, 200);
     assert_eq!(script.whole.load(Ordering::SeqCst), 1);
+}
+
+/// The reports of undocumented behaviour logged on this thread, or for it.
+#[derive(Clone, Default)]
+pub(crate) struct Reports {
+    given: Arc<Mutex<Vec<String>>>,
+    /// How many events had something to report, given or not.
+    kept: Arc<AtomicUsize>,
+}
+
+impl tracing::Subscriber for Reports {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "monobank::report"
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if *event.metadata().level() == tracing::Level::TRACE {
+            self.kept.fetch_add(1, Ordering::SeqCst);
+            return;
+        }
+        struct Text(String);
+        impl tracing::field::Visit for Text {
+            fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                use std::fmt::Write as _;
+                write!(self.0, "{value:?} ").unwrap();
+            }
+        }
+        let mut text = Text(String::new());
+        event.record(&mut text);
+        self.given.lock().unwrap().push(text.0);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+impl Reports {
+    /// Those given so far, once `count` came or 5 s passed, and a moment more for one too
+    /// many. In real time: the clock of the test is paused.
+    pub(crate) async fn after(&self, count: usize) -> Vec<String> {
+        let reports = Arc::clone(&self.given);
+        let wait = move || {
+            for _ in 0..250 {
+                if reports.lock().unwrap().len() >= count {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            reports.lock().unwrap().clone()
+        };
+        tokio::task::spawn_blocking(wait).await.unwrap()
+    }
+}
+
+/// A report says what the bank was answered, so it is given once that is known: not while
+/// the handler runs, not for a repeat, and never for a delivery the bank did not sign.
+pub(crate) async fn a_report_names_the_answer_the_bank_got<S: Subject>(on: Framework) {
+    // A report is given once in a process: a type for each framework, and none that
+    // another test sends.
+    let body = S::misread(if on == Framework::Axum { "true" } else { "[1]" });
+    let reports = Reports::default();
+    let _guard = tracing::subscriber::set_default(reports.clone());
+    let Bench { route, script, .. } = bench::<S>(on, Fault::None, None).await;
+    for forged in forgeries::<S>(&body) {
+        assert_refused(route.send(forged).await);
+    }
+    assert_eq!(reports.after(0).await, [""; 0]);
+    let kept = || reports.kept.load(Ordering::SeqCst);
+    assert_eq!(kept(), 0, "something was kept of a forged body");
+    let send = || route.send(genuine::<S>(body.clone()));
+    if S::ODD == Odd::Refused {
+        for _ in 0..2 {
+            assert_eq!(send().await, 400);
+        }
+        let given = reports.after(1).await;
+        assert_eq!(kept(), 2);
+        assert!(
+            matches!(&given[..], [one] if one.contains("answered 400")),
+            "{given:?}"
+        );
+        return;
+    }
+    script.hold();
+    script.fails.store(true, Ordering::SeqCst);
+    let mut first = pin!(send());
+    assert!(timeout(SECOND, &mut first).await.is_err());
+    assert_eq!((script.active(), kept()), (1, 1));
+    assert_eq!(reports.after(0).await, [""; 0], "the answer is not known");
+    script.open();
+    assert_eq!(first.await, 500);
+    let given = reports.after(1).await;
+    assert!(
+        matches!(&given[..], [one] if one.contains("answered 500")),
+        "{given:?}"
+    );
+    assert_eq!(send().await, 200);
+    // A repeat, without a run.
+    assert_eq!(send().await, 200);
+    let given = reports.after(2).await;
+    assert!(
+        matches!(&given[..], [_, two] if two.contains("answered 200 and passed the event")),
+        "{given:?}"
+    );
 }
 
 /// Every key begins with the API's name, so receivers of several APIs can share a store.

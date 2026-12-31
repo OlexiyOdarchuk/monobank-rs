@@ -39,6 +39,7 @@ use hmac::{Hmac, KeyInit as _, Mac as _};
 pub use http::HeaderMap;
 use jiff::Timestamp;
 pub use monobank_core::SignatureError;
+use monobank_core::report::Sighting;
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DedupKey, Deduper, Delivery,
     InvalidBody, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError, WebhookNotice,
@@ -881,7 +882,8 @@ impl Receiver {
         E: Into<BoxError>,
     {
         let result = async {
-            let event = self.signed_event(head, headers, body)?;
+            let (event, seen) = self.signed_event(head, headers, body)?;
+            let origin = origin.with_sighting(seen);
             self.inner.deliveries.handle(event, origin, handler).await
         }
         .await;
@@ -889,7 +891,9 @@ impl Receiver {
     }
 
     /// Verify and claim. Call [`Pending::confirm`] after durable storage or
-    /// [`Pending::release`] on failure. A dropped claim expires after the lease.
+    /// [`Pending::release`] on failure. A dropped claim expires after the lease. What the SDK
+    /// could not read, or did not know, is reported by `confirm` ([`monobank_core::report`]),
+    /// so an unreadable event you always release is never reported.
     ///
     /// While a [`Pending`] lives, other deliveries of the event, and other states of the payment,
     /// wait for it, a direct call 3 s at most, and are then answered 503:
@@ -916,7 +920,8 @@ impl Receiver {
         let result = async {
             check_body_size(body, self.inner.max_body)?;
             let head = self.head(headers).await?;
-            let event = self.signed_event(&head, headers, body)?;
+            let (event, seen) = self.signed_event(&head, headers, body)?;
+            let origin = origin.with_sighting(seen);
             self.inner.deliveries.receive(event, origin).await
         }
         .await;
@@ -1070,7 +1075,8 @@ impl Receiver {
             std::task::Poll::Pending => return Err(WebhookError::TokensUnavailable(None)),
         };
         let head = check_head(headers, bearer, tokens, now)?;
-        self.signed_event(&head, headers, body)
+        let (event, _not_answered) = self.signed_event(&head, headers, body)?;
+        Ok(event)
     }
 
     /// The checks that need no body, in the order of [`Receiver`]'s table. The arrival is
@@ -1087,13 +1093,15 @@ impl Receiver {
     }
 
     /// The event of a delivery whose headers were checked: the signature first, then the
-    /// time it covers, then what the body holds.
+    /// time it covers, then what the body holds. And what in it is to be reported once the
+    /// bank is answered (`monobank_core::report`: names and JSON types only): that the SDK
+    /// cannot read it, or a value it does not know.
     fn signed_event(
         &self,
         head: &CheckedHead,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> Result<WebhookEvent, WebhookError> {
+    ) -> Result<(WebhookEvent, Option<Sighting>), WebhookError> {
         check_body_size(body, self.inner.max_body)?;
         let CheckedHead {
             event,
@@ -1118,11 +1126,9 @@ impl Receiver {
         // for the company is not known. An empty id or status would make a dedup key
         // that every such payment shares.
         let kind = EventType::from(kind.as_str());
-        let payment = match kind {
-            EventType::Unknown(_) => None,
+        let (payment, seen) = match kind {
+            EventType::Unknown(_) => (None, None),
             _ => {
-                // What the SDK cannot read, or reads with a value it does not know, is
-                // reported (`monobank_core::report`: names and JSON types only).
                 let watch = monobank_core::report::DecodeWatch::start();
                 let parsed = serde_json::from_slice::<Payload>(body);
                 let unknown = watch.saw_unknown();
@@ -1134,22 +1140,17 @@ impl Receiver {
                         !payment.id.as_str().trim().is_empty()
                             && !payment.status.as_str().trim().is_empty()
                     });
-                let failed = payment
-                    .is_none()
-                    .then_some(monobank_core::report::Action::Answered200ToOnUnparsed);
-                monobank_core::report::webhook::<Reported>(
-                    "webhook:business",
-                    &report_via(),
-                    headers,
-                    body,
-                    200,
-                    failed,
-                    unknown,
-                );
-                payment
+                const WHERE: &str = "webhook:business";
+                let via = &report_via();
+                let seen = if payment.is_some() {
+                    Sighting::read::<Reported>(WHERE, via, headers, body, unknown)
+                } else {
+                    Some(Sighting::unread::<Reported>(WHERE, via, headers, body))
+                };
+                (payment, seen)
             }
         };
-        Ok(match payment {
+        let event = match payment {
             Some(payment) => WebhookEvent::Payment(PaymentEvent {
                 event_id: event.as_str().into(),
                 delivery_id: delivery.as_str().into(),
@@ -1164,7 +1165,8 @@ impl Receiver {
                 kind,
                 timestamp,
             )),
-        })
+        };
+        Ok((event, seen))
     }
 
     /// [`__check_head`](Self::__check_head) in a task of its own: a panic in

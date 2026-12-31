@@ -137,7 +137,10 @@ uses native names: `base-url`, `insecure-base-url`, `rate-limiter`, `retry`,
 **Webhooks.** `webhook:statement` (the personal receiver), `webhook:acquiring`,
 `webhook:installment` and `webhook:business` (its receiver came with #153 while this was
 in review). `request` and `status` are `null`; `webhook` is
-`{"signature":"valid","answer":200|400|500}`. Only signed bodies are reported. The
+`{"signature":"valid","answer":200|400|500}`. Only signed bodies are reported, and only
+once the answer is known: after the handler, or at `Pending::confirm`. No report for a stale
+event, a repeat without a handler run, a 503, or a handler that panicked or was cut
+(ARCHITECTURE.md, the bullet on reports). The
 personal receiver keeps its existing lines for `Unparsed` (the event passed on, and the
 handler that ignored it): they are about the app's handling, the report is about the
 bank's format.

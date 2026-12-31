@@ -439,8 +439,19 @@ impl<T, D: Deduper> Pending<T, D> {
         }
     }
 
+    /// Gives the report of what a receiver saw in the event, if anything.
+    fn answered(&mut self, status: u16) {
+        if let Some(held) = &mut self.held {
+            held.answered(status);
+        }
+    }
+
     /// Marks the event processed: the bank's later deliveries of it are
     /// [`Delivery::Duplicate`]. Then answer 200.
+    ///
+    /// If the event was one the SDK could not read, or had a value it does not know, this
+    /// is where that is reported (see [`crate::report`]): the SDK does not know what you
+    /// answer without it. An event your app always releases is therefore never reported.
     ///
     /// It returns nothing because there is nothing to do about a failure. If the
     /// deduper's store fails or does not answer within 2 s, a `warn` event is logged
@@ -460,12 +471,14 @@ impl<T, D: Deduper> Pending<T, D> {
             }
             claim.confirm(&self.dedup, self.held.as_ref()).await;
         }
+        self.answered(200);
     }
 
     /// Frees the event's claim, so the bank's redelivery is processed: call it when
     /// processing failed, before answering with an error. Frees only this claim: if
     /// the lease ran out and a redelivery claimed the event since, or another delivery
-    /// confirmed it, nothing changes.
+    /// confirmed it, nothing changes. Nothing is reported of the event
+    /// (see [`confirm`](Self::confirm)).
     ///
     /// # Panics
     ///
@@ -514,15 +527,22 @@ impl<T, D: Deduper> Pending<T, D> {
             event,
             claim,
             dedup,
-            held,
+            mut held,
         } = self;
         let Some(claim) = claim else {
-            return handler(event).await.map_err(WebhookError::handler);
+            let result = handler(event).await.map_err(WebhookError::handler);
+            if let Some(held) = &mut held {
+                held.answered(if result.is_ok() { 200 } else { 500 });
+            }
+            return result;
         };
         let result = warning_past(claim.since, claim.lease, handler(event)).await;
         match result {
             Ok(()) => {
                 claim.confirm(&dedup, held.as_ref()).await;
+                if let Some(held) = &mut held {
+                    held.answered(200);
+                }
                 Ok(())
             }
             Err(error) => {
@@ -536,6 +556,9 @@ impl<T, D: Deduper> Pending<T, D> {
                     if let Some(held) = &held {
                         held.notify(&WebhookNotice::NotReleased(release_error));
                     }
+                }
+                if let Some(held) = &mut held {
+                    held.answered(500);
                 }
                 Err(WebhookError::handler(error))
             }

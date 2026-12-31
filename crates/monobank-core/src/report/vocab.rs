@@ -395,6 +395,12 @@ impl Looked {
         Self([const { OnceLock::new() }; 4])
     }
 
+    /// Whether a look with `model` was taken, or none can be.
+    fn has(&self, model: &'static str) -> bool {
+        self.0.iter().any(|slot| slot.get() == Some(&model))
+            || self.0.iter().all(|slot| slot.get().is_some())
+    }
+
     /// Whether this is the first look with `model`; `None` when the slots are taken by
     /// other models.
     fn first(&self, model: &'static str) -> Option<bool> {
@@ -436,16 +442,23 @@ fn vocabulary() -> Option<&'static Vocabulary> {
         .as_ref()
 }
 
+fn webhook_looks(kind: &str) -> Option<&'static Looked> {
+    static LOOKED: [Looked; WEBHOOKS.len()] = [const { Looked::new() }; WEBHOOKS.len()];
+    let at = WEBHOOKS.iter().position(|w| *w == kind)?;
+    LOOKED.get(at)
+}
+
+/// Whether the webhook `kind` was looked at already for new fields of `model`.
+pub(crate) fn webhook_looked_at(kind: &str, model: &'static str) -> bool {
+    webhook_looks(kind).is_none_or(|looked| looked.has(model))
+}
+
 /// Whether a listed route or webhook is looked at now for new fields of `model`:
 /// `Some(true)` the first time in the process, `Some(false)` after; `None` for a route
 /// the vocabulary does not list, which the caller tracks itself.
 pub(crate) fn first_look(method: Option<&str>, place: &str, model: &'static str) -> Option<bool> {
-    static WEBHOOK_LOOKED: [Looked; WEBHOOKS.len()] = [const { Looked::new() }; WEBHOOKS.len()];
     let looked = match method {
-        None => WEBHOOKS
-            .iter()
-            .position(|w| *w == place)
-            .and_then(|at| WEBHOOK_LOOKED.get(at)),
+        None => webhook_looks(place),
         Some(method) => vocabulary()?
             .looked
             .get(place)?

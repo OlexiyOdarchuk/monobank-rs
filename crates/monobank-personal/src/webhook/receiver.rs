@@ -478,8 +478,8 @@ impl Receiver {
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
         let arrived = Instant::now();
-        let event = match self.accepted_event(headers, body, arrived).await? {
-            Accepted::Fresh(event) => event,
+        let (event, seen) = match self.accepted_event(headers, body, arrived).await? {
+            Accepted::Fresh(event, seen) => (event, seen),
             Accepted::Stale(_) | Accepted::Test => return Ok(()),
             Accepted::OtherAccount(event) => {
                 self.relay_other_account(headers, body, &event, arrived)
@@ -488,6 +488,7 @@ impl Receiver {
                 return Ok(());
             }
         };
+        origin = origin.with_sighting(seen);
         let Delivery::New(pending) = self.inner.deliveries.claim(event, &mut origin).await? else {
             return Ok(());
         };
@@ -500,20 +501,7 @@ impl Receiver {
             WebhookEvent::Unparsed(event) => Some(event.clone()),
             _ => None,
         };
-        let unknown_type = match pending.event() {
-            WebhookEvent::Unknown(event) => Some(event.event_type().to_owned()),
-            _ => None,
-        };
-        let handled = pending.handle(handler).await;
-        report_undocumented(
-            self.inner.key_client.report_via(),
-            headers,
-            body,
-            unparsed.is_some(),
-            unknown_type,
-            handled.is_ok(),
-        );
-        handled?;
+        pending.handle(handler).await?;
         if let Some(event) = unparsed.filter(|event| !event.was_seen()) {
             tracing::warn!("{}", event.ignored_line(event.first_ignored()));
         }
@@ -539,6 +527,10 @@ impl Receiver {
     ///   [`pending.confirm()`](Pending::confirm), so later deliveries are duplicates;
     /// - when it failed, call [`pending.release()`](Pending::release) before
     ///   answering with an error, so a redelivery is processed.
+    ///
+    /// What the SDK could not read, or did not know, is reported by `confirm`
+    /// ([`monobank_core::report`]), so an unreadable event you always release is never
+    /// reported.
     ///
     /// A `Pending` dropped without either is safe: the claim holds until the lease runs
     /// out, deliveries until then are answered 503, and the one after is processed
@@ -602,8 +594,8 @@ impl Receiver {
         let origin = self.inner.deliveries.direct();
         let arrived = Instant::now();
         let accepted = self.accepted_event(headers, body, arrived).await?;
-        let event = match accepted {
-            Accepted::Fresh(event) => event,
+        let (event, seen) = match accepted {
+            Accepted::Fresh(event, seen) => (event, seen),
             Accepted::Stale(event) => return Ok(Delivery::Stale(event)),
             // Nothing to claim, process or confirm, and 200 to answer, which is what
             // `Duplicate` asks of the caller (see `receive`).
@@ -614,6 +606,7 @@ impl Receiver {
                 return Ok(Delivery::OtherAccount(event));
             }
         };
+        let origin = origin.with_sighting(seen);
         let claimed = self.inner.deliveries.receive(event, origin).await?;
         match claimed {
             Delivery::New(pending) => Ok(Delivery::New(
@@ -720,7 +713,7 @@ impl Receiver {
             );
             return Ok(Accepted::Test);
         }
-        let event = self.verified_event(headers, body, arrived).await?;
+        let (event, unknown) = self.verified_event(headers, body, arrived).await?;
         if let Some(age) = self.too_old(&event) {
             tracing::warn!(
                 "monobank: a webhook event older than max_event_age was ignored (a replay, \
@@ -736,7 +729,9 @@ impl Receiver {
             );
             return Ok(Accepted::OtherAccount(event));
         }
-        Ok(Accepted::Fresh(event))
+        let via = self.inner.key_client.report_via();
+        let seen = undocumented(via, headers, body, &event, unknown);
+        Ok(Accepted::Fresh(event, seen))
     }
 
     /// Whether `accounts` is set and the event's account is not in it. A type the SDK
@@ -864,13 +859,14 @@ impl Receiver {
         }
     }
 
-    /// Size, signature and parsing; everything but the deduper.
+    /// Size, signature and parsing; everything but the deduper. And whether the event has
+    /// a value the SDK does not know.
     async fn verified_event(
         &self,
         headers: &HeaderMap,
         body: &[u8],
         arrived: Instant,
-    ) -> std::result::Result<WebhookEvent, WebhookError> {
+    ) -> std::result::Result<(WebhookEvent, bool), WebhookError> {
         check_body_size(body, self.inner.max_body)?;
         // Before the key: a request that cannot verify must not cause a fetch.
         let x_sign = header(headers, "x-sign")?.ok_or(SignatureError::Missing)?;
@@ -899,7 +895,11 @@ impl Receiver {
         // The bank signed it, so it is the bank's even when the SDK cannot read it: an
         // error answer would only bring it back and, after three, switch the webhook
         // off (maintainer, 2026-12-17). It goes on as any event, by its body.
-        Ok(parse(body).unwrap_or_else(|_| {
+        let watch = report::DecodeWatch::start();
+        let parsed = parse(body);
+        let unknown = watch.saw_unknown();
+        drop(watch);
+        let event = parsed.unwrap_or_else(|_| {
             let event = UnparsedEvent::from_body(body);
             tracing::warn!(
                 reason = event.unseen_reason(),
@@ -907,7 +907,8 @@ impl Receiver {
                  WebhookEvent::Unparsed"
             );
             WebhookEvent::Unparsed(event)
-        }))
+        });
+        Ok((event, unknown))
     }
 
     /// The key named `key_id`, or the cached one; waits at most `key_timeout`.
@@ -953,7 +954,8 @@ enum Accepted {
     /// A POST with an empty body, which the bank sends to test a new webhook URL:
     /// answered 200, no event.
     Test,
-    Fresh(WebhookEvent),
+    /// For the handler, with what is to be reported of it once the bank is answered.
+    Fresh(WebhookEvent, Option<report::Sighting>),
     /// Older than `max_event_age`: answered 200, neither processed nor relayed.
     Stale(WebhookEvent),
     /// Of an account outside `accounts`: answered 200, not handled, not claimed.
@@ -1528,34 +1530,37 @@ impl ReceiverBuilder {
     }
 }
 
-/// Reports undocumented behaviour of a delivery the handler got (`monobank_core::report`):
-/// a signed body the SDK could not parse, or an event of a type it does not know. The
-/// report holds names and JSON types only; it is logged once per process, and sent only
-/// with the `autoreport` feature.
-fn report_undocumented(
+/// What is undocumented in a signed event for the handler (`monobank_core::report`: names
+/// and JSON types only): a body the SDK could not parse, a type it does not know, a payment
+/// with a value it does not know (`unknown`). Reported once the bank is answered.
+fn undocumented(
     via: &report::Via,
     headers: &HeaderMap,
     body: &[u8],
-    unparsed: bool,
-    unknown_type: Option<String>,
-    handled: bool,
-) {
+    event: &WebhookEvent,
+    unknown: bool,
+) -> Option<report::Sighting> {
     // Personal and corporate statement webhooks share this receiver and one `where`.
     const WHERE: &str = "webhook:statement";
-    if unparsed {
-        let (answer, action) = if handled {
-            (200, report::Action::Answered200ToOnUnparsed)
-        } else {
-            (500, report::Action::Answered500)
-        };
-        if is_payment(body) {
-            let action = Some(action);
-            report::webhook::<PaymentStatus>(WHERE, via, headers, body, answer, action, false);
-        } else {
-            report::webhook::<Delivered>(WHERE, via, headers, body, answer, Some(action), false);
+    match event {
+        WebhookEvent::Unparsed(_) if is_payment(body) => Some(report::Sighting::unread::<
+            PaymentStatus,
+        >(WHERE, via, headers, body)),
+        WebhookEvent::Unparsed(_) => Some(report::Sighting::unread::<Delivered>(
+            WHERE, via, headers, body,
+        )),
+        WebhookEvent::Unknown(event) => Some(report::Sighting::of_unknown_type(
+            WHERE,
+            via,
+            headers,
+            body,
+            "type",
+            event.event_type(),
+        )),
+        WebhookEvent::Payment(_) => {
+            report::Sighting::read::<PaymentStatus>(WHERE, via, headers, body, unknown)
         }
-    } else if let Some(event_type) = unknown_type.filter(|_| handled) {
-        report::webhook_unknown_type(WHERE, via, headers, body, "type", &event_type);
+        WebhookEvent::StatementItem(_) => None,
     }
 }
 

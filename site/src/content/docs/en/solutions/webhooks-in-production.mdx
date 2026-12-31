@@ -128,7 +128,9 @@ decide when to confirm:
 With `handle` (the recommended way) the receiver confirms the key after the handler
 succeeded, and after an error it releases the key and answers 500, so the next delivery
 is processed. With `receive`, call `pending.confirm()` or `pending.release()`; without
-either, the key is held until the lease runs out. A failed `confirm` is only logged at
+either, the key is held until the lease runs out. The
+[report](/rust/en/solutions/errors-and-retries/#answers-the-sdk-does-not-describe) about an
+`Unparsed` event is made at `confirm`: one you always release is never reported. A failed `confirm` is only logged at
 `warn` and not answered with an error: the event was processed. The receiver remembers the
 last 1024 such events, so their redelivery to the same process does not run the handler.
 

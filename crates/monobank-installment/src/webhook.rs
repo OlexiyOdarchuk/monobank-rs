@@ -529,7 +529,8 @@ impl Receiver {
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
         let result: std::result::Result<(), WebhookError> = async {
-            let state = self.verified_state(headers, body)?;
+            let (state, seen) = self.verified_state(headers, body)?;
+            let origin = origin.with_sighting(seen);
             self.inner.deliveries.handle(state, origin, handler).await
         }
         .await;
@@ -543,7 +544,8 @@ impl Receiver {
     ///   claimed it for the [lease](ReceiverBuilder::dedup_lease). When your processing
     ///   succeeded, call [`pending.confirm()`](Pending::confirm), so later deliveries
     ///   are duplicates; when it failed, call [`pending.release()`](Pending::release)
-    ///   before answering with an error, so a redelivery is processed.
+    ///   before answering with an error, so a redelivery is processed. A value the SDK
+    ///   does not know is reported by `confirm` ([`monobank_core::report`]).
     /// - [`Delivery::Duplicate`]: a redelivery of a state already processed.
     ///
     /// Answer both with 200. A `Pending` dropped without confirm or release is safe:
@@ -605,7 +607,8 @@ impl Receiver {
     ) -> std::result::Result<Delivery<Pending<OrderStateInfo>>, WebhookError> {
         let origin = self.inner.deliveries.direct();
         let result: std::result::Result<_, WebhookError> = async {
-            let state = self.verified_state(headers, body)?;
+            let (state, seen) = self.verified_state(headers, body)?;
+            let origin = origin.with_sighting(seen);
             self.inner.deliveries.receive(state, origin).await
         }
         .await;
@@ -730,12 +733,14 @@ impl Receiver {
         }
     }
 
-    /// Size, signature and parsing: everything but the deduper.
+    /// Size, signature and parsing: everything but the deduper. And what is to be reported
+    /// of the state once the bank is answered.
     fn verified_state(
         &self,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> std::result::Result<OrderStateInfo, WebhookError> {
+    ) -> std::result::Result<(OrderStateInfo, Option<monobank_core::report::Sighting>), WebhookError>
+    {
         self.inner
             .client
             .receive_callback_within(headers, body, self.inner.max_body)

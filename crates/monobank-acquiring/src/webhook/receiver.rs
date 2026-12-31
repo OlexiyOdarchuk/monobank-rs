@@ -433,10 +433,11 @@ impl Receiver {
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
         let result: std::result::Result<(), WebhookError> = async {
-            let event = self.verified_event(headers, body).await?;
+            let (event, seen) = self.verified_event(headers, body).await?;
             if event.as_invoice().is_some_and(|i| self.is_stale(i)) {
                 return Ok(());
             }
+            let origin = origin.with_sighting(seen);
             self.inner.deliveries.handle(event, origin, handler).await
         }
         .await;
@@ -451,7 +452,9 @@ impl Receiver {
     ///   processing succeeded, call [`pending.confirm()`](Pending::confirm), so later
     ///   deliveries are duplicates; when it failed, call
     ///   [`pending.release()`](Pending::release) before answering with an error, so
-    ///   the bank's redelivery is processed.
+    ///   the bank's redelivery is processed. What the SDK could not read, or did not know,
+    ///   is reported by `confirm` ([`monobank_core::report`]), so an unreadable state you
+    ///   always release is never reported.
     /// - [`Delivery::Duplicate`]: a redelivery of a state already processed.
     /// - [`Delivery::Stale`] holds the bare invoice, older than
     ///   [`max_age`](ReceiverBuilder::max_age): it was not claimed, so there is nothing
@@ -523,7 +526,7 @@ impl Receiver {
     ) -> std::result::Result<Delivery<Pending<WebhookEvent>, Invoice>, WebhookError> {
         let origin = self.inner.deliveries.direct();
         let result: std::result::Result<_, WebhookError> = async {
-            let event = self.verified_event(headers, body).await?;
+            let (event, seen) = self.verified_event(headers, body).await?;
             let event = match event {
                 WebhookEvent::Invoice(invoice) if self.is_stale(&invoice) => {
                     return Ok(Delivery::Stale(invoice));
@@ -531,6 +534,7 @@ impl Receiver {
                 event => event,
             };
             // The core claim never makes a stale delivery: its `Stale` holds `Infallible`.
+            let origin = origin.with_sighting(seen);
             let claimed = self.inner.deliveries.receive(event, origin).await?;
             Ok(match claimed {
                 Delivery::New(pending) => Delivery::New(pending),
@@ -682,7 +686,7 @@ impl Receiver {
         &self,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> std::result::Result<WebhookEvent, WebhookError> {
+    ) -> std::result::Result<(WebhookEvent, Option<report::Sighting>), WebhookError> {
         let arrived = Instant::now();
         check_body_size(body, self.inner.max_body)?;
         // Before the key: a request that cannot verify must not cause a fetch.
@@ -714,33 +718,30 @@ impl Receiver {
         }
         // The same bytes that verified, never before: a forged body is not read, is not
         // reported and gets no key. Signed: what the SDK cannot read, or reads with a value
-        // it does not know, is reported (`monobank_core::report`: names and JSON types
-        // only).
+        // it does not know, is reported once the bank is answered (`monobank_core::report`:
+        // names and JSON types only).
         let watch = report::DecodeWatch::start();
         let event = WebhookEvent::from_verified(body);
         let unknown = watch.saw_unknown();
         drop(watch);
-        let failed = match &event {
-            WebhookEvent::Invoice(_) => None,
+        const WHERE: &str = "webhook:acquiring";
+        let via = &self.inner.via;
+        let seen = match &event {
+            WebhookEvent::Invoice(_) => {
+                report::Sighting::read::<Invoice>(WHERE, via, headers, body, unknown)
+            }
             WebhookEvent::Unparsed(event) => {
                 tracing::warn!(
                     reason = event.reason(),
                     "monobank: a signed acquiring webhook this SDK could not read is passed \
                      on as WebhookEvent::Unparsed"
                 );
-                Some(report::Action::Answered200ToOnUnparsed)
+                Some(report::Sighting::unread::<Invoice>(
+                    WHERE, via, headers, body,
+                ))
             }
         };
-        report::webhook::<Invoice>(
-            "webhook:acquiring",
-            &self.inner.via,
-            headers,
-            body,
-            200,
-            failed,
-            unknown,
-        );
-        Ok(event)
+        Ok((event, seen))
     }
 }
 

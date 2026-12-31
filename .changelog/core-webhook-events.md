@@ -27,5 +27,10 @@
   3 s.
 - On axum, as on actix-web, a `Content-Length` over the limit is answered 413 before the body
   is read.
+- The report of undocumented behaviour in a webhook names the answer the bank got (200, 400 or
+  500) and is given once it is known. There is none for a stale event, a repeat, a 503 or a
+  handler that was cut. With `receive`, it comes from `Pending::confirm`: an unreadable event
+  that is always released is not reported. The personal receiver also reports a payment with a
+  value the SDK does not know.
 - Reports about a business or installment webhook are logged and never sent: the application
   gives those receivers their secret, so the event may not be the bank's.
