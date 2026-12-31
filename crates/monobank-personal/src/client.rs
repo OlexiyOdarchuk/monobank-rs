@@ -121,8 +121,10 @@ monobank_core::endpoints! {
     /// exceeded limits, another payment awaiting confirmation or push delivery
     /// failure (400), disabled payments or unknown client (403), unsupported method
     /// (405), throttling (429) or an internal or confirmation service error (500).
-    /// After a 500, [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`],
-    /// the payment may exist: see above. [`Error::Decode`] here means only that the answer
+    /// After a 408, a 5xx, a 200 with an `errCode`, [`Error::Transport`], [`Error::Decode`] or
+    /// [`Error::ResponseTooLarge`], the payment may exist: see above. If the bank sent its
+    /// `paymentId` beside the `errCode`, [`ApiError::id`](crate::ApiError::id) has it for
+    /// [`Self::payment_status`]. [`Error::Decode`] here means only that the answer
     /// has no usable `paymentId` (its text says that the action may have been done); any
     /// other field that cannot be read is `None`.
     ///
@@ -148,7 +150,7 @@ monobank_core::endpoints! {
     #[doc(alias = "/personal/payment/create")]
     pub fn create_payment(&self, payment: &PaymentRequest) -> CreatedPayment {
         let request = create_payment_request(payment)?.limiter_key("/personal/payment/create");
-        Call::json(request)
+        Call::json(request).with_answer_id("paymentId")
     }
 
     /// Reads a payment of the token owner, including debits from individual cards.

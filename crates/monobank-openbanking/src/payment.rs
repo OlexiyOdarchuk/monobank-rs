@@ -558,7 +558,9 @@ monobank_core::endpoints! {
     ///   off or timed out; the payment may be registered.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): registered, but
-    ///   the answer (its id) cannot be read.
+    ///   the answer cannot be read. Its id, if it is there, is in
+    ///   [`DecodeError::id`](crate::DecodeError::id), and beside an `errCode` in
+    ///   [`ApiError::id`](crate::ApiError::id).
     ///
     /// # Examples
     ///
@@ -614,7 +616,8 @@ monobank_core::endpoints! {
             );
         let call = request.psu.apply(call)?;
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
-        Call::<CreatedPayment>::json(call).map_with_headers(|mut created, headers| {
+        let call = Call::<CreatedPayment>::json(call).with_answer_id("paymentId");
+        call.map_with_headers(|mut created, headers| {
             created.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
             created
         })

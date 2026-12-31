@@ -853,7 +853,8 @@ monobank_core::endpoints! {
     ///   the connection in the handshake.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): created, but the
-    ///   answer (its id) cannot be read.
+    ///   answer cannot be read. A consent's id is in the body only
+    ///   ([`DecodeError::body`](crate::DecodeError::body)).
     ///
     /// # Examples
     ///
