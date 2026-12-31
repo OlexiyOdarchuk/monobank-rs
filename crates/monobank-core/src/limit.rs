@@ -441,17 +441,32 @@ impl Place<'_> {
     /// Lets the call through at `now` (`None`; its place is then used up) or says when to
     /// look again. `wake` is told if that moment comes nearer.
     fn look(&self, now: Instant, wake: Wake) -> Option<Instant> {
+        // The waker it had before is dropped here, not under the lock: that runs code of
+        // the executor.
+        let (until, _before) = self.look_locked(now, wake);
+        until
+    }
+
+    /// [`look`](Self::look), and the waker the call left there before.
+    fn look_locked(&self, now: Instant, wake: Wake) -> (Option<Instant>, Option<Wake>) {
         let mut state = self.limiter.state();
-        let queue = state.keys.get_mut(&self.key)?;
-        let at = queue.waiting.iter().position(|w| w.id == self.id)?;
+        let Some(queue) = state.keys.get_mut(&self.key) else {
+            return (None, Some(wake));
+        };
+        let Some(at) = queue.waiting.iter().position(|w| w.id == self.id) else {
+            return (None, Some(wake));
+        };
         let ahead = queue.waiting.iter().take(at).filter(|w| !w.passed).count();
         let turn = self.limiter.later(queue.free, ahead);
-        let waiter = queue.waiting.get_mut(at)?;
+        let Some(waiter) = queue.waiting.get_mut(at) else {
+            return (None, Some(wake));
+        };
         waiter.passed = false;
-        waiter.wake = Some(wake);
+        let before = waiter.wake.take();
         if now < turn {
             waiter.patience = None;
-            return Some(turn);
+            waiter.wake = Some(wake);
+            return (Some(turn), before);
         }
         if ahead > 0 {
             // The calls before it were due earlier still. Those that are polled go now;
@@ -461,15 +476,16 @@ impl Place<'_> {
                 now + patience.saturating_mul(u32::try_from(ahead).unwrap_or(u32::MAX))
             });
             if now < until {
-                return Some(until);
+                waiter.wake = Some(wake);
+                return (Some(until), before);
             }
-            for before in queue.waiting.iter_mut().take(at) {
-                before.passed = true;
+            for earlier in queue.waiting.iter_mut().take(at) {
+                earlier.passed = true;
             }
         }
         queue.waiting.remove(at);
         queue.free = self.limiter.later(now, 1);
-        None
+        (None, before)
     }
 }
 
@@ -484,15 +500,16 @@ impl Drop for Place<'_> {
         let Some(at) = queue.waiting.iter().position(|w| w.id == self.id) else {
             return;
         };
-        queue.waiting.remove(at);
+        let gone = queue.waiting.remove(at);
         let behind: Vec<Wake> = queue
             .waiting
             .iter_mut()
             .skip(at)
             .filter_map(|w| w.wake.take())
             .collect();
-        // Not under the lock: a waker runs code of the executor.
+        // Not under the lock: waking or dropping a waker runs code of the executor.
         drop(state);
+        drop(gone);
         behind.into_iter().for_each(Wake::wake);
     }
 }
@@ -657,6 +674,23 @@ mod tests {
 
     fn look(place: &Place<'_>, now: Instant) -> Option<Instant> {
         place.look(now, Wake::Thread(std::thread::current()))
+    }
+
+    // The first call is not polled and all are due: the later a call asked, the longer it
+    // waits for those before it, so the second goes before the third, however they wake.
+    #[tokio::test(start_paused = true)]
+    async fn a_later_call_is_the_more_patient() {
+        let limiter = IntervalLimiter::new(MINUTE);
+        let start = Instant::now();
+        let places = [(); 3].map(|()| limiter.ask(None, start));
+        let due = start + MINUTE * 5;
+        for (ahead, place) in (1..).zip(&places[1..]) {
+            assert_eq!(look(place, due), Some(due + PATIENCE * ahead));
+        }
+        let later = due + PATIENCE;
+        assert_eq!(look(&places[2], later), Some(due + PATIENCE * 2));
+        assert_eq!(look(&places[1], later), None);
+        assert_eq!(look(&places[2], later), Some(later + MINUTE));
     }
 
     #[tokio::test(start_paused = true)]
