@@ -388,7 +388,10 @@ where
         return Option::<T>::deserialize(deserializer);
     }
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|value| T::deserialize(value).ok()))
+    // A derived struct is read from an array too: `[]` would be an empty one.
+    Ok(value
+        .filter(serde_json::Value::is_object)
+        .and_then(|value| T::deserialize(value).ok()))
 }
 
 /// A link of the API's `_links` (`{"href": "..."}`).
