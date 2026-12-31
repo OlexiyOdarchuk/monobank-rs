@@ -12,10 +12,16 @@ use crate::limit::BoxFuture;
 /// How often the key may be fetched at most, unless the cache is told otherwise.
 pub const DEFAULT_MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
-/// A fetch left behind by dropped callers is given up only after this long (or the
-/// refresh interval, if longer): the SDK's own HTTP client gives up after 60 s, so a
-/// slow but working fetch gets that long to finish.
-pub(super) const PARKED_FETCH_LIMIT: Duration = Duration::from_secs(60);
+/// How long after a failed fetch the next one may start, or the refresh interval if that
+/// is shorter: with no key, or the wrong one, every webhook is refused meanwhile.
+const FAILURE_PAUSE: Duration = Duration::from_secs(5);
+
+/// How long one fetch may take, whoever waits for it: its connection, the client's own
+/// timeout and the client's repeats all count. The bank sends a webhook again after 60 s
+/// (personal), so a fetch that hangs from the first delivery must be over by then, with
+/// [`FAILURE_PAUSE`]: 45 + 5 = 50 s. A longer one would cost that repeat too, two of the
+/// bank's three attempts.
+const FETCH_LIMIT: Duration = Duration::from_secs(45);
 
 type Fetch<K> = dyn Fn() -> BoxFuture<'static, Result<BankKey<K>>> + Send + Sync;
 
@@ -80,7 +86,9 @@ impl<K> fmt::Debug for BankKey<K> {
 /// - runs one fetch at a time: callers that need a fresh key while a fetch is running
 ///   wait for it and use its result;
 /// - starts at most one fetch per [`min_refresh_interval`](Self::min_refresh_interval)
-///   (default 30 s); inside it, callers get the cached key at once, even if it is stale;
+///   (default 30 s), or 5 s after one that failed; until then callers get the cached key at
+///   once, even if it is stale;
+/// - gives a fetch 45 s, and then counts it as failed;
 /// - keeps the old key when a fetch fails (and logs a `warn` event with the error), so
 ///   the next allowed refresh tries again.
 ///
@@ -134,10 +142,31 @@ struct RefreshState<K> {
     /// otherwise one request per interval that disconnects early would cancel every
     /// fetch and keep the cache empty.
     in_flight: Option<BoxFuture<'static, Result<BankKey<K>>>>,
-    /// When the last fetch started.
-    last_attempt: Option<Instant>,
+    /// When the fetch in `in_flight` started.
+    started: Instant,
+    /// No fetch starts until this long after this moment.
+    pause: Option<(Instant, Duration)>,
     /// Why the last fetch failed, while no fetch has succeeded since.
     last_error: Option<Arc<Error>>,
+}
+
+impl<K> RefreshState<K> {
+    /// How long the running fetch may still take.
+    fn time_left(&self, now: Instant) -> Duration {
+        FETCH_LIMIT.saturating_sub(now.saturating_duration_since(self.started))
+    }
+
+    /// Ends a fetch that reached [`FETCH_LIMIT`] as failed at that moment, however much
+    /// later somebody noticed.
+    fn give_up(&mut self, pause: Duration) {
+        tracing::warn!(
+            "monobank: fetching the bank's webhook key took longer than 45 s and was given \
+             up; keeping the previous key"
+        );
+        self.in_flight = None;
+        self.last_error = None;
+        self.pause = Some((self.started, FETCH_LIMIT + pause));
+    }
 }
 
 impl<K> fmt::Debug for KeyCache<K> {
@@ -161,9 +190,9 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
     ///
     /// Callers that need a fresh key wait while it runs, and the bank waits only a few
     /// seconds for the answer to a webhook; callers may give up on their own (with a
-    /// timeout) and the fetch goes on with the next one. A fetch still running after
-    /// [`min_refresh_interval`](Self::min_refresh_interval) or 60 seconds, whichever is
-    /// longer, is given up, and the next caller that needs a fresh key starts a new one. If `fetch` or its future
+    /// timeout) and the fetch goes on with the next one. A fetch still running after 45
+    /// seconds is given up as failed, so that with the 5 seconds after a failure a new one
+    /// can start before the bank's repeat, 60 s after the first delivery. If `fetch` or its future
     /// panics, the panic reaches the caller that was driving it, and the next allowed
     /// refresh starts a new fetch.
     #[must_use]
@@ -177,7 +206,8 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
             current: Mutex::new(None),
             refresh: tokio::sync::Mutex::new(RefreshState {
                 in_flight: None,
-                last_attempt: None,
+                started: Instant::now(),
+                pause: None,
                 last_error: None,
             }),
         }
@@ -189,9 +219,9 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
     /// A shorter one picks up a rotated key sooner, but lets forged requests cause more
     /// calls to the bank. A refresh missed now is made for a later webhook.
     ///
-    /// A fetch still running is replaced only after this interval or 60 seconds,
-    /// whichever is longer, so a slow key endpoint gets time to answer even with a
-    /// short interval.
+    /// After a fetch that failed the next one may start 5 s later, or after this interval
+    /// if it is shorter. A fetch still running is not replaced before its 45 s are over,
+    /// so a slow key endpoint gets time to answer even with a short interval.
     #[must_use]
     pub fn min_refresh_interval(mut self, interval: Duration) -> Self {
         self.min_interval = interval;
@@ -255,6 +285,10 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
         self.current()
     }
 
+    fn failure_pause(&self) -> Duration {
+        FAILURE_PAUSE.min(self.min_interval)
+    }
+
     async fn refresh_when(
         &self,
         stale: impl Fn(Option<&Arc<BankKey<K>>>) -> bool,
@@ -271,35 +305,36 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
             return current.ok_or_else(KeyUnavailable::never_fetched);
         }
         let now = Instant::now();
-        // A fetch left behind by a dropped call is carried on, not started again;
-        // but one running too long is given up: it may hang forever, and its result,
-        // if it ever came, could be hours old. Not after a mere `min_interval`: with a
-        // short interval and callers that time out, each caller would throw away a
-        // fetch that was about to finish, and none would.
-        let give_up_after = self.min_interval.max(PARKED_FETCH_LIMIT);
-        if state.in_flight.is_some()
-            && state
-                .last_attempt
-                .is_none_or(|last| now.saturating_duration_since(last) >= give_up_after)
-        {
-            state.in_flight = None;
+        // A fetch left behind by a dropped call is carried on, not started again, until
+        // its limit: with a short interval and callers that time out, each caller would
+        // otherwise throw away a fetch that was about to finish, and none would. Past the
+        // limit it may hang forever, and its result, if it ever came, could be hours old.
+        if state.in_flight.is_some() && state.time_left(now).is_zero() {
+            state.give_up(self.failure_pause());
         }
         if state.in_flight.is_none() {
-            if let Some(last) = state.last_attempt
-                && now.saturating_duration_since(last) < self.min_interval
+            if state
+                .pause
+                .is_some_and(|(since, pause)| now.saturating_duration_since(since) < pause)
             {
                 return current.ok_or_else(|| KeyUnavailable::from_state(&state));
             }
-            state.last_attempt = Some(now);
+            state.started = now;
+            state.pause = Some((now, self.min_interval));
             state.in_flight = Some((self.fetch)());
         }
+        let left = state.time_left(now);
         let result = {
             let slot = ClearOnPanic(&mut state.in_flight);
             // Never `None` here: it was just filled or found filled.
             let Some(fetch) = slot.0.as_mut() else {
                 return current.ok_or_else(KeyUnavailable::never_fetched);
             };
-            fetch.as_mut().await
+            tokio::time::timeout(left, fetch.as_mut()).await
+        };
+        let Ok(result) = result else {
+            state.give_up(self.failure_pause());
+            return current.ok_or_else(KeyUnavailable::never_fetched);
         };
         state.in_flight = None;
         match result {
@@ -315,6 +350,7 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
                     error = %error,
                     "monobank: fetching the bank's webhook key failed; keeping the previous key"
                 );
+                state.pause = Some((Instant::now(), self.failure_pause()));
                 let error = Arc::new(error);
                 state.last_error = Some(Arc::clone(&error));
                 current.ok_or(KeyUnavailable {

@@ -473,7 +473,7 @@ fn refusals_have_a_fixed_answer_and_reach_the_hook() {
     assert_eq!(broken.status(), 408);
     assert_eq!(
         broken.body(),
-        b"{\"error\":\"request body did not arrive whole\"}\n"
+        b"{\"error\":\"the body did not arrive whole\"}\n"
     );
 }
 
@@ -504,7 +504,7 @@ fn refusals_made_before_issue_reach_the_hook() {
     assert_eq!(incomplete.status(), 408);
     assert_eq!(
         incomplete.body(),
-        b"{\"error\":\"request body did not arrive whole\"}\n"
+        b"{\"error\":\"the body did not arrive whole\"}\n"
     );
 
     assert_eq!(
@@ -857,10 +857,7 @@ mod router {
                     (Duration::from_secs(2)..Duration::from_millis(2_005))
                         .contains(&start.elapsed())
                 );
-                assert_eq!(
-                    answer,
-                    b"{\"error\":\"request body did not arrive whole\"}\n"
-                );
+                assert_eq!(answer, b"{\"error\":\"the body did not arrive whole\"}\n");
                 assert_eq!(*seen.lock().unwrap(), ["IncompleteBody"]);
             } else {
                 assert!(seen.lock().unwrap().is_empty());
@@ -918,7 +915,7 @@ mod router {
             (
                 Sent::BrokenAfter(b"{\"client_id\":"),
                 408,
-                "request body did not arrive whole",
+                "the body did not arrive whole",
             ),
             ("{}".into(), 400, "malformed token request"),
             (

@@ -50,6 +50,7 @@ impl Bank {
 }
 
 const THROTTLE: Duration = DEFAULT_MIN_REFRESH_INTERVAL;
+const FAILURE_PAUSE: Duration = Duration::from_secs(5);
 
 #[tokio::test(start_paused = true)]
 async fn get_fetches_once_and_caches() {
@@ -128,13 +129,18 @@ async fn failed_fetch_keeps_the_old_key_and_retries_later() {
     assert_eq!(bank.calls(), 2);
 
     // Throttled: no new attempt yet.
-    tokio::time::advance(THROTTLE / 2).await;
+    tokio::time::advance(FAILURE_PAUSE - Duration::from_millis(1)).await;
     keys.refresh_if("k2").await.unwrap();
     assert_eq!(bank.calls(), 2);
 
-    // The next allowed refresh tries again.
-    tokio::time::advance(THROTTLE / 2).await;
+    // The next allowed refresh, 5 s after the failure, tries again.
+    tokio::time::advance(Duration::from_millis(1)).await;
     assert_eq!(keys.refresh_if("k2").await.unwrap().id(), Some("k2"));
+    assert_eq!(bank.calls(), 3);
+
+    // After a success it is the whole interval again.
+    tokio::time::advance(FAILURE_PAUSE).await;
+    keys.refresh_if("forged").await.unwrap();
     assert_eq!(bank.calls(), 3);
 }
 
@@ -152,7 +158,7 @@ async fn no_key_at_all_is_an_error_with_the_cause() {
     let webhook = WebhookError::from(err);
     assert_eq!(webhook.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-    tokio::time::advance(THROTTLE).await;
+    tokio::time::advance(FAILURE_PAUSE).await;
     assert_eq!(keys.get().await.unwrap().id(), Some("k1"));
     assert_eq!(bank.calls(), 2);
 }
@@ -937,26 +943,80 @@ async fn a_panicking_fetch_does_not_break_the_cache() {
     assert_eq!(keys.get().await.unwrap().id(), Some("k1"));
 }
 
+/// The bank waits 5 s, and sends the webhook again after about 60 s: a fetch that hangs
+/// from the first delivery must not cost the repeat too, neither with no key yet nor with
+/// one the bank has replaced.
 #[tokio::test(start_paused = true)]
-async fn a_hung_fetch_is_given_up_after_the_interval() {
+async fn a_hung_fetch_does_not_cost_the_repeat_60_s_later() {
+    let three = Duration::from_secs(3);
+    // An interval longer than the limit must not stretch it, nor the pause after it.
+    for interval in [THROTTLE, Duration::from_secs(600)] {
+        for repeat in [58, 60, 61, 63, 64, 66] {
+            for hung in [0, 1] {
+                let calls = Arc::new(AtomicUsize::new(0));
+                let keys = {
+                    let calls = Arc::clone(&calls);
+                    KeyCache::new(move || {
+                        let n = calls.fetch_add(1, Ordering::SeqCst);
+                        Box::pin(async move {
+                            if n == hung {
+                                std::future::pending::<()>().await;
+                            }
+                            Ok(BankKey::new(0_u32).with_id(format!("k{n}")))
+                        })
+                    })
+                    .min_refresh_interval(interval)
+                };
+                if hung == 1 {
+                    assert_eq!(keys.get().await.unwrap().id(), Some("k0"));
+                    tokio::time::advance(interval).await;
+                }
+                let new = format!("k{}", hung + 1);
+                let start = Instant::now();
+                let at = |millis| tokio::time::sleep_until(start + Duration::from_millis(millis));
+                assert!(
+                    tokio::time::timeout(three, keys.refresh_if(&new))
+                        .await
+                        .is_err()
+                );
+                // Until the limit other deliveries carry the hung fetch on.
+                at(41_000).await;
+                assert!(
+                    tokio::time::timeout(three, keys.refresh_if(&new))
+                        .await
+                        .is_err()
+                );
+                // The limit is 45 s and the pause after it 5 s: no new fetch before both.
+                at(49_999).await;
+                let early = keys.refresh_if(&new).await;
+                assert!(early.map_or(true, |key| key.id() == Some("k0")));
+                assert_eq!(calls.load(Ordering::SeqCst), hung + 1);
+                at(repeat * 1_000).await;
+                let key = tokio::time::timeout(three, keys.refresh_if(&new)).await;
+                assert_eq!(
+                    key.unwrap().unwrap().id(),
+                    Some(new.as_str()),
+                    "at {repeat} s"
+                );
+                assert_eq!(calls.load(Ordering::SeqCst), hung + 2);
+            }
+        }
+    }
+}
+
+/// The limit holds for a caller that waits without a timeout of its own, and for those
+/// waiting behind it.
+#[tokio::test(start_paused = true)]
+async fn a_hung_fetch_ends_for_those_who_wait_for_it() {
     let calls = Arc::new(AtomicUsize::new(0));
     let keys = odd_first_fetch("hang", &calls);
-    let five = Duration::from_secs(5);
-    assert!(tokio::time::timeout(five, keys.get()).await.is_err());
-    // Inside the interval the hung fetch is carried on, not replaced.
-    assert!(tokio::time::timeout(five, keys.get()).await.is_err());
+    let start = Instant::now();
+    let (first, second) = tokio::join!(keys.get(), keys.get());
+    assert!(first.is_err() && second.is_err());
+    assert_eq!(start.elapsed().as_secs(), 45);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    // Past the interval, but a parked fetch gets 60 s: still carried on.
-    tokio::time::advance(THROTTLE).await;
-    assert!(tokio::time::timeout(five, keys.get()).await.is_err());
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    tokio::time::advance(keys::PARKED_FETCH_LIMIT).await;
-    let key = tokio::time::timeout(five, keys.get())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(key.id(), Some("k1"));
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    tokio::time::advance(FAILURE_PAUSE).await;
+    assert_eq!(keys.get().await.unwrap().id(), Some("k1"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1094,4 +1154,340 @@ fn only_what_needs_a_look_is_logged_as_a_warning() {
     ] {
         assert_eq!(error.log_level(), expected, "{}", error.log_name());
     }
+}
+
+fn deliveries(dedup: impl Deduper + 'static) -> Deliveries {
+    Deliveries::new(Arc::new(dedup), LEASE)
+}
+
+/// An event that is a state of an object.
+struct State(&'static str, &'static str);
+
+impl DedupKey for State {
+    fn dedup_key(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Owned(format!("{}|{}", self.0, self.1)))
+    }
+
+    fn serial_key(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.0))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_is_held_once_everybody_left() {
+    let d = deliveries(MemoryDeduper::new());
+    let first = d
+        .receive(State("a", "1"), d.direct())
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    // Waiters that give up: a repeat, and another state.
+    for state in ["1", "2"] {
+        let waiting = d.receive(State("a", state), d.direct());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), waiting)
+                .await
+                .is_err(),
+            "{state}"
+        );
+    }
+    assert_eq!(d.wait(Duration::ZERO).await, 1, "a pending event runs");
+    first.confirm().await;
+    assert_eq!(d.wait(Duration::ZERO).await, 0);
+    assert_eq!(d.keys_in_memory(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_or_opened_pending_event_lets_the_next_delivery_ask_the_store() {
+    let d = deliveries(MemoryDeduper::new());
+    for open in [false, true] {
+        let pending = d
+            .receive(Event(Some("tx1")), d.direct())
+            .await
+            .unwrap()
+            .into_new()
+            .unwrap();
+        if open {
+            let _ = pending.into_event();
+        } else {
+            drop(pending);
+        }
+        // The claim in the store holds until its lease ends, as after a crash.
+        let again = d.receive(Event(Some("tx1")), d.direct()).await;
+        assert!(matches!(again, Err(WebhookError::InProgress)));
+        assert_eq!(d.keys_in_memory(), 0);
+        tokio::time::advance(LEASE).await;
+    }
+}
+
+/// A direct call is answered before the bank gives up on it (5 s, personal), whatever
+/// the first delivery does: 3 s from its arrival, then 503.
+#[tokio::test(start_paused = true)]
+async fn a_direct_call_waits_3_seconds_at_most() {
+    let d = deliveries(MemoryDeduper::new());
+    let first = d
+        .receive(State("a", "1"), d.direct())
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    let runs = AtomicUsize::new(0);
+    // A repeat, and another state of the same object.
+    for state in ["1", "2"] {
+        let start = Instant::now();
+        let received = d.receive(State("a", state), d.direct()).await;
+        assert!(matches!(received, Err(WebhookError::InProgress)), "{state}");
+        assert_eq!(start.elapsed().as_secs(), 3, "{state}");
+        let start = Instant::now();
+        let handled = d
+            .handle(State("a", state), d.direct(), |_| async {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, &str>(())
+            })
+            .await;
+        assert!(matches!(handled, Err(WebhookError::InProgress)), "{state}");
+        assert_eq!(start.elapsed().as_secs(), 3, "{state}");
+    }
+    // The time goes from the arrival: what the key fetch took is gone.
+    let origin = d.direct();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let start = Instant::now();
+    let late = d.receive(State("a", "2"), origin).await;
+    assert!(matches!(late, Err(WebhookError::InProgress)));
+    assert_eq!(start.elapsed().as_secs(), 1);
+    // Once it is free, a delivery with no time left takes it all the same.
+    let origin = d.direct();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    first.confirm().await;
+    assert!(
+        d.receive(State("a", "2"), origin)
+            .await
+            .unwrap()
+            .into_new()
+            .is_some()
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert_eq!(d.keys_in_memory(), 0);
+}
+
+/// A `Pending` that is never dropped blocks its event and its object until its lease
+/// ends, as its claim in the store does, and not for the life of the process.
+#[tokio::test(start_paused = true)]
+async fn a_leaked_pending_event_blocks_until_its_lease_ends() {
+    let d = deliveries(MemoryDeduper::new());
+    let leaked = d.receive(State("a", "1"), d.direct()).await.unwrap();
+    std::mem::forget(leaked);
+    tokio::time::sleep(LEASE - Duration::from_secs(1)).await;
+    // Still held: this one waits the last second, and then has its turn.
+    let start = Instant::now();
+    let next = d.receive(State("a", "2"), d.direct()).await.unwrap();
+    assert_eq!(start.elapsed().as_secs(), 1);
+    next.into_new().unwrap().confirm().await;
+    let again = d.receive(State("a", "1"), d.direct()).await.unwrap();
+    again.into_new().unwrap().confirm().await;
+    // Nothing says that the leaked one was dealt with.
+    assert_eq!(d.wait(Duration::ZERO).await, 1);
+    assert_eq!(d.keys_in_memory(), 0);
+}
+
+/// `Pending::handle` runs a handler, which is alive for as long as it runs: its event is
+/// held past the lease, as in a receiver's `handle`.
+#[tokio::test(start_paused = true)]
+async fn a_pending_event_being_handled_is_held_past_its_lease() {
+    let d = deliveries(MemoryDeduper::new());
+    let pending = d
+        .receive(Event(Some("tx1")), d.direct())
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    let handling = tokio::spawn(pending.handle(|_| async {
+        tokio::time::sleep(LEASE * 2).await;
+        Ok::<_, &str>(())
+    }));
+    tokio::time::sleep(LEASE + Duration::from_secs(1)).await;
+    let repeat = d.receive(Event(Some("tx1")), d.direct()).await;
+    assert!(matches!(repeat, Err(WebhookError::InProgress)));
+    handling.await.unwrap().unwrap();
+    let repeat = d.receive(Event(Some("tx1")), d.direct()).await.unwrap();
+    assert!(repeat.is_duplicate());
+}
+
+/// A store that takes 1.5 s to record or to free an event.
+struct Slow(MemoryDeduper);
+
+const SLOW: Duration = Duration::from_millis(1500);
+
+impl Deduper for Slow {
+    fn claim<'a>(
+        &'a self,
+        key: &'a str,
+        lease: Duration,
+    ) -> crate::BoxFuture<'a, crate::Result<Claim>> {
+        self.0.claim(key, lease)
+    }
+    fn confirm<'a>(&'a self, key: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
+        Box::pin(async move {
+            tokio::time::sleep(SLOW).await;
+            self.0.confirm(key).await
+        })
+    }
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a ClaimToken,
+    ) -> crate::BoxFuture<'a, crate::Result<()>> {
+        Box::pin(async move {
+            tokio::time::sleep(SLOW).await;
+            self.0.release(key, token).await
+        })
+    }
+}
+
+/// Confirmed or released a second before the lease ends, and the store is slow: the event
+/// is held until the store has answered, not until the lease ends.
+#[tokio::test(start_paused = true)]
+async fn a_pending_event_is_held_while_the_store_records_or_frees_it() {
+    for confirm in [true, false] {
+        let d = deliveries(Slow(MemoryDeduper::new()));
+        let first = d.receive(Event(Some("tx1")), d.direct()).await.unwrap();
+        let pending = first.into_new().unwrap();
+        tokio::time::sleep(LEASE - Duration::from_secs(1)).await;
+        let start = Instant::now();
+        let ending = tokio::spawn(async move {
+            if confirm {
+                pending.confirm().await;
+            } else {
+                pending.release().await.unwrap();
+            }
+        });
+        tokio::task::yield_now().await;
+        let repeat = d.receive(Event(Some("tx1")), d.direct()).await.unwrap();
+        assert_eq!(start.elapsed(), SLOW, "confirm: {confirm}");
+        assert_eq!(repeat.is_duplicate(), confirm);
+        ending.await.unwrap();
+    }
+}
+
+/// The call that records the event is dropped halfway: it was handled all the same.
+#[tokio::test(start_paused = true)]
+async fn a_confirm_cut_short_is_remembered() {
+    struct Hangs(MemoryDeduper);
+    impl Deduper for Hangs {
+        fn claim<'a>(
+            &'a self,
+            key: &'a str,
+            lease: Duration,
+        ) -> crate::BoxFuture<'a, crate::Result<Claim>> {
+            self.0.claim(key, lease)
+        }
+        fn confirm<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
+            Box::pin(std::future::pending())
+        }
+        fn release<'a>(
+            &'a self,
+            key: &'a str,
+            token: &'a ClaimToken,
+        ) -> crate::BoxFuture<'a, crate::Result<()>> {
+            self.0.release(key, token)
+        }
+    }
+    let d = deliveries(Hangs(MemoryDeduper::new()));
+    let runs = AtomicUsize::new(0);
+    let call = d.handle(Event(Some("tx1")), d.direct(), counting(&runs, false));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), call)
+            .await
+            .is_err()
+    );
+    d.handle(Event(Some("tx1")), d.direct(), counting(&runs, false))
+        .await
+        .unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_1024_unrecorded_events_are_remembered() {
+    let d = deliveries(ClaimsOnly(MemoryDeduper::new()));
+    let keys: Vec<&'static str> = (0..=1024)
+        .map(|n: usize| &*Box::leak(n.to_string().into_boxed_str()))
+        .collect();
+    let runs = AtomicUsize::new(0);
+    for key in &keys {
+        d.handle(Event(Some(key)), d.direct(), counting(&runs, false))
+            .await
+            .unwrap();
+    }
+    assert_eq!(d.keys_in_memory(), 1024);
+    tokio::time::advance(LEASE).await;
+    for (key, more) in [(keys[1], 0), (keys[1024], 0), (keys[0], 1)] {
+        let before = runs.load(Ordering::SeqCst);
+        d.handle(Event(Some(key)), d.direct(), counting(&runs, false))
+            .await
+            .unwrap();
+        assert_eq!(runs.load(Ordering::SeqCst) - before, more, "{key}");
+    }
+}
+
+/// Repeats and states of a few objects at once: none waits for another for ever, no
+/// object is handled twice at once, and each state runs once.
+#[tokio::test(start_paused = true)]
+async fn many_deliveries_of_a_few_objects_finish() {
+    let d = deliveries(MemoryDeduper::new());
+    let runs = Arc::new(AtomicUsize::new(0));
+    let busy: Arc<[AtomicUsize; 2]> = Arc::default();
+    let tasks: Vec<_> = (0..60)
+        .map(|n| {
+            let (d, runs, busy) = (d.clone(), Arc::clone(&runs), Arc::clone(&busy));
+            tokio::spawn(async move {
+                let object = n % 2;
+                let state = State(["a", "b"][object], ["1", "2", "3"][n % 3]);
+                // As a ready route: a direct call waits 3 s at most.
+                let (_request, origin, _delivery) = d.detached();
+                d.handle(state, origin, |_| async move {
+                    assert_eq!(busy[object].fetch_add(1, Ordering::SeqCst), 0);
+                    tokio::time::sleep(LEASE * 2).await;
+                    busy[object].fetch_sub(1, Ordering::SeqCst);
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, &str>(())
+                })
+                .await
+                .unwrap();
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap();
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 6);
+    assert_eq!(d.keys_in_memory(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_store_that_hangs_fails_the_free_functions_too() {
+    struct Silent;
+    impl Deduper for Silent {
+        fn claim<'a>(
+            &'a self,
+            _: &'a str,
+            _: Duration,
+        ) -> crate::BoxFuture<'a, crate::Result<Claim>> {
+            Box::pin(std::future::pending())
+        }
+        fn confirm<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
+            Box::pin(std::future::pending())
+        }
+        fn release<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a ClaimToken,
+        ) -> crate::BoxFuture<'a, crate::Result<()>> {
+            Box::pin(std::future::pending())
+        }
+    }
+    let start = Instant::now();
+    let result = claim(&Silent, Event(Some("tx1")), LEASE).await;
+    assert!(matches!(result, Err(WebhookError::Deduper(_))));
+    assert_eq!(start.elapsed().as_secs(), 2);
 }

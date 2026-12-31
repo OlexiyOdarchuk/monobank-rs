@@ -737,7 +737,7 @@ impl TokenError {
     pub fn public_text(&self) -> &'static str {
         match self {
             Self::TooLarge { .. } => "request body too large",
-            Self::IncompleteBody => "request body did not arrive whole",
+            Self::IncompleteBody => "the body did not arrive whole",
             Self::Malformed(_) => "malformed token request",
             Self::Unauthorized => "unknown client credentials",
         }

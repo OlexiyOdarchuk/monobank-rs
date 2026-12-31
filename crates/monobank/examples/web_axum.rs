@@ -246,6 +246,7 @@ async fn serve(
     limits: StopLimits,
 ) -> std::io::Result<()> {
     let receiver = site.receiver.clone();
+    let payments = site.business.as_ref().map(|both| both.payments.clone());
     let (close, closed) = tokio::sync::oneshot::channel::<()>();
     // The client address, for the relay's limit of refused credentials. axum::serve has
     // no timeouts of its own: a pull of the relay's API may wait its 25 s, and the
@@ -275,8 +276,17 @@ async fn serve(
         let _ = close.send(());
         tokio::time::sleep(limits.server).await;
     };
+    let stopped = async {
+        let result = (&mut server).await;
+        // A handler goes on when its sender hung up, and the server does not wait for it.
+        receiver.wait_for_handlers(limits.server).await;
+        if let Some(payments) = payments {
+            payments.wait_for_handlers(limits.server).await;
+        }
+        result
+    };
     tokio::select! {
-        result = &mut server => result,
+        result = stopped => result,
         () = time_is_up => Ok(()),
         () = stop_now => Ok(()),
     }
