@@ -129,6 +129,14 @@ fn registration_calls() {
     for (body, open) in [
         (r#"{"errCode":"X","status":"FAILED"}"#, false),
         (r#"{"errCode":"X","status":"Draft"}"#, true),
+        (
+            r#"{"errCode":"X","status":"FAILED","status":"FAILED"}"#,
+            true,
+        ),
+        (
+            r#"{"errCode":"X","status":"Draft","status":"FAILED"}"#,
+            true,
+        ),
         (r#"{"errCode":"X"}"#, true),
     ] {
         let call = calls::register(&registration, &key).unwrap();

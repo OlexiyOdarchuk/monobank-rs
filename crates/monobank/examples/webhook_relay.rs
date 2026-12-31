@@ -87,12 +87,14 @@ async fn relay_with_api(admin_secret: String) -> Result<(), Box<dyn std::error::
             RelayApi::new("https://relay.example/webhooks/monobank/personal/s3cret")
                 // For you, to manage keys over HTTP without the bank token.
                 .admin_secret(admin_secret.into())
-                // Keys survive a restart; only their SHA-256 is written.
+                // Keys survive a restart; only their SHA-256 is written. One process per file.
                 // .state_file("relay-state.json")
                 // Behind a reverse proxy: whose X-Forwarded-For to read.
                 .trusted_proxies(["10.0.0.0/8"]),
         )
-        .build()?;
+        // Waits up to 30 s for another process that still uses the state file.
+        .build_async()
+        .await?;
     // Money in to one jar, for a family member's program. The key is shown only now.
     let issued = receiver
         .relay()

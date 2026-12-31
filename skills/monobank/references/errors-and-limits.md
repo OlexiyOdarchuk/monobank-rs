@@ -16,6 +16,7 @@ arm. Printing it is safe (no token, body, query string or personal data).
 | `Row` | One row of a list cannot be read (`RowError`: number, list, field, kind; no values). Only from streams, iterators and `daily_report_rows`; a call for one page is `Decode`, with `DecodeError::row()` | The walk goes on, but its rows are not the whole list: do not reconcile, decide or move a "read up to here" mark past it |
 | `PageOverflow` | 500+ statement rows in one second | See `personal.md` |
 | `MissingData` | A readable answer without the call's data (`mono_id` for an access without permission `d`) | Use the call that fits the access |
+| `StateFileInUse` | Another process or receiver uses the relay's `RelayApi::state_file` | Stop it first; `ReceiverBuilder::build_async` waits up to 30 s |
 
 `Error::may_have_been_done()` is true when a call that changes something may have done it
 although it returned the error: look the object up before a repeat, or repeat with the same

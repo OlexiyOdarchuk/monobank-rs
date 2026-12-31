@@ -39,6 +39,7 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `Row` | One row of a list cannot be read. `RowError` names its number, list, field and reason, and in acquiring the bank's id; it holds no values. | The stream goes on and the other rows come, but the list is not complete: do not reconcile or decide by it. Report it as a bug of the SDK. |
 | `PageOverflow` | A statement stream met 500 or more rows in one second. | See [Statements for a period](/rust/en/guides/personal/statements/). |
 | `MissingData` | The answer is fine, but the data the call is for is not in it: `mono_id` for an access without the monoID permission. | Use the call that fits the access. Repeating does not help. |
+| `StateFileInUse` | Another process, or another receiver of this one, uses the relay's state file. | Stop it first; `build_async` waits up to 30 s. See the [relay](/rust/en/guides/personal/webhook-relay/#one-process-per-state-file). |
 
 ## Reading an `ApiError`
 

@@ -657,6 +657,15 @@ pub fn decode_json<T: DeserializeOwned>(
         raw
     };
     read_json(json).map_err(|source| {
+        // A read ends at the first value that does not fit: the field may have come again.
+        let source = match repeated_field(&source) {
+            Some(_) => source,
+            None => read_json::<AnyJson>(json)
+                .and_then(|answer| answer.loosely::<T, serde_json::Error>())
+                .err()
+                .filter(|error| repeated_field(error).is_some())
+                .unwrap_or(source),
+        };
         Error::Decode(DecodeError::new(
             method,
             route,

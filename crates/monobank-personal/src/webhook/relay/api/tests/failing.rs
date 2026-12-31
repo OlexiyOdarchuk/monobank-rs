@@ -369,3 +369,35 @@ async fn a_target_that_recovered_before_its_removal_is_kept() {
     keys.remove_failing(target).await;
     assert!(world.kept());
 }
+
+/// Without `shutdown` the state file is another relay's once what was queued is done: an
+/// idle target's task does not keep it, one still sending does.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_relay_keeps_the_state_file_until_its_targets_are_done() {
+    let path = temp_file("dropped");
+    let config = || RelayApi::new(INGRESS).state_file(&path);
+    let free = || config().build_with(None, Arc::new(|| 0)).is_ok();
+    let world = World::with(config(), &TestClock::new(), None).await;
+    world.answers(Sent::Delivered);
+    world.event("1").await;
+    let World { relay, gate, .. } = world;
+    assert!(!free());
+    drop(relay);
+    rest().await;
+    assert!(free(), "idle");
+    drop(gate);
+
+    let path = temp_file("dropped-sending");
+    let config = || RelayApi::new(INGRESS).state_file(&path);
+    let free = || config().build_with(None, Arc::new(|| 0)).is_ok();
+    let world = World::with(config(), &TestClock::new(), None).await;
+    world.gate.forget_permits(1);
+    world.event("1").await;
+    let World { relay, gate, .. } = world;
+    drop(relay);
+    rest().await;
+    assert!(!free(), "an attempt is in progress");
+    gate.add_permits(1);
+    rest().await;
+    assert!(free(), "done");
+}

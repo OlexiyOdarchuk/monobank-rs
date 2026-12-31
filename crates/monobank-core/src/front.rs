@@ -8,7 +8,7 @@ use std::time::Duration;
 use url::Url;
 
 use crate::call::{Answer, read_json, read_start};
-use crate::error::{ApiError, Error, Result, bank_id, told_code};
+use crate::error::{ApiError, Error, Result, bank_id, single_code};
 use crate::request::{ApiRequest, Repeat404, RetryClass};
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
@@ -313,7 +313,7 @@ pub(crate) fn judge(
                     let id = request
                         .answer_id
                         .and_then(|field| Some((field, bank_id(field, &start)?)));
-                    error = error.left_open(note).with_found(told_code(&start), id);
+                    error = error.left_open(note).with_found(single_code(&start), id);
                 }
                 let error = Error::Transport(error);
                 let repeat = !request.is_write()

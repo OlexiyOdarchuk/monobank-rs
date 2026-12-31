@@ -251,6 +251,57 @@ fn metadata_may_have_a_key_twice() {
     );
 }
 
+/// The error of an answer that can't be read has the code beside the id only if it came once:
+/// no value of a repeated field is shown.
+#[test]
+fn a_code_that_came_twice_is_not_in_the_errors_text() {
+    fn check<T: std::fmt::Debug>(call: impl Fn() -> Result<Call<T>>) {
+        let told = |body: &str| {
+            let Err(Error::Decode(error)) = finish(call(), body) else {
+                panic!("{body}");
+            };
+            assert_eq!(error.id(), Some("made-1"), "{body}");
+            format!("{error} {error:?}")
+        };
+        let twice = told(
+            r#"{"invoiceId":"made-1","status":"failure","errCode":"59","errCode":"zqSECOND"}"#,
+        );
+        assert!(
+            !twice.contains("59") && !twice.contains("zqSECOND"),
+            "{twice}"
+        );
+        let once = told(r#"{"invoiceId":"made-1","status":7,"status":7,"errCode":"zqONCE"}"#);
+        assert!(once.contains("zqONCE"), "{once}");
+    }
+    check(|| calls::payment_direct(&direct()));
+    check(|| calls::sync_payment(&sync()));
+    check(|| calls::wallet_payment(&wallet_payment()));
+}
+
+/// A value that does not fit does not hide that its field came twice, also beside a code.
+#[test]
+fn a_repeated_field_is_named_whatever_its_values() {
+    let invoice = InvoiceId::new("i");
+    for body in [
+        r#"{"invoiceId":"i","status":"success","ccy":980,"amount":[7],"amount":4200}"#,
+        r#"{"status":"failure","errCode":"59","amount":[7],"amount":4200}"#,
+        r#"{"status":[],"ccy":980,"amount":4200,"amount":4200}"#,
+    ] {
+        for result in [
+            finish(calls::invoice_status(&invoice), body),
+            finish(calls::sync_payment(&sync()), body),
+        ] {
+            let Err(Error::Decode(error)) = result else {
+                panic!("{body}: {result:?}");
+            };
+            assert!(
+                error.to_string().contains("a repeated field `amount`"),
+                "{error}"
+            );
+        }
+    }
+}
+
 /// What may stand beside an `errCode` in the four calls that read it as data: the bank's
 /// words about the error do not make a repeated one data, anything else does. A single code
 /// in an answer that is no invoice is a refusal with all of them.

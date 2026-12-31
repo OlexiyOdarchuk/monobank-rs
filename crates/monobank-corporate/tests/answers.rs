@@ -353,6 +353,28 @@ async fn a_broken_character_does_not_lose_client_info() {
     }
 }
 
+/// A field that tells what kind of answer it is may not come twice, whatever its values.
+#[tokio::test]
+async fn a_mono_id_field_that_came_twice_is_an_error() {
+    for (body, field) in [
+        (r#"{"clientId":"c","inn":"1","inn":null}"#, "inn"),
+        (r#"{"clientId":"c","inn":null,"inn":"1"}"#, "inn"),
+        (
+            r#"{"clientId":"c","fName":"n","email":"e","email":"e"}"#,
+            "email",
+        ),
+    ] {
+        let (server, client) = setup().await;
+        mount(&server, "GET", "/personal/client-info", 200, body).await;
+        let result = client.client_info(&RequestId::new("request")).await;
+        let Err(Error::Decode(error)) = result else {
+            panic!("{body}: {result:?}");
+        };
+        let expected = format!("a repeated field `{field}`");
+        assert!(error.to_string().contains(&expected), "{error}");
+    }
+}
+
 /// The spec: with permission `d` only the monoID fields come (and `clientId`), and no
 /// `name`, `permissions`, `webHookUrl`, accounts or jars.
 #[tokio::test]
