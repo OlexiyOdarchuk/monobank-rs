@@ -2,6 +2,7 @@
 //! clock. No event of a known account may be lost, and an event that is not passed on
 //! because nobody could tell in time whose it is gives one warning.
 
+use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicU16;
 use std::sync::mpsc;
 
@@ -25,10 +26,11 @@ impl StillClock {
     }
 }
 
-/// Client-info with the account `mine`; an answer waits while `gate` is taken.
+/// Client-info with `accounts`; an answer waits while `gate` is taken.
 struct Bank {
     calls: Arc<AtomicUsize>,
     status: Arc<AtomicU16>,
+    accounts: Arc<StdMutex<Vec<&'static str>>>,
     gate: Arc<Semaphore>,
 }
 
@@ -38,13 +40,22 @@ impl Respond for Bank {
         while self.gate.available_permits() == 0 {
             std::thread::sleep(Duration::from_millis(1));
         }
+        let accounts: Vec<_> = self
+            .accounts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|id| {
+                serde_json::json!({
+                    "id": id, "sendId": "s", "balance": 0, "creditLimit": 0,
+                    "type": "black", "currencyCode": 980, "cashbackType": "UAH",
+                    "maskedPan": [], "iban": "UA733220010000026201234567890"
+                })
+            })
+            .collect();
         ResponseTemplate::new(self.status.load(Ordering::SeqCst)).set_body_json(serde_json::json!({
             "clientId": "c1", "name": "N", "permissions": "psfj",
-            "accounts": [{
-                "id": "mine", "sendId": "s", "balance": 0, "creditLimit": 0,
-                "type": "black", "currencyCode": 980, "cashbackType": "UAH",
-                "maskedPan": [], "iban": "UA733220010000026201234567890"
-            }],
+            "accounts": accounts,
             "jars": []
         }))
     }
@@ -56,6 +67,7 @@ struct World {
     lines: Lines,
     calls: Arc<AtomicUsize>,
     status: Arc<AtomicU16>,
+    accounts: Arc<StdMutex<Vec<&'static str>>>,
     gate: Arc<Semaphore>,
     _logs: tracing::subscriber::DefaultGuard,
     _clock: StillClock,
@@ -77,11 +89,13 @@ impl World {
             Arc::new(AtomicU16::new(200)),
             Arc::new(Semaphore::new(1)),
         );
+        let accounts = Arc::new(StdMutex::new(vec!["mine"]));
         Mock::given(method("GET"))
             .and(path("/personal/client-info"))
             .respond_with(Bank {
                 calls: Arc::clone(&calls),
                 status: Arc::clone(&status),
+                accounts: Arc::clone(&accounts),
                 gate: Arc::clone(&gate),
             })
             .mount(&server)
@@ -106,6 +120,7 @@ impl World {
             lines,
             calls,
             status,
+            accounts,
             gate,
             _logs: logs,
             _clock: StillClock::new(),
@@ -124,9 +139,20 @@ impl World {
 
     /// The bank delivers an event of `account` that came in at `arrived`.
     fn send(&self, account: &str, id: &str, arrived: Instant) -> JoinHandle<()> {
+        let answer = self.answer(account, id, arrived);
+        tokio::spawn(async move { answer.await.unwrap() })
+    }
+
+    /// What [`send`](Self::send) is answered.
+    fn answer(
+        &self,
+        account: &str,
+        id: &str,
+        arrived: Instant,
+    ) -> impl Future<Output = std::result::Result<(), WebhookError>> + Send + 'static {
         let relay = Arc::clone(&self.relay);
         let body = body_with(account, id, -100, 980, 5411, false);
-        tokio::spawn(async move {
+        async move {
             let event = parse(body.as_bytes()).unwrap();
             relay
                 .relay(
@@ -137,8 +163,7 @@ impl World {
                     arrived,
                 )
                 .await
-                .unwrap();
-        })
+        }
     }
 
     /// [`send`](Self::send) an event that came just now, and wait for its answer.
@@ -344,4 +369,60 @@ async fn shutdown_does_not_wait_for_a_read() {
     }))
     .await;
     event.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_account_a_later_answer_leaves_out_stays_known() {
+    let world = World::new().await;
+    world.sent("mine", "1").await;
+    *world.accounts.lock().unwrap() = vec!["mine-too"];
+    tokio::time::advance(Duration::from_secs(61)).await;
+    world.sent("mine-too", "2").await;
+    assert_eq!(world.reads(), 2);
+    world.sent("mine", "3").await;
+    world.delivers(3).await;
+    assert_eq!(world.untold(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_account_a_later_answer_lists_is_no_longer_someone_elses() {
+    let world = World::new().await;
+    world.accounts.lock().unwrap().clear();
+    world.sent("mine", "1").await;
+    assert_eq!((world.reads(), world.untold()), (1, 0), "someone else's");
+    *world.accounts.lock().unwrap() = vec!["mine"];
+    tokio::time::advance(Duration::from_secs(61)).await;
+    world.sent("stranger", "2").await;
+    assert_eq!(world.reads(), 2);
+    world.sent("mine", "3").await;
+    world.delivers(1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_nobody_can_tell_while_the_relay_stops_is_not_answered_200() {
+    let world = World::new().await;
+    world.shut();
+    let event = tokio::spawn(world.answer("mine", "1", Instant::now()));
+    until("the read", || world.reads() == 1).await;
+    world.relay.shutdown(Duration::ZERO).await;
+    tokio::time::advance(Duration::from_millis(3_001)).await;
+    until("an answer", || event.is_finished()).await;
+    assert!(matches!(
+        event.await.unwrap(),
+        Err(WebhookError::ShuttingDown)
+    ));
+    assert_eq!(
+        world.untold(),
+        0,
+        "it is not lost: the next process may get it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn someone_elses_event_while_the_relay_stops_is_answered_200() {
+    let world = World::new().await;
+    world.sent("stranger", "1").await;
+    world.relay.shutdown(Duration::ZERO).await;
+    world.sent("stranger", "2").await;
+    assert_eq!(world.untold(), 0);
 }

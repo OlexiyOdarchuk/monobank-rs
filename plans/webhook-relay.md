@@ -694,8 +694,10 @@ of others the owner follows; those never appear in client-info.
   a call. An account known already is looked up first, whatever the time and without
   waiting for a read. When it cannot be told within 3 s of the event's arrival whose the
   account is (the time is over, the read failed, or the last one was under 60 s ago), the
-  event is not relayed and one warning, without the id, says so. No read starts once that
-  time is over.
+  event is not relayed and one warning, without the id, says so; when the relay is
+  stopping by then, the answer is `503` and there is no warning. No read starts once that
+  time is over. A read only adds ids: an account that a later answer leaves out stays in
+  the set while the process runs.
 - Ids added explicitly (Rust: `relay_accounts`) are relayed too; an explicit opt-out
   (Rust: `relay_any_account`) relays every account and event types without an account.
 - An event of an account a read showed to be someone else's is answered 200 and processed by the local handler as

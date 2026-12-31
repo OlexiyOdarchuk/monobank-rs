@@ -85,7 +85,11 @@
 //! read was under a minute ago), the event is not relayed, and a `warn` event says so:
 //! one for each event, with the reason and without the account. It is still answered 200
 //! (an error answer could make the bank switch the webhook off), so the bank never
-//! delivers it again.
+//! delivers it again. Only while the relay is stopping is the answer 503, with no
+//! warning: a redelivery may reach the next process.
+//!
+//! An account a read has listed stays known until the process ends, also when a later
+//! answer leaves it out.
 //!
 //! Reads share the token's limit of one client-info call a minute:
 //! if your app read client-info less than a minute ago, the relay's first read gets 429,
@@ -1278,6 +1282,10 @@ impl Relay {
                      processed but not relayed"
                 );
                 return Ok(());
+            }
+            // Not lost yet: a redelivery may go to the next process.
+            Whose::Untold(_) if self.is_shutting_down() => {
+                return Err(WebhookError::ShuttingDown);
             }
             // One for each event, as for one that a full queue drops.
             Whose::Untold(why) => {

@@ -247,14 +247,13 @@ impl Known {
         None
     }
 
-    /// Keeps what a read of client-info that started at `started` told.
+    /// Keeps what a read of client-info that started at `started` told. Ids are only
+    /// added: one that an answer leaves out (it was incomplete, a jar was closed) is
+    /// still the owner's, and its events must not stop without a word.
     fn remember(&mut self, info: &ClientInfo, started: Instant) {
-        self.ids = info
-            .accounts
-            .iter()
-            .map(|a| a.id.as_str().to_owned())
-            .chain(info.jars.iter().map(|j| j.id.as_str().to_owned()))
-            .collect();
+        let accounts = info.accounts.iter().map(|a| a.id.as_str());
+        let jars = info.jars.iter().map(|j| j.id.as_str());
+        self.ids.extend(accounts.chain(jars).map(str::to_owned));
         self.client_id = Some(info.client_id.as_str().to_owned());
         self.read_at = Some(started);
     }

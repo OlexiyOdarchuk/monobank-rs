@@ -1800,7 +1800,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   the list even when its event gave up; `shutdown` does not wait for it. An event whose
   account could not be told (time over, the read failed, the last one under a minute ago)
   is not relayed, still 200, with one `warn` for each event (`Notice::Untold`: the reason,
-  no id). The reads share the token's client-info limit with the app; ids a read that
+  no id); when the relay is stopping by then, it is 503 (`ShuttingDown`) and no `warn`.
+  Reads only add ids: an account that a later answer leaves out stays known. The reads share the token's client-info limit with the app; ids a read that
   started after their event did not list are remembered as not the owner's (at most 1024)
   and give no `warn`. Relayed too:
   `relay_accounts`; `relay_any_account` turns
