@@ -23,6 +23,12 @@ call on the thread that asked for it. The clients are in the `blocking` module o
 on), with the same calls, retries and errors as the async ones. A statement stream is an
 iterator here (`statement_iter`).
 
+Two connection settings differ ([HTTP client and TLS](/rust/en/solutions/http-and-tls/)):
+
+- a SOCKS proxy from the environment cannot be used: the client returns an error;
+- `root_certificate` replaces the system's root certificates with yours instead of adding
+  to them.
+
 ## Fetch exchange rates
 
 <Example example="monobank/blocking#client" />
@@ -30,7 +36,7 @@ iterator here (`statement_iter`).
 The bank updates the rates at most once in 5 minutes, so build the client once and reuse
 it. Clients that make the same call should share a limiter: give each a clone of the same
 `Arc`. A new limiter for every call holds nothing back. The limiter lives in the memory of
-one process: if several processes use a token, you have to pace them together yourself.
+one process: if several processes call the bank, you have to pace them together yourself.
 [Rate limits](/rust/en/solutions/rate-limits/).
 
 ## Check a personal webhook
@@ -39,6 +45,10 @@ The ready webhook receivers come with the async client only. In a synchronous ha
 check the signature and read the event with two functions:
 
 <Example example="monobank/blocking#handler" />
+
+Ask for the key with a client that does not have the limiter of the rates, such as
+`PublicClient::new()`: that limiter counts every call of its client, so the key would wait
+up to 5 minutes after the rates.
 
 The rest is your code's job:
 
@@ -53,5 +63,5 @@ The rest is your code's job:
 ## Both clients at once
 
 `blocking` can be on next to the default `tokio` feature. Inside an async server use the
-async client: a blocking call holds its thread until the answer comes, so it needs a thread
-of its own. Only the async client sends reports of undocumented API behaviour.
+async client: a blocking call holds its thread until the answer comes, so run it with
+`tokio::task::spawn_blocking`. Only the async client sends reports of undocumented API behaviour.

@@ -4,12 +4,16 @@
 //! `cargo run -p monobank --example blocking --no-default-features --features personal,blocking,rustls`
 
 // region: client
-use monobank::{IntervalLimiter, personal::blocking::PublicClient};
+use monobank::{IntervalLimiter, RetryPolicy, personal::blocking::PublicClient};
 use std::{sync::Arc, time::Duration};
 
 fn main() -> monobank::Result<()> {
     let limiter = Arc::new(IntervalLimiter::new(Duration::from_secs(300)));
-    let client = PublicClient::builder().rate_limiter(limiter).build()?;
+    // No repeats: they would wait for the limiter too, 5 minutes each.
+    let client = PublicClient::builder()
+        .retry(RetryPolicy::none())
+        .rate_limiter(limiter)
+        .build()?;
     let rates = client.rates()?;
     println!("{} currency pairs", rates.len());
     Ok(())
@@ -20,6 +24,10 @@ fn main() -> monobank::Result<()> {
 use monobank::personal::{ServerKey, webhook};
 
 /// The bank's key, to fetch at start-up and keep.
+///
+/// Ask for it with a client that does not have the limiter of the rates, such as
+/// [`PublicClient::new`]: that limiter counts every call of its client, so the key
+/// would wait up to 5 minutes after the rates.
 ///
 /// # Errors
 /// As [`PublicClient::server_key`].

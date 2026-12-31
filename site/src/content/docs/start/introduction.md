@@ -7,7 +7,8 @@ sidebar:
 counterpart: start/introduction
 ---
 
-monobank-rs є асинхронним Rust SDK для публічних API [monobank](https://monobank.ua).
+monobank-rs є Rust SDK для публічних API [monobank](https://monobank.ua), з асинхронними й
+блокувальними клієнтами.
 SDK **неофіційний**: банк його не створював і не схвалював.
 
 З API банку легко почати, а от у продакшні вилазять подробиці. Виписка за раз віддає не

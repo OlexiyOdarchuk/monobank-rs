@@ -6,6 +6,7 @@ tests do not count.
 
 from pathlib import Path
 import subprocess
+import tomllib
 import unittest
 
 
@@ -13,6 +14,29 @@ ROOT = Path(__file__).resolve().parents[1]
 APIS = "personal,corporate,acquiring,installment,business,openbanking"
 ASYNC = {"tokio", "reqwest", "hyper"}
 BLOCKING = {"ureq"}
+
+
+class FacadeForwarding(unittest.TestCase):
+    """The manifest itself: a graph stays clean when a feature is forwarded to nobody."""
+
+    @classmethod
+    def setUpClass(cls):
+        manifest = ROOT / "crates" / "monobank" / "Cargo.toml"
+        cls.features = tomllib.loads(manifest.read_text(encoding="utf-8"))["features"]
+
+    def test_passed_to_core_and_to_every_api_that_is_on(self):
+        for feature in ("std", "tokio", "blocking", "rustls", "native-tls"):
+            wanted = [f"monobank-core/{feature}"]
+            # `?/`: a plain `/` would turn the API on.
+            wanted += [f"monobank-{api}?/{feature}" for api in APIS.split(",")]
+            for entry in wanted:
+                with self.subTest(feature=feature, entry=entry):
+                    self.assertIn(entry, self.features[feature])
+
+    def test_what_only_the_async_client_has_turns_it_on(self):
+        for feature in ("autoreport", "reqwest-0_13", "axum", "actix-web"):
+            with self.subTest(feature=feature):
+                self.assertIn("tokio", self.features[feature])
 
 
 def dependencies(*flags):

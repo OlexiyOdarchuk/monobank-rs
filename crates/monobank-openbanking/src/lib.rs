@@ -147,8 +147,8 @@
 //!   a certificate uses it, also next to `native-tls` (other clients of the build keep
 //!   native-tls). The key may be PKCS#8, SEC1 (EC) or PKCS#1 (RSA).
 //! - `native-tls` alone: the platform's TLS. It does not turn a client on: with
-//!   `default-features = false` add `tokio` or `blocking` (the `monobank` crate turns
-//!   `tokio` on by itself). The key must be PKCS#8, and on macOS RSA
+//!   `default-features = false` add `tokio` or `blocking` (with the `monobank` crate,
+//!   name one of them too). The key must be PKCS#8, and on macOS RSA
 //!   (the test desk issues ECDSA certificates). On Windows schannel cannot present a
 //!   client certificate given as PEM, so `ClientBuilder::build` refuses it and asks
 //!   for the `rustls` feature.
