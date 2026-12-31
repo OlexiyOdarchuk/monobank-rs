@@ -21,10 +21,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let accounts = client.accounts().await?;
     for account in &accounts {
         // The balance is the bank's exact decimal, never a float.
-        println!(
-            "{:?} {} {}",
-            account.iban, account.balance, account.currency
-        );
+        match account.currency {
+            Some(currency) => println!("{:?} {} {currency}", account.iban, account.balance),
+            None => println!("{:?} {} (unknown currency)", account.iban, account.balance),
+        }
     }
     // endregion
 

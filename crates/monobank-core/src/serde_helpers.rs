@@ -259,6 +259,31 @@ where
     }
 }
 
+/// A field a model can do without and the SDK wants to hear of when it is odd: `None` when
+/// it is missing, `null` or blank, and also when it does not read as a `T`, which a report
+/// of undocumented behaviour then names with the JSON type it came as
+/// ([`note_misfit`](crate::__private::note_misfit)). For a single value, not an object: the
+/// report does not look inside. Internal to the SDK's crates.
+///
+/// # Errors
+///
+/// Only the deserializer's own.
+#[doc(hidden)]
+pub fn readable_or_noted<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: de::DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value
+        .filter(|value| !value.as_str().is_some_and(crate::is_blank))
+        .and_then(|value| {
+            T::deserialize(&value)
+                .inspect_err(|_| crate::__private::note_misfit(&value))
+                .ok()
+        }))
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;

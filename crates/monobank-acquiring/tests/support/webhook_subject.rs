@@ -132,6 +132,8 @@ impl Subject for Acquiring {
             but(r#","ccy":980"#, ""),
             but("980", "null"),
             but("980", "0"),
+            but("980", "1000"),
+            refund("1000"),
             // No currency code is negative or that large.
             but("980", "-5"),
             but("980", "3000000000"),

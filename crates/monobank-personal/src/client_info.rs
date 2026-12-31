@@ -318,9 +318,10 @@ pub struct Account {
     )]
     pub account_type: Option<AccountType>,
     /// The currency of the account (`currencyCode`).
+    /// `None` if the answer has none or sends what is no code, such as 0.
     #[serde(
         default,
-        deserialize_with = "crate::wire::readable",
+        deserialize_with = "monobank_core::serde_helpers::readable_or_noted",
         skip_serializing_if = "Option::is_none"
     )]
     pub currency_code: Option<Currency>,
@@ -411,7 +412,7 @@ pub struct Jar {
     /// The currency of the jar (`currencyCode`).
     #[serde(
         default,
-        deserialize_with = "crate::wire::readable",
+        deserialize_with = "monobank_core::serde_helpers::readable_or_noted",
         skip_serializing_if = "Option::is_none"
     )]
     pub currency_code: Option<Currency>,

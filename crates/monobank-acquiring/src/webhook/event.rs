@@ -71,7 +71,7 @@ impl Eq for BodyDigest {}
 /// # Errors
 ///
 /// [`InvalidBody`] if the body is not JSON of an invoice: an `invoiceId`, `status`,
-/// `amount` or `ccy` that is missing, empty or of another type (a `ccy` of 0 too), another
+/// `amount` or `ccy` that is missing, empty or of another type (a `ccy` of 0 or above 999 too), another
 /// amount that cannot be read, or a key that came twice at any depth. It never quotes the body. The bank signed it, so it may be a payment all the
 /// same: keep the body and alert someone, as the [`Receiver`](super::Receiver)'s
 /// `WebhookEvent::Unparsed` asks.
@@ -139,8 +139,14 @@ fn own_reason(body: &[u8]) -> Option<String> {
         };
         return Some(format!("{name}: expected a string, got {got}"));
     }
-    (fields.get("ccy")?.as_u64() == Some(0))
-        .then(|| "ccy: a value of the right type that could not be read".to_owned())
+    let ccy = fields
+        .get("ccy")
+        .filter(|ccy| crate::answer::is_zero(ccy))?;
+    Some(if ccy.is_string() {
+        "ccy: expected an integer, got a string".to_owned()
+    } else {
+        "ccy: a value of the right type that could not be read".to_owned()
+    })
 }
 
 /// The key that tells one state of an invoice from another, so a redelivery of the

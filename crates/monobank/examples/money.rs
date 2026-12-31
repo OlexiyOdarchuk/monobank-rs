@@ -17,7 +17,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // integer. The currency travels next to it, as an ISO 4217 number (980).
     let balance = Money::new(12_550, Currency::UAH);
     assert_eq!(balance.to_string(), "125.50 UAH");
-    assert_eq!(Currency::new(980), Currency::UAH);
+    assert_eq!(Currency::new(980), Some(Currency::UAH));
+    // A code is from 1 to 999; any other number is no currency.
+    assert_eq!(Currency::new(0), None);
     // endregion
 
     // region: parse

@@ -78,7 +78,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 /// account whose balance does not read as money of its currency is skipped.
 fn pick_sender(accounts: &[Account], amount: Money) -> Option<&Account> {
     accounts.iter().find(|account| {
-        account.currency == amount.currency()
+        account.currency == Some(amount.currency())
             && account
                 .balance_money()
                 .is_ok_and(|balance| balance.minor() >= amount.minor())
@@ -96,6 +96,7 @@ async fn balances(client: &Client) -> Result<(), Box<dyn Error>> {
     };
     // One account by its IBAN: a fresh balance right before paying.
     let account = client.account(&sender.iban).await?;
+    let currency = account.currency.ok_or("the account has no currency")?;
     println!("{:?}: {}", account.iban, account.balance_money()?);
 
     // The balance at the end of each day, both ends included, in Kyiv's calendar.
@@ -106,7 +107,7 @@ async fn balances(client: &Client) -> Result<(), Box<dyn Error>> {
         .await?
     {
         // `is_final`: every operation of that day is done; today's may still change.
-        let balance = day.balance_in(account.currency)?;
+        let balance = day.balance_in(currency)?;
         // `None` only if the bank wrote no readable date.
         let date = day.date.map(|date| date.to_string()).unwrap_or_default();
         println!("{date} {balance} final: {}", day.is_final);

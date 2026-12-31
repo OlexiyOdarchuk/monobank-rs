@@ -369,8 +369,12 @@ pub struct PaymentStatus {
     /// normally sends it; `None` means the answer left it out, not zero.
     #[serde(default, deserialize_with = "crate::wire::readable")]
     pub amount: Option<i64>,
-    /// Payment currency. The bank normally sends it.
-    #[serde(default, deserialize_with = "crate::wire::readable")]
+    /// Payment currency. The bank normally sends it; `None` also for what is no code, such
+    /// as 0.
+    #[serde(
+        default,
+        deserialize_with = "monobank_core::serde_helpers::readable_or_noted"
+    )]
     pub ccy: Option<Currency>,
     /// Payment purpose.
     #[serde(default, deserialize_with = "crate::wire::readable")]

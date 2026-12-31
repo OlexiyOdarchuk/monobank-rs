@@ -79,14 +79,6 @@ impl fmt::Debug for StatementUltimateDebit {
     }
 }
 
-/// A currency as the statement writes it, or `None` for anything else.
-fn lenient_currency<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Currency>, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(Currency::deserialize(value).ok())
-}
-
 /// A time in Unix seconds, or `None` for anything else.
 fn lenient_seconds<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -135,10 +127,11 @@ pub struct StatementItem {
     pub amount: i64,
     /// The currency (`currencyCode`). The spec documents the ISO number as text
     /// (`"980"`); go-monobank-sdk saw the letter code (`"UAH"`). Both are read;
-    /// `None` if the field is missing or neither, so one odd row cannot fail a page.
+    /// `None` if the field is missing or neither (`"0"` and `"1000"` are no codes), so
+    /// one odd row cannot fail a page.
     #[serde(
         default,
-        deserialize_with = "lenient_currency",
+        deserialize_with = "monobank_core::serde_helpers::readable_or_noted",
         skip_serializing_if = "Option::is_none"
     )]
     pub currency_code: Option<Currency>,

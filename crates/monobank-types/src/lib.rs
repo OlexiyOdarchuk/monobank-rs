@@ -23,17 +23,18 @@
 //! # Currencies
 //!
 //! [`Currency`] wraps the number the bank sends. Every active ISO 4217 code is a
-//! constant ([`Currency::UAH`], [`Currency::USD`], [`Currency::EUR`], ...). A code that
-//! is not in the table is still a valid `Currency`, because the bank may send one, so
-//! decoding never fails on an unfamiliar currency.
+//! constant ([`Currency::UAH`], [`Currency::USD`], [`Currency::EUR`], ...). A code is a
+//! number from 1 to 999. One that is not in the table is still a valid `Currency`, because
+//! the bank may send it, so decoding never fails on an unfamiliar currency; 0 and numbers
+//! above 999 are no currency anywhere: not in the constructor, in text or in JSON.
 //!
 //! ```
 //! use monobank_types::Currency;
 //!
-//! let currency = Currency::new(980); // from `"currencyCode": 980`
-//! assert_eq!(currency, Currency::UAH);
-//! assert_eq!(currency.to_string(), "UAH");
-//! assert_eq!(currency.decimals(), 2);
+//! assert_eq!(Currency::new(980), Some(Currency::UAH)); // from `"currencyCode": 980`
+//! assert_eq!(Currency::UAH.to_string(), "UAH");
+//! assert_eq!(Currency::UAH.decimals(), 2);
+//! assert_eq!(Currency::new(0), None);
 //!
 //! // corp-api sends the currency as text, either way.
 //! assert_eq!("UAH".parse::<Currency>(), Ok(Currency::UAH));
@@ -183,6 +184,6 @@ mod money;
 #[cfg(feature = "serde")]
 mod serde_impls;
 
-pub use currency::{Currency, ParseCurrencyError};
+pub use currency::{Currency, CurrencyCodeError, ParseCurrencyError};
 pub use mcc::{Category, Mcc};
 pub use money::{Money, MoneyError, ParseMoneyError};

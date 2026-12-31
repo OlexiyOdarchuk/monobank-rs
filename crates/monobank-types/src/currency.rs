@@ -11,10 +11,14 @@ use core::str::FromStr;
 /// mixed up with an amount or an MCC, and knows the alpha-3 name and the number of
 /// decimals of the codes in the ISO table.
 ///
-/// A code that is not in the table is still a valid `Currency`: the bank may send a code
-/// this version of the SDK has never heard of, and decoding must not fail because of it.
-/// Such a code has no alpha-3 name ([`alpha3`](Self::alpha3) is `None`), prints as its
-/// number and has [2 decimals](Self::decimals).
+/// A code is a number from 1 to 999: ISO 4217 gives it three digits, and `000` is none of
+/// them. The rule is the same in [`Currency::new`], in text and in JSON, so there is no
+/// `Currency` outside the range to read or to send.
+///
+/// A code in the range that is not in the table is still a valid `Currency`: the bank may
+/// send a code this version of the SDK has never heard of, and decoding must not fail
+/// because of it. Such a code has no alpha-3 name ([`alpha3`](Self::alpha3) is `None`),
+/// prints as its number and has [2 decimals](Self::decimals).
 ///
 /// The table is ISO 4217 "list one" (the current list of the maintenance agency, SIX,
 /// published 2026-09-17) plus the codes withdrawn since 2017-01: every code in it is an
@@ -50,10 +54,11 @@ use core::str::FromStr;
 /// use monobank_types::Currency;
 ///
 /// // An old statement with the Bulgarian lev (975) still reads, with its name.
-/// let lev = Currency::new(975);
+/// let lev: Currency = "975".parse()?;
 /// assert_eq!(lev.alpha3(), Some("BGN"));
 /// assert_eq!(lev.decimals(), 2);
 /// assert_eq!("BGN".parse::<Currency>(), Ok(lev));
+/// # Ok::<(), monobank_types::ParseCurrencyError>(())
 /// ```
 ///
 /// Naming the constant of a withdrawn code is a compiler warning:
@@ -71,10 +76,9 @@ use core::str::FromStr;
 /// use monobank_types::Currency;
 ///
 /// // From the bank's number.
-/// let uah = Currency::new(980);
-/// assert_eq!(uah, Currency::UAH);
-/// assert_eq!(uah.alpha3(), Some("UAH"));
-/// assert_eq!(uah.to_string(), "UAH");
+/// assert_eq!(Currency::new(980), Some(Currency::UAH));
+/// assert_eq!(Currency::UAH.alpha3(), Some("UAH"));
+/// assert_eq!(Currency::UAH.to_string(), "UAH");
 ///
 /// // From text: the alpha-3 name or the number, as corp-api sends either.
 /// assert_eq!("USD".parse::<Currency>(), Ok(Currency::USD));
@@ -86,10 +90,16 @@ use core::str::FromStr;
 /// assert_eq!(Currency::BHD.decimals(), 3);
 ///
 /// // A code the table does not know still works.
-/// let odd = Currency::new(7777);
+/// let odd = Currency::try_from(777)?;
 /// assert_eq!(odd.alpha3(), None);
-/// assert_eq!(odd.to_string(), "7777");
+/// assert_eq!(odd.to_string(), "777");
 /// assert_eq!(odd.decimals(), 2);
+///
+/// // A number that cannot be a code does not.
+/// assert_eq!(Currency::new(0), None);
+/// assert_eq!(Currency::new(1000), None);
+/// assert!("7777".parse::<Currency>().is_err());
+/// # Ok::<(), monobank_types::CurrencyCodeError>(())
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[doc(alias = "currencyCode")]
@@ -99,13 +109,41 @@ use core::str::FromStr;
 pub struct Currency(u16);
 
 impl Currency {
-    /// Wraps an ISO 4217 numeric code. Every number is accepted, known to the table or not.
+    /// The largest numeric code: ISO 4217 gives a code three digits.
+    const MAX_NUMERIC: u16 = 999;
+
+    /// Wraps an ISO 4217 numeric code, a number from 1 to 999, known to the table or not.
+    /// `None` for 0 and for anything above 999, which cannot be a code.
+    ///
+    /// `Currency::try_from` does the same with an error in place of `None`. For a currency
+    /// you know in advance use its constant, such as [`Currency::UAH`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use monobank_types::Currency;
+    ///
+    /// assert_eq!(Currency::new(980), Some(Currency::UAH));
+    /// assert_eq!(Currency::new(0), None);
+    /// assert_eq!(Currency::new(1000), None);
+    ///
+    /// // It is `const`, so a code of your own is checked when it compiles.
+    /// const POINTS: Currency = match Currency::new(777) {
+    ///     Some(currency) => currency,
+    ///     None => panic!("not a currency code"),
+    /// };
+    /// assert_eq!(POINTS.numeric(), 777);
+    /// ```
     #[must_use]
-    pub const fn new(numeric: u16) -> Self {
-        Self(numeric)
+    pub const fn new(numeric: u16) -> Option<Self> {
+        if numeric >= 1 && numeric <= Self::MAX_NUMERIC {
+            Some(Self(numeric))
+        } else {
+            None
+        }
     }
 
-    /// The ISO 4217 numeric code: `980` for [`Currency::UAH`].
+    /// The ISO 4217 numeric code, from 1 to 999: `980` for [`Currency::UAH`].
     #[must_use]
     pub const fn numeric(self) -> u16 {
         self.0
@@ -118,8 +156,9 @@ impl Currency {
     /// ```
     /// use monobank_types::Currency;
     ///
-    /// assert_eq!(Currency::new(840).alpha3(), Some("USD"));
-    /// assert_eq!(Currency::new(7777).alpha3(), None);
+    /// assert_eq!(Currency::USD.alpha3(), Some("USD"));
+    /// assert_eq!("777".parse::<Currency>()?.alpha3(), None);
+    /// # Ok::<(), monobank_types::ParseCurrencyError>(())
     /// ```
     #[must_use]
     pub fn alpha3(self) -> Option<&'static str> {
@@ -143,7 +182,8 @@ impl Currency {
     /// assert_eq!(Currency::JPY.decimals(), 0);
     /// assert_eq!(Currency::BHD.decimals(), 3);
     /// assert_eq!(Currency::CLF.decimals(), 4);
-    /// assert_eq!(Currency::new(7777).decimals(), 2); // not in the table
+    /// assert_eq!("777".parse::<Currency>()?.decimals(), 2); // not in the table
+    /// # Ok::<(), monobank_types::ParseCurrencyError>(())
     /// ```
     #[must_use]
     pub fn decimals(self) -> u8 {
@@ -479,7 +519,7 @@ struct Entry {
 }
 
 impl fmt::Display for Currency {
-    /// The alpha-3 code (`UAH`), or the number (`7777`) for a code that is not in the
+    /// The alpha-3 code (`UAH`), or the number (`777`) for a code that is not in the
     /// table. [`FromStr`] reads both back.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.alpha3() {
@@ -498,9 +538,12 @@ impl fmt::Debug for Currency {
     }
 }
 
-impl From<u16> for Currency {
-    fn from(numeric: u16) -> Self {
-        Self(numeric)
+impl TryFrom<u16> for Currency {
+    type Error = CurrencyCodeError;
+
+    /// [`Currency::new`] with an error for a number that cannot be a code.
+    fn try_from(numeric: u16) -> Result<Self, Self::Error> {
+        Self::new(numeric).ok_or(CurrencyCodeError)
     }
 }
 
@@ -510,7 +553,22 @@ impl From<Currency> for u16 {
     }
 }
 
-/// The text is neither an alpha-3 code from the ISO table nor a number.
+/// The number cannot be an ISO 4217 code: it is 0 or above 999.
+///
+/// Returned by `Currency::try_from` (`Currency::try_from(1000)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct CurrencyCodeError;
+
+impl fmt::Display for CurrencyCodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not an ISO 4217 numeric code (a number from 1 to 999)")
+    }
+}
+
+impl core::error::Error for CurrencyCodeError {}
+
+/// The text is neither an alpha-3 code from the ISO table nor a number from 1 to 999.
 ///
 /// Returned by `Currency::from_str` (`"abc".parse::<Currency>()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -532,12 +590,12 @@ impl FromStr for Currency {
     ///
     /// corp-api sends the currency of a statement either way, so both are accepted. An
     /// alpha-3 code must be in the ISO table and written in capitals. A number must be
-    /// only digits and fit `u16`; it need not be in the table (see [`Currency`]).
+    /// only digits and from 1 to 999; it need not be in the table (see [`Currency`]).
     ///
     /// # Errors
     ///
     /// [`ParseCurrencyError`] for anything else: empty text, `"uah"`, `"XYZ"`, `"-980"`,
-    /// `"98a"`, `"70000"`.
+    /// `"98a"`, `"000"`, `"1000"`.
     ///
     /// # Examples
     ///
@@ -547,8 +605,10 @@ impl FromStr for Currency {
     /// assert_eq!("UAH".parse::<Currency>(), Ok(Currency::UAH));
     /// assert_eq!("980".parse::<Currency>(), Ok(Currency::UAH));
     /// assert_eq!("036".parse::<Currency>(), Ok(Currency::AUD));
-    /// assert_eq!("7777".parse::<Currency>(), Ok(Currency::new(7777)));
+    /// assert_eq!("777".parse::<Currency>().map(Currency::numeric), Ok(777));
     ///
+    /// assert!("000".parse::<Currency>().is_err());
+    /// assert!("1000".parse::<Currency>().is_err());
     /// assert!("uah".parse::<Currency>().is_err());
     /// assert!("XYZ".parse::<Currency>().is_err());
     /// assert!("".parse::<Currency>().is_err());
@@ -561,7 +621,7 @@ impl FromStr for Currency {
         if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
             return Err(ParseCurrencyError);
         }
-        s.parse::<u16>().map(Self).map_err(|_| ParseCurrencyError)
+        s.parse().ok().and_then(Self::new).ok_or(ParseCurrencyError)
     }
 }
 
@@ -575,6 +635,31 @@ pub(crate) fn known() -> impl Iterator<Item = Currency> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// A code in the range that is not in the table.
+    const UNLISTED: Currency = Currency(777);
+
+    #[test]
+    fn a_code_is_a_number_from_1_to_999() {
+        for code in [1, 7, 36, 777, 980, 998, 999] {
+            assert_eq!(Currency::new(code).map(Currency::numeric), Some(code));
+            assert_eq!(Currency::try_from(code).map(Currency::numeric), Ok(code));
+        }
+        for code in [0, 1000, 1001, 7777, 9999, u16::MAX] {
+            assert_eq!(Currency::new(code), None, "{code}");
+            assert_eq!(Currency::try_from(code), Err(CurrencyCodeError), "{code}");
+        }
+        const FOUND: Option<Currency> = Currency::new(980);
+        assert_eq!(FOUND, Some(Currency::UAH));
+    }
+
+    #[test]
+    fn the_code_error_names_the_range() {
+        assert_eq!(
+            CurrencyCodeError.to_string(),
+            "not an ISO 4217 numeric code (a number from 1 to 999)"
+        );
+    }
 
     #[test]
     fn decimals_of_the_main_currencies() {
@@ -617,14 +702,13 @@ mod tests {
             assert_eq!(currency.symbol(), None, "{currency}");
         }
         // Not in the table.
-        assert_eq!(Currency::new(7777).symbol(), None);
-        assert_eq!(Currency::new(0).symbol(), None);
+        assert_eq!(UNLISTED.symbol(), None);
     }
 
     #[test]
     fn a_symbol_names_one_currency_and_does_not_change_the_text_of_money() {
-        let signs: Vec<_> = (0..=999)
-            .filter_map(|code| Currency::new(code).symbol())
+        let signs: Vec<_> = (1..=999)
+            .filter_map(|code| Currency(code).symbol())
             .collect();
         let mut unique = signs.clone();
         unique.sort_unstable();
@@ -639,9 +723,8 @@ mod tests {
 
     #[test]
     fn decimals_of_an_unknown_code_is_two() {
-        assert_eq!(Currency::new(7777).decimals(), 2);
-        assert_eq!(Currency::new(0).decimals(), 2);
-        assert_eq!(Currency::new(u16::MAX).decimals(), 2);
+        assert_eq!(UNLISTED.decimals(), 2);
+        assert_eq!(Currency(1).decimals(), 2);
     }
 
     #[test]
@@ -736,25 +819,23 @@ mod tests {
     #[test]
     fn alpha3_of_known_and_unknown_codes() {
         assert_eq!(Currency::UAH.alpha3(), Some("UAH"));
-        assert_eq!(Currency::new(840).alpha3(), Some("USD"));
-        assert_eq!(Currency::new(7777).alpha3(), None);
-        assert_eq!(Currency::new(0).alpha3(), None);
+        assert_eq!(Currency(840).alpha3(), Some("USD"));
+        assert_eq!(UNLISTED.alpha3(), None);
     }
 
     #[test]
     fn display_is_alpha3_or_the_number() {
         assert_eq!(Currency::UAH.to_string(), "UAH");
-        assert_eq!(Currency::new(7777).to_string(), "7777");
-        assert_eq!(Currency::new(0).to_string(), "0");
+        assert_eq!(UNLISTED.to_string(), "777");
         // `Display` honours width, like the std types do.
         assert_eq!(format!("{:>5}|", Currency::UAH), "  UAH|");
-        assert_eq!(format!("{:<6}|", Currency::new(7)), "7     |");
+        assert_eq!(format!("{:<6}|", Currency(7)), "7     |");
     }
 
     #[test]
     fn debug_shows_the_number_and_the_name() {
         assert_eq!(format!("{:?}", Currency::UAH), "Currency(980 UAH)");
-        assert_eq!(format!("{:?}", Currency::new(7777)), "Currency(7777)");
+        assert_eq!(format!("{UNLISTED:?}"), "Currency(777)");
     }
 
     #[test]
@@ -778,14 +859,22 @@ mod tests {
             ("840", Some(Currency::USD)),
             ("036", Some(Currency::AUD)),
             ("36", Some(Currency::AUD)),
-            ("7777", Some(Currency::new(7777))),
-            ("0", Some(Currency::new(0))),
-            ("65535", Some(Currency::new(65535))),
+            ("777", Some(UNLISTED)),
+            ("1", Some(Currency(1))),
+            ("001", Some(Currency(1))),
+            ("999", Some(Currency::XXX)),
+            ("0", None),
+            ("000", None),
+            ("1000", None),
+            ("7777", None),
+            ("65535", None),
             ("XYZ", None),
             ("", None),
             ("uah", None),
             ("-980", None),
             ("+980", None),
+            ("980.0", None),
+            ("1e2", None),
             (" 980", None),
             ("980 ", None),
             ("98a", None),
@@ -809,7 +898,7 @@ mod tests {
 
     #[test]
     fn u16_conversions() {
-        assert_eq!(Currency::from(980), Currency::UAH);
+        assert_eq!(Currency::try_from(980), Ok(Currency::UAH));
         assert_eq!(u16::from(Currency::UAH), 980);
     }
 
@@ -855,9 +944,19 @@ mod tests {
 
     proptest! {
         #[test]
-        fn display_then_parse_gives_the_same_currency(code in any::<u16>()) {
-            let currency = Currency::new(code);
+        fn display_then_parse_gives_the_same_currency(code in 1_u16..=999) {
+            let currency = Currency::new(code).expect("a code");
             prop_assert_eq!(currency.to_string().parse::<Currency>(), Ok(currency));
+            prop_assert_eq!(code.to_string().parse::<Currency>(), Ok(currency));
+            prop_assert_eq!(format!("{code:03}").parse::<Currency>(), Ok(currency));
+        }
+
+        #[test]
+        fn every_way_to_a_currency_has_one_rule(code in any::<u16>()) {
+            let valid = (1..=999).contains(&code);
+            prop_assert_eq!(Currency::new(code).is_some(), valid);
+            prop_assert_eq!(Currency::try_from(code).is_ok(), valid);
+            prop_assert_eq!(code.to_string().parse::<Currency>().is_ok(), valid);
         }
 
         #[test]
@@ -866,8 +965,8 @@ mod tests {
         }
 
         #[test]
-        fn decimals_never_exceed_four(code in any::<u16>()) {
-            prop_assert!(Currency::new(code).decimals() <= 4);
+        fn decimals_never_exceed_four(code in 1_u16..=999) {
+            prop_assert!(Currency(code).decimals() <= 4);
         }
     }
 }

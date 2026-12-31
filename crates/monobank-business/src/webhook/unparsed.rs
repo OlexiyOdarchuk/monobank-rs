@@ -111,7 +111,8 @@ fn known_key(key: &str) -> bool {
 
 /// A signed payment event this SDK could not read: a field of another JSON type than
 /// the spec gives (`amount: "PRIVATE"`, `reverse: null`), a field missing or
-/// repeated, an empty payment id, currency or status, a body that is not JSON, or an `X-Bank-Event-Type`
+/// repeated, an empty payment id, currency or status, a currency that is a number and no
+/// code (`"0"`, `"1000"`), a body that is not JSON, or an `X-Bank-Event-Type`
 /// the spec does not list (what such a payment means for the company is not known,
 /// however well its body reads). The bank signed it, so the receiver answers it 200
 /// once your handler succeeds, as any event. A 400 would lose it: corp-api does not
@@ -469,7 +470,7 @@ impl<'de> Visitor<'de> for KeyText {
 
 /// Why `body` was not read as a payment event. The checks run in [`FIELDS`] order, so
 /// the first field that is wrong is named; what the JSON types allow but the SDK
-/// still refuses (an empty id or currency, a time out of range) is checked after them.
+/// still refuses (an empty id or currency, a currency or time out of range) is checked after them.
 pub(super) fn reason_of(body: &[u8]) -> String {
     if std::str::from_utf8(body).is_err() {
         return "the body holds bytes that are not UTF-8".to_owned();
@@ -516,6 +517,12 @@ pub(super) fn reason_of(body: &[u8]) -> String {
         if matches!(field(name), Some(Node::Str)) && blank_string(body, name) {
             return format!("payment.{name}: empty");
         }
+    }
+    if payment_strings(body)
+        .and_then(|payment| payment.currency_code)
+        .is_some_and(|code| super::is_number_but_no_code(&code))
+    {
+        return "payment.currencyCode: an integer out of range".to_owned();
     }
     for name in ["time", "completedTime"] {
         if let Some(Node::Number(text)) = field(name)
@@ -580,10 +587,15 @@ fn decodes<'a, T: serde::Deserialize<'a>>(body: &'a [u8]) -> Option<T> {
     serde_json::from_slice(body).ok()
 }
 
-/// Whether the string `payment.<name>` is blank. The [`Node`] keeps no string values,
-/// so it is read again here, and only its blankness leaves this function.
+/// The strings of the payment whose values are looked at. The [`Node`] keeps none, so they
+/// are read again here; they stay inside [`reason_of`].
+fn payment_strings(body: &[u8]) -> Option<StringFields> {
+    decodes::<Strings>(body).map(|strings| strings.payment)
+}
+
+/// Whether the string `payment.<name>` is blank.
 fn blank_string(body: &[u8], name: &str) -> bool {
-    let Some(Strings { payment }) = decodes::<Strings>(body) else {
+    let Some(payment) = payment_strings(body) else {
         return false;
     };
     let value = match name {

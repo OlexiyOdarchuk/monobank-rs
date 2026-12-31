@@ -230,8 +230,7 @@ impl Filter {
     }
 
     /// Only events whose item has one of these `currencyCode`s, as the bank sent it
-    /// (`currencyCodes`). Replaces the list set before. Codes above 999 are refused when
-    /// the receiver is built.
+    /// (`currencyCodes`). Replaces the list set before.
     #[must_use]
     pub fn currency_codes(mut self, currencies: impl IntoIterator<Item = Currency>) -> Self {
         self.currency_codes = Some(currencies.into_iter().map(Currency::numeric).collect());
@@ -516,14 +515,6 @@ impl Filter {
             ));
         }
         has_values("currencyCodes", self.currency_codes.as_deref())?;
-        if let Some(codes) = &self.currency_codes
-            && codes.iter().any(|&code| code > MAX_CURRENCY_CODE)
-        {
-            return Err(FilterError::field(
-                "currencyCodes",
-                "a list of integers from 0 to 999",
-            ));
-        }
         has_values("mcc", self.mcc.as_deref())?;
         for entry in self.mcc.iter().flatten() {
             let (from, to) = entry.bounds();

@@ -314,7 +314,13 @@ pub struct Account {
     )]
     pub account_type: Option<AccountType>,
     /// The currency of the account (`currencyCode`).
-    pub currency_code: Currency,
+    /// `None` if the answer has none or sends what is no code, such as 0.
+    #[serde(
+        default,
+        deserialize_with = "monobank_core::serde_helpers::readable_or_noted",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub currency_code: Option<Currency>,
     /// What cashback is paid in (`cashbackType`; personal accounts with `s`).
     #[serde(
         default,
@@ -340,18 +346,16 @@ pub struct Account {
 }
 
 impl Account {
-    /// The balance as [`Money`], if the access shows it.
+    /// The balance as [`Money`], if the access shows it and the currency is there.
     #[must_use]
     pub fn balance(&self) -> Option<Money> {
-        self.balance
-            .map(|balance| Money::new(balance, self.currency_code))
+        Some(Money::new(self.balance?, self.currency_code?))
     }
 
-    /// The credit limit as [`Money`], if the access shows it.
+    /// The credit limit as [`Money`], if the access shows it and the currency is there.
     #[must_use]
     pub fn credit_limit(&self) -> Option<Money> {
-        self.credit_limit
-            .map(|limit| Money::new(limit, self.currency_code))
+        Some(Money::new(self.credit_limit?, self.currency_code?))
     }
 }
 
