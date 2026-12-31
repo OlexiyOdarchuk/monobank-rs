@@ -40,7 +40,8 @@ change with their content, so not a year; the rest of the hub is revalidated on 
 | Path | What it is |
 |---|---|
 | `src/worker.js` | The Worker. Plain JavaScript, no build step, no dependencies. |
-| `src/report.js` | `POST /report/v1` and the hourly cron that opens the reports which waited. |
+| `src/report.js` | `POST /report/v1`, which checks and stores a report, and the hourly cron, which opens and updates the issues. |
+| `report/hidden.json` | The hidden fields: a hidden field always shows as a string, without class and length (#457). The crate has the same list. |
 | `report/where.json`, `report/fields.json` | The closed vocabulary shared with go-monobank-sdk: every `where` (endpoint or webhook kind) and every JSON name a report may hold. monobank-core's tests check its own copy (`crates/monobank-core/src/report/vocabulary.json`) against them; `scripts/report-vocab.py` rebuilds all three after a spec change. |
 | `wrangler.toml` | Name, custom domain, static assets (`hub/`), and the variables below. |
 | `hub/` | The hub: two HTML pages, a 404 page, one CSS file, `theme.js` (the theme, applied before the first paint) and `hub.js` (the theme button and the copy buttons), the courier icons (`*-bare-light.svg`, `*-bare-dark.svg`, copies from `assets/brand`), the fonts in `hub/fonts/` with their licence texts (copies from `assets/fonts`), link previews. |
@@ -49,7 +50,8 @@ change with their content, so not a year; the rest of the hub is revalidated on 
 | `hub/favicon.svg`, `favicon-32.png`, `favicon.ico`, `apple-touch-icon.png` | The favicon: the passing picture (Ferris, the card and the gopher) cut square. `favicon.svg` is `assets/brand/passing-air-favicon.svg` (written by `scripts/brand-bare.mjs`): the black card in every browser theme, no plate. The raster files are on a paper-coloured plate, so that the black card does not vanish on a dark tab strip. |
 | `scripts/make-favicons.mjs` | Renders the raster icons with headless Chrome and copies the SVG: `node scripts/make-favicons.mjs` from `edge/`, after the picture changes, then commit the files. |
 | `scripts/inline-art.mjs` | Pastes `assets/brand/passing-air-bare.svg` into both hub pages. Run it after that picture changes (first `node scripts/brand-bare.mjs` from the repository root, which writes the bare files from the originals). |
-| `test/` | `node --test`: the routing, headers and root files (`worker.test.mjs`), the hub pages (`hub.test.mjs`), and the report endpoint (`reports.test.mjs`, against go-monobank-sdk's goldens in `crates/monobank-core/tests/fixtures/reports/`). |
+| `test/` | `node --test`: the routing, headers and root files (`worker.test.mjs`), the hub pages (`hub.test.mjs`), the report endpoint (`reports.test.mjs`, against go-monobank-sdk's goldens in `crates/monobank-core/tests/fixtures/reports/`), and its queue when KV and GitHub fail (`queue.test.mjs`). |
+| `doubles/cloud.mjs` | KV and GitHub for those tests, on a clock of their own: late reads, one write a second for a key, a day's limit, failures, and runs that stop anywhere. |
 
 ## Variables (`[vars]` in `wrangler.toml`)
 
@@ -96,29 +98,52 @@ report holds names and JSON types only. The Worker:
 
 - rejects the whole report with 400 when any part is outside the closed vocabulary
   (`src/report.js`, `report/*.json`), with 413 over 16 KiB, 415 for a type other than
-  `application/json`, and 429 when one sender passes 30 an hour (counted in memory only);
-- computes the signature itself, `sha256("v1|kind|where|expected|got|action")`, and keeps
-  one entry per `repo|signature` in KV: the checked report, a counter, the SDK versions,
-  the issue number, the first and last day. No IP or other identifier is stored;
+  `application/json`, and 429 when one sender passes 30 an hour (an IPv6 sender is its /64).
+  Each running instance of the Worker counts for itself, in memory, so a sender that reaches
+  several instances may send more;
+- computes the signature itself, `sha256("v1|kind|where|expected|got|action")`, and stores
+  the checked report in KV. It asks GitHub for nothing. A repeat of a signature is a write
+  only when it is the first of a UTC day or comes from a new SDK version;
+- keeps at most 100 reports waiting. A new signature that finds no place gets 503 and is not
+  stored; the SDKs only log that, and a later process sends the report again.
+
+The hourly cron (`[triggers]` in `wrangler.toml`) does the rest, so an issue appears within
+about an hour of the report, or on a later day when more than 5 wait. It:
+
 - opens one issue per signature in the sending SDK's repository, with the labels
   `undocumented behaviour` and `autoreport`, the title and body written from the checked
   parts in the layout of the issue form `undocumented.yml`;
-- on a repeat, rewrites the issue's body with the counter and the versions, at most once
-  an hour per issue, and never comments;
-- opens at most 5 new issues a day across both repositories; a report over the cap waits
-  in KV and the hourly cron (`[triggers]` in `wrangler.toml`) opens it on the next UTC
-  day. A report GitHub refused or did not answer waits the same way and is tried again
-  each hour.
+- opens at most 5 new issues a UTC day across both repositories, the oldest reports first;
+- rewrites an issue's body with the number of days it was reported on and the SDK versions
+  when these changed (at most 4 issues of a repository in a run), and never comments;
+- waits three minutes before it asks GitHub for anything: KV has no atomic counter, and this
+  is how two runs at the same time agree on which one goes on. For half an hour after a run
+  another one does nothing, one started by hand included.
 
-Without the token or the KV binding the endpoint answers 503 and keeps nothing, so a deploy
-before these steps is safe.
+Without the token or the KV binding the endpoint answers 503 and stores nothing, so a deploy
+before the steps below is safe.
 
-Keep Workers Logs, Logpush and the other observability features off for this Worker
-(`[observability] enabled = false` in `wrangler.toml`, and nothing turned on in the
-dashboard): Cloudflare's request logs hold the client's IP address, and the promise is
-that no IP of a reporting app is kept anywhere.
+The Worker neither stores nor logs an IP address. Keep Workers Logs, Logpush and the other
+observability features off for it (`[observability] enabled = false` in `wrangler.toml`, and
+nothing turned on in the dashboard): Cloudflare's request logs hold the client's address.
+Cloudflare's own analytics of the zone are outside the Worker's control.
+
+What KV holds:
+
+| Key | What it is |
+|---|---|
+| `pending\|00` to `pending\|99` | A report that waits for its issue. |
+| `<repository>\|<signature>` | A report with its issue's number, the days and the versions. |
+| `again\|<repository>\|<signature>` | Days and versions not yet written into the issue. |
+| `asked\|<repository>\|<signature>` | GitHub was asked to open the issue, and the run has no clear answer. See below. |
+| `day\|<date>` | How many of the day's 5 issues are taken. |
+| `turn` | The run of the cron that works now; gone after half an hour. |
 
 ### Turn reports on (once)
+
+Steps 1 to 4 are done (2026-12-30): the labels exist, the token is stored and the KV
+namespace is in `wrangler.toml`. Steps 5 and 6 turn the reports on. Step 3 is also how the
+token is renewed.
 
 1. Create the labels `undocumented behaviour` (if missing) and `autoreport` in both
    repositories, OlexiyOdarchuk/monobank-rs and OlexiyOdarchuk/go-monobank-sdk
@@ -135,20 +160,63 @@ that no IP of a reporting app is kept anywhere.
    wrangler secret put GITHUB_TOKEN     # paste the token when asked
    ```
 
-4. Create the KV namespace, then uncomment the `[[kv_namespaces]]` block in
-   `wrangler.toml` and put the printed id in it:
+4. Create the KV namespace and put the printed id in the `[[kv_namespaces]]` block of
+   `wrangler.toml` (the id is not a secret):
 
    ```sh
    wrangler kv namespace create monobank-reports
    ```
 
-5. `node --test && wrangler deploy`. Commit the `wrangler.toml` change (the id is not a
-   secret) in a pull request.
+5. `node --test && wrangler deploy`.
 6. Check: `curl -i -X POST https://monobank.ishawyha.dev/report/v1 -H 'content-type: application/json' -d '{}'`
    answers 400 (with no token or KV it would answer 503).
 
-To stop taking reports, delete the secret (`wrangler secret delete GITHUB_TOKEN`): the
-endpoint answers 503 at once. To renew the token, run step 3 again.
+To renew the token, run step 3 again.
+
+### Look after the reports
+
+All commands run from `edge/`. For the first week after the launch, look once a day at:
+
+- the cron's runs: the Cloudflare dashboard, the Worker `monobank-docs`, Settings, Trigger
+  Events, View events. A failed run is tried again by the next one;
+- the keys under `asked|` (below);
+- the length of the queue, 100 at most:
+
+  ```sh
+  wrangler kv key list --binding REPORTS --remote --prefix 'pending|' | jq length
+  ```
+
+**A key under `asked|`.** GitHub failed or did not answer while an issue was being opened, or
+the run stopped there. The Worker doesn't ask twice, because the issue may exist. Look at the
+list from time to time:
+
+```sh
+wrangler kv key list --binding REPORTS --remote --prefix 'asked|'
+```
+
+Search the repository's issues for the signature in the key. If there is one, leave the key:
+no second issue opens. If there is none, delete the key, and the next report of the signature
+waits for an issue again:
+
+```sh
+wrangler kv key delete --binding REPORTS --remote 'asked|<repository>|<signature>'
+```
+
+**Empty the queue.** Delete the `pending|` keys; the reports in them are lost unless they are
+sent again. A run of the cron that has started may still open up to 5 of them. `bulk delete`
+asks for confirmation:
+
+```sh
+wrangler kv key list --binding REPORTS --remote --prefix 'pending|' | jq '[.[].name]' > pending.json
+wrangler kv bulk delete pending.json --binding REPORTS --remote
+rm pending.json
+```
+
+**Stop taking reports.** `wrangler secret delete GITHUB_TOKEN`: the endpoint answers 503 and
+the cron does nothing. What KV holds stays, and goes on when the secret is back.
+
+**Go back to the version before.** `wrangler rollback` (see "Roll back"). A version may bring
+its secrets with it, so to do both, roll back first and delete the secret after.
 
 ## Turn the Go site on
 

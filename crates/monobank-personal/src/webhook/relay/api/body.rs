@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
-use super::super::filter::{Filter, FilterError};
+use super::super::filter::{Filter, FilterError, unknown_field_text};
 use super::keys::{KeyFields, MAX_KEY_TARGETS};
 
 /// The largest body the API reads. Bodies are a name and a filter; the bound also keeps
@@ -77,7 +77,8 @@ fn members(body: &[u8]) -> Result<(Vec<Member>, Vec<Range<usize>>), BodyError> {
             invalid.push(start..text.len());
         }
     }
-    let members: RawMembers<'_> = serde_json::from_str(&text).map_err(|error| {
+    let mut reader = serde_json::Deserializer::from_str(&text);
+    let members = RawMembers::deserialize(&mut reader).map_err(|error| {
         BodyError::Request(Cow::Borrowed(
             if error.is_data() && error.to_string().starts_with(DUPLICATE) {
                 DUPLICATE
@@ -88,6 +89,11 @@ fn members(body: &[u8]) -> Result<(Vec<Member>, Vec<Range<usize>>), BodyError> {
             },
         ))
     })?;
+    if reader.end().is_err() {
+        return Err(BodyError::Request(Cow::Borrowed(
+            "the body has more than one JSON value",
+        )));
+    }
     let base = text.as_ptr().addr();
     let members = members
         .0
@@ -104,12 +110,9 @@ fn members(body: &[u8]) -> Result<(Vec<Member>, Vec<Range<usize>>), BodyError> {
     Ok((members, invalid))
 }
 
-/// The name of an unknown field as the error text quotes it: the sender's own text, cut
-/// to 64 characters and escaped as a JSON string.
+/// An unknown field of a body, named as filter errors name theirs.
 fn unknown_field(name: &str) -> BodyError {
-    let cut: String = name.chars().take(64).collect();
-    let quoted = serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".to_owned());
-    BodyError::Request(Cow::Owned(format!("unknown field {quoted}")))
+    BodyError::Request(Cow::Owned(unknown_field_text(name)))
 }
 
 /// Reads the body of `POST /relay/v1/keys` and `PATCH /relay/v1/keys/<id>`.
@@ -177,4 +180,74 @@ fn unsigned(text: &str) -> Option<u64> {
         return None;
     }
     text.parse().ok()
+}
+
+/// The members of a request about a target. `None`: not sent.
+#[derive(Default)]
+pub(super) struct TargetFields {
+    /// `webHookUrl` or `url`.
+    pub(super) url: Option<String>,
+    pub(super) filter: Option<Filter>,
+    pub(super) paused: Option<bool>,
+}
+
+impl fmt::Debug for TargetFields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TargetFields")
+            .field("url", &self.url.as_deref().map(super::super::masked_url))
+            .field("filter", &self.filter)
+            .field("paused", &self.paused)
+            .finish()
+    }
+}
+
+/// Reads the body of a request about a target, which may have the members in `allowed`:
+/// `webHookUrl` or `url`, `filter`, `paused`.
+pub(super) fn read_target_fields(
+    body: &[u8],
+    allowed: &[&'static str],
+) -> Result<TargetFields, BodyError> {
+    if body.len() > MAX_BODY_BYTES {
+        return Err(BodyError::Request(Cow::Borrowed(
+            "the body is larger than 65536 bytes",
+        )));
+    }
+    let (members, invalid) = members(body)?;
+    let mut fields = TargetFields::default();
+    for member in members {
+        let Some(&key) = allowed.iter().find(|&&name| name == member.key) else {
+            return Err(unknown_field(&member.key));
+        };
+        let bytes = body.get(member.value.clone()).unwrap_or_default();
+        let has_invalid = invalid
+            .iter()
+            .any(|bad| bad.start < member.value.end && member.value.start < bad.end);
+        let text = if has_invalid {
+            None
+        } else {
+            std::str::from_utf8(bytes).ok()
+        };
+        match key {
+            "filter" => fields.filter = Some(Filter::from_json(bytes).map_err(BodyError::Filter)?),
+            "paused" => {
+                let paused = text
+                    .and_then(|text| serde_json::from_str::<bool>(text).ok())
+                    .ok_or(BodyError::Request(Cow::Borrowed(
+                        "the field \"paused\" must be true or false",
+                    )))?;
+                fields.paused = Some(paused);
+            }
+            _ => {
+                let url = text
+                    .and_then(|text| serde_json::from_str::<String>(text).ok())
+                    .ok_or_else(|| {
+                        BodyError::Request(Cow::Owned(format!(
+                            "the field \"{key}\" must be a string"
+                        )))
+                    })?;
+                fields.url = Some(url);
+            }
+        }
+    }
+    Ok(fields)
 }

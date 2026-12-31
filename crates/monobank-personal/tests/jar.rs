@@ -62,16 +62,46 @@ async fn by_long_id_sends_get_and_decodes_the_answer() {
     assert_eq!(jar.title, "Підтримка розробника");
     assert_eq!(jar.description.as_deref(), Some("На гарний настрій."));
     assert_eq!(jar.owner_name, "Тарас Ш.");
-    assert_eq!(jar.amount(), Money::new(50, Currency::UAH));
+    assert_eq!(jar.amount(), Some(Money::new(50, Currency::UAH)));
     assert_eq!(jar.goal(), Some(Money::new(10_000_000, Currency::UAH)));
-    assert!(!jar.closed);
+    assert_eq!(jar.closed, Some(false));
 
     let debug = format!("{jar:?}");
     assert!(
         !debug.contains("Тарас") && !debug.contains("ava-img"),
         "{debug}"
     );
-    assert!(debug.contains("Підтримка розробника"), "{debug}");
+    // Since #323 the title is hidden too: it is the owner's own text.
+    assert!(!debug.contains("Підтримка розробника"), "{debug}");
+    assert!(debug.contains("5BZHrPrJwr"), "{debug}");
+}
+
+/// `build` makes a transport for each host: both must name the application.
+#[tokio::test]
+async fn the_application_name_goes_to_both_hosts() {
+    let (api, send, _) = setup().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(JAR))
+        .mount(&api)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(PAGE))
+        .mount(&send)
+        .await;
+    let client = JarClient::builder()
+        .base_url(api.uri())
+        .send_base_url(send.uri())
+        .user_agent("myshop/2.1")
+        .build()
+        .unwrap();
+    client.by_long_id(&LongJarId::new("long")).await.unwrap();
+    client.by_short_id(&ShortJarId::new("short")).await.unwrap();
+
+    let expected = format!("myshop/2.1 {}", monobank_core::USER_AGENT);
+    for server in [&api, &send] {
+        let request = only_request(server).await;
+        assert_eq!(request.headers["user-agent"], expected.as_str());
+    }
 }
 
 #[tokio::test]
@@ -203,7 +233,7 @@ async fn by_short_id_errors() {
 async fn an_answer_of_another_shape_is_a_decode_error() {
     let (_api, send, client) = setup().await;
     Mock::given(path("/api/handler"))
-        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"jarAmount":"many"}"#))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#""many""#))
         .mount(&send)
         .await;
     let err = client.by_short_id(&ShortJarId::new("a")).await.unwrap_err();
@@ -337,4 +367,15 @@ fn builder_debug_hides_credentials_and_queries() {
     for hidden in ["user", "secret", "token", "qval1", "qval2"] {
         assert!(!debug.contains(hidden), "{hidden} in {debug}");
     }
+}
+
+#[tokio::test]
+async fn a_blank_long_id_is_refused_before_sending() {
+    let (api, _send, client) = setup().await;
+    let err = client
+        .by_long_id(&LongJarId::new(" \u{a0}"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+    assert!(api.received_requests().await.unwrap().is_empty());
 }

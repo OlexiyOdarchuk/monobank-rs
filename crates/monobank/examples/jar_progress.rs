@@ -47,7 +47,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // As often as your cache expires (every minute or two), not once per visitor.
     match client.by_long_id(&long_id).await {
         Ok(jar) => {
-            let amount = jar.amount();
+            // `None`: the answer has no balance or no currency, which is not zero.
+            let amount = jar.amount().ok_or("the bank did not send the balance")?;
             match jar.goal() {
                 Some(goal) => {
                     let percent = progress_percent(amount.minor(), goal.minor());

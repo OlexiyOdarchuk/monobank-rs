@@ -5,7 +5,7 @@
 The monobank API for individuals: the public endpoints that need no token (exchange
 rates, the bank's public key, jars) and the personal API with a token (accounts,
 statements, payments, setting the webhook) with a receiver for its webhook events (feature
-`axum` for a ready router).
+`axum` for a ready router, `actix-web` for a ready actix-web resource).
 
 Enable payments for the token at <https://api.monobank.ua/> before calling
 `Client::create_payment`. The client has three minutes to confirm in the app.
@@ -35,7 +35,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let jar = JarClient::new()
         .by_long_id(&LongJarId::new("2zQL6sqnKgTYi7e69271YYWKTXTfMK8g"))
         .await?;
-    println!("{}: {}", jar.title, jar.amount());
+    if let Some(amount) = jar.amount() {
+        println!("{}: {amount}", jar.title);
+    }
     Ok(())
 }
 ```
@@ -50,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | A statement, up to 31 days (token) | `Client` | `statement()` |
 | A statement over any period (token) | `Client` | `statement_stream()` |
 | Client payments (token) | `Client` | `create_payment()`, `payment_status()`, `cancel_payment()` |
-| Where the bank sends events (token) | `Client` | `set_webhook()` |
+| Where the bank sends events (token) | `Client` | `set_webhook()`, `delete_webhook()` |
 | Pass the events on to other programs, each with its own filter | `webhook::Receiver` | `relay_to()` (module `webhook::relay`) |
 | Handle only the events of your own accounts or jars | `webhook::Receiver` | `accounts()` |
 
@@ -63,7 +65,14 @@ waits 60 s between its own calls.
 
 The jar endpoints are not in the bank's published specs and can change without notice.
 
-Features: `rustls` (default) or `native-tls` for TLS.
+Features: `rustls` (default) or `native-tls` for TLS. `tokio` (default) gives the async clients
+and the webhook receiver; `blocking` gives the blocking clients on ureq (`blocking::Client`,
+`blocking::PublicClient`, `blocking::JarClient`) without tokio and reqwest:
+`default-features = false, features = ["blocking", "rustls"]`. Dropping rustls means turning
+the default features off, which also drops `std` and `tokio`, so turn on `tokio` or `blocking`
+with `native-tls`: `default-features = false, features = ["native-tls", "tokio"]`. Without
+`std` (on by default) the crate builds `no_std` + `alloc` for devices: the models, the pure
+`calls`, and webhook signature checks and parsing.
 
 Licence: MIT OR Apache-2.0.
 

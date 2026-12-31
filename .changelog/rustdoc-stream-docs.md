@@ -1,0 +1,1 @@
+- Docs: the business and Open Banking streams name their endpoint, link the official docs and list errors.

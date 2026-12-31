@@ -14,13 +14,35 @@ import Animation from '~/components/Animation.astro';
 get the clients from `.env`, receive the bank's webhooks as events, and have the app refuse to
 start when the setup is wrong. The `monobank-laravel` package does all three with one service
 provider. It is unofficial and part of monobank-rs. The facts below were checked with
-`laravel-rust` 0.5.0 (Rust 1.99).
+`laravel-rust` 0.7.0 (Rust 1.99).
+
+This page covers the package as a whole. Working code for each API is on its own page:
+
+- [Balance and transactions](/rust/en/guides/laravel/personal/): the personal API and its
+  webhook.
+- [Card payments](/rust/en/guides/laravel/acquiring/): an invoice, the payment page, the
+  webhook.
+- [Installments](/rust/en/guides/laravel/installment/): an order, the callback, the
+  confirmation.
+- [corp-api webhooks](/rust/en/guides/laravel/business/): the token endpoint, saving the
+  settings, crediting payments.
+- [Providers and Open Banking](/rust/en/guides/laravel/corporate-and-openbanking/): clients
+  from key and certificate files.
+- [Your own clients](/rust/en/guides/laravel/own-services/): a proxy, a rate limiter, a longer
+  memory of webhooks.
+
+On its own, Laravel finds listeners (`#[listener]`) and config sections (`#[derive(Section)]`)
+only in the app's crate, the one named `app`. Another crate opts in with
+`events.discover(env!("CARGO_CRATE_NAME"))` in `with_events` for listeners and
+`config.discover(env!("CARGO_CRATE_NAME"), env)` in `with_config` for sections. The examples
+on these pages are built as separate binaries, so move their code into your app instead of
+running the example.
 
 ## Install
 
 ```toml
 [dependencies]
-monobank-laravel = { version = "0.5", features = ["personal", "acquiring"] }
+monobank-laravel = { version = "0.7", features = ["personal", "acquiring"] }
 ```
 
 No API is on by default: list the ones the app uses. Each gives the client and, where the
@@ -37,8 +59,8 @@ bank sends webhooks, the route:
 | `rustls` (the only default), `native-tls` | The TLS library of the clients, as in `monobank` |
 | `autoreport` | Sends reports of undocumented API behaviour (names and JSON types only), as in `monobank` |
 
-The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.5.x works with
-`laravel-rust` 0.5. Each 0.x minor of the framework may break the package, so a new minor of
+Use the same minor version of `monobank-laravel` and `laravel-rust`.
+Each 0.x minor of the framework may break the package, so a new minor of
 `laravel-rust` is a new minor here.
 
 ## Wire it up
@@ -70,18 +92,23 @@ One variable per credential, only for the APIs you use:
 | Покупка частинами (installments) | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
 | corporate (providers) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
-| corp-api webhook | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | the key of the events' signature, see [The corp-api webhook](#the-corp-api-webhook) |
+| corp-api webhook | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, optional `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` | the key of the events' signature, see [The corp-api webhook](#the-corp-api-webhook) |
+| corp-api token endpoint | `MONOBANK_BUSINESS_WEBHOOK_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, optional `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET` | `monobank::business::webhook::TokenEndpoint`, see [The corp-api webhook](#the-corp-api-webhook) |
+| application name | `MONOBANK_USER_AGENT`, optional | your app in the `User-Agent` of every client above: `shop/2.0 monobank-rs/<version>` |
 | webhook addresses | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | the secret last segment of the routes, see [Webhooks](#webhooks) |
 
 - No variable falls back to another. `MONOBANK_PERSONAL_TOKEN` is never used for acquiring.
 - A client exists only when all its variables are set. A handler that asks for a missing one
   gets Laravel's 500. To use your own client, register it with `app.singleton` in
   `with_services`.
+- `MONOBANK_USER_AGENT` goes to the bank with every request: no secrets or personal data in
+  it. Unset or empty, the header is the SDK's name only; `APP_NAME` is never used for it. A
+  client you register yourself needs its own `user_agent`.
 - The personal webhook route fetches the bank's key with `monobank::personal::PublicClient`,
   so your own (a proxy, another base URL), registered in `with_services` or in a provider
   added after this one, serves the route too. Point it only at the bank or a proxy you
   trust: the key that checks the events comes through it. A rate limiter on this client
-  also delays the webhook key: give rates their own client if you limit them. Jars are
+  paces the rates only: the receiver fetches the key past it. Jars are
   `monobank::personal::jar::JarClient`, which the package does not register.
 - The corporate key and the Open Banking certificate are files: the variable holds a path,
   absolute or relative to the app's base path (the directory it starts from, or
@@ -89,7 +116,8 @@ One variable per credential, only for the APIs you use:
   the key id is computed from it). `MONOBANK_OPENBANKING_CERT_FILE` is the QWAC certificate
   chain as PEM, leaf first, and `MONOBANK_OPENBANKING_KEY_FILE` the leaf's key, not encrypted:
   set both or neither. `MONOBANK_OPENBANKING_ENVIRONMENT` is `production` (when unset) or
-  `stage`, and `MONOBANK_OPENBANKING_ROOT_CERT_FILE` adds a private CA for a test host.
+  `stage`, and `MONOBANK_OPENBANKING_ROOT_CERT_FILE` names a private CA of a test host, trusted instead of
+  the system's roots.
 - Protect the private key files: `chmod 600`, keep them outside `public/`, and never commit
   them. On Unix, a key file that the group or others can read logs a warning at startup, and
   the app still starts.
@@ -148,9 +176,43 @@ size and repeats, and a new event goes to your listeners.
 ### The corp-api webhook
 
 The bank signs each event with the webhook's `signingSecret` and sends with it the
-`access_token` that your own token endpoint issued (`tokenUrl` of `save_webhook`). So the
-route needs two things: the `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` variable, and the
-list of valid tokens registered in `with_services`:
+`access_token` that the token endpoint issued (`tokenUrl` of `save_webhook`). The package
+serves that endpoint too, so the whole setup is variables and two routes:
+
+```sh
+MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET=...   # the webhook's signingSecret
+MONOBANK_BUSINESS_WEBHOOK_LOGIN=shop-webhooks  # its login
+MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET=...     # its token_secret, from `openssl rand -base64 32`
+```
+
+```rust
+routing.routes(monobank_laravel::webhook::business_routes);
+routing.routes(monobank_laravel::webhook::business_token_routes);
+```
+
+Then call `save_webhook` with `hook_url` `<origin>/webhooks/monobank/business`,
+`token_url` `<origin>/webhooks/monobank/business/token` and the same login and token
+secret. The bank gets a token from the token route while `save_webhook` runs and saves the
+settings only when it gets one, so serve both routes first. The token route's tokens are
+the ones the corp-api route accepts. They are computed from the credentials and the minute,
+so every instance with the same variables issues and accepts the same tokens, also after a
+restart.
+
+- **Replacing the secret:** put the old pair into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`
+  and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, the new one into the two above,
+  in every instance, then follow [the steps of the business webhook
+  guide](/rust/en/guides/business/webhook/#replace-the-token-secret): when to call
+  `save_webhook` and when to remove the old pair. If the signing secret changes too, in the same
+  rollout put the old one into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` and the new one into
+  `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`: the route accepts deliveries signed with either.
+  Remove the old one with the old pair.
+- A token secret shorter than 32 bytes, or a pair with one half missing, stops the start.
+- Your own `monobank::business::webhook::TokenEndpoint` in `with_services` (an
+  `on_rejected` hook, more pairs) replaces the package's for both routes. The hook sees
+  every refusal except two that Laravel answers first: a `Content-Length` over 64 KiB, and
+  another method than `POST`.
+
+With a token endpoint of your own, register the list of valid tokens instead:
 
 ```rust
 app.singleton(|_: Container| {
@@ -161,9 +223,11 @@ app.singleton(|_: Container| {
 });
 ```
 
-With neither the variable nor the token list, `monobank_laravel::webhooks` leaves this route
-off: it answers 404, and the log gets one `info` line. With only one of the two the app does not
-start, since the setup is half done. `webhook::business_routes` asks for both.
+With neither the signing secret nor tokens (from the token credentials or the list),
+`monobank_laravel::webhooks` leaves this route off: it answers 404, and the log gets one
+`info` line. With only one of the two the app does not start, since the setup is half done.
+`webhook::business_routes` asks for both. Under `webhooks` the token route is off the same
+way without the token credentials; `webhook::business_token_routes` asks for them.
 
 The app's own `monobank::business::webhook::Receiver` turns the route on too, so it needs a
 `BusinessWebhook` listener. Make the webhook's `hook_url` from your origin and
@@ -214,7 +278,7 @@ Then give the bank the whole address:
 To change the address, set a new secret and point the bank at it. Acquiring invoices made
 before still send to the old address, which then gets 404.
 
-**The secret is in the logs of Laravel for Rust.** `laravel-rust` 0.5 records the request's
+**The secret is in the logs of Laravel for Rust.** `laravel-rust` records the request's
 path in every log line written while the request runs (`request.path`), in the access line
 (`debug` outside `local`) and in the `url.path` of the OpenTelemetry span; a proxy in front of
 the app records it too. Error reports and traces often go to an outside service: protect all of
@@ -234,14 +298,18 @@ returns as soon as its job is on the queue, so the bank gets its 200 at once:
 
 - Put listeners in the app's library crate, in a module declared from `src/lib.rs`: one that
   lives only in the binary is not found, and the app does not start.
-- `PersonalWebhook` carries `WebhookEvent::Unparsed` too: an event the SDK could not read, so
-  match it (or keep a `_` arm) and look into it.
+- `PersonalWebhook`, `AcquiringWebhook` and `BusinessWebhook` carry `WebhookEvent::Unparsed`
+  too: an event the SDK could not read, so match it, store its body and look into it. It is
+  never a payment.
 - When the bank does something the SDK does not describe, it is logged once at `warn` with a
   link to a prefilled issue. The package's `autoreport` feature sends such reports by itself,
   names and JSON types only (see
   [Answers the SDK does not describe](/rust/en/solutions/errors-and-retries/#answers-the-sdk-does-not-describe)).
 
-- `PersonalWebhook` cannot be queued; `AcquiringWebhook` and `InstallmentCallback` can. The
+- `PersonalWebhook`, `AcquiringWebhook` and `InstallmentCallback` can go to a queued listener
+  (`#[listener(queued)]`); `BusinessWebhook` cannot. An event that the SDK could not
+  read travels as base64 of its body and comes out as the same `Unparsed` event; handing it
+  to the queue counts as the listener seeing it, so no warning is logged about it. The
   queued job holds the event, with its personal data, in the queue store and in `failed_jobs`:
   keep them as protected as the database.
 - Before acting on an acquiring webhook, match its `invoiceId`, amount, currency and
@@ -252,21 +320,32 @@ returns as soon as its job is on the queue, so the bank gets its 200 at once:
 
 ### What the bank is answered
 
+Laravel reads the body using `SERVER_BODY_TIMEOUT` (60 seconds per 16 KB on average
+by default). The SDK's 10-second `body_timeout` applies only to its ready axum and
+actix-web routes.
+
 | Status | When |
 |---|---|
-| 200 | a new event the listeners handled, or a repeat of one already handled; on the personal route also a signed body the SDK cannot parse, which the listeners get as `WebhookEvent::Unparsed` |
-| 400 | a signed body that is not the API's event (acquiring, installment), a multipart body, or (every route but corp-api) one that did not arrive whole |
+| 200 | a new event the listeners handled, or a repeat of one already handled; on every route but installment's also a signed body the SDK cannot parse, which the listeners get as `WebhookEvent::Unparsed` |
+| 400 | a signed body that is not an order's state (installment), or a multipart body |
 | 401 | no signature, or not the bank's |
-| 408 | the body took longer than the server's `body_timeout`, or (corp-api route) did not arrive whole |
+| 408 | the body did not arrive whole, or took longer than the server's `body_timeout` |
 | 413 | the body is over 1 MiB |
-| 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled |
+| 503 | the bank's key could not be fetched, the cache store could not be reached, or another process is handling the event |
 | 500 | a listener returned an error or panicked |
 
-A 4xx answer has a fixed text, and nothing from the request goes back to the sender. After a
-500 the bank sends the event again and all the listeners run again, including the ones that
-had succeeded, so make each listener safe to repeat. A queued listener counts as done once its
-job is on the queue: a failure later is handled by the queue's retries and `failed_jobs`, not
-by the bank.
+A 4xx answer has a fixed text, and nothing from the request goes back to the sender. On the
+corp-api route it is the JSON the spec suggests, `{"error":"…"}`, and the token and the
+form of the headers are checked before the body is read. After a
+500 the event is released: if the bank sends it again, all the listeners run again, including
+the ones that had succeeded, so make each listener safe to repeat. A queued listener counts
+as done once its job is on the queue: a failure later is handled by the queue's retries and
+`failed_jobs`, not by the bank.
+
+When a listener or the receiver (a deduper, say) panics, the Laravel log gets only that it
+panicked (`a listener of the webhook event panicked`, `the webhook receiver panicked`),
+never the panic's message: it is your code's free text and may hold data from the request.
+Rust's panic hook still prints the message to stderr, as for any panic.
 
 ### Repeats and the deduper
 
@@ -278,13 +357,14 @@ When the default cache store is shared (`CACHE_STORE=database`, `redis` or anoth
 all processes see), the receivers remember processed events in it for a day (`CacheDeduper`):
 a repeat does not run the listeners on another instance or after a deploy. The `database`
 store needs the cache tables (`laravel::cache::tables!()` in a migration), and `redis` needs
-the `redis` feature of `laravel-rust`. While the store cannot be reached, webhooks get 503 and
-the bank sends them again. But if the store is still down at the bank's third try (about
-11 minutes later), a personal API event is lost and the bank switches the webhook off.
-Each failure of the store logs a warning with the operation (`claim`, `confirm` or
-`release`), the store's name and the kind of error, such as `ConnectionRefused`, never the
-error's text, which may name a host or hold a password. When confirming or releasing fails,
-it sits beside the SDK's own warning, which says what happens to a redelivery.
+the `redis` feature of `laravel-rust`. While the store cannot be reached, webhooks get 503;
+whether the bank sends them again depends on the API, and the personal spec does not say. If
+the store is still down at the bank's third try (about 11 minutes later), a personal API
+event is lost and the bank switches the webhook off. Each failure of the store logs a
+warning with the operation (`claim`, `confirm` or `release`), the store's name and the kind
+of error, such as `ConnectionRefused`, never the error's text, which may name a host or hold
+a password. When confirming or releasing fails, it sits beside the SDK's own warning, which
+says what happens to a redelivery.
 
 `cache:clear` also forgets the processed events. A custom cache driver counts as a shared
 store too; one without locks answers every webhook 503. With a `failover` store both the
@@ -301,7 +381,9 @@ not share it.
 20 s). If the process is killed before the handling ends, the event stays claimed until its
 lease ends, 30 s after the handling began. A repeat before that gets 503, a later one runs all
 the listeners from the beginning, so in the personal API the repeat after 60 s processes the
-event. Listeners that run longer than 30 s can overlap with a repeat. So make listeners
+event. In the same process a repeat waits for the listeners for up to 3 seconds and then gets
+503, so they do not run twice at once, but in another one
+listeners that run longer than 30 s can overlap with a repeat. So make listeners
 idempotent (check the order's state before changing it) and queue long work.
 
 For another store or a longer memory, register your own receiver in `with_services`:
@@ -325,8 +407,14 @@ What the SDK does about a failure (retries, `429`, a payment whose answer was lo
 The package makes no call to the bank at startup. It stops the start, with a message that names
 the variable and never its value, when:
 
+- `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` is set without the current signing secret, or equals it;
+- a `MONOBANK_*` variable of the process is not valid UTF-8: Laravel would leave it out as if it
+  were not set. This is not checked under `APP_ENV=testing`. When the app's `Env` does not look
+  like the process's (`replace_env`, or a process variable overridden with no value), the start
+  goes on with a warning that names the variable;
 - a variable is set but blank (only spaces), or only one of a pair is set (the installment
   store id and secret, the Open Banking certificate and key);
+- `MONOBANK_USER_AGENT` holds anything but printable ASCII and spaces;
 - both acquiring tokens are set, or `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`;
 - a webhook path secret is set but is not 32 or more characters of `A-Z a-z 0-9 - _`, or a
   route that needs one is mounted without it;
@@ -337,8 +425,8 @@ the variable and never its value, when:
 - `MONOBANK_OPENBANKING_ENVIRONMENT` or `MONOBANK_OPENBANKING_ROOT_CERT_FILE` is set without
   the certificate and key.
 
-A variable set without the feature of its API does not stop the start: the log gets a warning
-that names the variable and the feature.
+A variable set without the feature of its API does not stop the start (unless it is not valid
+UTF-8): the log gets a warning that names the variable and the feature.
 
 ## Without the package
 

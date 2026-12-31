@@ -1,0 +1,1 @@
+- Docs: the personal crate takes in what corporate spec v261113 says about the rates limit, webhook signatures, statement rows and `is_adult`.

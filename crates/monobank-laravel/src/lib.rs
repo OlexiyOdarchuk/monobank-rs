@@ -1,14 +1,14 @@
-//! monobank for [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.5):
+//! monobank for [Laravel for Rust](https://laravel.com/rust/docs):
 //! one service provider gives the app its monobank clients, configured from `.env`.
 //!
 //! An unofficial package, part of monobank-rs. Its version follows `laravel-rust`'s
-//! minor: `monobank-laravel` 0.5.x works with `laravel-rust` 0.5.
+//! minor.
 //!
 //! # Setup
 //!
 //! ```toml
 //! [dependencies]
-//! monobank-laravel = { version = "0.5", features = ["personal", "acquiring"] }
+//! monobank-laravel = { version = "0.7", features = ["personal", "acquiring"] }
 //! ```
 //!
 //! No API is on by default: list the ones the app uses (see [Features](#features)).
@@ -40,7 +40,9 @@
 //! MONOBANK_OPENBANKING_CERT_FILE=storage/monobank/qwac.pem
 //! MONOBANK_OPENBANKING_KEY_FILE=storage/monobank/qwac.key
 //! MONOBANK_OPENBANKING_ENVIRONMENT=production   # or stage; optional
-//! MONOBANK_OPENBANKING_ROOT_CERT_FILE=...       # a private CA of a test host; optional
+//! MONOBANK_OPENBANKING_ROOT_CERT_FILE=...       # a test host's CA, instead of the system's; optional
+//! # Your app's name in the User-Agent of every client; the bank sees it; optional
+//! MONOBANK_USER_AGENT=shop/2.0
 //! ```
 //!
 //! The corporate key and the Open Banking certificate are files: the variables hold
@@ -93,8 +95,12 @@
 //! ```
 //!
 //! The corp-api route (feature `business`) needs `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`
-//! and the access tokens of the app's own token endpoint, registered as
-//! `BusinessWebhookTokens`; without either, [`webhooks`] leaves that route off.
+//! and the access tokens the bank got from a token endpoint: the package's own, from
+//! `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`
+//! (`POST /webhooks/monobank/business/token`), or the app's, registered as
+//! `BusinessWebhookTokens`. While the signing secret is replaced, the old one goes into
+//! `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`. Without the secret and the tokens,
+//! [`webhooks`] leaves that route off; see [`webhook`](crate::webhook#the-token-endpoint).
 //!
 //! Each new, signed delivery becomes an event: `PersonalWebhook`, `AcquiringWebhook`,
 //! `InstallmentCallback` or `BusinessWebhook`. The app handles them in a
@@ -135,6 +141,9 @@
 //!
 //! The types are the `monobank` crate's, re-exported here as [`monobank`]: an app may
 //! depend on `monobank` itself too, as long as both resolve to the same version.
+
+// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 #[cfg(feature = "business")]
 mod business;

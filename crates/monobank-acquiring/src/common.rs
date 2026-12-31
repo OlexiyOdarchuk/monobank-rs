@@ -1,11 +1,14 @@
 //! Types more than one group of endpoints uses: card and wallet identifiers, personal
 //! data that `Debug` hides, decimal numbers, payment options.
 
-use std::fmt;
-use std::str::FromStr;
+use core::fmt;
+use core::str::FromStr;
 
-use monobank_core::{Secret, id_type};
+use jiff::Timestamp;
+use monobank_core::{ApiRequest, Call, InvalidRequest, Secret, StatusCode, id_type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::prelude::*;
 
 id_type! {
     /// The id of an invoice (`invoiceId`), handed out by
@@ -247,7 +250,7 @@ impl fmt::Display for ParseDecimalError {
     }
 }
 
-impl std::error::Error for ParseDecimalError {}
+impl core::error::Error for ParseDecimalError {}
 
 impl FromStr for Decimal {
     type Err = ParseDecimalError;
@@ -377,6 +380,17 @@ impl SaveCardData {
     }
 }
 
+/// Reads a date field the SDK keeps as text: a date-time with a UTC offset gives its
+/// instant. That is RFC 3339 (`2024-06-01T14:15:22Z`, `2026-02-02T15:04:05+03:00`) or
+/// the wider ISO 8601 forms jiff reads (a space for `T`, no seconds, `+0300` or `+03`,
+/// `,5` fractions, a `[Europe/Kyiv]` annotation), as the `Timestamp` fields of the
+/// crate decode; a leap second reads as `:59`. A plain date, a time without an offset,
+/// an empty or a missing value give `None`: there is no instant in them without
+/// guessing a time zone.
+pub(crate) fn instant(text: Option<&str>) -> Option<Timestamp> {
+    text?.parse().ok()
+}
+
 /// Writes a secret into a request body, the one place it leaves its wrapper.
 #[allow(
     clippy::trivially_copy_pass_by_ref,
@@ -416,28 +430,89 @@ where
     })
 }
 
-/// `null` read as the default value, like a missing field: the bank writes
-/// `"cancelList": null` and `"cancelList": []` for the same thing.
-pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Default + Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+/// Refuses an id that is empty or blank before anything is sent: in a query string the
+/// transport would send it as is, and the bank would answer a vague 400.
+pub(crate) fn require_id(value: &str, what: &'static str) -> monobank_core::Result<()> {
+    if monobank_core::is_blank(value) {
+        Err(InvalidRequest::new(what).into())
+    } else {
+        Ok(())
+    }
 }
 
-/// The `{"list": [...]}` wrapper of the bank's list answers; a missing or `null` list
-/// is an empty one.
-#[derive(Deserialize)]
-#[serde(bound(deserialize = "T: Deserialize<'de>"))]
-pub(crate) struct ListBody<T> {
-    #[serde(default = "Vec::new", deserialize_with = "null_as_default")]
-    pub(crate) list: Vec<T>,
+/// Refuses an address the bank calls (`webHookUrl`, `chargeUrl`) whose text a URL parser
+/// would read another way than it is written: the bank gets the text. `None` passes.
+///
+/// A build without `std` has no such parser and checks only that a host is there.
+pub(crate) fn check_url(url: Option<&str>, what: &str) -> monobank_core::Result<()> {
+    #[cfg(not(feature = "std"))]
+    use monobank_core::ensure_explicit_host as ensure;
+    #[cfg(feature = "std")]
+    use monobank_core::ensure_url_as_written as ensure;
+    url.map_or(Ok(()), |url| ensure(url, what))
+}
+
+/// [`check_url`] for an address the buyer's browser opens (`redirectUrl`): it may be an
+/// application's own (`myshop://paid`) and may end with a fragment (`#/orders/42`),
+/// which a browser keeps.
+pub(crate) fn check_return_url(url: Option<&str>, what: &str) -> monobank_core::Result<()> {
+    let Some((address, fragment)) = url.map(|url| url.split_once('#').unwrap_or((url, ""))) else {
+        return Ok(());
+    };
+    if fragment
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        let text = format!("{what} must not have spaces, line breaks or other control characters");
+        return Err(InvalidRequest::new(text).into());
+    }
+    check_url(Some(address), what)
+}
+
+/// Refuses an amount that is not positive: the bank's endpoints that take one move that
+/// much money, and zero or less is a bug of the caller, not a request.
+pub(crate) fn require_positive(amount: i64, what: &'static str) -> monobank_core::Result<()> {
+    if amount > 0 {
+        Ok(())
+    } else {
+        Err(InvalidRequest::new(what).into())
+    }
+}
+
+/// Refuses `verification` where the spec's `paymentType` is `debit` or `hold` only:
+/// the calls that pay with card data or a saved card.
+pub(crate) fn require_no_verification(
+    payment_type: Option<&PaymentType>,
+) -> monobank_core::Result<()> {
+    if payment_type.is_some_and(|kind| kind.as_str() == PaymentType::Verification.as_str()) {
+        Err(InvalidRequest::new("paymentType here is debit or hold, not verification").into())
+    } else {
+        Ok(())
+    }
+}
+
+/// A call that changes something and whose answer the spec documents as empty: a success
+/// is a 200 or 204 with any body but a refusal (`errCode`). `note` says what to check when
+/// the outcome is unknown.
+pub(crate) fn empty(request: ApiRequest, note: &'static str) -> Call<()> {
+    let request = request
+        .expect(&[StatusCode::OK, StatusCode::NO_CONTENT])
+        .changes_state(note);
+    Call::empty(request)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks() {
+        assert!(require_id("a", "x").is_ok());
+        assert!(require_id(" ", "x").is_err());
+        assert!(require_positive(1, "x").is_ok());
+        assert!(require_positive(0, "x").is_err());
+        assert!(require_positive(-1, "x").is_err());
+    }
 
     #[test]
     fn decimal_parses_and_prints() {
@@ -492,5 +567,70 @@ mod tests {
         );
         assert_eq!(format!("{:?}", Email::new("a@b.c")), "Email(***)");
         assert_eq!(format!("{:?}", Iban::new("UA21")), "Iban(***)");
+    }
+
+    #[test]
+    fn urls_are_sent_only_as_they_read() {
+        for url in [
+            None,
+            Some("https://shop.ua/hook?x=1"),
+            Some("https://shop.ua:8443/%D1%8F"),
+        ] {
+            assert!(
+                check_url(url, "u").is_ok() && check_return_url(url, "u").is_ok(),
+                "{url:?}"
+            );
+        }
+        for url in [
+            "",
+            " ",
+            "shop.ua/hook",
+            "https:/shop.ua/hook",
+            "https:shop.ua",
+            "myshop:paid",
+        ] {
+            assert!(check_url(Some(url), "u").is_err(), "{url}");
+            assert!(check_return_url(Some(url), "u").is_err(), "{url}");
+        }
+        for url in [
+            "https://shop.ua/#/orders/42",
+            "myshop://paid",
+            "myshop://paid#1",
+        ] {
+            assert!(check_return_url(Some(url), "u").is_ok(), "{url}");
+        }
+        assert!(check_return_url(Some("https://shop.ua/#a b"), "u").is_err());
+    }
+
+    /// What needs the URL parser: a build without `std` has none.
+    #[cfg(feature = "std")]
+    #[test]
+    fn urls_a_parser_reads_another_way_are_refused() {
+        for url in [
+            " https://shop.ua",
+            "https://shop.ua/a b",
+            "https://shop.ua/\n",
+            "https://user:pass@shop.ua/",
+            "https://shop.ua/../x",
+        ] {
+            assert!(check_url(Some(url), "u").is_err(), "{url}");
+            assert!(check_return_url(Some(url), "u").is_err(), "{url}");
+        }
+        // Only a browser knows what to do with a fragment.
+        for url in [
+            "https://shop.ua/#/orders/42",
+            "https://shop.ua#",
+            "myshop://paid#1",
+        ] {
+            assert!(check_url(Some(url), "u").is_err(), "{url}");
+            assert!(check_return_url(Some(url), "u").is_ok(), "{url}");
+        }
+        let text = check_url(Some("https://u:secret@shop.ua"), "webHookUrl")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            text.contains("webHookUrl") && !text.contains("secret"),
+            "{text}"
+        );
     }
 }

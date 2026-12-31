@@ -23,10 +23,11 @@
 //!
 //! 1. The request is checked locally (ids in the path, header values); a bad one fails
 //!    with [`Error::InvalidRequest`] and nothing is sent.
-//! 2. The client's rate limiter, if any, is asked once.
+//! 2. The client's rate limiter, if any, is asked.
 //! 3. The request is sent with the credentials, and repeated after a temporary failure
-//!    if it is safe to repeat ([`RetryPolicy`] has the rules). Credentials are computed
-//!    again for each attempt, so signatures stay fresh.
+//!    if it is safe to repeat ([`RetryPolicy`] has the rules). Before each repeat the
+//!    limiter is asked again, and then the credentials are computed again, so signatures
+//!    stay fresh.
 //! 4. The answer is read up to a limit (8 MiB, 64 KiB for an error status; a call that
 //!    returns documents raises it): past it the SDK stops reading and discards the rest
 //!    (HTTP/1.1 closes the connection, HTTP/2 resets the stream), and returns
@@ -42,9 +43,13 @@
 //!
 //! Each call is one `tracing` span, `monobank.request`, with the method, the path
 //! template of the spec (`/personal/statement/{account}/{from}/{to}`: no ids), the
-//! status and the attempt number; retries add a `debug` event. Tokens, query strings,
-//! bodies and personal data never reach `tracing`, and `Display`/`Debug` of [`Error`]
-//! and [`Secret`] leave them out too.
+//! status and the attempt number; retries add a `debug` event with the pause before the
+//! retry (`wait_ms`, without the rate limiter's wait after it). The SDK logs no tokens,
+//! ids, query strings, bodies or personal data, and `Display`/`Debug` of [`Error`] and
+//! [`Secret`] leave them out too. The HTTP libraries have logs of their own: ureq (the
+//! blocking client) logs the request line, with the path and query, and `Location` at
+//! `log`'s trace level, which `tracing-subscriber` passes on by default; keep `ureq`
+//! below trace.
 //!
 //! # Features
 //!
@@ -55,6 +60,11 @@
 //!   [`RateLimiter`] trait, [`webhook`] and [`report`]. With `std` and `tokio` off the
 //!   crate is `no_std` + `alloc`: errors, [`ApiRequest`], [`Call`], [`endpoints!`],
 //!   [`RetryPolicy::next_delay`], [`Secret`] and the serde helpers, for devices.
+//! - `blocking` (implies `std`): the blocking front-end on ureq 3, which runs calls on
+//!   the calling thread with the same rules (base URL, retries, limits, errors), and the
+//!   `BlockingRateLimiter` trait. No tokio and no reqwest. [`IntervalLimiter`] paces
+//!   async and blocking clients from one queue. The blocking client sends no reports of
+//!   undocumented behaviour (they need the async client).
 //! - `rustls` (default): TLS through rustls with the system's certificate store.
 //! - `native-tls`: TLS through the platform's library (OpenSSL, Secure Transport,
 //!   `SChannel`). If both are on, this one is used, except by a client with a client
@@ -68,17 +78,107 @@
 //!   [`report`] warns about to the SDK's issue tracker, the shape only, never a value
 //!   (see the README's "Undocumented behaviour reports"). Without it the crate has no
 //!   code that sends one; the warn with a prefilled issue link appears either way.
-
+//!
+// Without the feature an item is not in this build: the link goes to the docs built
+// with every feature, so the text reads the same.
+#![cfg_attr(
+    not(feature = "std"),
+    doc = concat!(
+        "[`IntervalLimiter`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/struct.IntervalLimiter.html"
+    )
+)]
+#![cfg_attr(
+    not(feature = "std"),
+    doc = concat!(
+        "[`IdempotencyKey::new`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/struct.IdempotencyKey.html#method.new"
+    )
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`RateLimiter`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/trait.RateLimiter.html"
+    )
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/webhook/index.html"
+    )
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook::Deduper`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/webhook/trait.Deduper.html"
+    )
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook::WebhookError`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/webhook/enum.WebhookError.html"
+    )
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`report`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/report/index.html"
+    )
+)]
 #![cfg_attr(not(feature = "std"), no_std)]
+// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 extern crate alloc;
 
+/// A link reference definition `[label]: <url on docs.rs>` for an item a feature leaves
+/// out of this build, so a doc that links it reads the same without the feature.
+#[cfg_attr(
+    feature = "tokio",
+    expect(
+        unused_macros,
+        reason = "with `tokio` (and so `std`) every linked item exists"
+    )
+)]
+macro_rules! docs_rs_link {
+    ($label:literal, $path:literal) => {
+        concat!(
+            "[",
+            $label,
+            "]: https://docs.rs/monobank-core/",
+            env!("CARGO_PKG_VERSION"),
+            "/monobank_core/",
+            $path
+        )
+    };
+}
+
 mod auth;
+/// The blocking front-end (`blocking` feature); internal to the SDK's crates.
+#[cfg(feature = "blocking")]
+#[doc(hidden)]
+pub mod blocking;
 mod call;
 mod error;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+mod front;
 mod id;
 mod id_type;
 mod limit;
+#[cfg(feature = "blocking")]
+mod proxy_env;
 #[cfg(feature = "tokio")]
 pub mod report;
 mod request;
@@ -86,27 +186,41 @@ mod retry;
 mod secret;
 pub mod serde_helpers;
 mod string_enum;
-#[cfg(feature = "tokio")]
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 mod tls;
 #[cfg(feature = "tokio")]
 mod transport;
 mod transport_error;
+mod url_text;
+mod walk;
 #[cfg(feature = "tokio")]
 pub mod webhook;
+/// What parsing a webhook event returns, without I/O. With the `tokio` feature this
+/// module also holds the building blocks of receivers (the bank's key, redelivery
+/// filtering, body limits, what to answer).
+#[cfg(not(feature = "tokio"))]
+pub mod webhook {
+    pub use crate::webhook_body::{DedupKey, InvalidBody};
+}
+mod webhook_body;
 mod wire;
 
 pub use call::{Answer, Call};
+#[doc(hidden)]
+pub use call::{decode_json, read_json};
 pub use error::{
     ApiError, DecodeError, Error, InvalidRequest, PageOverflow, ResponseTooLarge, Result,
     SignatureError,
 };
 pub use id::IdempotencyKey;
+#[cfg(feature = "blocking")]
+pub use limit::BlockingRateLimiter;
 #[cfg(feature = "std")]
 pub use limit::IntervalLimiter;
 #[cfg(feature = "tokio")]
 pub use limit::RateLimiter;
 pub use limit::{BoxFuture, RateLimitContext};
-pub use request::{ApiRequest, RetryClass};
+pub use request::{ApiRequest, RetryClass, is_blank};
 pub use retry::RetryPolicy;
 pub use secret::Secret;
 pub use transport_error::TransportError;
@@ -115,13 +229,25 @@ pub use wire::{HeaderName, HeaderValue, Headers, Method, StatusCode};
 #[doc(hidden)]
 pub use auth::{Authorizer, NoAuth, SignableRequest, TokenAuth};
 #[doc(hidden)]
+pub use error::is_hidden_char;
+#[doc(hidden)]
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+pub use front::{USER_AGENT, ensure_secure_url};
+#[doc(hidden)]
 #[cfg(feature = "std")]
 pub use id::uuid_v4;
 #[doc(hidden)]
 pub use retry::{is_retryable_status, retry_after};
 #[doc(hidden)]
 #[cfg(feature = "tokio")]
-pub use transport::{ApiResponse, Transport, TransportBuilder, USER_AGENT, ensure_secure_url};
+pub use transport::{ApiResponse, Transport, TransportBuilder};
+#[cfg(feature = "__url-check")]
+#[doc(hidden)]
+pub use url_text::ensure_url_as_written;
+#[doc(hidden)]
+pub use url_text::{ensure_explicit_host, ensure_url_text_as_written, is_this_machine};
+#[doc(hidden)]
+pub use walk::statement_walk_end;
 
 /// What the macros of this crate refer to; not part of the API.
 #[doc(hidden)]
@@ -143,11 +269,66 @@ pub mod __private {
         crate::report::__note_enum();
     }
 
+    /// Whether the decode going on is a report's second look at a body, made only for
+    /// what it finds: a lenient decoder then reads its part as the plain type, so the
+    /// report still names the fields inside.
+    #[inline]
+    #[must_use]
+    pub fn is_probing() -> bool {
+        #[cfg(feature = "tokio")]
+        {
+            crate::report::__is_probing()
+        }
+        #[cfg(not(feature = "tokio"))]
+        false
+    }
+
     /// Called by `string_enum!` when it kept a value as `Unknown`.
     #[inline]
     pub fn note_unknown(value: &str) {
         #[cfg(feature = "tokio")]
         crate::report::__note_unknown(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
+
+    /// For a value a lenient decoder could not read, such as a time: reported without
+    /// it, with its JSON type.
+    #[inline]
+    pub fn note_unreadable(value: &serde_json::Value) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_unreadable(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
+
+    /// Whether a report of undocumented behaviour reads the body now, to find what in it
+    /// is new. A decoder that reads a copy of a value then reads the value itself, in
+    /// [`leniently`], or the report cannot say where in the body it is.
+    #[inline]
+    #[must_use]
+    pub fn probing() -> bool {
+        #[cfg(feature = "tokio")]
+        return crate::report::__probing();
+        #[cfg(not(feature = "tokio"))]
+        return false;
+    }
+
+    /// Runs `read`, which reads a field that may be of any form: what does not fit there
+    /// does not fail the body, and a report does not say so.
+    #[inline]
+    pub fn leniently<R>(read: impl FnOnce() -> R) -> R {
+        #[cfg(feature = "tokio")]
+        return crate::report::__leniently(read);
+        #[cfg(not(feature = "tokio"))]
+        return read();
+    }
+
+    /// As [`note_unknown`], for an enum whose values a report leaves out.
+    #[inline]
+    pub fn note_unknown_unshown(value: &str) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_unknown_unshown(value);
         #[cfg(not(feature = "tokio"))]
         let _ = value;
     }

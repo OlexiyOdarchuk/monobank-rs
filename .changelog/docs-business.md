@@ -1,0 +1,1 @@
+- Docs: guides for corp-api payments, salary contacts and registries, and payslips (Ukrainian and English), with their examples `business_payment`, `business_salary` and `business_payslips`, and the skill reference `references/business.md`.

@@ -1,6 +1,6 @@
 //! The payment endpoints against a local server with the spec's per-field examples.
 
-use monobank_personal::{Client, Currency, Error, Iban, Money, Secret, payment::*};
+use monobank_personal::{Client, Currency, Error, Iban, Money, RetryPolicy, Secret, payment::*};
 use serde_json::json;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -11,7 +11,9 @@ const ID: &str = "2026121500012345";
 const EXTERNAL: &str = "order-2026-000123";
 const PURPOSE: &str = "Оплата за послуги";
 const CALLBACK: &str = "https://example.com/payment-callback";
-const CARD: &str = "4441111111111111";
+// The spec's example card, 4441111111111111, fails the Luhn check the spec requires
+// (#263); this one differs in the check digit only.
+const CARD: &str = "4441111111111112";
 
 fn card() -> Payee {
     Payee::Card {
@@ -95,7 +97,7 @@ async fn create_sends_only_the_selected_receiver_fields() {
             .await;
         let created = client.create_payment(&request).await.unwrap();
         assert_eq!(created.payment_id.as_str(), ID);
-        assert_eq!(created.status, PaymentState::AwaitingConfirmation);
+        assert_eq!(created.status, Some(PaymentState::AwaitingConfirmation));
         assert_eq!(
             created.expires_at.unwrap().to_string(),
             "2026-12-15T10:03:00Z"
@@ -181,8 +183,11 @@ async fn status_and_cancel_decode_the_same_shape() {
             assert!(!debug.contains(hidden));
         }
         if state == "success" {
-            assert_eq!(payment.legs[0].status, Some(LegState::Success));
-            assert_eq!(payment.legs[0].amount, Some(15000));
+            assert_eq!(
+                payment.legs.as_ref().unwrap()[0].status,
+                Some(LegState::Success)
+            );
+            assert_eq!(payment.legs.as_ref().unwrap()[0].amount, Some(15000));
             response["status"] = json!("new");
             response["receiver"]["type"] = json!("other");
             response["legs"][0]["status"] = json!("later");
@@ -193,27 +198,25 @@ async fn status_and_cancel_decode_the_same_shape() {
                 Some(ReceiverType::Unknown("other".into()))
             );
             assert_eq!(
-                future.legs[0].status,
+                future.legs.as_ref().unwrap()[0].status,
                 Some(LegState::Unknown("later".into()))
             );
         } else {
-            assert!(payment.legs.is_empty());
+            assert!(payment.legs.unwrap().is_empty());
         }
     }
 }
 
+// Creating and cancelling change the payment, and a 503 can come after the bank did
+// the work, so neither is sent twice.
 #[tokio::test]
-async fn no_post_is_retried_with_the_default_policy() {
+async fn create_and_cancel_are_not_retried_with_the_default_policy() {
     let server = MockServer::start().await;
     let client = Client::builder("token")
         .base_url(server.uri())
         .build()
         .unwrap();
-    for route in [
-        "/personal/payment/create",
-        "/personal/payment/status",
-        "/personal/payment/cancel",
-    ] {
+    for route in ["/personal/payment/create", "/personal/payment/cancel"] {
         endpoint(route)
             .respond_with(ResponseTemplate::new(503))
             .expect(1)
@@ -226,13 +229,61 @@ async fn no_post_is_retried_with_the_default_policy() {
         Err(Error::Api(_))
     ));
     assert!(matches!(
-        client.payment_status(&id).await,
-        Err(Error::Api(_))
-    ));
-    assert!(matches!(
         client.cancel_payment(&id).await,
         Err(Error::Api(_))
     ));
+}
+
+// `POST /personal/payment/status` only reads, so a temporary failure is asked again,
+// as `GET`s are.
+#[tokio::test]
+async fn payment_status_is_retried_as_a_read() {
+    let server = MockServer::start().await;
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .retry(
+            RetryPolicy::default()
+                .base_delay(std::time::Duration::from_millis(1))
+                .max_attempts(2),
+        )
+        .build()
+        .unwrap();
+    endpoint("/personal/payment/status")
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    endpoint("/personal/payment/status")
+        .and(body_json(json!({"paymentId": ID})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"paymentId": ID, "status": "success"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let payment = client.payment_status(&PaymentId::new(ID)).await.unwrap();
+    assert_eq!(payment.status, PaymentState::Success);
+}
+
+// go-monobank-sdk refuses an empty id with `ErrEmptyID`; the bank would only answer 400.
+#[tokio::test]
+async fn an_empty_payment_id_is_refused_before_io() {
+    let server = MockServer::start().await;
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    let empty = PaymentId::new("");
+    assert!(matches!(
+        client.payment_status(&empty).await,
+        Err(Error::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        client.cancel_payment(&empty).await,
+        Err(Error::InvalidRequest(_))
+    ));
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -301,7 +352,7 @@ fn minimal_responses_decode() {
         serde_json::from_value(json!({"paymentId": ID, "status": "awaiting_confirmation"}))
             .unwrap();
     assert_eq!(created.payment_id.as_str(), ID);
-    assert_eq!(created.status, PaymentState::AwaitingConfirmation);
+    assert_eq!(created.status, Some(PaymentState::AwaitingConfirmation));
     assert!(created.expires_at.is_none() && created.payer.is_none());
     assert!(created.receiver.is_none());
 
@@ -309,7 +360,7 @@ fn minimal_responses_decode() {
         serde_json::from_value(json!({"paymentId": ID, "status": "expired"})).unwrap();
     assert_eq!(status.status, PaymentState::Expired);
     assert!(status.external_id.is_none() && status.amount.is_none() && status.ccy.is_none());
-    assert!(status.legs.is_empty());
+    assert!(status.legs.is_none());
     assert!(status.purpose.is_none() && status.receiver.is_none());
     assert!(status.expires_at.is_none() && status.modified.is_none());
 
@@ -336,7 +387,9 @@ fn minimal_responses_decode() {
     for missing in ["paymentId", "status"] {
         let mut body = json!({"paymentId": ID, "status": "awaiting_confirmation"});
         body.as_object_mut().unwrap().remove(missing);
-        assert!(serde_json::from_value::<CreatedPayment>(body.clone()).is_err());
+        // The id alone is enough right after the creation.
+        let created = serde_json::from_value::<CreatedPayment>(body.clone());
+        assert_eq!(created.is_ok(), missing == "status");
         assert!(serde_json::from_value::<PaymentStatus>(body).is_err());
     }
 }
@@ -384,7 +437,7 @@ fn each_optional_payment_field_may_be_missing() {
         let status: PaymentStatus = serde_json::from_value(body).unwrap();
         assert_eq!(status.payment_id.as_str(), ID);
         assert_eq!(status.status, PaymentState::Success);
-        assert_eq!(status.legs.len(), 1);
+        assert_eq!(status.legs.map(|legs| legs.len()), Some(1));
         assert_eq!(status.external_id.is_none(), missing == "externalId");
         assert_eq!(status.amount.is_none(), missing == "amount");
         assert_eq!(status.ccy.is_none(), missing == "ccy");
@@ -401,4 +454,159 @@ fn each_optional_payment_field_may_be_missing() {
         body.as_object_mut().unwrap().remove(missing);
         assert!(serde_json::from_value::<PaymentStatus>(body).is_err());
     }
+}
+
+// Each receiver format the spec states (`ClientPaymentReceiver`) is checked before
+// sending; the values that break them are the spec's examples one step off.
+#[tokio::test]
+async fn malformed_receivers_are_rejected_before_io() {
+    let server = MockServer::start().await;
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    let iban = |iban: &str| Payee::Iban(IbanPayee::new(Iban::new(iban)));
+    for receiver in [
+        iban("UA21322313000002600723356600"),
+        Payee::Iban(IbanPayee::new(Iban::new("UA213223130000026007233566001")).code("1234567a")),
+        Payee::Iban(
+            IbanPayee::new(Iban::new("UA213223130000026007233566001")).code("1".repeat(21)),
+        ),
+        Payee::Card {
+            card: Secret::new("4441111111111111"),
+        },
+        Payee::Phone {
+            phone: Secret::new("+380501234567"),
+        },
+    ] {
+        let request = PaymentRequest::new(
+            ExternalId::new(EXTERNAL),
+            receiver,
+            Money::new(15000, Currency::UAH),
+            PURPOSE,
+        );
+        let error = client.create_payment(&request).await.unwrap_err();
+        assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+        for value in ["4441111111111111", "380501234567", "UA2132", "1234567"] {
+            assert!(!error.to_string().contains(value), "{error}");
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[derive(Default)]
+struct RecordingLimiter(std::sync::Mutex<Vec<(String, Option<String>)>>);
+
+impl monobank_personal::RateLimiter for RecordingLimiter {
+    fn acquire<'a>(
+        &'a self,
+        call: monobank_personal::RateLimitContext<'a>,
+    ) -> monobank_personal::BoxFuture<'a, monobank_personal::Result<()>> {
+        if let Ok(mut calls) = self.0.lock() {
+            calls.push((call.route().to_owned(), call.key().map(str::to_owned)));
+        }
+        Box::pin(async { Ok(()) })
+    }
+}
+
+// Each payment call has its own key, its route: with `IntervalLimiter::per_key` it never
+// shares the keyless interval of `client_info` and `set_webhook`, and a status poll or a
+// cancel does not wait behind the create. Statements have a key of their own,
+// `/personal/statement`, so the keys cannot meet.
+#[tokio::test]
+async fn each_payment_call_has_its_route_as_the_limiter_key() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    let limiter = std::sync::Arc::new(RecordingLimiter::default());
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .rate_limiter(std::sync::Arc::clone(&limiter))
+        .build()
+        .unwrap();
+    let id = PaymentId::new(ID);
+    let _ = client.create_payment(&order()).await;
+    let _ = client.payment_status(&id).await;
+    let _ = client.cancel_payment(&id).await;
+    let calls = limiter.0.lock().unwrap().clone();
+    let route = |r: &str| (r.to_owned(), Some(r.to_owned()));
+    assert_eq!(
+        calls,
+        [
+            route("/personal/payment/create"),
+            route("/personal/payment/status"),
+            route("/personal/payment/cancel"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn with_per_key_a_payment_call_does_not_wait_behind_client_info() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/personal/client-info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"clientId": "c"})))
+        .mount(&server)
+        .await;
+    endpoint("/personal/payment/status")
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"paymentId": ID, "status": "success"})),
+        )
+        .mount(&server)
+        .await;
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .rate_limiter(monobank_personal::IntervalLimiter::per_key(
+            std::time::Duration::from_secs(60),
+        ))
+        .build()
+        .unwrap();
+    let _ = client.client_info().await;
+    let status = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.payment_status(&PaymentId::new(ID)),
+    )
+    .await
+    .expect("the status call waited behind client_info")
+    .unwrap();
+    assert_eq!(status.status, PaymentState::Success);
+}
+
+#[tokio::test]
+async fn selected_debit_account_and_additional_payer_types() {
+    use monobank_personal::AccountId;
+    let server = MockServer::start().await;
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    for (kind, expected) in [("white", CardType::White), ("fop", CardType::Fop)] {
+        let id = "kKGVoZuHWzqVoZuH";
+        let payment = order().account(AccountId::new(id));
+        assert!(!format!("{payment:?}").contains(id));
+        endpoint("/personal/payment/create")
+            .and(body_json(json!({
+                "externalId": EXTERNAL, "account": id, "receiver":{"type":"card","card":CARD},
+                "amount":15000,"ccy":980,"purpose":PURPOSE,"callbackUrl":CALLBACK
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "paymentId": ID,"status":"awaiting_confirmation","payer":{"type":kind}
+            })))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let created = client.create_payment(&payment).await.unwrap();
+        assert_eq!(created.payer.unwrap().card_type, Some(expected));
+    }
+    for blank in ["", "  "] {
+        let payment = order().account(AccountId::new(blank));
+        assert!(matches!(
+            client.create_payment(&payment).await,
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }

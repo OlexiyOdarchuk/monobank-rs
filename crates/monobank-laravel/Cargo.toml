@@ -1,13 +1,13 @@
 [package]
 name = "monobank-laravel"
 description = "Laravel for Rust package for the monobank SDK: clients from .env, error statuses, startup checks."
-# Its own version line, not the workspace's: the minor follows laravel-rust's, so
-# monobank-laravel 0.5.x works with laravel-rust 0.5 (plans/laravel.md, "Packaging").
+# Its own version line, not the workspace's: the minor follows laravel-rust's
+# (plans/laravel.md, "Packaging").
 # Each new laravel-rust 0.x minor may break the traits our types implement, so it is a
 # new minor here too.
-version = "0.5.0"
+version = "0.7.0"
 edition.workspace = true
-# The exact number laravel-rust 0.5.0 declares. The workspace's `msrv` job leaves this
+# The exact number laravel-rust declares. The workspace's `msrv` job leaves this
 # crate out (`--exclude monobank-laravel`).
 rust-version = "1.99"
 license.workspace = true
@@ -25,7 +25,8 @@ default = ["rustls"]
 personal = ["monobank/personal", "dep:url", "dep:sha2"]
 acquiring = ["monobank/acquiring", "dep:sha2"]
 installment = ["monobank/installment", "dep:sha2"]
-business = ["monobank/business", "dep:sha2"]
+# `monobank/axum` for `TokenError`'s answer: laravel-rust is on the same axum 0.8.
+business = ["monobank/business", "monobank/axum", "dep:sha2"]
 corporate = ["monobank/corporate", "dep:zeroize"]
 openbanking = ["monobank/openbanking", "dep:zeroize"]
 # Sends reports of undocumented API behaviour (names and JSON types, no values) to the
@@ -35,17 +36,18 @@ rustls = ["monobank/rustls"]
 native-tls = ["monobank/native-tls"]
 
 [dependencies]
-monobank = { workspace = true }
+# `tokio`: the provider's clients and the webhook routes are the async ones.
+monobank = { workspace = true, features = ["tokio"] }
 # No default features: they would force Inertia and MiniJinja on every app that adds
 # this package (laravel-rust's docs/packages.md).
-laravel-rust = { version = "0.5", default-features = false }
+laravel-rust = { version = "0.7", default-features = false }
 tracing = { workspace = true }
 # Wipes the buffers the key and certificate files are read into (the corporate and Open
 # Banking features); already in the tree through monobank-core and monobank-corporate.
 zeroize = { workspace = true, optional = true }
 # The origin of the URL the `monobank:webhook` command shows (the `personal` feature);
 # already in the tree through the SDK.
-url = { workspace = true, optional = true }
+url = { workspace = true, optional = true, features = ["std"] }
 # Hashes the deduper's cache keys (the webhook routes); already in the tree through the SDK.
 sha2 = { workspace = true, optional = true }
 
@@ -54,18 +56,24 @@ sha2 = { workspace = true, optional = true }
 # which Laravel's test requests cannot.
 futures-util = { workspace = true }
 tower = { workspace = true }
+# The installment guide's example dates an order in Kyiv, as the bank counts days; the
+# facade's examples take it the same way, so it is already in the tree.
+jiff = { workspace = true, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+# The test of `body_timeout` serves the app on a port (the server enforces the timeout)
+# and sends a body that stalls.
+tokio = { workspace = true, features = ["net", "io-util", "time", "rt"] }
 # The business webhook tests sign deliveries as the bank does.
 hmac = { workspace = true }
 sha2 = { workspace = true }
 # The shared deduper's tests run it on the database cache store, on SQLite: the store that
 # several instances of an app share.
-laravel-rust = { version = "0.5", default-features = false, features = ["database-sqlite"] }
+laravel-rust = { version = "0.7", default-features = false, features = ["database-sqlite"] }
 # The webhook tests: a fake bank that serves the keys, and the keys that sign the
 # deliveries (personal secp256k1, acquiring P-256).
 wiremock = { workspace = true }
-k256 = { workspace = true }
-p256 = { workspace = true, features = ["pkcs8"] }
-base64 = { workspace = true }
+k256 = { workspace = true, features = ["std"] }
+p256 = { workspace = true, features = ["pkcs8", "std"] }
+base64 = { workspace = true, features = ["std", "simd-unsafe"] }
 serde_json = { workspace = true, features = ["std"] }
 
 # The code of the guide on the documentation site (site/): the site reads its
@@ -76,6 +84,7 @@ required-features = ["personal", "acquiring", "installment"]
 
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
@@ -93,3 +102,33 @@ required-features = ["acquiring"]
 [[example]]
 name = "installment_by_hand"
 required-features = ["installment"]
+
+# The code of the per-API Laravel guides on the documentation site. CI compiles them and
+# runs their tests (the pure parts: invoices, orders, matching, the callback path).
+[[example]]
+name = "acquiring_app"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "installment_app"
+required-features = ["installment"]
+test = true
+
+[[example]]
+name = "personal_app"
+required-features = ["personal"]
+
+[[example]]
+name = "providers_app"
+required-features = ["corporate", "openbanking"]
+test = true
+
+[[example]]
+name = "own_services"
+required-features = ["personal"]
+
+[[example]]
+name = "business_app"
+required-features = ["business"]
+test = true

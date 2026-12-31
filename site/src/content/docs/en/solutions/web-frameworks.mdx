@@ -1,0 +1,181 @@
+---
+title: "The monobank SDK in a Rust web app: axum and actix-web"
+description: "Share a monobank client through your axum or actix-web app's state, mount the webhook receivers and the relay's API, set the timeouts and stop cleanly."
+sidebar:
+  order: 8
+  label: "In a web app (axum, actix-web)"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** your app already runs on axum or actix-web. Some routes call the bank,
+the bank posts webhooks to it, and perhaps it is also the relay other programs get their
+events from. Here is one small app done twice, the same on both frameworks:
+[`examples/web_axum.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/web_axum.rs)
+and
+[`examples/web_actix.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/web_actix.rs).
+
+```sh
+cargo add monobank --features axum        # or: --features actix-web
+# with the business webhook: --features business,axum (or business,actix-web)
+```
+
+## A client in the app's state
+
+Build each client once, when the app starts. A clone shares the connection pool and the
+rate limiter, so clone it into handlers; a client built per request would also start a
+new limiter each time and run into the bank's 429. The state can hold whatever the bank's
+limits make you keep: here the rate table, which the bank updates at most once in 5
+minutes.
+
+<Example example="monobank/web_axum#state" />
+
+On actix-web the same `Bank` goes into `web::Data` and the handler takes
+`web::Data<Bank>`:
+
+<Example example="monobank/web_actix#state" />
+
+## Mount the receivers
+
+Every webhook receiver of the SDK has a ready handler for both frameworks. Each checks the
+signature, refuses a body over its `max_body_bytes` with `413` while reading, runs your
+handler once per event in a task of its own, and answers the bank as the receiver's
+table says.
+
+| What | axum (`axum`) | actix-web (`actix-web`) |
+|---|---|---|
+| A webhook receiver (personal, acquiring, installment, business) | `receiver.into_router(handler)`, under `Router::nest(path, …)` | `receiver.into_actix_resource(path, handler)`, in `App::service` |
+| The personal relay's HTTP API | `receiver.relay_api_router()`, as `Router::fallback_service` | `receiver.relay_api_actix_service()`, in `App::default_service` |
+| The business token endpoint | `tokens.into_router()`, under `Router::nest(path, …)` | `tokens.into_actix_resource(path)`, in `App::service` |
+
+A server that reads the body itself, not through a ready handler, answers a body over the
+limit with `receiver.refuse_too_large()` (`413`) and one that broke off or came too slowly
+with `receiver.refuse_incomplete_body()` (`408`). As with `TokenEndpoint`, every receiver
+logs the refusal and gives it to its `on_rejected` hook, and the method returns the
+`WebhookError` to answer with.
+
+The business webhook has two halves: the bank asks the token endpoint (`tokenUrl`) for an
+access token, then sends the payments with it to the receiver (`hookUrl`). Mount both. When
+you save the settings, the bank checks only `tokenUrl`: with the token endpoint alone the
+settings are saved, and then every payment gets a `404` and the bank does not send it again.
+The examples read from the environment the login, the token secret and the signing secret
+you put in `WebhookSettings`. Without all three the app runs with no business webhook; with
+only some of them it does not start. This part is the same in both examples:
+
+<Example example="monobank/web_axum#business" />
+
+The token endpoint takes only `POST` and issues a token only for the right login and token
+secret; any other pair gets `401` (see [the business webhook
+guide](/rust/en/guides/business/webhook/)).
+
+To replace the token secret:
+
+1. Add the new pair beside the old one with `add_credentials` in every instance; the same with
+   `add_signing_secret` if the signing secret changes too.
+2. Wait 30 minutes with no instance down and no delivery the bank would repeat, then call
+   `save_webhook` with the new values.
+3. If it failed, keep the old values and call it again. Once it succeeds, wait at least 30
+   minutes and remove the old pair and the old signing secret.
+4. Compare the statement with the payments received since before the change.
+
+If a secret has leaked, do not wait: call `save_webhook` as soon as every instance has the new
+values, and remove the old pair and the old signing secret right after it succeeds. If it
+returned an error, call it again at once; the old values go only after it succeeds. Find the
+payments lost in between in the statement.
+
+[The business webhook guide](/rust/en/guides/business/webhook/#replace-the-token-secret) says
+why the wait matters.
+
+The routes:
+
+<Example example="monobank/web_axum#routes" />
+
+<Example example="monobank/web_actix#routes" />
+
+actix-web builds the app once per worker thread, so the receivers and the state are
+cloned into the factory; they share everything inside (the deduper, the key cache, the
+relay). The ready handlers match their path exactly, with no trailing slash: set the
+webhook's URL without one. Give the personal and acquiring paths a secret segment, such
+as `/webhooks/monobank/personal/<secret>` (see [the personal
+webhook](/rust/en/guides/personal/client-info/#a-receiver-on-actix-web)).
+
+The relay's API answers every path no other route takes, so mount it last and at the root
+of a host: go-monobank-sdk up to v2.3.0 drops the path of a base URL. It reads the client's address from
+the connection: on axum, serve with `into_make_service_with_connect_info::<SocketAddr>()`;
+actix-web gives it on its own. Behind a reverse proxy, list the proxy in
+`RelayApi::trusted_proxies`.
+
+## Timeouts
+
+The ready webhook routes, business token endpoint and personal relay API allow
+10 seconds to read the whole body from the first read. To change this limit, call
+`body_timeout(Duration)` on `ReceiverBuilder` or `TokenEndpointBuilder`. Pass
+`Duration::ZERO` to disable it. A timeout is logged, reported to `on_rejected`
+and answered `408`.
+
+The limit excludes the handler and the wait for a relay event. The bank waits 5 seconds
+for the answer to a personal webhook and 15 seconds to a business one, then delivers again
+later, so keep your handler short and put long work on a queue. The ready handlers finish
+it even when the bank hangs up.
+
+A device that pulls its events from the relay keeps a request open for up to 25 seconds.
+A server timeout for the entire request must be above 26 seconds, or it cuts a
+legal wait. `axum::serve` has no such timeout unless you add one (a `tower_http` timeout
+layer, for example). actix-web has none on the handler: its `client_request_timeout`
+covers only reading the request's head.
+
+The routes are public, and neither these servers nor the ready handlers limit how long a
+request's body may take to arrive. Set that limit in the reverse proxy in front of the app.
+It may be short: a pull waits for the answer, not for the body.
+
+## Stop cleanly
+
+<Example example="monobank/web_axum#serve" />
+
+<Example example="monobank/web_actix#serve" />
+
+On Ctrl+C (SIGINT) or, on Unix, SIGTERM, the relay stops first. The bank's POSTs to the
+personal webhook get `503` (the spec does not say whether it delivers them again), a waiting
+pull is answered `503` at once, and deliveries already queued for the relay's targets get up
+to 10 seconds. Business payments are handled as usual meanwhile. Then the server takes no
+new connections, and requests in flight get up to 30 seconds to finish. A payment whose
+connection is refused is delivered again too. So the stop has a time limit, and a second
+signal ends it at once.
+
+A webhook handler goes on even when the bank hung up, and an axum server does not wait for
+it. So after the server the app calls `wait_for_handlers`, within the same 30 seconds. On
+actix-web that call comes before the server stops: `handle.pause()`, `wait_for_handlers`,
+`handle.stop(true)`, the last two within one limit of 30 seconds, as `stop(true)` would begin
+a limit of its own. An actix-web worker that has no connections left ends at once, and cuts
+the handler of a sender whose connection was reset. `wait_for_handlers` returns how many
+handlers did not finish, the cut ones too. Without a relay there is no first step.
+actix-web's own signal handling is turned off with `disable_signals()`, so that the
+relay goes first.
+
+What runs the app must wait longer than both limits together before it kills the process:
+about 45 seconds for these 10 and 30. The defaults of Docker and Kubernetes are too short for
+that, so set the time yourself, or make the limits in the code smaller:
+
+| Where | Setting | Default |
+|---|---|---|
+| Docker | `docker stop -t 45`, or `stop_grace_period: 45s` in Compose | 10 s |
+| Kubernetes | `terminationGracePeriodSeconds: 45` | 30 s |
+| systemd | `TimeoutStopSec=45` | usually 90 s |
+
+## Another framework, or none
+
+Every ready handler is a thin layer over a call you can make from any server:
+
+- a receiver's `handle(&headers, &body, handler)` returns `Ok` (answer `200`) or a
+  `WebhookError` whose `status()` is the answer. Read the body with a limit, pass it as it
+  came, and run the call in a task of its own, so that it finishes when the client goes
+  away;
+- the relay's API is `receiver.relay().serve(method, path_and_query, &headers, &body,
+  client_address)`, which returns the whole answer;
+- the business token endpoint is `TokenEndpoint::issue(&headers, &body)`, with
+  `refuse_too_large()` and `refuse_incomplete_body()` for a body your server could not
+  read whole. `IssuedToken::response()` is the whole answer with a token; a refusal goes out
+  with its `status()`, its `body()` and `Content-Type: application/json`.
+
+[The relay](/rust/en/guides/personal/webhook-relay/#the-worker-loop) shows `handle`
+used on events pulled from a relay, with no server at all.

@@ -94,6 +94,20 @@ export default defineConfig({
           items: [{ autogenerate: { directory: 'guides/business' } }],
         },
         {
+          label: 'API провайдерів',
+          translations: { en: 'Providers API' },
+          items: [{ autogenerate: { directory: 'guides/corporate' } }],
+        },
+        {
+          label: 'Покупка частинами',
+          translations: { en: 'Installments' },
+          items: [{ autogenerate: { directory: 'guides/installment' } }],
+        },
+        {
+          label: 'Open Banking',
+          items: [{ autogenerate: { directory: 'guides/openbanking' } }],
+        },
+        {
           label: 'Laravel for Rust',
           items: [{ autogenerate: { directory: 'guides/laravel' } }],
         },

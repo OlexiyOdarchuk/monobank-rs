@@ -1,6 +1,7 @@
 //! Accounts, the statement and payments against a mock server. The answers are built
 //! from the examples of corp-api's spec (1.0.2) unless a test says otherwise.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -124,7 +125,7 @@ async fn balances_send_the_dates() {
         query(&request),
         pairs(&[("dateFrom", "2026-01-01"), ("dateTo", "2026-01-31")])
     );
-    assert_eq!(days[0].date, date(2026, 1, 15));
+    assert_eq!(days[0].date, Some(date(2026, 1, 15)));
     assert!(!days[0].is_final);
     assert_eq!(
         days[0].balance_in(Currency::UAH).unwrap(),
@@ -205,8 +206,14 @@ async fn statement_sends_the_period_and_decodes_the_example() {
     let payer = row.ultimate_debit.as_ref().unwrap();
     assert_eq!(payer.id_code.as_deref(), Some("3096889974"));
 
-    let debug = format!("{row:?}");
-    for private in ["Оплата", "ТОВАРИСТВО", "3096889974", "21133352"] {
+    let debug = format!("{row:?} {row:#?}");
+    for private in [
+        "Оплата",
+        "ТОВАРИСТВО",
+        "3096889974",
+        "21133352",
+        "XXXX-XXXX-XXXX-XXXX",
+    ] {
         assert!(!debug.contains(private), "{private} in {debug}");
     }
 }
@@ -270,6 +277,10 @@ async fn statement_refuses_bad_queries_before_sending() {
         StatementQuery::since(from).limit(501),
         StatementQuery::since(from).to(Timestamp::from_second(1_719_399_999).unwrap()),
         StatementQuery::since(Timestamp::from_second(-1).unwrap()),
+        // One second (`from == to`): go-monobank-sdk saw the bank refuse it with 400.
+        StatementQuery::since(from).to(from),
+        // A later `to` in the same second reaches the wire as the same number.
+        StatementQuery::since(from).to(Timestamp::new(1_719_400_000, 500_000_000).unwrap()),
     ] {
         let refused = client.statement(&iban(), &query_).await;
         assert!(
@@ -284,6 +295,16 @@ async fn statement_refuses_bad_queries_before_sending() {
             .is_err()
     );
     assert!(nothing_sent(&server).await);
+}
+
+#[tokio::test]
+async fn statement_sends_a_period_of_two_seconds() {
+    let (server, client) = setup().await;
+    let route = format!("/ext/v1/statement/{IBAN}/1719400000/1719400001");
+    mount(&server, "GET", &route, 200, "[]").await;
+    let from = Timestamp::from_second(1_719_400_000).unwrap();
+    let query_ = StatementQuery::since(from).to(Timestamp::from_second(1_719_400_001).unwrap());
+    assert!(client.statement(&iban(), &query_).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -586,6 +607,50 @@ async fn prepare_payment_checks_text_lengths_before_sending() {
     assert_eq!(requests(&server).await.len(), sent);
 }
 
+/// `PaymentRequestReceiver` requires `iban`, `edrpou` and `name`, and `UltimateDebitDto`
+/// requires `id`: a blank one is refused, naming the field, instead of a vague 400.
+#[tokio::test]
+async fn prepare_payment_refuses_blank_required_texts_before_sending() {
+    type Make = fn(&str) -> PaymentRequest;
+    fn with_receiver(receiver: PaymentReceiver) -> PaymentRequest {
+        PaymentRequest::new(
+            iban(),
+            receiver,
+            "Оплата за рахунком 42, без ПДВ",
+            Money::new(150_000, Currency::UAH),
+        )
+    }
+    let fields: [(&str, Make); 4] = [
+        ("receiver.iban", |blank| {
+            with_receiver(PaymentReceiver::new(Iban::new(blank), "21133352", "ТОВ"))
+        }),
+        ("receiver.edrpou", |blank| {
+            with_receiver(PaymentReceiver::new(iban(), blank, "ТОВ"))
+        }),
+        ("receiver.name", |blank| {
+            with_receiver(PaymentReceiver::new(iban(), "21133352", blank))
+        }),
+        ("ultimateDebit.id", |blank| {
+            payment().ultimate_debit(UltimateDebit::new(blank, "Петренко Петро"))
+        }),
+    ];
+    let (server, client) = setup().await;
+    let key = IdempotencyKey::new().unwrap();
+    for (field, make) in fields {
+        for blank in ["", " ", "\t\n"] {
+            let error = client
+                .prepare_payment(&make(blank), &key)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)) && error.to_string().contains(field),
+                "{field} {blank:?}: {error:?}"
+            );
+        }
+    }
+    assert!(nothing_sent(&server).await);
+}
+
 /// The spec gives `additionalInfo` as the pattern `.{6,130}`, where `.` matches no
 /// line break.
 #[tokio::test]
@@ -626,4 +691,22 @@ async fn prepare_payment_sends_additional_info_with_a_next_line_character() {
         body(&only_request(&server).await)["additionalInfo"],
         "за грудень\u{85}2026"
     );
+}
+
+#[tokio::test]
+async fn metadata_only_uses_the_successful_attempt() {
+    let (server, client) = setup_with(|b| b.retry(quick_retries())).await;
+    Mock::given(method("GET"))
+        .and(path("/ext/v1/accounts"))
+        .respond_with(ResponseTemplate::new(503).insert_header("x-rate-limit-remaining", "12"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount(&server, "GET", "/ext/v1/accounts", 200, "[]").await;
+    let response = client
+        .execute_with_metadata(monobank_business::calls::accounts().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(requests(&server).await.len(), 2);
+    assert_eq!(response.rate_limit_remaining, None);
 }

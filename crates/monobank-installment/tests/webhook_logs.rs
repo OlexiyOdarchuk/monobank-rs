@@ -4,6 +4,7 @@
 //! Its own test binary: the subscriber is installed for this thread only, and no other
 //! test should share the callsite cache with it.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -117,7 +118,7 @@ async fn rejections_are_logged_by_variant_and_status_only() {
         .handle(&signed(accepted), accepted.as_bytes(), ok)
         .await;
     assert_eq!(error.unwrap_err().status().as_u16(), 413);
-    // 503: another delivery holds the state.
+    // 503: a delivery cut short left its claim.
     let headers = signed(accepted);
     let Delivery::New(pending) = receiver
         .receive(&headers, accepted.as_bytes())
@@ -126,9 +127,10 @@ async fn rejections_are_logged_by_variant_and_status_only() {
     else {
         panic!("a first delivery is new");
     };
+    // Dropped, it no longer waits in the process; the claim holds until its lease ends.
+    drop(pending);
     let error = receiver.receive(&headers, accepted.as_bytes()).await;
     assert_eq!(error.unwrap_err().status().as_u16(), 503);
-    pending.release().await.unwrap();
 
     let lines = capture.lines.lock().unwrap().clone();
     let rejected: Vec<&String> = lines

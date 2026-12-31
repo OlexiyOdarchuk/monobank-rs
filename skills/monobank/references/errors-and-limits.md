@@ -6,7 +6,7 @@ arm. Printing it is safe (no token, body, query string or personal data).
 | Variant | Meaning | Do |
 |---|---|---|
 | `Api` | The bank answered with an unexpected status | Ask the `ApiError` |
-| `Transport` | No answer | Retry later; for a payment, read its state first |
+| `Transport` | No answer, or (`is_body()`) a success whose body was lost | Retry later; for a payment, read its state first: with `is_body()` it may have been made (`is_timeout()` is then false) |
 | `Decode` | Success status, body of another shape | Report it; do not repeat a payment |
 | `ResponseTooLarge` | Answer past the size limit (a proxy, a wrong URL) | Check the network |
 | `InvalidRequest` | Refused locally, nothing sent | Fix the input |
@@ -14,6 +14,7 @@ arm. Printing it is safe (no token, body, query string or personal data).
 | `Signature` | A webhook did not verify | Answer with an error, do not act |
 | `RateLimiter`, `Deduper` | Your own limiter or deduper failed | See its error |
 | `PageOverflow` | 500+ statement rows in one second | See `personal.md` |
+| `MissingData` | A readable answer without the call's data (`mono_id` for an access without permission `d`) | Use the call that fits the access |
 
 `ApiError`: branch on `status()` and `code()`, not on `description()` (the bank's text, often
 Ukrainian). Helpers: `is_unauthorized`, `is_forbidden`, `is_not_found`, `is_rate_limited` (429 or
@@ -53,16 +54,75 @@ fn next_step(error: &Error) -> Next {
 }
 ```
 
+## The bank's error codes
+
+`ApiError::code()` is the bank's code: acquiring's `errCode` (constants in
+`monobank::acquiring::error_code`, such as `WRONG_CANCEL_AMOUNT`, `CANCEL_NOT_AVAILABLE`,
+`TOO_MANY_REQUESTS` = `TMR`), corp-api's `errorCode` (`monobank::business::error_code`,
+such as `REGISTRY_NOT_PROCESSED`, `WEBHOOK_TOKEN_UNREACHABLE`), the first
+`apiClientMessages` code of Open Banking (all of them: `client_messages(&api)`; the one
+named code is `CURRENCY_MISMATCH`). The personal and corporate APIs and installment send
+text only: branch on the status, the helpers above, and for corporate on
+`AccessDenied::of(&error)` (401/404 of client calls) and `KeyRefused::of(&error)` (403).
+Installment's `trace_id()` is for the bank's support; the error's text has it too. The code lists are open: keep a
+wildcard arm. Branch on status and code in a plain function you can test:
+
+<!-- example: monobank/errors#acquiring_codes -->
+```rust
+use monobank::acquiring::error_code as acquiring_code;
+
+/// What a shop does after a refund (`cancel_invoice`) failed.
+#[derive(Debug, PartialEq, Eq)]
+enum RefundNext {
+    /// No answer: the refund may have reached the bank. Read the invoice before repeating.
+    ReadInvoiceFirst,
+    /// A wrong amount, or the payment is refunded already: compare with the invoice.
+    CheckAmount,
+    /// The bank does not refund this payment.
+    NotRefundable,
+    /// Too many requests: wait, then try again.
+    Wait,
+    /// The merchant token is wrong.
+    FixToken,
+    /// Anything else: show the bank's description to a person.
+    Report,
+}
+
+/// The decision from the status and the bank's `errCode`, the parts worth branching on.
+fn refund_next(status: u16, code: Option<&str>) -> RefundNext {
+    match code {
+        Some(acquiring_code::WRONG_CANCEL_AMOUNT) => RefundNext::CheckAmount,
+        Some(acquiring_code::CANCEL_NOT_AVAILABLE) => RefundNext::NotRefundable,
+        Some(acquiring_code::TOO_MANY_REQUESTS) => RefundNext::Wait,
+        Some(acquiring_code::FORBIDDEN) => RefundNext::FixToken,
+        // The list of codes is open: the status alone still says enough here.
+        _ if status == 429 => RefundNext::Wait,
+        _ if status == 403 => RefundNext::FixToken,
+        _ => RefundNext::Report,
+    }
+}
+
+fn after_refund(error: &Error) -> RefundNext {
+    match error {
+        Error::Api(api) => refund_next(api.status().as_u16(), api.code()),
+        Error::Transport(_) => RefundNext::ReadInvoiceFirst,
+        _ => RefundNext::Report,
+    }
+}
+```
+
 ## What the SDK retries
 
 Only a request that cannot do the work twice (`GET`/`HEAD`, a call with an `IdempotencyKey`, or a
 call its crate marks idempotent) and only after a temporary failure (no answer, 429, 500, 502, 503,
 504). A `POST` that creates something is never repeated: a 502 can come after the bank did the work.
 The acquiring crate sends its `POST` calls once, so after `Error::Transport` read the invoice's state
-before trying again. Waits: the bank's `Retry-After` if at most `max_delay`, else exponential backoff
+before trying again. A read whose answer broke off is repeated too, a call that changes something never.
+Waits: the bank's `Retry-After` (at least 50 ms) if at most `max_delay`, else exponential backoff
 with full jitter (base 500 ms, cap 30 s, 3 attempts). A longer wait than the cap is not waited out:
-the error comes back with `retry_after()`. The personal API sends no `Retry-After`, so its 429 is
-retried after about 0.5 s and 1 s, which does not outwait its 60 s window: use a limiter.
+the error comes back with `retry_after()` (at most 24 h). The personal API sends no `Retry-After`, so its 429 is
+retried after about 0.5 s and 1 s, which does not outwait its 60 s window: use a limiter, and the
+retries wait for it too.
 
 <!-- example: monobank/errors#policy -->
 ```rust
@@ -78,31 +138,54 @@ let client = PublicClient::builder()
     .build()?;
 ```
 
+## Naming your application
+
+`user_agent("myshop/2.1")` on any client builder makes the header
+`myshop/2.1 monobank-rs/<version>`, so the bank's support can tell your calls apart. Visible
+ASCII and spaces only: `build()` refuses anything else, or an empty value, with
+`InvalidRequest`. It goes to the bank: no secrets or personal data. The personal webhook
+receiver fetches the bank's key with its own client: to name the application there too, give
+`Receiver::builder().key_client(..)` a `PublicClient` built with `user_agent`.
+
 ## Bank limits
 
 | Call | Limit | Source |
 |---|---|---|
-| Rates | updated at most once in 5 minutes; more calls get 429 | spec |
+| Rates | updated at most once in 5 minutes; 1 request per minute per IP; more calls get 429 | spec; per minute: corporate spec v261113 |
 | `client_info` | one call per 60 s | spec |
 | `statement` | one call per 60 s, per token | spec; per token: monobank's support (2026-12-23); not enforced in a live check on 2026-12-24 |
 | Jars | not published; 429 `TMR` seen once (2026-12-16); `send.monobank.ua` is tighter | observed |
 | Too many calls from one IP | blocked for about a day (`is_edge_block`) | observed |
+| Acquiring | not published, 429 `TMR`; T2P payment status: one call in 5 s per payment (limiter key: the payment id) | acquiring docs |
+| corp-api | per company; 429 with `X-Rate-Limit-Retry-After-Seconds`, honoured like `Retry-After` | corp-api docs |
+| Corporate | `grants`: 10 requests a minute per key, invalid ones and the SDK's retries included; none documented for statements, only 429 for too many calls from one IP; statement limiter key: opaque, one per access and account | spec v261113 and SDK |
+| Installment | not published; 429 among the answers | installment docs |
+| Open Banking | a consent's `frequencyPerDay`; account calls give the consent id as limiter key | spec 2026.11.10 |
 
 An unlisted limit is unknown, not absent.
 
 ## The limiter
 
 `IntervalLimiter::new(interval)` spaces all calls of a client; `IntervalLimiter::per_key(interval)`
-spaces each key separately (statements: the account id; jars: the jar id; calls without a key share
-one interval). It is asked once per call, not per retry. Make one client per token and share it:
-clones share the limiter. To share a limit between different clients, wrap the limiter in an `Arc`.
+spaces each key separately. Corporate statements use the access and account together. Personal statements
+share a key across accounts. Jars use the jar id. Calls without
+a key share one interval. It is asked before every attempt, retries included: a retry waits for its
+pause and then for the limiter (the longer one decides, they do not add up). So a retried call takes
+longer, up to (attempts - 1) × interval: turn retries off with `RetryPolicy::none()` when the interval is
+long. Webhook receivers fetch the bank's key past the client's limiter. If
+your own limiter fails before the first attempt, the call returns `Error::RateLimiter` and nothing was
+sent; before a retry it returns the failure that caused the retry. Make one client per token and share it:
+clones share the limiter. To share a limit between different clients of one token, wrap the limiter in an `Arc`; never share
+a `per_key` limiter between tokens, or their statements wait for each other.
 For several processes implement `RateLimiter` over Redis or a database.
 
 <!-- example: monobank/rates#limiter -->
 ```rust
 // A safety net on top of the cache: if some loop asks too often, the client waits
 // instead of the bank answering HTTP 429 (and, for a flood, blocking the address).
+// No repeats: they would wait for the limiter too, 5 minutes each.
 let client = PublicClient::builder()
+    .retry(RetryPolicy::none())
     .rate_limiter(IntervalLimiter::new(Duration::from_secs(5 * 60)))
     .build()?;
 ```

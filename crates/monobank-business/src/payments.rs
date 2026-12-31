@@ -1,15 +1,19 @@
 //! Payments from the company's account: prepare one, then follow its state.
 
-use std::fmt;
-use std::ops::RangeInclusive;
+use core::fmt;
+use core::ops::RangeInclusive;
 
-use monobank_core::{ApiRequest, IdempotencyKey, Result};
+use monobank_core::{ApiRequest, Call, IdempotencyKey, Result, endpoints};
 use monobank_types::{Currency, Money};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
 
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::common::{ExternalReference, Iban, PaymentId, invalid, require_text};
+use crate::common::{ExternalReference, Iban, PaymentId, invalid, not_blank, require_text};
+use crate::prelude::*;
 use crate::redact::{Initial, Redacted};
 
 const PREPARE: &str = "/ext/v1/payment/prepare";
@@ -20,16 +24,13 @@ const STATE_BY_REFERENCE: &str = "/ext/v1/payment/state";
 /// spec: 100 000 000.00 UAH).
 pub(crate) const MAX_AMOUNT: i64 = 10_000_000_000;
 
-/// Refuses an amount outside `1..=MAX_AMOUNT` minor units, as the spec bounds it: zero
-/// or less is a bug of the caller, not a payment.
-pub(crate) fn check_amount(minor: i64) -> Result<()> {
-    if (1..=MAX_AMOUNT).contains(&minor) {
-        Ok(())
-    } else {
-        Err(invalid(
-            "an amount must be 1 to 10000000000 minor units (0.01 to 100000000.00)",
-        ))
-    }
+pub(crate) const AMOUNT_RULE: &str =
+    "an amount must be 1 to 10000000000 minor units (0.01 to 100000000.00)";
+
+/// Whether the amount is within `1..=MAX_AMOUNT` minor units, as the spec bounds it:
+/// zero or less is a bug of the caller, not a payment.
+pub(crate) fn is_amount(minor: i64) -> bool {
+    (1..=MAX_AMOUNT).contains(&minor)
 }
 
 /// Refuses a text whose length in characters is outside what the spec allows.
@@ -107,7 +108,7 @@ impl fmt::Debug for UltimateDebit {
     }
 }
 
-/// A payment to prepare with [`Client::prepare_payment`] (`CreatePaymentRequest`).
+/// A payment to prepare with [`Client::prepare_payment`](crate::LinkClient::prepare_payment) (`CreatePaymentRequest`).
 ///
 /// ```
 /// use monobank_business::payments::{PaymentReceiver, PaymentRequest};
@@ -183,8 +184,8 @@ impl PaymentRequest {
     }
 
     /// Your id of the payment (`externalReference`, 3 to 256 characters), to find it
-    /// with [`Client::payment_state_by_reference`] and
-    /// [`Client::statement_payment`].
+    /// with [`Client::payment_state_by_reference`](crate::LinkClient::payment_state_by_reference) and
+    /// [`Client::statement_payment`](crate::LinkClient::statement_payment).
     pub fn external_reference(mut self, reference: ExternalReference) -> Self {
         self.external_reference = Some(reference);
         self
@@ -245,7 +246,7 @@ impl fmt::Debug for PaymentRequest {
             .field("receiver", &self.receiver)
             .field("destination", &Redacted)
             .field("amount", &self.amount)
-            .field("pay_code", &self.pay_code)
+            .field("pay_code", &self.pay_code.as_ref().map(|_| Redacted))
             .field(
                 "additional_info",
                 &self.additional_info.as_ref().map(|_| Redacted),
@@ -257,7 +258,7 @@ impl fmt::Debug for PaymentRequest {
 }
 
 impl Serialize for PaymentRequest {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
         let mut s = serializer.serialize_struct("CreatePaymentRequest", 9)?;
         s.serialize_field("senderIban", &self.sender_iban)?;
         s.serialize_field("receiver", &self.receiver)?;
@@ -283,12 +284,13 @@ impl Serialize for PaymentRequest {
     }
 }
 
-/// The answer to [`Client::prepare_payment`] (`CreatePaymentResponse`).
+/// The answer to [`Client::prepare_payment`](crate::LinkClient::prepare_payment) (`CreatePaymentResponse`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "CreatePaymentResponse")]
 pub struct PreparedPayment {
-    /// The payment's id (`id`), for [`Client::payment_state`].
+    /// The payment's id (`id`), for [`Client::payment_state`](crate::LinkClient::payment_state).
+    #[serde(deserialize_with = "not_blank")]
     pub id: PaymentId,
 }
 
@@ -301,13 +303,13 @@ monobank_core::string_enum! {
         /// another reason); it will not be carried out.
         Declined = "DECLINED",
         /// Being carried out: read its outcome with
-        /// [`Client::statement_payment`].
+        /// [`Client::statement_payment`](crate::LinkClient::statement_payment).
         InStatement = "IN_STATEMENT",
     }
 }
 
 /// The state of a prepared payment (`GetPaymentStateResponse`), from
-/// [`Client::payment_state`] and [`Client::payment_state_by_reference`].
+/// [`Client::payment_state`](crate::LinkClient::payment_state) and [`Client::payment_state_by_reference`](crate::LinkClient::payment_state_by_reference).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "GetPaymentStateResponse")]
@@ -316,10 +318,17 @@ pub struct PaymentStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<PaymentId>,
     /// Where it is (`state`).
+    #[serde(deserialize_with = "not_blank")]
     pub state: PaymentState,
 }
 
-impl Client {
+endpoints! {
+    /// The pure forms of the payments endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod payments_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// Prepares a payment from the company's account. The bank keeps it as a draft
     /// until someone with the right signs it in the business cabinet or the app; only
     /// then is it carried out.
@@ -338,34 +347,33 @@ impl Client {
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge)), the bank may have
     /// the payment: call again **with the same key**, or look it up with
-    /// [`payment_state_by_reference`](Self::payment_state_by_reference). Never retry
+    /// [`payment_state_by_reference`](crate::LinkClient::payment_state_by_reference). Never retry
     /// with a new key: that is a second payment.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not in
-    ///   hryvnias or not 1 to 10 000 000 000 kopiyky, the sender's IBAN or the purpose
-    ///   is empty, or a text is outside its length (purpose 6 to 420 characters,
+    ///   hryvnias or not 1 to 10 000 000 000 kopiyky, the sender's IBAN, the purpose,
+    ///   the receiver's IBAN, code or name, the payer's id (`ultimateDebit.id`) or
+    ///   `externalReference` is empty or blank, or a text is outside its length (purpose 6 to 420 characters,
     ///   `payCode` 3, `additionalInfo` 6 to 130 and no line break,
     ///   `externalReference` 3 to 256, the payer's name 3 to 240); nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a request the bank refuses (its
     ///   [`description`](crate::ApiError::description) says why); 403 for a wrong
     ///   token or a token without the right to pay; 406. A 5xx: the bank may have the
     ///   payment, see above.
-    /// - [`Error::Decode`](crate::Error::Decode): the answer has no payment id (an
-    ///   empty body included). The bank may have the payment: see above.
+    /// - [`Error::Decode`](crate::Error::Decode): the answer has no payment id, or a
+    ///   blank one (an empty body included). The bank may have the payment: see above.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): see above.
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use monobank_business::payments::{PaymentReceiver, PaymentRequest};
-    /// use monobank_business::{Client, ExternalReference, Iban};
-    /// use monobank_business::{Currency, IdempotencyKey, Money};
+    /// use monobank_business::{Currency, ExternalReference, Iban, IdempotencyKey, Money, calls};
     ///
-    /// # async fn run() -> monobank_business::Result<()> {
-    /// let client = Client::new("token");
+    /// # fn main() -> monobank_business::Result<()> {
     /// let payment = PaymentRequest::new(
     ///     Iban::new("UA293220010000026000000000001"),
     ///     PaymentReceiver::new(Iban::new("UA213223130000026007233566001"), "21133352", "ТОВ \"Приклад\""),
@@ -375,35 +383,66 @@ impl Client {
     /// .external_reference(ExternalReference::new("invoice-42"));
     /// // Store the key with the payment before sending, and reuse it on a retry.
     /// let key = IdempotencyKey::new()?;
-    /// let prepared = client.prepare_payment(&payment, &key).await?;
-    /// let status = client.payment_state(&prepared.id).await?;
-    /// println!("{}", status.state);
+    /// // The async client: `let prepared = client.prepare_payment(&payment, &key).await?;`,
+    /// // then `client.payment_state(&prepared.id).await?`.
+    /// let call = calls::prepare_payment(&payment, &key)?;
+    /// assert_eq!(call.request().headers().get_str("idempotency-key"), Some(key.as_str()));
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/ext/v1/payment/prepare")]
     #[doc(alias = "prepare-payment")]
-    pub async fn prepare_payment(
+    pub fn prepare_payment(
         &self,
         payment: &PaymentRequest,
         key: &IdempotencyKey,
-    ) -> Result<PreparedPayment> {
+    ) -> PreparedPayment {
         if payment.amount.currency() != Currency::UAH {
             return Err(invalid(
                 "corp-api pays in hryvnias only (currency 980): use Currency::UAH",
             ));
         }
-        check_amount(payment.amount.minor())?;
+        if !is_amount(payment.amount.minor()) {
+            return Err(invalid(AMOUNT_RULE));
+        }
         require_text(payment.sender_iban.as_str(), "the sender's IBAN is empty")?;
         require_text(
             &payment.destination,
             "the payment purpose (destination) is empty",
         )?;
+        // The spec lists these as `required` in `PaymentRequestReceiver` and
+        // `UltimateDebitDto`, which in JSON Schema only means the key is present.
+        // Refusing an empty or whitespace-only value is the SDK's own rule: no real
+        // IBAN, code, name or payer id is blank, and the bank's 400 would not say which.
+        let receiver = &payment.receiver;
+        require_text(
+            receiver.iban.as_str(),
+            "the receiver's IBAN (receiver.iban) is empty or blank",
+        )?;
+        require_text(
+            &receiver.edrpou,
+            "the receiver's code (receiver.edrpou) is empty or blank",
+        )?;
+        require_text(
+            &receiver.name,
+            "the receiver's name (receiver.name) is empty or blank",
+        )?;
+        if let Some(payer) = &payment.ultimate_debit {
+            require_text(
+                &payer.id,
+                "the payer's id (ultimateDebit.id) is empty or blank",
+            )?;
+        }
+        // Three spaces pass the spec's length, but neither lookup could then find the
+        // payment.
+        if let Some(reference) = &payment.external_reference {
+            require_text(reference.as_str(), "externalReference is empty or blank")?;
+        }
         payment.check_texts()?;
         let request = ApiRequest::post(PREPARE)
             .json(payment)?
             .idempotency_key(key.clone());
-        self.send(request).await
+        Call::json(request)
     }
 
     /// The state of a prepared payment, by the bank's id.
@@ -415,22 +454,21 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is empty;
-    ///   nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is empty or
+    ///   blank; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400, 403, 406 as the spec lists them.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::Decode`](crate::Error::Decode) (a blank `state` included),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/payment/{id}/state")]
     #[doc(alias = "get-payment-state")]
-    pub async fn payment_state(&self, id: &PaymentId) -> Result<PaymentStatus> {
+    pub fn payment_state(&self, id: &PaymentId) -> PaymentStatus {
         require_text(id.as_str(), "the payment id is empty")?;
-        self.send(ApiRequest::get(STATE).param("id", id.as_str()))
-            .await
+        ApiRequest::get(STATE).param("id", id.as_str())
     }
 
     /// The state of a prepared payment, by your id: when the answer to
-    /// [`prepare_payment`](Self::prepare_payment) was lost, this finds the payment
+    /// [`prepare_payment`](crate::LinkClient::prepare_payment) was lost, this finds the payment
     /// by the [`external_reference`](PaymentRequest::external_reference) you gave it.
     ///
     /// `GET /ext/v1/payment/state?externalReference=...`.
@@ -440,18 +478,16 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`payment_state`](Self::payment_state).
+    /// As [`payment_state`](crate::LinkClient::payment_state): an empty or blank
+    /// `reference` is refused before sending.
     #[doc(alias = "/ext/v1/payment/state")]
     #[doc(alias = "get-payment-state-by-external-reference")]
-    pub async fn payment_state_by_reference(
+    pub fn payment_state_by_reference(
         &self,
         reference: &ExternalReference,
-    ) -> Result<PaymentStatus> {
+    ) -> PaymentStatus {
         require_text(reference.as_str(), "the external reference is empty")?;
-        self.send(
-            ApiRequest::get(STATE_BY_REFERENCE).query("externalReference", reference.as_str()),
-        )
-        .await
+        ApiRequest::get(STATE_BY_REFERENCE).query("externalReference", reference.as_str())
     }
 }
 
@@ -461,11 +497,11 @@ mod tests {
 
     #[test]
     fn amounts_out_of_range_are_refused() {
-        assert!(check_amount(1).is_ok());
-        assert!(check_amount(MAX_AMOUNT).is_ok());
-        assert!(check_amount(0).is_err());
-        assert!(check_amount(-100).is_err());
-        assert!(check_amount(MAX_AMOUNT + 1).is_err());
+        assert!(is_amount(1));
+        assert!(is_amount(MAX_AMOUNT));
+        assert!(!is_amount(0));
+        assert!(!is_amount(-100));
+        assert!(!is_amount(MAX_AMOUNT + 1));
     }
 
     #[test]
@@ -480,13 +516,15 @@ mod tests {
             "Зарплата Петренку",
             Money::new(100, Currency::UAH),
         )
+        .pay_code("987")
         .ultimate_debit(UltimateDebit::new("3096889974", "Петренко Петро"));
-        let debug = format!("{payment:?}");
+        let debug = format!("{payment:?} {payment:#?}");
         for secret in [
             "3096889974",
             "Петренко",
             "Зарплата",
             "2132231300000260072335",
+            "987",
         ] {
             assert!(!debug.contains(secret), "{debug}");
         }

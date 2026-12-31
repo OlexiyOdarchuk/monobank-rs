@@ -7,11 +7,22 @@
 //! [`MonopaySigningKey`] signs the order on your server; the page passes the result to
 //! `window.MonoPay.init` with the `keyId` that [`Client::monopay_import_key`] returned.
 
+use core::fmt;
+
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, Result, id_type};
+use monobank_core::{ApiRequest, id_type};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id};
+use crate::answer::{self, Object};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::empty;
+use crate::common::instant;
+use crate::common::require_id;
+use crate::prelude::*;
+use crate::redact::redact_opt;
 
 mod sign;
 
@@ -36,7 +47,9 @@ id_type! {
 /// let key = MonopayKeyImport::new("LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0K...").name("shop-2026");
 /// # let _ = key;
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+///
+/// `Debug` shows only whether the key has a name: a name is free text.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
 pub struct MonopayKeyImport {
@@ -45,6 +58,16 @@ pub struct MonopayKeyImport {
     key_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at: Option<Timestamp>,
+}
+
+impl fmt::Debug for MonopayKeyImport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MonopayKeyImport")
+            .field("key_value", &self.key_value)
+            .field("key_name", &redact_opt(self.key_name.as_ref()))
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 impl MonopayKeyImport {
@@ -73,27 +96,66 @@ impl MonopayKeyImport {
     }
 }
 
-/// An imported key, from [`Client::monopay_keys`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// An imported key, from [`Client::monopay_keys`]. `Debug` shows only whether it has a
+/// name.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct MonopayKey {
     /// The key's id (`keyId`).
+    #[serde(deserialize_with = "crate::answer::id")]
     pub key_id: MonopayKeyId,
     /// The public key, base64 of PEM (`keyValue`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub key_value: Option<String>,
     /// Your name for it (`keyName`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub key_name: Option<String>,
-    /// When it stops working (`expiresAt`), as text: the docs give no sample.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// When it stops working (`expiresAt`), as the text the bank sends (the spec
+    /// `v2412` calls it `date-time`; its example is `2026-02-02T15:04:05+03:00`). Read
+    /// it with [`expires_at_timestamp`](Self::expires_at_timestamp).
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub expires_at: Option<String>,
+}
+
+impl MonopayKey {
+    /// [`expires_at`](Self::expires_at) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date included). The offset is applied:
+    /// `15:04:05+03:00` is `12:04:05Z`.
+    #[must_use]
+    pub fn expires_at_timestamp(&self) -> Option<Timestamp> {
+        instant(self.expires_at.as_deref())
+    }
+}
+
+impl fmt::Debug for MonopayKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MonopayKey")
+            .field("key_id", &self.key_id)
+            .field("key_value", &self.key_value)
+            .field("key_name", &redact_opt(self.key_name.as_ref()))
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImportResult {
+    #[serde(deserialize_with = "crate::answer::id")]
     key_id: MonopayKeyId,
 }
 
@@ -108,13 +170,26 @@ struct KeyIdBody<'a> {
     key_id: &'a MonopayKeyId,
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// Imports a public key for the monopay button and returns its id.
     ///
     /// `POST /api/merchant/monopay/pubkey-import`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/monopay/post--api--merchant--monopay--pubkey-import).
     ///
     /// Not retried: a repeat after a lost answer could import the key twice.
+    ///
+    /// # Unknown outcome
+    ///
+    /// After [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::Decode`](crate::Error::Decode),
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// the key may have been imported: read the list ([`monopay_keys`](Client::monopay_keys))
+    /// before you repeat the call.
     ///
     /// # Errors
     ///
@@ -126,14 +201,15 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/monopay/pubkey-import")]
-    pub async fn monopay_import_key(&self, key: &MonopayKeyImport) -> Result<MonopayKeyId> {
+    pub fn monopay_import_key(&self, key: &MonopayKeyImport) -> MonopayKeyId {
         require_id(&key.key_value, "the key is empty")?;
-        let api = ApiRequest::post(IMPORT).json(key)?;
-        Ok(self
-            .send::<ResultBody<ImportResult>>(api)
-            .await?
-            .result
-            .key_id)
+        let api = ApiRequest::post(IMPORT).json(key)?.changes_state(
+            "the key may have been imported: read the list of keys before you repeat the call",
+        );
+        // The id of an imported key is not to be lost beside an `errCode`.
+        answer::json(api)
+            .with_code_in_data()
+            .map(|body: ResultBody<Object<ImportResult>>| body.result.0.key_id)
     }
 
     /// Deletes an imported key.
@@ -142,6 +218,13 @@ impl Client {
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/monopay/post--api--merchant--monopay--pubkey-delete).
     ///
     /// Not retried, being a `POST`.
+    ///
+    /// # Unknown outcome
+    ///
+    /// After [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// the key may be deleted: read the list ([`monopay_keys`](Client::monopay_keys)).
     ///
     /// # Errors
     ///
@@ -152,10 +235,13 @@ impl Client {
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/monopay/pubkey-delete")]
-    pub async fn monopay_delete_key(&self, key: &MonopayKeyId) -> Result<()> {
+    pub fn monopay_delete_key(&self, key: &MonopayKeyId) -> () {
         require_id(key.as_str(), "the key id is empty")?;
         let api = ApiRequest::post(DELETE).json(&KeyIdBody { key_id: key })?;
-        self.send_empty(api).await
+        empty(
+            api,
+            "the key may be deleted: read the list of keys before you repeat the call",
+        )
     }
 
     /// The imported keys.
@@ -175,8 +261,8 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/monopay/pubkey-list")]
-    pub async fn monopay_keys(&self) -> Result<Vec<MonopayKey>> {
-        let body: ResultBody<Option<Vec<MonopayKey>>> = self.send(ApiRequest::get(LIST)).await?;
-        Ok(body.result.unwrap_or_default())
+    pub fn monopay_keys(&self) -> Vec<MonopayKey> {
+        answer::json(ApiRequest::get(LIST))
+            .map(|body: ResultBody<Option<Vec<MonopayKey>>>| body.result.unwrap_or_default())
     }
 }

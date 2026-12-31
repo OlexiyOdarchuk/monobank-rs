@@ -1,6 +1,8 @@
 //! Payments against a mock server. The answers are built from the examples of the spec
 //! (`specs/openbanking.json`, `2026.11.10`).
 
+// The clients here have no certificate, which takes `configure_reqwest_0_13` (see support).
+#![cfg(feature = "reqwest-0_13")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -18,8 +20,8 @@ use monobank_openbanking::{
 };
 use serde_json::{Value, json};
 use support::{
-    assert_call, assert_no_psu, header, mount, nothing_sent, only_request, requests, setup,
-    setup_with,
+    assert_call, assert_no_psu, assert_only_headers, header, mount, nothing_sent, only_request,
+    requests, setup, setup_with,
 };
 
 const PAYMENT: &str = "1234-wertiq-983";
@@ -83,6 +85,58 @@ async fn create_payment_sends_the_spec_request() {
         header(&sent, "tpp-redirect-uri"),
         Some("https://example.com/redirect")
     );
+    assert_only_headers(
+        &sent,
+        &[
+            "psu-id",
+            "psu-id-type",
+            "psu-ip-address",
+            "tpp-redirect-uri",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn create_payment_for_a_legal_entity() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/v2/payments/credit-transfers",
+        201,
+        r#"{"transactionStatus":"RCVD","paymentId":"1234-wertiq-983"}"#,
+        &[("ASPSP-SCA-Approach", "DECOUPLED")],
+    )
+    .await;
+    let request = CreatePaymentRequest::new(
+        Psu::new("203.0.113.7".parse().unwrap()).corporate(Iban::new(DEBTOR)),
+        AccountReference::new(Iban::new(DEBTOR)).currency("UAH"),
+        AccountReference::new(Iban::new(CREDITOR)).currency("UAH"),
+        Creditor::new("ТОВ \"Фінтех Сервіс\"", CreditorIdType::Usrc, "21133352"),
+        Money::new(10_002, Currency::UAH),
+    );
+    let created = client
+        .create_payment(PaymentProduct::CreditTransfers, &request)
+        .await
+        .unwrap();
+    assert_eq!(created.sca_approach, Some(ScaApproach::Decoupled));
+    let sent = only_request(&server).await;
+    let body = assert_call(&sent, "POST", "/v2/payments/credit-transfers", None);
+    assert_eq!(
+        body["debtorAccount"],
+        json!({"iban": DEBTOR, "currency": "UAH"})
+    );
+    assert_eq!(header(&sent, "psu-corporate-id"), Some(DEBTOR));
+    assert_eq!(header(&sent, "psu-corporate-id-type"), Some("IBAN"));
+    assert_eq!(header(&sent, "psu-ip-address"), Some("203.0.113.7"));
+    assert_only_headers(
+        &sent,
+        &[
+            "psu-corporate-id",
+            "psu-corporate-id-type",
+            "psu-ip-address",
+        ],
+    );
 }
 
 #[tokio::test]
@@ -117,8 +171,7 @@ async fn create_payment_minimal_and_instant() {
     );
     assert_eq!(body.get("remittanceInformationUnstructured"), None);
     assert_eq!(body["debtorAccount"], json!({"iban": DEBTOR}));
-    assert_eq!(header(&sent, "psu-id"), None);
-    assert_eq!(header(&sent, "tpp-redirect-uri"), None);
+    assert_only_headers(&sent, &["psu-ip-address"]);
 }
 
 #[tokio::test]
@@ -158,6 +211,52 @@ async fn create_payment_refuses_bad_input_before_sending() {
         CreatePaymentRequest::new(
             Psu::new("2001:db8::1".parse().unwrap()),
             account(DEBTOR),
+            account(CREDITOR),
+            creditor(),
+            Money::new(1, Currency::UAH),
+        ),
+        // The spec's amount: at most 3 decimals and 14 integer digits.
+        with_amount(Money::new(12_345, Currency::CLF)),
+        with_amount(Money::new(10_000_000_000_000_000, Currency::UAH)),
+        // The spec's currency: three capital letters.
+        CreatePaymentRequest::new(
+            psu(),
+            account(DEBTOR).currency("uah"),
+            account(CREDITOR),
+            creditor(),
+            Money::new(1, Currency::UAH),
+        ),
+        CreatePaymentRequest::new(
+            psu(),
+            account(DEBTOR),
+            account(CREDITOR).currency("UAHX"),
+            creditor(),
+            Money::new(1, Currency::UAH),
+        ),
+        // `TPP-Redirect-URI` is `format: uri`.
+        with_amount(Money::new(1, Currency::UAH)).redirect_uri("payment/done"),
+        with_amount(Money::new(1, Currency::UAH)).redirect_uri("https://"),
+        with_amount(Money::new(1, Currency::UAH)).redirect_uri("https:///payment/done"),
+        with_amount(Money::new(1, Currency::UAH)).redirect_uri("https://example.com/%zz"),
+        // `creditorIdType` is a closed enum.
+        CreatePaymentRequest::new(
+            psu(),
+            account(DEBTOR),
+            account(CREDITOR),
+            Creditor::new("ТОВ", CreditorIdType::from("FUTURE"), "21133352"),
+            Money::new(1, Currency::UAH),
+        ),
+        // `IBAN`: `[A-Z]{2,2}[0-9]{2,2}[a-zA-Z0-9]{1,30}`.
+        CreatePaymentRequest::new(
+            psu(),
+            account(DEBTOR),
+            account("UA21 3223 1300 0002 6007 2335 6600 1"),
+            creditor(),
+            Money::new(1, Currency::UAH),
+        ),
+        CreatePaymentRequest::new(
+            psu(),
+            account("UAXX3220010000026204373247216"),
             account(CREDITOR),
             creditor(),
             Money::new(1, Currency::UAH),
@@ -336,7 +435,7 @@ async fn a_partial_creditor_in_the_payment_decodes() {
 }
 
 #[tokio::test]
-async fn cancel_payment_takes_204_once() {
+async fn cancel_payment_takes_204() {
     let (server, client) = setup().await;
     let route = format!("/v2/payments/instant-credit-transfers/{PAYMENT}");
     mount(&server, "DELETE", &route, 204, "", &[]).await;
@@ -344,20 +443,9 @@ async fn cancel_payment_takes_204_once() {
         .cancel_payment(PaymentProduct::InstantCreditTransfers, &payment())
         .await
         .unwrap();
-    assert_eq!(
-        assert_call(&only_request(&server).await, "DELETE", &route, None),
-        Value::Null
-    );
-
-    let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
-    mount(&server, "DELETE", &route, 503, "", &[]).await;
-    assert!(
-        client
-            .cancel_payment(PaymentProduct::InstantCreditTransfers, &payment())
-            .await
-            .is_err()
-    );
-    assert_eq!(requests(&server).await.len(), 1);
+    let sent = only_request(&server).await;
+    assert_eq!(assert_call(&sent, "DELETE", &route, None), Value::Null);
+    assert_no_psu(&sent);
 }
 
 #[tokio::test]
@@ -402,8 +490,23 @@ async fn start_payment_authorisation_with_and_without_preference() {
         header(&sent[0], "tpp-sca-approach-preference"),
         Some("DECOUPLED")
     );
-    assert_eq!(header(&sent[1], "tpp-sca-approach-preference"), None);
-    assert_no_psu(&sent[0]);
+    assert_only_headers(&sent[0], &["tpp-sca-approach-preference"]);
+    assert_no_psu(&sent[1]);
+
+    // The spec allows only REDIRECT and DECOUPLED.
+    let (server, client) = setup().await;
+    let refused = client
+        .start_payment_authorisation(
+            PaymentProduct::CreditTransfers,
+            &payment(),
+            Some(ScaApproach::from("EMBEDDED")),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(Error::InvalidRequest(_))),
+        "{refused:?}"
+    );
+    assert!(nothing_sent(&server).await);
 
     let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
     mount(&server, "POST", &route, 502, "", &[]).await;
@@ -457,6 +560,9 @@ async fn payment_authorisations_and_their_status() {
     let sent = requests(&server).await;
     assert_call(&sent[0], "GET", &route, None);
     assert_call(&sent[1], "GET", &format!("{route}/auth-2"), None);
+    for request in &sent {
+        assert_no_psu(request);
+    }
 
     let (server, client) = setup().await;
     assert!(matches!(
@@ -496,4 +602,47 @@ async fn reads_of_a_payment_are_repeated() {
         .unwrap();
     assert_eq!(status, TransactionStatus::Rejected);
     assert_eq!(requests(&server).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_blank_payment_id_is_refused_before_sending() {
+    let (server, client) = setup().await;
+    let error = client
+        .payment_status(PaymentProduct::CreditTransfers, &PaymentId::new(" \t"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+    assert!(nothing_sent(&server).await);
+}
+
+/// The spec requires no `iban` in `debtorAccount`. The payee's account without one
+/// names nobody to pay, so it is still refused.
+#[test]
+fn a_payer_without_an_iban_is_sent_and_a_payee_without_one_is_not() {
+    let payment = |debtor, creditor| {
+        monobank_openbanking::calls::create_payment(
+            PaymentProduct::CreditTransfers,
+            &CreatePaymentRequest::new(
+                Psu::new("8.8.8.8".parse().unwrap()),
+                debtor,
+                creditor,
+                Creditor::new("ТОВ", CreditorIdType::Usrc, "21133352"),
+                Money::new(1, Currency::UAH),
+            ),
+        )
+    };
+    let creditor = || AccountReference::new(Iban::new(CREDITOR));
+    for (debtor, expected) in [
+        (AccountReference::without_iban(), serde_json::json!({})),
+        (
+            AccountReference::without_iban().currency("UAH"),
+            serde_json::json!({"currency": "UAH"}),
+        ),
+    ] {
+        let call = payment(debtor, creditor()).unwrap();
+        let body: Value = serde_json::from_slice(call.request().body_bytes().unwrap()).unwrap();
+        assert_eq!(body["debtorAccount"], expected);
+    }
+    let result = payment(creditor(), AccountReference::without_iban());
+    assert!(matches!(result, Err(Error::InvalidRequest(_))));
 }

@@ -128,6 +128,7 @@ async fn nothing_private_in_logs_and_a_missing_address_is_said_once() {
         .build()
         .unwrap();
     let r = Receiver::builder()
+        .relay_any_account()
         .relay_api(
             RelayApi::new("https://relay.example/hook/INGRESS-PATH-SECRET")
                 .admin_secret(Secret::new(ADMIN))

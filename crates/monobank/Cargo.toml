@@ -1,6 +1,6 @@
 [package]
 name = "monobank"
-description = "Unofficial async Rust SDK for the monobank APIs."
+description = "Unofficial Rust SDK for the monobank APIs: async or blocking."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,8 +13,19 @@ readme = "../../README.md"
 [features]
 # Send reports of undocumented API behaviour (names and JSON types, no values) to the
 # SDK's issue tracker; without it they are only warned about with a prefilled link.
-autoreport = ["monobank-core/autoreport"]
-default = ["personal", "rustls"]
+# The async client sends them, so this turns on `tokio`.
+autoreport = ["tokio", "monobank-core/autoreport"]
+default = ["personal", "tokio", "rustls"]
+# How calls are made, passed to every API crate that is on. None of the other features
+# chooses a client, except those that only the async one has (`autoreport`,
+# `reqwest-0_13`, `axum`, `actix-web`).
+# `std`: what a client needs from the standard library (`IntervalLimiter`, random ids);
+# without it and the two below, the APIs are their models and `calls`, `no_std` + `alloc`.
+std = ["monobank-types/std", "monobank-core/std", "monobank-personal?/std", "monobank-corporate?/std", "monobank-acquiring?/std", "monobank-installment?/std", "monobank-business?/std", "monobank-openbanking?/std"]
+# The async client, on tokio and reqwest, and the webhook receivers.
+tokio = ["std", "monobank-core/tokio", "monobank-personal?/tokio", "monobank-corporate?/tokio", "monobank-acquiring?/tokio", "monobank-installment?/tokio", "monobank-business?/tokio", "monobank-openbanking?/tokio"]
+# The blocking client, on ureq: no tokio, no reqwest.
+blocking = ["std", "monobank-core/blocking", "monobank-personal?/blocking", "monobank-corporate?/blocking", "monobank-acquiring?/blocking", "monobank-installment?/blocking", "monobank-business?/blocking", "monobank-openbanking?/blocking"]
 # One feature per API. Each API crate adds its line here when it is implemented.
 personal = ["dep:monobank-personal"]
 corporate = ["dep:monobank-corporate"]
@@ -22,22 +33,24 @@ acquiring = ["dep:monobank-acquiring"]
 installment = ["dep:monobank-installment"]
 business = ["dep:monobank-business"]
 openbanking = ["dep:monobank-openbanking"]
-# TLS for the default HTTP client, passed to every API crate that is on. With
+# TLS for the HTTP clients, passed to every API crate that is on. With
 # `default-features = false, features = ["native-tls"]` rustls really is left out.
 rustls = ["monobank-core/rustls", "monobank-personal?/rustls", "monobank-corporate?/rustls", "monobank-acquiring?/rustls", "monobank-installment?/rustls", "monobank-business?/rustls", "monobank-openbanking?/rustls"]
 native-tls = ["monobank-core/native-tls", "monobank-personal?/native-tls", "monobank-corporate?/native-tls", "monobank-acquiring?/native-tls", "monobank-installment?/native-tls", "monobank-business?/native-tls", "monobank-openbanking?/native-tls"]
 # `configure_reqwest_0_13` on every client builder: adjust the reqwest 0.13 client.
 # Without it no reqwest type is part of the API; a later reqwest gets its own feature.
-reqwest-0_13 = ["monobank-core/reqwest-0_13", "monobank-personal?/reqwest-0_13", "monobank-corporate?/reqwest-0_13", "monobank-acquiring?/reqwest-0_13", "monobank-installment?/reqwest-0_13", "monobank-business?/reqwest-0_13", "monobank-openbanking?/reqwest-0_13"]
+reqwest-0_13 = ["tokio", "monobank-core/reqwest-0_13", "monobank-personal?/reqwest-0_13", "monobank-corporate?/reqwest-0_13", "monobank-acquiring?/reqwest-0_13", "monobank-installment?/reqwest-0_13", "monobank-business?/reqwest-0_13", "monobank-openbanking?/reqwest-0_13"]
 # `PublicKey` converts to and from `k256::PublicKey` (k256 0.14). Without it no k256 type
 # is part of the API; a later k256 gets its own feature.
 k256-0_14 = ["monobank-personal?/k256-0_14", "monobank-corporate?/k256-0_14"]
 # Ready webhook handlers for axum.
-axum = ["monobank-core/axum", "monobank-personal?/axum", "monobank-corporate?/axum", "monobank-acquiring?/axum", "monobank-installment?/axum", "monobank-business?/axum"]
+axum = ["tokio", "monobank-core/axum", "monobank-personal?/axum", "monobank-corporate?/axum", "monobank-acquiring?/axum", "monobank-installment?/axum", "monobank-business?/axum"]
+# Ready webhook resources for actix-web 4.
+actix-web = ["tokio", "monobank-core/actix-web", "monobank-personal?/actix-web", "monobank-corporate?/actix-web", "monobank-acquiring?/actix-web", "monobank-installment?/actix-web", "monobank-business?/actix-web"]
 
 [dependencies]
-monobank-core = { workspace = true, features = ["tokio"] }
-monobank-types = { workspace = true, features = ["serde", "std"] }
+monobank-core = { workspace = true }
+monobank-types = { workspace = true, features = ["serde"] }
 monobank-personal = { workspace = true, optional = true }
 monobank-corporate = { workspace = true, optional = true }
 monobank-acquiring = { workspace = true, optional = true }
@@ -48,67 +61,92 @@ monobank-openbanking = { workspace = true, optional = true }
 [dev-dependencies]
 monobank-testkit.workspace = true
 http.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
+# `signal`: the `web_axum` and `web_actix` examples stop on Ctrl+C and SIGTERM
+# (signal-hook-registry is in the tree through actix-web). `test-util`: a test of the
+# refused webhook bodies runs on tokio's paused clock.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util", "signal", "test-util"] }
 futures-util = { workspace = true }
 # The jar payment example: a random order code, and the webhook server (with `axum`).
 getrandom = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 axum = { workspace = true, features = ["tokio", "http1"] }
+# The tests of the `web_axum` example call its router with it, without a socket.
+tower = { workspace = true }
+# Spans (`ToSpan`) and the time zone ("Europe/Kyiv") in the business, installment and
+# Open Banking examples; the time types themselves come from the API modules'
+# re-exports. The time-zone database: the system's, or bundled on Windows. Both crates
+# are already in the tree through other dependencies.
+jiff = { workspace = true, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+# The test that no log line holds anything of a refused request captures the events.
+tracing = { workspace = true }
+# The actix-web example serves the webhooks with it (with `actix-web`).
+actix-web = { workspace = true }
+# The HTTP client of the `relay_pull` example, which pulls events from a relay. Already
+# in the tree through monobank-core; its TLS comes from the SDK's `rustls` or
+# `native-tls` feature.
+reqwest = { workspace = true }
 
 # The examples are the code of the guides on the documentation site (site/): the site
 # reads its `// region:` blocks, and CI compiles them. A build without the feature an
 # example needs skips it instead of failing.
 [[example]]
 name = "quick_start"
-required-features = ["personal"]
+required-features = ["tokio", "personal"]
 
 [[example]]
 name = "rates"
-required-features = ["personal"]
+required-features = ["tokio", "personal"]
 # Its argument parsing has tests: `cargo test` runs them.
 test = true
 
 [[example]]
 name = "jar_progress"
-required-features = ["personal"]
+required-features = ["tokio", "personal"]
 
 [[example]]
 name = "client_info"
-required-features = ["personal"]
+required-features = ["tokio", "personal"]
 
 [[example]]
 name = "statements"
-required-features = ["personal"]
+required-features = ["tokio", "personal"]
 
 [[example]]
 name = "statement_csv"
-required-features = ["personal"]
+required-features = ["tokio", "personal"]
 # Its CSV writing has tests: `cargo test` runs them.
 test = true
 
 [[example]]
 name = "jar_payments"
-required-features = ["personal"]
+required-features = ["tokio", "personal"]
 # Its order logic has tests: `cargo test` runs them.
 test = true
 
 [[example]]
 name = "errors"
-required-features = ["personal"]
+required-features = ["tokio", "personal", "acquiring", "business"]
+test = true
 
 [[example]]
 name = "webhook_relay"
-required-features = ["personal"]
+required-features = ["tokio", "personal"]
+
+[[example]]
+name = "relay_pull"
+required-features = ["tokio", "personal"]
+# Its cursor rules have tests: `cargo test` runs them.
+test = true
 
 [[example]]
 name = "acquiring_axum"
-required-features = ["acquiring", "axum"]
+required-features = ["tokio", "acquiring", "axum"]
 # Its checks of the webhook and the settings have tests: `cargo test` runs them.
 test = true
 
 [[example]]
 name = "acquiring_split_live"
-required-features = ["acquiring"]
+required-features = ["tokio", "acquiring"]
 # Its consent check has tests: `cargo test` runs them.
 test = true
 
@@ -117,15 +155,188 @@ name = "money"
 
 [[example]]
 name = "business_webhook"
-required-features = ["business", "axum"]
+required-features = ["tokio", "business", "axum"]
+
+[[example]]
+name = "webhooks_actix"
+required-features = ["tokio", "personal", "acquiring", "installment", "business", "actix-web"]
+
+[[example]]
+name = "web_axum"
+required-features = ["tokio", "personal", "business", "axum"]
+# Its settings and the business routes have tests: `cargo test` runs them.
+test = true
+
+[[example]]
+name = "web_actix"
+required-features = ["tokio", "personal", "business", "actix-web"]
+# Its settings and the business routes have tests: `cargo test` runs them.
+test = true
 
 [[example]]
 name = "offline"
-required-features = ["personal", "acquiring", "installment"]
+required-features = ["tokio", "personal", "acquiring", "installment", "business", "corporate"]
 test = true
+
+# One runnable program per API that has no other (#15). Read-only unless the file says
+# otherwise; the installment one creates and confirms an order only in the bank's sandbox.
+[[example]]
+name = "corporate_access"
+required-features = ["tokio", "corporate"]
+
+[[example]]
+name = "business_statement"
+required-features = ["tokio", "business"]
+
+[[example]]
+name = "installment_order"
+required-features = ["tokio", "installment"]
+
+[[example]]
+name = "openbanking_accounts"
+required-features = ["tokio", "openbanking"]
+
+# The examples behind the guide and Solutions pages (plans/docs-pass.md): each page shows
+# regions of its example, so the code on the site is code CI compiles. `test = true`, so
+# that the tests in each run with `cargo test`.
+[[example]]
+name = "acquiring_poll"
+required-features = ["tokio", "acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_hold"
+required-features = ["tokio", "acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_refund"
+required-features = ["tokio", "acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_wallet"
+required-features = ["tokio", "acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_subscription"
+required-features = ["tokio", "acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_qr"
+required-features = ["tokio", "acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_receipt"
+required-features = ["tokio", "acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_reconcile"
+required-features = ["tokio", "acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_merchant"
+required-features = ["tokio", "acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_monopay"
+required-features = ["tokio", "acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_direct"
+required-features = ["tokio", "acquiring"]
+test = true
+
+[[example]]
+name = "personal_webhook"
+required-features = ["tokio", "personal", "axum"]
+test = true
+
+[[example]]
+name = "statement_by_mcc"
+required-features = ["tokio", "personal"]
+test = true
+
+[[example]]
+name = "personal_payment"
+required-features = ["tokio", "personal"]
+test = true
+
+[[example]]
+name = "business_payment"
+required-features = ["tokio", "business"]
+test = true
+
+[[example]]
+name = "business_salary"
+required-features = ["tokio", "business"]
+test = true
+
+[[example]]
+name = "business_payslips"
+required-features = ["tokio", "business"]
+test = true
+
+[[example]]
+name = "corporate_provider"
+required-features = ["tokio", "corporate"]
+test = true
+
+[[example]]
+name = "corporate_signature"
+required-features = ["tokio", "corporate"]
+test = true
+
+[[example]]
+name = "installment_lifecycle"
+required-features = ["tokio", "installment"]
+test = true
+
+[[example]]
+name = "installment_qr_cart"
+required-features = ["tokio", "installment"]
+test = true
+
+[[example]]
+name = "installment_guarantee"
+required-features = ["tokio", "installment"]
+test = true
+
+[[example]]
+name = "openbanking_payment"
+required-features = ["tokio", "openbanking"]
+test = true
+
+[[example]]
+name = "webhook_dedup"
+required-features = ["tokio", "personal"]
+test = true
+
+[[example]]
+name = "security"
+required-features = ["tokio", "personal"]
+test = true
+
+[[example]]
+name = "http_client"
+required-features = ["tokio", "personal"]
+test = true
+
+# The guide of blocking calls (site/).
+[[example]]
+name = "blocking"
+required-features = ["blocking", "personal"]
 
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true

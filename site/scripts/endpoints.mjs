@@ -18,7 +18,8 @@ export function scan(source, crate, file, ref = 'main') {
     // The first alias is the full wire path. JarClient also has a shorter search alias.
     const path = block.match(/^[ \t]*#\[doc\(alias = "(\/[^"]+)"\)\]/m)?.[1];
     if (!path) continue;
-    const owner = [...source.slice(0, index).matchAll(/^impl (\w+) \{/gm)].at(-1)?.[1];
+    // `impl Client {`, or `impl Client via send;` in an `endpoints!` list.
+    const owner = [...source.slice(0, index).matchAll(/^[ \t]*impl (\w+)(?: \{| via \w+;)/gm)].at(-1)?.[1];
     if (!owner) throw new Error(`${file}: missing impl for ${name}`);
     const module = modules[owner];
     const item = [module, owner, name].filter(Boolean).join('::');
@@ -42,6 +43,8 @@ export function generateEndpoints() {
     for (const file of readdirSync(dir, { recursive: true }).sort()) {
       if (!file.endsWith('.rs')) continue;
       const path = file.split(sep).join('/');
+      // The pure forms of the client methods (`calls::*`): the same endpoints again.
+      if (path === 'calls.rs') continue;
       entries.push(...scan(readFileSync(new URL(path, dir), 'utf8'), crate, path, ref));
     }
   }

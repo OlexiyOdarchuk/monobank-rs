@@ -4,7 +4,10 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
-    reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "helpers and the shared tests run on each framework are outside #[test] \
+              functions: clippy.toml allows these only inside them"
 )]
 
 use std::sync::Arc;
@@ -20,7 +23,7 @@ use monobank_personal::webhook::{
     Claim, ClaimToken, Deduper, Delivery, MemoryDeduper, Receiver, SignatureError, WebhookError,
     WebhookEvent,
 };
-use monobank_personal::{BoxFuture, Error, PublicClient, RetryPolicy};
+use monobank_personal::{BoxFuture, Error, IntervalLimiter, PublicClient, RetryPolicy};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -148,13 +151,14 @@ async fn a_signed_event_is_new_once_and_the_key_is_fetched_as_the_spec_says() {
     assert!(request.headers.get("x-token").is_none());
     assert!(request.body.is_empty());
 
-    // A second delivery while the first is still being processed: 503.
-    let error = receiver
-        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, WebhookError::InProgress), "{error:?}");
-    assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
+    // A second delivery while the first is still being processed waits for it.
+    let headers = signed(&key_one(), ID_ONE, BODY);
+    let second = receiver.receive(&headers, BODY.as_bytes());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), second)
+            .await
+            .is_err()
+    );
 
     // Processed: the bank's redelivery (after 60 s) of the same event is a duplicate.
     pending.confirm().await;
@@ -513,45 +517,178 @@ async fn no_key_at_all_is_503() {
     assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// A `/bank/sync` that holds the answers the test marks as held until the test lets
+/// them go, so a fetch lasts exactly as long as the test needs, however slow the machine.
+/// The `n`-th call answers the `n`-th key (the last one after that).
+struct HeldBank {
+    url: String,
+    /// How many calls have arrived.
+    calls: tokio::sync::watch::Receiver<usize>,
+    /// One permit lets one held answer go.
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+impl HeldBank {
+    async fn start(answers: Vec<(SigningKey, &'static str, bool)>) -> Self {
+        let (count, calls) = tokio::sync::watch::channel(0_usize);
+        let count = Arc::new(count);
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let answers = Arc::new(answers);
+        let held = Arc::clone(&release);
+        let sync = axum::routing::get(move || {
+            let (count, held, answers) =
+                (Arc::clone(&count), Arc::clone(&held), Arc::clone(&answers));
+            async move {
+                let mut call = 0;
+                count.send_modify(|n| {
+                    call = *n;
+                    *n += 1;
+                });
+                let (key, id, hold) = answers.get(call).or_else(|| answers.last()).unwrap();
+                if *hold {
+                    held.acquire().await.unwrap().forget();
+                }
+                let point = key.verifying_key().to_sec1_point(false);
+                let body = serde_json::json!({
+                    "serverKeyId": id,
+                    "serverPubKey": STANDARD.encode(point.as_bytes()),
+                    "serverTimeMsec": 1_755_509_467_397_i64,
+                });
+                (
+                    [(http::header::CONTENT_TYPE, "application/json")],
+                    body.to_string(),
+                )
+            }
+        });
+        let app = axum::Router::new().route("/bank/sync", sync);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            url,
+            calls,
+            release,
+        }
+    }
+
+    fn client(&self) -> PublicClient {
+        PublicClient::builder()
+            .base_url(&self.url)
+            .retry(RetryPolicy::none())
+            .build()
+            .unwrap()
+    }
+
+    fn calls(&self) -> usize {
+        *self.calls.borrow()
+    }
+
+    /// Waits until `n` calls have arrived.
+    async fn arrived(&self, n: usize) {
+        self.calls
+            .clone()
+            .wait_for(|calls| *calls >= n)
+            .await
+            .unwrap();
+    }
+
+    /// Lets the held answers go.
+    fn release(&self) {
+        self.release.add_permits(1_000);
+    }
+}
+
 #[tokio::test]
 async fn a_slow_key_fetch_is_503_and_the_next_delivery_gets_its_result() {
+    // Real time, bounded, so a regression fails instead of hanging.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let bank = HeldBank::start(vec![(key_one(), ID_ONE, true)]).await;
+        let receiver = Receiver::builder()
+            .key_client(bank.client())
+            .key_timeout(Duration::from_millis(50))
+            .build()
+            .unwrap();
+
+        // The bank holds its answer: the delivery stops waiting after `key_timeout`.
+        let error = receiver
+            .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, WebhookError::KeyUnavailable(_)),
+            "{error:?}"
+        );
+        bank.arrived(1).await;
+
+        // The answer comes. The bank's redeliveries carry the same fetch on instead of
+        // starting another: each waits at most `key_timeout` for it, so on a slow
+        // machine the first ones may still be 503, but none fetches again.
+        bank.release();
+        let delivery = loop {
+            match receiver
+                .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+                .await
+            {
+                Ok(delivery) => break delivery,
+                Err(WebhookError::KeyUnavailable(_)) => assert_eq!(bank.calls(), 1),
+                Err(error) => panic!("{error:?}"),
+            }
+        };
+        // The first attempt failed before the deduper, so this is new.
+        assert!(!delivery.is_duplicate());
+        assert_eq!(bank.calls(), 1);
+    })
+    .await
+    .expect("finished in time");
+}
+
+/// The limiter of the key client paces its other calls only. With it, a fetch repeated
+/// after a failure would wait out the interval, past the time the key cache gives a fetch.
+#[tokio::test]
+async fn the_key_is_fetched_past_the_rate_limiter_of_its_client() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/bank/sync"))
-        .respond_with(sync_answer(&key_one(), ID_ONE).set_delay(Duration::from_millis(400)))
+        .and(path("/bank/currency"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
         .mount(&server)
         .await;
-    let receiver = Receiver::builder()
-        .key_client(key_client(&server))
-        .key_timeout(Duration::from_millis(50))
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_one(), ID_ONE))
+        .mount(&server)
+        .await;
+    let client = PublicClient::builder()
+        .base_url(server.uri())
+        .retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))
+        .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
         .build()
         .unwrap();
-
-    let error = receiver
+    // The limiter's slot of this minute is taken.
+    client.rates().await.unwrap();
+    let receiver = Receiver::builder()
+        .key_client(client.clone())
+        .build()
+        .unwrap();
+    // The first attempt gets 503, the repeat gets the key: within the delivery's wait.
+    let delivery = receiver
         .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
         .await
-        .unwrap_err();
-    assert!(
-        matches!(error, WebhookError::KeyUnavailable(_)),
-        "{error:?}"
+        .unwrap();
+    assert!(!delivery.is_duplicate());
+    assert_eq!(
+        sync_calls(&server).await,
+        3,
+        "the rates, then two key calls"
     );
-
-    // The bank's redelivery (here: soon after the answer arrived) carries the same
-    // fetch on instead of starting another.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let delivery = tokio::time::timeout(
-        Duration::from_secs(5),
-        Receiver::receive(
-            &receiver,
-            &signed(&key_one(), ID_ONE, BODY),
-            BODY.as_bytes(),
-        ),
-    )
-    .await
-    .unwrap();
-    // The first attempt failed before the deduper, so this is new.
-    assert!(!delivery.unwrap().is_duplicate());
-    assert_eq!(sync_calls(&server).await, 1);
+    // The client itself keeps its limiter.
+    let rates = tokio::time::timeout(Duration::from_millis(200), client.rates()).await;
+    assert!(rates.is_err(), "{rates:?}");
 }
 
 #[tokio::test]
@@ -560,69 +697,64 @@ async fn a_refresh_started_by_a_dropped_forged_request_does_not_break_genuine_de
     // id, which starts a refresh, and hangs up while it runs. Genuine deliveries,
     // with the old key and with the new one, must not suffer for it: no 401, no
     // second fetch, and the fetch is not lost with the stranger's request.
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/bank/sync"))
-        .respond_with(sync_answer(&key_one(), ID_ONE))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/bank/sync"))
-        .respond_with(sync_answer(&key_two(), ID_TWO).set_delay(Duration::from_millis(300)))
-        .mount(&server)
-        .await;
-    let receiver = Receiver::builder()
-        .key_client(key_client(&server))
-        .min_key_refresh_interval(Duration::ZERO)
-        .build()
-        .unwrap();
-    let first = body_with("tx-1", -100);
-    let _claimed = receiver
-        .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let bank =
+            HeldBank::start(vec![(key_one(), ID_ONE, false), (key_two(), ID_TWO, true)]).await;
+        // A key timeout longer than any check below, so only the test's own signals
+        // decide what happens (with the default 30 s lease, 29 s is the longest).
+        let receiver = Receiver::builder()
+            .key_client(bank.client())
+            .min_key_refresh_interval(Duration::ZERO)
+            .key_timeout(Duration::from_secs(29))
+            .build()
+            .unwrap();
+        let first = body_with("tx-1", -100);
+        let _claimed = receiver
+            .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+            .await
+            .unwrap()
+            .into_new()
+            .expect("new");
+
+        let attacker = SigningKey::from_slice(&[9_u8; 32]).unwrap();
+        let forged = body_with("tx-forged", 1_000_000);
+        let forged_headers = signed(&attacker, "attacker-key-id", &forged);
+        tokio::select! {
+            () = bank.arrived(2) => {}
+            answer = receiver.receive(&forged_headers, forged.as_bytes()) => {
+                panic!("the stranger's request ended during the fetch: {answer:?}")
+            }
+        }
+        // Leaving the `select!` dropped the stranger's request: it hung up while the
+        // refresh it started is held by the bank.
+
+        // A genuine event with the key the receiver holds does not wait for the fetch,
+        // which the bank still holds: had it waited, it would wait until the 29 s key
+        // timeout.
+        let old = body_with("tx-2", -200);
+        let delivery = tokio::time::timeout(
+            Duration::from_secs(10),
+            receiver.receive(&signed(&key_one(), ID_ONE, &old), old.as_bytes()),
+        )
         .await
-        .unwrap()
-        .into_new()
-        .expect("new");
+        .expect("not held up by the stranger's fetch")
+        .unwrap();
+        assert!(!delivery.is_duplicate());
 
-    let attacker = SigningKey::from_slice(&[9_u8; 32]).unwrap();
-    let forged = body_with("tx-forged", 1_000_000);
-    let started = tokio::time::timeout(
-        Duration::from_millis(50),
-        receiver.receive(
-            &signed(&attacker, "attacker-key-id", &forged),
-            forged.as_bytes(),
-        ),
-    )
-    .await;
-    assert!(started.is_err(), "the stranger hung up during the fetch");
-    assert_eq!(sync_calls(&server).await, 2, "the refresh had started");
-
-    // A genuine event with the key the receiver holds does not wait for the fetch.
-    let old = body_with("tx-2", -200);
-    let delivery = tokio::time::timeout(
-        Duration::from_millis(100),
-        receiver.receive(&signed(&key_one(), ID_ONE, &old), old.as_bytes()),
-    )
+        // A genuine event with the new key carries the stranger's fetch on and gets the
+        // new key from it.
+        bank.release();
+        let new = body_with("tx-3", -300);
+        let delivery = receiver
+            .receive(&signed(&key_two(), ID_TWO, &new), new.as_bytes())
+            .await
+            .unwrap();
+        assert!(!delivery.is_duplicate());
+        assert_eq!(bank.calls(), 2, "no fetch beyond the stranger's");
+        assert_eq!(receiver.cached_key().unwrap().key_id.as_str(), ID_TWO);
+    })
     .await
-    .expect("not held up by the stranger's fetch")
-    .unwrap();
-    assert!(!delivery.is_duplicate());
-
-    // A genuine event with the new key carries the stranger's fetch on and gets the
-    // new key from it.
-    let new = body_with("tx-3", -300);
-    let delivery = receiver
-        .receive(&signed(&key_two(), ID_TWO, &new), new.as_bytes())
-        .await
-        .unwrap();
-    assert!(!delivery.is_duplicate());
-    assert_eq!(
-        sync_calls(&server).await,
-        2,
-        "no fetch beyond the stranger's"
-    );
-    assert_eq!(receiver.cached_key().unwrap().key_id.as_str(), ID_TWO);
+    .expect("finished in time");
 }
 
 #[tokio::test]
@@ -650,10 +782,10 @@ async fn a_signed_body_the_sdk_cannot_parse_is_unparsed_and_an_unknown_type_is_k
         "not json".to_owned(),
         r#"{"type":"StatementItem","data":{}}"#.to_owned(),
         r#"{"data":{}}"#.to_owned(),
-        // A fractional amount, `mcc: null`, a field of another type.
+        // A fractional amount, `amount: null`, a needed field of another type.
         BODY.replace("-95000,\"operationAmount\"", "-95000.5,\"operationAmount\""),
-        BODY.replace("\"mcc\":7997", "\"mcc\":null"),
-        BODY.replace("\"hold\":false", "\"hold\":\"false\""),
+        BODY.replace("\"amount\":-95000", "\"amount\":null"),
+        BODY.replace("\"currencyCode\":980", "\"currencyCode\":true"),
     ] {
         let body = body.as_str();
         let delivery = receiver
@@ -710,7 +842,7 @@ async fn a_signed_body_the_sdk_cannot_parse_is_unparsed_and_an_unknown_type_is_k
 async fn an_unparsed_event_is_handled_once_answered_200_and_its_handler_error_is_500() {
     let server = bank(&key_one(), ID_ONE).await;
     let receiver = receiver(&server);
-    let body = BODY.replace("\"mcc\":7997", "\"mcc\":null");
+    let body = BODY.replace("\"amount\":-95000", "\"amount\":null");
     let body = body.as_str();
     let headers = signed(&key_one(), ID_ONE, body);
     let runs = AtomicUsize::new(0);
@@ -736,7 +868,7 @@ async fn an_unparsed_event_is_handled_once_answered_200_and_its_handler_error_is
                 assert_eq!(event.body(), body.as_bytes());
                 assert_eq!(
                     event.reason(),
-                    "data.statementItem.mcc: expected an integer, got null"
+                    "data.statementItem.amount: expected an integer, got null"
                 );
                 runs.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, std::convert::Infallible>(())
@@ -782,7 +914,10 @@ fn headers_der(body: &str) -> HeaderMap {
 #[tokio::test]
 async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body() {
     let server = bank(&key_one(), ID_ONE).await;
+    let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hook = Arc::clone(&notices);
     let receiver = Receiver::builder()
+        .on_notice(move |notice| hook.lock().unwrap().push(notice.to_string()))
         .key_client(key_client(&server))
         .accounts([monobank_personal::AccountId::new("kKGVoZuHWzqVoZuH")])
         .max_event_age(Duration::from_secs(3600))
@@ -791,7 +926,7 @@ async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body()
     let now = jiff::Timestamp::now().as_second().to_string();
     let fresh = BODY
         .replace("1554466347", &now)
-        .replace("\"mcc\":7997", "\"mcc\":null");
+        .replace("\"amount\":-95000", "\"amount\":null");
     let receive = async |body: &str| {
         receiver
             .receive(&signed(&key_one(), ID_ONE, body), body.as_bytes())
@@ -854,8 +989,36 @@ async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body()
         .unwrap();
     assert_eq!(hooked.load(Ordering::SeqCst), 1);
     // Older than `max_event_age`, by the time in its body.
-    let old = BODY.replace("\"mcc\":7997", "\"mcc\":null");
+    let old = BODY.replace("\"amount\":-95000", "\"amount\":null");
+    let hook = Arc::clone(&notices);
+    let corporate = Receiver::builder()
+        .corporate()
+        .on_notice(move |notice| hook.lock().unwrap().push(notice.to_string()))
+        .key_client(key_client(&server))
+        .max_event_age(Duration::from_secs(3600))
+        .build()
+        .unwrap();
+    for (form, receiver) in [("personal", &receiver), ("corporate", &corporate)] {
+        for (signature, headers) in [
+            ("missing", HeaderMap::new()),
+            ("wrong", signed(&key_one(), ID_ONE, "another body")),
+            ("foreign", signed(&key_two(), ID_ONE, &old)),
+        ] {
+            let refused = receiver.receive(&headers, old.as_bytes()).await;
+            let status = refused.unwrap_err().status();
+            assert_eq!(status, 401, "{form}, {signature}");
+            let seen = notices.lock().unwrap().clone();
+            assert!(seen.is_empty(), "{form}, {signature}: {seen:?}");
+        }
+    }
+    let genuine = signed(&key_one(), ID_ONE, &old);
+    let delivery = corporate.receive(&genuine, old.as_bytes()).await.unwrap();
+    assert!(matches!(delivery, Delivery::Stale(_)), "{delivery:?}");
+    assert_eq!(std::mem::take(&mut *notices.lock().unwrap()).len(), 1);
     let delivery = receive(&old).await;
+    let seen = notices.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].starts_with("a webhook event ") && seen[0].ends_with(" s old was set aside"));
     assert!(
         matches!(&delivery, Delivery::Stale(WebhookEvent::Unparsed(_))),
         "{delivery:?}"
@@ -1387,26 +1550,331 @@ fn the_receiver_fits_any_framework() {
     error::<WebhookError>();
 }
 
-#[cfg(feature = "axum")]
+/// A host that reads the body itself (the Laravel routes, a framework of your own)
+/// reports what it refused before `handle` through the receiver: logged, given to
+/// `on_rejected` and answered with the receiver's statuses (#334).
+#[tokio::test]
+async fn refusals_made_before_handle_reach_the_hook() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hook = Arc::clone(&seen);
+    let receiver = Receiver::builder()
+        .key_client(key_client(&bank(&key_one(), ID_ONE).await))
+        .max_body_bytes(4096)
+        .on_rejected(move |error: &WebhookError| {
+            hook.lock()
+                .unwrap()
+                .push((error.log_name(), error.status().as_u16()));
+        })
+        .build()
+        .unwrap();
+    let too_large = receiver.refuse_too_large();
+    assert!(
+        matches!(too_large, WebhookError::TooLarge { limit: 4096 }),
+        "{too_large:?}"
+    );
+    let incomplete = receiver.refuse_incomplete_body();
+    assert!(
+        matches!(incomplete, WebhookError::IncompleteBody),
+        "{incomplete:?}"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("TooLarge", 413), ("IncompleteBody", 408)]
+    );
+}
+
+/// A panicking hook changes no refusal made before `handle`.
+#[tokio::test]
+async fn a_panicking_hook_changes_no_refusal_made_before_handle() {
+    let receiver = Receiver::builder()
+        .key_client(key_client(&bank(&key_one(), ID_ONE).await))
+        .on_rejected(|_: &WebhookError| panic!("the hook fails"))
+        .build()
+        .unwrap();
+    assert_eq!(receiver.refuse_too_large().status().as_u16(), 413);
+    assert_eq!(receiver.refuse_incomplete_body().status().as_u16(), 408);
+}
+
+#[cfg(any(feature = "axum", feature = "actix-web"))]
 mod router {
     use super::*;
     use tokio::sync::Notify;
 
-    /// Serves `router` under `/monobank/webhook` on a local port.
-    async fn serve(router: axum::Router) -> String {
-        let app = axum::Router::new().nest("/monobank/webhook", router);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        format!("http://{address}/monobank/webhook")
+    /// The framework a test serves the receiver with: every test below runs on each
+    /// (the list at the end), so the axum router and the actix-web resource are held
+    /// to the same answers.
+    #[derive(Clone, Copy, Debug)]
+    enum Framework {
+        #[cfg(feature = "axum")]
+        Axum,
+        #[cfg(feature = "actix-web")]
+        Actix,
+    }
+
+    impl Framework {
+        const fn drops_the_request_on_hang_up(self) -> bool {
+            match self {
+                #[cfg(feature = "axum")]
+                Self::Axum => true,
+                #[cfg(feature = "actix-web")]
+                Self::Actix => false,
+            }
+        }
+    }
+
+    /// A receiver and the handler its ready router or resource runs.
+    struct Ready<F> {
+        receiver: Receiver,
+        handler: F,
+        /// Held while each request is in flight, until the framework drops it.
+        held: Option<Arc<tokio::sync::Mutex<()>>>,
+    }
+
+    trait IntoReady: Sized {
+        fn ready<F>(self, handler: F) -> Ready<F>;
+    }
+
+    impl IntoReady for Receiver {
+        fn ready<F>(self, handler: F) -> Ready<F> {
+            Ready {
+                receiver: self,
+                handler,
+                held: None,
+            }
+        }
+    }
+
+    impl<F> Ready<F> {
+        fn holding(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
+            self.held = Some(lock);
+            self
+        }
+    }
+
+    const PATH: &str = "/monobank/webhook";
+
+    /// Serves the receiver at [`PATH`] on a local port with `framework`'s ready router
+    /// or resource; returns its URL.
+    async fn serve<F, Fut, E>(framework: Framework, ready: Ready<F>) -> String
+    where
+        F: Fn(WebhookEvent) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), E>> + Send + 'static,
+        E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
+    {
+        match framework {
+            #[cfg(feature = "axum")]
+            Framework::Axum => {
+                let mut router = ready.receiver.into_router(ready.handler);
+                if let Some(lock) = ready.held {
+                    router = router.layer(axum::middleware::from_fn(
+                        move |req, next: axum::middleware::Next| {
+                            let lock = Arc::clone(&lock);
+                            async move {
+                                let _guard = lock.lock().await;
+                                next.run(req).await
+                            }
+                        },
+                    ));
+                }
+                let app = axum::Router::new().nest(PATH, router);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                format!("http://{address}{PATH}")
+            }
+            #[cfg(feature = "actix-web")]
+            Framework::Actix => {
+                let (sent, address) = tokio::sync::oneshot::channel();
+                // actix-web runs its own runtime per worker thread: a server of its own,
+                // as an app would run it.
+                std::thread::spawn(move || {
+                    actix_web::rt::System::new().block_on(async move {
+                        let Ready {
+                            receiver,
+                            handler,
+                            held,
+                        } = ready;
+                        let server = actix_web::HttpServer::new(move || {
+                            let held = held.clone();
+                            actix_web::App::new()
+                                .wrap_fn(move |request, service| {
+                                    use actix_web::dev::Service as _;
+                                    let held = held.clone();
+                                    let answer = service.call(request);
+                                    async move {
+                                        let _guard = match &held {
+                                            Some(lock) => Some(lock.lock().await),
+                                            None => None,
+                                        };
+                                        answer.await
+                                    }
+                                })
+                                .service(
+                                    receiver.clone().into_actix_resource(PATH, handler.clone()),
+                                )
+                        })
+                        .workers(1)
+                        .disable_signals()
+                        .bind(("127.0.0.1", 0))
+                        .unwrap();
+                        sent.send(server.addrs()[0]).unwrap();
+                        server.run().await.unwrap();
+                    });
+                });
+                format!("http://{}{PATH}", address.await.unwrap())
+            }
+        }
     }
 
     fn http() -> reqwest::Client {
         reqwest::Client::new()
     }
 
-    #[tokio::test]
-    async fn the_router_answers_the_bank() {
+    /// POSTs `body` with `Transfer-Encoding: chunked` and no `Content-Length`, and returns
+    /// the answer's status and body. One write, small enough for the socket buffers, so
+    /// the server has the whole request when it answers and never resets the connection
+    /// over bytes it did not read.
+    async fn post_chunked(url: &str, body: &[u8]) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (host, path) = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        let mut request = format!(
+            "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes();
+        for chunk in body.chunks(1000) {
+            request.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+            request.extend_from_slice(chunk);
+            request.extend_from_slice(b"\r\n");
+        }
+        request.extend_from_slice(b"0\r\n\r\n");
+        let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        stream.write_all(&request).await.unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.unwrap();
+        let answer = String::from_utf8(answer).unwrap();
+        let status = answer.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, answer)
+    }
+
+    /// A store that is down answers 503, which the bank retries, without the handler.
+    async fn a_deduper_that_fails_answers_503_and_is_reported(framework: Framework) {
+        let server = bank(&key_one(), ID_ONE).await;
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .deduper(Down)
+            .on_rejected(move |error| {
+                hook.lock()
+                    .unwrap()
+                    .push((error.log_name(), error.status()));
+            })
+            .build()
+            .unwrap()
+            .ready(move |_: WebhookEvent| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        let answer = http()
+            .post(&url)
+            .headers(signed(&key_one(), ID_ONE, BODY))
+            .body(BODY)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            *rejected.lock().unwrap(),
+            [("Deduper", StatusCode::SERVICE_UNAVAILABLE)]
+        );
+    }
+
+    /// A chunked body has no `Content-Length` to refuse it by: it is cut off while it is
+    /// read, with the same 413, text and report.
+    async fn a_chunked_body_over_the_limit_is_413_and_reported(framework: Framework) {
+        let server = bank(&key_one(), ID_ONE).await;
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&rejected);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .max_body_bytes(4096)
+            .on_rejected(move |error| seen.lock().unwrap().push(error.status()))
+            .build()
+            .unwrap()
+            .ready(|_: WebhookEvent| async { Ok::<_, std::convert::Infallible>(()) });
+        let url = serve(framework, router).await;
+        let (status, answer) = post_chunked(&url, &[b' '; 5000]).await;
+        assert_eq!(status, 413);
+        assert!(answer.contains("body too large"), "{answer}");
+        assert_eq!(*rejected.lock().unwrap(), [StatusCode::PAYLOAD_TOO_LARGE]);
+        assert_eq!(sync_calls(&server).await, 0);
+    }
+
+    /// Leave the write side open to simulate a stalled sender, or close it early.
+    async fn post_partial(url: &str, disconnect: bool) -> u16 {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        let (host, path) = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        let request = format!(
+            "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Content-Length: 100\r\nConnection: close\r\n\r\n{{\"type\""
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        if disconnect {
+            stream.shutdown().await.unwrap();
+        }
+        let mut answer = String::new();
+        BufReader::new(stream).read_line(&mut answer).await.unwrap();
+        answer.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+
+    /// A closed connection (#334) and a stalled body (#389) get the same refusal.
+    async fn body_timeout_and_disconnect_are_408_and_reported(framework: Framework) {
+        let server = bank(&key_one(), ID_ONE).await;
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .body_timeout(Duration::from_millis(100))
+            .on_rejected(move |error| {
+                hook.lock()
+                    .unwrap()
+                    .push((error.log_name(), error.status().as_u16()));
+            })
+            .build()
+            .unwrap()
+            .ready(move |_: WebhookEvent| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        assert_eq!(post_partial(&url, true).await, 408);
+        let stalled = post_partial(&url, false);
+        // Only against a hang: a loaded machine may take seconds over 100 ms.
+        let status = tokio::time::timeout(Duration::from_secs(30), stalled)
+            .await
+            .expect("the receiver must answer before the client closes");
+        assert_eq!(status, 408);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408); 2]);
+    }
+
+    async fn the_router_answers_the_bank(framework: Framework) {
         let server = bank(&key_one(), ID_ONE).await;
         let amounts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&amounts);
@@ -1418,7 +1886,7 @@ mod router {
             .on_rejected(move |error| seen_rejected.lock().unwrap().push(error.status()))
             .build()
             .unwrap()
-            .into_router(move |event: WebhookEvent| {
+            .ready(move |event: WebhookEvent| {
                 let seen = Arc::clone(&seen);
                 async move {
                     let event = event.as_statement_item().unwrap();
@@ -1429,12 +1897,14 @@ mod router {
                     Ok(())
                 }
             });
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let client = http();
 
         // The bank's check of the URL: an unsigned GET, answered 200 without a key.
         let ping = client.get(&url).send().await.unwrap();
         assert_eq!(ping.status(), StatusCode::OK);
+        let head = client.head(&url).send().await.unwrap();
+        assert_eq!(head.status(), StatusCode::OK);
         assert_eq!(sync_calls(&server).await, 0);
 
         let post =
@@ -1469,6 +1939,7 @@ mod router {
 
         let put = client.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(put.headers()["allow"], "GET,HEAD,POST");
 
         // Each POST answered with an error reached the hook once, the one axum refused
         // while reading too.
@@ -1509,8 +1980,7 @@ mod router {
         }
     }
 
-    #[tokio::test]
-    async fn a_panic_outside_the_handler_answers_500_and_is_reported_once() {
+    async fn a_panic_outside_the_handler_answers_500_and_is_reported_once(framework: Framework) {
         let server = bank(&key_one(), ID_ONE).await;
         let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
         let hook = Arc::clone(&rejected);
@@ -1526,11 +1996,11 @@ mod router {
             })
             .build()
             .unwrap()
-            .into_router(move |_: WebhookEvent| {
+            .ready(move |_: WebhookEvent| {
                 handler_runs.fetch_add(1, Ordering::SeqCst);
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let answer = http()
             .post(&url)
             .headers(signed(&key_one(), ID_ONE, BODY))
@@ -1546,8 +2016,9 @@ mod router {
         );
     }
 
-    #[tokio::test]
-    async fn the_router_answers_the_banks_empty_test_post_200_without_the_handler() {
+    async fn the_router_answers_the_banks_empty_test_post_200_without_the_handler(
+        framework: Framework,
+    ) {
         let server = bank(&key_one(), ID_ONE).await;
         let handled = Arc::new(AtomicUsize::new(0));
         let runs = Arc::clone(&handled);
@@ -1560,14 +2031,14 @@ mod router {
             })
             .build()
             .unwrap()
-            .into_router(move |_: WebhookEvent| {
+            .ready(move |_: WebhookEvent| {
                 let runs = Arc::clone(&runs);
                 async move {
                     runs.fetch_add(1, Ordering::SeqCst);
                     Ok::<_, std::convert::Infallible>(())
                 }
             });
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let answer = http().post(&url).send().await.unwrap();
         assert_eq!(answer.status(), StatusCode::OK);
         assert_eq!(handled.load(Ordering::SeqCst), 0);
@@ -1584,8 +2055,7 @@ mod router {
         assert_eq!(rejected.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
-    async fn the_router_answers_200_to_another_account_without_the_handler() {
+    async fn the_router_answers_200_to_another_account_without_the_handler(framework: Framework) {
         let server = bank(&key_one(), ID_ONE).await;
         let handled = Arc::new(AtomicUsize::new(0));
         let runs = Arc::clone(&handled);
@@ -1599,14 +2069,14 @@ mod router {
             })
             .build()
             .unwrap()
-            .into_router(move |_: WebhookEvent| {
+            .ready(move |_: WebhookEvent| {
                 let runs = Arc::clone(&runs);
                 async move {
                     runs.fetch_add(1, Ordering::SeqCst);
                     Ok::<_, std::convert::Infallible>(())
                 }
             });
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let answer = http()
             .post(&url)
             .headers(signed(&key_one(), ID_ONE, BODY))
@@ -1619,8 +2089,7 @@ mod router {
         assert_eq!(rejected.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
-    async fn a_panicking_on_rejected_hook_runs_once_and_keeps_the_answer() {
+    async fn a_panicking_on_rejected_hook_runs_once_and_keeps_the_answer(framework: Framework) {
         let server = bank(&key_one(), ID_ONE).await;
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
@@ -1632,11 +2101,42 @@ mod router {
             })
             .build()
             .unwrap()
-            .into_router(|_: WebhookEvent| async { Ok::<_, std::convert::Infallible>(()) });
-        let url = serve(router).await;
+            .ready(|_: WebhookEvent| async { Ok::<_, std::convert::Infallible>(()) });
+        let url = serve(framework, router).await;
         let unsigned = http().post(&url).body(BODY).send().await.unwrap();
         assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// The 413 is reported in the request's own future, not in the spawned task: a
+    /// panicking hook there must not change the answer or drop the connection.
+    async fn a_panicking_hook_on_a_body_over_the_limit_keeps_the_413(framework: Framework) {
+        let server = bank(&key_one(), ID_ONE).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .max_body_bytes(4096)
+            .on_rejected(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                panic!("hook");
+            })
+            .build()
+            .unwrap()
+            .ready(|_: WebhookEvent| async { Ok::<_, std::convert::Infallible>(()) });
+        let url = serve(framework, router).await;
+        let huge = " ".repeat(5000);
+        let answer = http()
+            .post(&url)
+            .headers(signed(&key_one(), ID_ONE, &huge))
+            .body(huge)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(answer.text().await.unwrap(), "body too large");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(sync_calls(&server).await, 0);
     }
 
     // The handler returns before the receiver confirms its claim. Signal after
@@ -1677,16 +2177,22 @@ mod router {
         }
     }
 
-    fn gated_router(server: &MockServer, gate: &Arc<Gate>) -> axum::Router {
+    /// A run of the gated handler.
+    type GatedRun = BoxFuture<'static, Result<(), std::convert::Infallible>>;
+
+    fn gated_router(
+        server: &MockServer,
+        gate: &Arc<Gate>,
+    ) -> Ready<impl Fn(WebhookEvent) -> GatedRun + Clone + Send + Sync + 'static> {
         let gate = Arc::clone(gate);
         Receiver::builder()
             .key_client(key_client(server))
             .deduper(Arc::clone(&gate))
             .build()
             .unwrap()
-            .into_router(move |event: WebhookEvent| {
+            .ready(move |event: WebhookEvent| -> GatedRun {
                 let gate = Arc::clone(&gate);
-                async move {
+                Box::pin(async move {
                     let first = gate.started.fetch_add(1, Ordering::SeqCst) == 0;
                     if first {
                         gate.entered.notify_one();
@@ -1698,30 +2204,20 @@ mod router {
                         "handler panics on its first run"
                     );
                     gate.finished.fetch_add(1, Ordering::SeqCst);
-                    Ok::<_, std::convert::Infallible>(())
-                }
+                    Ok(())
+                })
             })
     }
 
-    #[tokio::test]
-    async fn a_bank_that_hangs_up_does_not_lose_the_event() {
+    async fn a_bank_that_hangs_up_does_not_lose_the_event(framework: Framework) {
         let server = bank(&key_one(), ID_ONE).await;
         let gate = Arc::new(Gate::default());
         let router = gated_router(&server, &gate);
-        // The request owns this lock until axum drops its future. Wait for
+        // The request owns this lock until the framework drops its future. Wait for
         // that drop before letting the handler return.
         let request = Arc::new(tokio::sync::Mutex::new(()));
-        let lock = Arc::clone(&request);
-        let router = router.layer(axum::middleware::from_fn(
-            move |req, next: axum::middleware::Next| {
-                let lock = Arc::clone(&lock);
-                async move {
-                    let _guard = lock.lock().await;
-                    next.run(req).await
-                }
-            },
-        ));
-        let url = serve(router).await;
+        let router = router.holding(Arc::clone(&request));
+        let url = serve(framework, router).await;
         let sent = reqwest::Client::new()
             .post(&url)
             .headers(signed(&key_one(), ID_ONE, BODY))
@@ -1733,7 +2229,12 @@ mod router {
                 () = gate.entered.notified() => {}
                 response = sent => panic!("client finished before the handler: {response:?}"),
             }
-            drop(request.lock().await);
+            // axum drops the request future when the client goes; actix-web does not
+            // notice a hang-up while the handler runs and keeps the future to the end,
+            // so there is no drop to wait for (core's `run_detached` tests cover a drop).
+            if framework.drops_the_request_on_hang_up() {
+                drop(request.lock().await);
+            }
             gate.resume.notify_one();
             gate.confirmed.notified().await;
             assert_eq!(gate.started.load(Ordering::SeqCst), 1);
@@ -1761,12 +2262,13 @@ mod router {
         .expect("disconnect, confirmation and redelivery");
     }
 
-    #[tokio::test]
-    async fn a_delivery_during_processing_is_503_and_the_next_one_a_duplicate() {
+    async fn a_delivery_during_processing_gets_its_result_and_the_next_one_is_a_duplicate(
+        framework: Framework,
+    ) {
         let server = bank(&key_one(), ID_ONE).await;
         let gate = Arc::new(Gate::default());
         let router = gated_router(&server, &gate);
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let deliver = || {
             http()
                 .post(&url)
@@ -1777,10 +2279,10 @@ mod router {
         tokio::time::timeout(Duration::from_secs(20), async {
             let first = tokio::spawn(deliver());
             gate.entered.notified().await;
-            let second = deliver().await.unwrap();
-            assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let second = tokio::spawn(deliver());
             gate.resume.notify_one();
             assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            assert_eq!(second.await.unwrap().unwrap().status(), StatusCode::OK);
             let third = deliver().await.unwrap();
             assert_eq!(third.status(), StatusCode::OK);
             assert_eq!(
@@ -1794,76 +2296,115 @@ mod router {
         .expect("concurrent delivery, completion and duplicate");
     }
 
+    /// What the handlers of the lease test wait for and signal.
+    #[cfg(feature = "axum")]
+    #[derive(Default)]
+    struct Steps {
+        a_started: Notify,
+        a_go: Notify,
+        b_started: Notify,
+        b_go: Notify,
+    }
+
+    // In process on tokio's paused clock, through the axum router only: the claim logic
+    // it checks is the framework-free `deliver` both frameworks share.
+    #[cfg(feature = "axum")]
     #[tokio::test]
     async fn a_handler_that_panics_after_its_lease_does_not_free_the_next_claim() {
-        // Real time: bounded, so a regression fails instead of hanging.
-        tokio::time::timeout(Duration::from_secs(20), async {
-            // A's handler panics after its 1 s lease ran out; meanwhile B claimed the
-            // event. A's release (by its token) must leave B's claim: C, inside B's lease,
-            // gets 503 and does not run the handler a third time.
-            let server = bank(&key_one(), ID_ONE).await;
-            let started = Arc::new(AtomicUsize::new(0));
-            let runs = Arc::clone(&started);
-            let router = Receiver::builder()
+        use tower::ServiceExt as _;
+
+        // Two instances of a service over one store. A's handler, in the first, panics
+        // after its 1 s lease ran out; meanwhile B claimed the event in the second. A's
+        // release (by its token) must leave B's claim: C, in the first and inside B's
+        // lease, gets 503 and does not run the handler a third time. The lease runs out when
+        // the test moves tokio's paused clock, and the handlers move on the test's
+        // signals, so nothing depends on the speed of the machine.
+        let server = bank(&key_one(), ID_ONE).await;
+        let started = Arc::new(AtomicUsize::new(0));
+        let steps = Arc::new(Steps::default());
+        let store = Arc::new(MemoryDeduper::new());
+        let mut receivers = Vec::new();
+        for warm in ["tx-warm-1", "tx-warm-2"] {
+            let receiver = Receiver::builder()
                 .key_client(key_client(&server))
+                .deduper(Arc::clone(&store))
                 .dedup_lease(Duration::from_secs(1))
                 .build()
-                .unwrap()
-                .into_router(move |_event: WebhookEvent| {
-                    let run = runs.fetch_add(1, Ordering::SeqCst);
-                    async move {
-                        if run == 0 {
-                            tokio::time::sleep(Duration::from_millis(1_200)).await;
-                            panic!("A fails after its lease");
-                        }
-                        tokio::time::sleep(Duration::from_millis(800)).await;
-                        Ok::<_, std::convert::Infallible>(())
-                    }
-                });
-            let url = serve(router).await;
-            let deliver = || {
-                http()
-                    .post(&url)
-                    .headers(signed(&key_one(), ID_ONE, BODY))
-                    .body(BODY)
-                    .send()
-            };
+                .unwrap();
+            // Fetch the key with another event first, on the real clock: the rest then
+            // needs no I/O, and the requests go to the router in process.
+            let warm = body_with(warm, -1);
+            let _ = receiver
+                .receive(&signed(&key_one(), ID_ONE, &warm), warm.as_bytes())
+                .await
+                .unwrap();
+            receivers.push(receiver);
+        }
+        tokio::time::pause();
 
-            let a = tokio::spawn(deliver());
-            while started.load(Ordering::SeqCst) == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        let (runs, signals) = (Arc::clone(&started), Arc::clone(&steps));
+        let handler = move |_event: WebhookEvent| {
+            let run = runs.fetch_add(1, Ordering::SeqCst);
+            let steps = Arc::clone(&signals);
+            async move {
+                // A third run would wait for a signal that never comes; fail it at once
+                // with a message instead of at the timeout.
+                assert!(run < 2, "the handler ran a third time: C was not refused");
+                if run == 0 {
+                    steps.a_started.notify_one();
+                    steps.a_go.notified().await;
+                    panic!("A fails after its lease");
+                }
+                steps.b_started.notify_one();
+                steps.b_go.notified().await;
+                Ok::<_, std::convert::Infallible>(())
             }
-            tokio::time::sleep(Duration::from_millis(1_050)).await;
-            let b = tokio::spawn(deliver());
-            while started.load(Ordering::SeqCst) < 2 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        };
+        let routers: Vec<_> = receivers
+            .into_iter()
+            .map(|receiver| receiver.into_router(handler.clone()))
+            .collect();
+        let deliver = |instance: usize| {
+            let mut request = http::Request::post("/")
+                .body(axum::body::Body::from(BODY))
+                .unwrap();
+            *request.headers_mut() = signed(&key_one(), ID_ONE, BODY);
+            let router = routers[instance].clone();
+            async move { router.oneshot(request).await.unwrap().status() }
+        };
+
+        // The paused clock moves on its own only when every task waits, that is when
+        // the test is stuck, so this ends a regression instead of hanging.
+        tokio::time::timeout(Duration::from_secs(60), async {
+            let a = tokio::spawn(deliver(0));
+            steps.a_started.notified().await;
+            tokio::time::advance(Duration::from_secs(1)).await;
+            let b = tokio::spawn(deliver(1));
+            steps.b_started.notified().await;
+            steps.a_go.notify_one();
+            assert_eq!(a.await.unwrap(), StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(
-                a.await.unwrap().unwrap().status(),
-                StatusCode::INTERNAL_SERVER_ERROR
-            );
-            let c = deliver().await.unwrap();
-            assert_eq!(
-                c.status(),
+                deliver(0).await,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "B still holds it"
             );
-            assert_eq!(b.await.unwrap().unwrap().status(), StatusCode::OK);
-            let d = deliver().await.unwrap();
-            assert_eq!(d.status(), StatusCode::OK);
+            steps.b_go.notify_one();
+            assert_eq!(b.await.unwrap(), StatusCode::OK);
+            assert_eq!(deliver(0).await, StatusCode::OK, "a duplicate");
             assert_eq!(started.load(Ordering::SeqCst), 2);
         })
         .await
-        .expect("finished in time");
+        .expect("finished");
     }
 
-    #[tokio::test]
-    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again() {
+    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again(
+        framework: Framework,
+    ) {
         let server = bank(&key_one(), ID_ONE).await;
         let gate = Arc::new(Gate::default());
         gate.resume.notify_one();
         let router = gated_router(&server, &gate);
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let body = body_with("tx-panic", -666);
         let deliver = || {
             http()
@@ -1880,8 +2421,7 @@ mod router {
         assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
-    async fn a_handler_that_panics_before_returning_its_future_is_released() {
+    async fn a_handler_that_panics_before_returning_its_future_is_released(framework: Framework) {
         // The panic is in the call that makes the future, not while it runs.
         let server = bank(&key_one(), ID_ONE).await;
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1890,14 +2430,14 @@ mod router {
             .key_client(key_client(&server))
             .build()
             .unwrap()
-            .into_router(move |_event: WebhookEvent| {
+            .ready(move |_event: WebhookEvent| {
                 assert!(
                     counted.fetch_add(1, Ordering::SeqCst) > 0,
                     "panics on its first call"
                 );
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let deliver = || {
             http()
                 .post(&url)
@@ -1912,6 +2452,45 @@ mod router {
         assert_eq!(second.status(), StatusCode::OK);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
+    /// Runs each test above once with every framework that is on.
+    macro_rules! on_each_framework {
+        ($($name:ident),* $(,)?) => {
+            #[cfg(feature = "axum")]
+            mod on_axum {
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        super::$name(super::Framework::Axum).await;
+                    }
+                )*
+            }
+            #[cfg(feature = "actix-web")]
+            mod on_actix {
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        super::$name(super::Framework::Actix).await;
+                    }
+                )*
+            }
+        };
+    }
+
+    on_each_framework!(
+        the_router_answers_the_bank,
+        a_panic_outside_the_handler_answers_500_and_is_reported_once,
+        the_router_answers_the_banks_empty_test_post_200_without_the_handler,
+        the_router_answers_200_to_another_account_without_the_handler,
+        a_panicking_on_rejected_hook_runs_once_and_keeps_the_answer,
+        a_panicking_hook_on_a_body_over_the_limit_keeps_the_413,
+        a_chunked_body_over_the_limit_is_413_and_reported,
+        body_timeout_and_disconnect_are_408_and_reported,
+        a_deduper_that_fails_answers_503_and_is_reported,
+        a_bank_that_hangs_up_does_not_lose_the_event,
+        a_delivery_during_processing_gets_its_result_and_the_next_one_is_a_duplicate,
+        a_panicking_handler_answers_500_and_the_redelivery_runs_it_again,
+        a_handler_that_panics_before_returning_its_future_is_released,
+    );
 }
 
 #[tokio::test]
@@ -1919,65 +2498,65 @@ async fn a_key_whose_fetch_started_before_the_delivery_arrived_proves_nothing() 
     // The bank changes its key while a refresh is running: the refresh brings the old
     // key. An event signed with the new key that arrived during that fetch must get
     // 503 (checked again on redelivery), not 401.
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/bank/sync"))
-        .respond_with(sync_answer(&key_one(), ID_ONE))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/bank/sync"))
-        .respond_with(sync_answer(&key_one(), ID_ONE).set_delay(Duration::from_secs(1)))
-        .mount(&server)
-        .await;
-    // Longer than the slow fetch, so the late delivery below cannot start another.
-    let receiver = Receiver::builder()
-        .key_client(key_client(&server))
-        .min_key_refresh_interval(Duration::from_millis(1500))
-        .build()
-        .unwrap();
-    let first = body_with("tx-1", -100);
-    let _claimed = receiver
-        .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
-        .await
-        .unwrap()
-        .into_new()
-        .expect("new");
-    tokio::time::sleep(Duration::from_millis(1550)).await;
+    // Real time, bounded, so a regression fails instead of hanging.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        // The first fetch answers at once; the second is held until the test lets it go.
+        let bank =
+            HeldBank::start(vec![(key_one(), ID_ONE, false), (key_one(), ID_ONE, true)]).await;
+        // Long, so the late delivery below cannot start another fetch.
+        let receiver = Receiver::builder()
+            .key_client(bank.client())
+            .min_key_refresh_interval(Duration::from_millis(1500))
+            .build()
+            .unwrap();
+        let first = body_with("tx-1", -100);
+        let _claimed = receiver
+            .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+            .await
+            .unwrap()
+            .into_new()
+            .expect("new");
+        // The interval passes on tokio's clock (the key cache reads it), not by sleeping.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(1550)).await;
+        tokio::time::resume();
 
-    // A webhook naming another key starts a refresh, which brings the old key.
-    let starter = {
-        let receiver = receiver.clone();
-        let body = body_with("tx-2", -200);
-        tokio::spawn(async move {
-            receiver
-                .receive(&signed(&key_two(), ID_TWO, &body), body.as_bytes())
-                .await
-        })
-    };
-    // Once the bank has the fetch's request, and while its answer is held back.
-    for _ in 0..200 {
-        if sync_calls(&server).await == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert_eq!(sync_calls(&server).await, 2);
-    assert!(
-        !starter.is_finished(),
-        "the fetch ended before the late delivery"
-    );
-    // Signed with the bank's new key, arriving while that fetch runs.
-    let late = body_with("tx-3", -300);
-    let error = receiver
-        .receive(&signed(&key_two(), ID_TWO, &late), late.as_bytes())
-        .await
-        .unwrap_err();
-    assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE, "{error:?}");
-    // The request that started the fetch arrived before it: the key it got is the
-    // bank's key of that moment, so a signature that fails with it is 401.
-    let error = starter.await.unwrap().unwrap_err();
-    assert_eq!(status(&error), StatusCode::UNAUTHORIZED, "{error:?}");
-    assert_eq!(sync_calls(&server).await, 2);
+        // A webhook naming another key starts a refresh, which brings the old key.
+        let starter = {
+            let receiver = receiver.clone();
+            let body = body_with("tx-2", -200);
+            tokio::spawn(async move {
+                receiver
+                    .receive(&signed(&key_two(), ID_TWO, &body), body.as_bytes())
+                    .await
+            })
+        };
+        // Once the bank has the fetch's request; its answer is held back.
+        bank.arrived(2).await;
+        assert!(
+            !starter.is_finished(),
+            "the fetch ended before the late delivery"
+        );
+        // Signed with the bank's new key, arriving while that fetch runs: polled once,
+        // so it is waiting for the fetch before the bank answers.
+        let late = body_with("tx-3", -300);
+        let late_headers = signed(&key_two(), ID_TWO, &late);
+        let mut delivery = std::pin::pin!(receiver.receive(&late_headers, late.as_bytes()));
+        let polled =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(delivery.as_mut().poll(cx))).await;
+        assert!(
+            polled.is_pending(),
+            "the late delivery did not wait for the fetch"
+        );
+        bank.release();
+        let error = delivery.await.unwrap_err();
+        assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE, "{error:?}");
+        // The request that started the fetch arrived before it: the key it got is the
+        // bank's key of that moment, so a signature that fails with it is 401.
+        let error = starter.await.unwrap().unwrap_err();
+        assert_eq!(status(&error), StatusCode::UNAUTHORIZED, "{error:?}");
+        assert_eq!(bank.calls(), 2);
+    })
+    .await
+    .expect("finished in time");
 }

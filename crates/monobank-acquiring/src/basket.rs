@@ -1,12 +1,13 @@
 //! A basket checked before it is sent: every line complete, its total right, and the
 //! lines adding up to the invoice's amount.
 
-use std::fmt;
+use core::fmt;
 
 use monobank_core::{Error, InvalidRequest};
 use monobank_types::Money;
 
 use crate::order::{BasketItem, Discount, MerchantPaymInfo};
+use crate::prelude::*;
 
 /// Builds the goods of an order (`basketOrder`) and checks them against the invoice's
 /// amount before anything is sent.
@@ -43,7 +44,7 @@ use crate::order::{BasketItem, Discount, MerchantPaymInfo};
 /// assert_eq!(info.basket_order[1].total, Some(28_50));
 /// let request = InvoiceRequest::new(amount).merchant_paym_info(info);
 /// # let _ = request;
-/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// # Ok::<(), Box<dyn core::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[must_use]
@@ -115,13 +116,33 @@ impl Basket {
     }
 }
 
-/// Checks one line and fills in its total.
-fn checked_line(mut item: BasketItem) -> Result<BasketItem, BasketProblem> {
-    if item.name.trim().is_empty() {
-        return Err(BasketProblem::NoName);
+/// The checks for the lines of an order made without [`Basket`]: only what cannot be
+/// right (no name, no quantity, a negative price, a `total` that is not the line's). The
+/// bank does not say that it refuses a blank `code` or lines that do not add up to the
+/// amount, so only the builder checks those.
+pub(crate) fn check(info: &MerchantPaymInfo) -> Result<(), BasketError> {
+    for (index, item) in info.basket_order.iter().enumerate() {
+        line_total(item).map_err(|problem| BasketError::new(Some(index), problem))?;
     }
+    Ok(())
+}
+
+/// Checks one line of the builder and fills in its total.
+fn checked_line(mut item: BasketItem) -> Result<BasketItem, BasketProblem> {
+    let total = line_total(&item)?;
     if item.code.trim().is_empty() {
         return Err(BasketProblem::NoCode);
+    }
+    if item.total.is_none() {
+        item.total = Some(total);
+    }
+    Ok(item)
+}
+
+/// Checks one line, its own `total` included, and gives `qty × sum`, rounded half up.
+fn line_total(item: &BasketItem) -> Result<i64, BasketProblem> {
+    if item.name.trim().is_empty() {
+        return Err(BasketProblem::NoName);
     }
     if item.qty.is_zero() {
         return Err(BasketProblem::ZeroQuantity);
@@ -133,21 +154,20 @@ fn checked_line(mut item: BasketItem) -> Result<BasketItem, BasketProblem> {
     let exact = i128::from(item.qty.thousandths()) * i128::from(item.sum);
     let floor = exact / 1000;
     let ceil = floor + i128::from(exact % 1000 != 0);
-    let half_up = (exact + 500) / 1000;
-    match item.total {
-        Some(total) if i128::from(total) == floor || i128::from(total) == ceil => {}
-        Some(_) => return Err(BasketProblem::WrongTotal),
-        None => {
-            item.total = Some(i64::try_from(half_up).map_err(|_| BasketProblem::TooLarge)?);
-        }
+    if let Some(total) = item.total.map(i128::from)
+        && total != floor
+        && total != ceil
+    {
+        return Err(BasketProblem::WrongTotal);
     }
-    Ok(item)
+    i64::try_from((exact + 500) / 1000).map_err(|_| BasketProblem::TooLarge)
 }
 
-/// Why [`Basket::build`] refused a basket.
+/// Why [`Basket::build`], or a call given lines without it, refused a basket.
 ///
-/// `Display` names the line by its place (from 0) and the problem, and the sums for a
-/// total that does not add up; never a name, code or anything else from the line.
+/// `Display` names the line by its place (from 0) and the problem, never a sum, name,
+/// code or anything else from the basket. The sums of an amount that does not match are
+/// in [`BasketProblem::AmountMismatch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BasketError {
     line: Option<usize>,
@@ -213,15 +233,14 @@ impl fmt::Display for BasketError {
             BasketProblem::NegativePrice => f.write_str("the price of a unit is negative"),
             BasketProblem::WrongTotal => f.write_str("the total is not quantity times price"),
             BasketProblem::TooLarge => f.write_str("quantity times price is too large"),
-            BasketProblem::AmountMismatch { lines, amount } => write!(
-                f,
-                "the lines add up to {lines} minor units, the invoice's amount is {amount}"
-            ),
+            BasketProblem::AmountMismatch { .. } => {
+                f.write_str("the lines do not add up to the invoice's amount")
+            }
         }
     }
 }
 
-impl std::error::Error for BasketError {}
+impl core::error::Error for BasketError {}
 
 impl From<BasketError> for Error {
     fn from(error: BasketError) -> Self {
@@ -249,6 +268,24 @@ mod tests {
     fn problem(basket: Basket, amount: i64) -> (Option<usize>, BasketProblem) {
         let error = basket.build(uah(amount)).unwrap_err();
         (error.line(), error.problem().clone())
+    }
+
+    /// An error text names the field and the line, never a value: the sums are in
+    /// [`BasketProblem::AmountMismatch`] for a caller that wants them.
+    #[test]
+    fn the_mismatch_text_has_no_sums() {
+        let error = BasketError::new(
+            None,
+            BasketProblem::AmountMismatch {
+                lines: 12_345,
+                amount: 67_890,
+            },
+        );
+        assert_eq!(
+            error.to_string(),
+            "invalid basket: the lines do not add up to the invoice's amount"
+        );
+        assert!(!Error::from(error).to_string().contains(char::is_numeric));
     }
 
     #[test]
@@ -379,6 +416,56 @@ mod tests {
         assert_eq!(info.discounts.len(), 1);
         let item = line("2", 2100).discount(discount());
         assert!(Basket::new().item(item).build(uah(3990)).is_ok());
+    }
+
+    /// Only what cannot be right: the bank does not say that it compares the lines with
+    /// the amount, or that it needs a `code`.
+    #[test]
+    fn lines_given_without_the_builder_are_checked_only_for_what_cannot_be_right() {
+        let order = |lines: Vec<BasketItem>| {
+            let mut info = MerchantPaymInfo::new();
+            info.basket_order = lines;
+            info
+        };
+        let no_code = BasketItem::new("n", Decimal::from(1), 1, " ");
+        for good in [
+            vec![],
+            vec![line("2", 2100), line("1", 0)],
+            vec![line("0.285", 100).total(28), line("0.285", 100).total(29)],
+            vec![no_code],
+        ] {
+            assert_eq!(check(&order(good)), Ok(()));
+        }
+        for (bad, problem) in [
+            (
+                BasketItem::new(" ", Decimal::from(1), 1, "c"),
+                BasketProblem::NoName,
+            ),
+            (line("0", 1), BasketProblem::ZeroQuantity),
+            (line("1", -1), BasketProblem::NegativePrice),
+            (line("2", 2100).total(4201), BasketProblem::WrongTotal),
+        ] {
+            let error = check(&order(vec![line("1", 1), bad])).unwrap_err();
+            assert_eq!((error.line(), error.problem()), (Some(1), &problem));
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn what_the_builder_makes_passes(
+            lines in proptest::collection::vec((1_u32..5000, 0_i64..100_000), 1..6),
+        ) {
+            let quantity = |n: u32| format!("{}.{:03}", n / 1000, n % 1000);
+            let basket = lines.iter().fold(Basket::new(), |basket, (qty, sum)| {
+                basket.item(line(&quantity(*qty), *sum))
+            });
+            // Half up by hand: the builder's documented rule.
+            let amount: i64 = lines
+                .iter()
+                .map(|(qty, sum)| (i64::from(*qty) * sum + 500) / 1000)
+                .sum();
+            prop_assert_eq!(check(&basket.build(uah(amount)).unwrap()), Ok(()));
+        }
     }
 
     #[test]

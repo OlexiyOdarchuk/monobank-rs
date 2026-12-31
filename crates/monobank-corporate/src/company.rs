@@ -1,6 +1,6 @@
 //! The company: its registration, settings, name and details.
 
-use std::fmt;
+use core::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -11,7 +11,9 @@ use crate::access::RequestId;
 use crate::check::{self, invalid};
 use crate::key::KeyId;
 use crate::permission::Permissions;
-use crate::redact::{Initial, Len, Redacted, UrlOrigin};
+use crate::prelude::*;
+use crate::redact::{Initial, Len, Redacted, UrlOrigin, redact_opt};
+use crate::wire::{not_blank, null_as_default};
 
 /// The most a registration logo may have: 200 KB (the spec).
 pub const MAX_REGISTRATION_LOGO_BYTES: usize = 200 * 1024;
@@ -20,7 +22,7 @@ pub const MAX_REGISTRATION_LOGO_BYTES: usize = 200 * 1024;
 pub const MAX_UPDATE_LOGO_BYTES: usize = 100 * 1024;
 
 /// An application to use the API (`RegistrationKeyRequest`), for
-/// [`Client::register`](crate::Client::register). The key's public half is added by
+/// [`Client::register`](crate::LinkClient::register). The key's public half is added by
 /// the client.
 ///
 /// Applying in the cabinet at <https://api.monobank.ua/> is easier (the spec); this is
@@ -36,8 +38,8 @@ pub const MAX_UPDATE_LOGO_BYTES: usize = 100 * 1024;
 ///   [`MAX_REGISTRATION_LOGO_BYTES`]; it must also be square within 5 px, which only
 ///   the bank checks. The SDK sends it as base64.
 ///
-/// `Debug` hides the contact person, the phone and the e-mail, and shows the logo's
-/// size.
+/// `Debug` shows the first letters of the company's and the contact person's names and the
+/// logo's size, and hides the description, the phone and the e-mail.
 #[derive(Clone)]
 #[must_use]
 #[doc(alias = "RegistrationKeyRequest")]
@@ -95,8 +97,8 @@ impl Registration {
 impl fmt::Debug for Registration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Registration")
-            .field("name", &self.name)
-            .field("description", &self.description)
+            .field("name", &Initial(&self.name))
+            .field("description", &Redacted)
             .field("contact_person", &Initial(&self.contact_person))
             .field("phone", &Redacted)
             .field("email", &Redacted)
@@ -152,7 +154,7 @@ monobank_core::string_enum! {
         /// Cancelled by the applicant.
         Canceled = "Canceled",
         /// Not saved (an application with this key exists already); only in the answer
-        /// of [`Client::register`](crate::Client::register), which returns it as an
+        /// of [`Client::register`](crate::LinkClient::register), which returns it as an
         /// error.
         Failed = "FAILED",
     }
@@ -178,6 +180,7 @@ impl RegistrationStatus {
 /// `{"status": ...}` of the registration and its cancellation.
 #[derive(Deserialize)]
 pub(crate) struct StatusOnly {
+    #[serde(deserialize_with = "not_blank")]
     pub(crate) status: RegistrationStatus,
 }
 
@@ -201,17 +204,17 @@ pub struct RegistrationState {
 
 fn empty_key_id<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<KeyId>, D::Error> {
+) -> core::result::Result<Option<KeyId>, D::Error> {
     Ok(Option::<String>::deserialize(deserializer)?
         .filter(|id| !id.is_empty())
         .map(KeyId::new))
 }
 
 /// The company as the bank keeps it (`SettingsResponse`), from
-/// [`Client::settings`](crate::Client::settings).
+/// [`Client::settings`](crate::LinkClient::settings).
 ///
-/// `Debug` hides the contact person, phone and e-mail, the webhook's path, and shows
-/// the logo's size.
+/// `Debug` hides the name, description, phone, e-mail and the webhook's path, and shows
+/// the first letter of the contact person's name and the logo's size.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -228,7 +231,7 @@ pub struct Settings {
     /// The public key, hex of the uncompressed point (`pubkey`, 65 bytes).
     pub pubkey: String,
     /// The logo, base64 (`logo`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub logo: String,
     /// Where the bank sends the events of all clients (`webhook`); `None` if not set.
     /// The only way to read it.
@@ -276,13 +279,13 @@ impl fmt::Debug for Settings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Settings")
             .field("id", &self.id)
-            .field("name", &self.name)
+            .field("name", &Redacted)
             .field("permission", &self.permission)
             .field("pubkey", &self.pubkey)
             .field("logo", &Len(self.logo.len()))
             .field("webhook", &self.webhook.as_deref().map(UrlOrigin))
             .field("status", &self.status)
-            .field("description", &self.description)
+            .field("description", &redact_opt(self.description.as_ref()))
             .field(
                 "contact_person",
                 &self.contact_person.as_deref().map(Initial),
@@ -299,10 +302,10 @@ impl fmt::Debug for Settings {
 }
 
 /// The company after a change (`ProviderInfo`): the answer of
-/// [`Client::update`](crate::Client::update), [`Client::rename`](crate::Client::rename)
-/// and [`Client::cancel_rename`](crate::Client::cancel_rename).
+/// [`Client::update`](crate::LinkClient::update), [`Client::rename`](crate::LinkClient::rename)
+/// and [`Client::cancel_rename`](crate::LinkClient::cancel_rename).
 ///
-/// `Debug` hides the contact person, phone and e-mail.
+/// `Debug` hides the description, contact person, phone and e-mail.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -344,7 +347,7 @@ impl fmt::Debug for CompanyInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CompanyInfo")
             .field("status", &self.status)
-            .field("description", &self.description)
+            .field("description", &redact_opt(self.description.as_ref()))
             .field(
                 "contact_person",
                 &self.contact_person.as_deref().map(Initial),
@@ -377,7 +380,8 @@ monobank_core::string_enum! {
 /// A request to change the company's permissions (`PermRequestView`).
 ///
 /// The spec gives the times as strings without a format, so they are kept as sent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` hides the operator's comment.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "PermRequestView")]
@@ -389,10 +393,10 @@ pub struct PermissionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<PermissionRequestStatus>,
     /// What was asked for (`requested`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub requested: Permissions,
     /// What was given (`granted`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub granted: Permissions,
     /// The operator's comment (`cause`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -403,6 +407,20 @@ pub struct PermissionRequest {
     /// When it was decided (`resolvedAt`), as sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<String>,
+}
+
+impl fmt::Debug for PermissionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PermissionRequest")
+            .field("id", &self.id)
+            .field("status", &self.status)
+            .field("requested", &self.requested)
+            .field("granted", &self.granted)
+            .field("cause", &redact_opt(self.cause.as_ref()))
+            .field("created", &self.created)
+            .field("resolved_at", &self.resolved_at)
+            .finish()
+    }
 }
 
 monobank_core::string_enum! {
@@ -431,7 +449,8 @@ monobank_core::string_enum! {
 /// A request to change the company's name (`RenameRequestView`).
 ///
 /// The spec gives the times as strings without a format, so they are kept as sent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` hides both names (a sole trader's is a person's) and the operator's comment.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "RenameRequestView")]
@@ -443,7 +462,7 @@ pub struct RenameRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<RenameStatus>,
     /// The new name (`name`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
     /// The name before (`oldName`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -462,8 +481,23 @@ pub struct RenameRequest {
     pub resolved_at: Option<String>,
 }
 
+impl fmt::Debug for RenameRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RenameRequest")
+            .field("id", &self.id)
+            .field("status", &self.status)
+            .field("name", &Redacted)
+            .field("old_name", &redact_opt(self.old_name.as_ref()))
+            .field("cause", &redact_opt(self.cause.as_ref()))
+            .field("created", &self.created)
+            .field("modified", &self.modified)
+            .field("resolved_at", &self.resolved_at)
+            .finish()
+    }
+}
+
 /// Changes to the company's details (`UpdateCompanyRequest`), for
-/// [`Client::update`](crate::Client::update). Only what is set is sent.
+/// [`Client::update`](crate::LinkClient::update). Only what is set is sent.
 ///
 /// ```
 /// use monobank_corporate::{CompanyUpdate, Permissions};
@@ -473,6 +507,19 @@ pub struct RenameRequest {
 ///     .permissions(Permissions::from_letters("psf"));
 /// # let _ = update;
 /// ```
+///
+/// What is checked before sending, as [`Client::update`](crate::LinkClient::update) does:
+///
+/// - the logo is a PNG or JPEG of at most [`MAX_UPDATE_LOGO_BYTES`] (the spec);
+/// - at least one field is set. This is the SDK's own decision: the spec makes every
+///   field optional and states no rule against `{}`;
+/// - a permission set that is given is not empty. This is the SDK's own guard: the
+///   spec takes the set as the whole wanted one, so an empty one would remove every
+///   right.
+///
+/// The phone and the e-mail are sent as given, an empty one included: the corporate
+/// spec `v261113` states a phone format for registration only, and none for the
+/// e-mail here, so the bank decides.
 ///
 /// `Debug` hides the phone and the e-mail and shows the logo's size.
 #[derive(Clone, Default)]
@@ -510,7 +557,7 @@ impl CompanyUpdate {
         self
     }
 
-    /// A new contact phone (`phone`): 10 or 12 digits.
+    /// A new contact phone (`phone`), sent as given.
     pub fn phone(mut self, phone: impl Into<String>) -> Self {
         self.phone = Some(phone.into());
         self
@@ -546,12 +593,6 @@ impl CompanyUpdate {
             && self.permissions.is_none()
         {
             return Err(invalid("the company update changes nothing"));
-        }
-        if let Some(email) = &self.email {
-            check::email(email)?;
-        }
-        if let Some(phone) = &self.phone {
-            check::phone(phone)?;
         }
         if let Some(logo) = &self.logo {
             check::logo(logo, MAX_UPDATE_LOGO_BYTES)?;
@@ -589,7 +630,7 @@ pub(crate) struct UpdateBody<'a> {
 }
 
 /// A revoked access (`GrantRevokeResponse`), from
-/// [`Client::revoke_grant`](crate::Client::revoke_grant).
+/// [`Client::revoke_grant`](crate::LinkClient::revoke_grant).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -606,7 +647,7 @@ pub struct GrantRevoked {
 /// A string that may come empty or `null` (`webhook`).
 fn empty_as_none<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<String>, D::Error> {
+) -> core::result::Result<Option<String>, D::Error> {
     Ok(Option::<String>::deserialize(deserializer)?.filter(|text| !text.is_empty()))
 }
 
@@ -677,6 +718,32 @@ mod tests {
                 .check()
                 .is_err()
         );
+    }
+
+    /// The spec `v261113` states a phone format for registration only, and none for the
+    /// e-mail of an update: the bank decides there.
+    #[test]
+    fn phone_and_email_formats_are_checked_at_registration_only() {
+        for phone in ["+38 (067) 123-45-67", "123", ""] {
+            let update = CompanyUpdate::new().phone(phone);
+            assert!(update.check().is_ok(), "{phone:?}");
+            assert_eq!(
+                serde_json::to_value(update.body()).unwrap(),
+                serde_json::json!({ "phone": phone })
+            );
+            let r = Registration::new("n", "d", "c", phone, "etc@example.com", PNG);
+            assert!(r.check().is_err(), "{phone:?}");
+        }
+        for email in ["not an address", ""] {
+            let update = CompanyUpdate::new().email(email);
+            assert!(update.check().is_ok(), "{email:?}");
+            assert_eq!(
+                serde_json::to_value(update.body()).unwrap(),
+                serde_json::json!({ "email": email })
+            );
+            let r = Registration::new("n", "d", "c", "380671234567", email, PNG);
+            assert!(r.check().is_err(), "{email:?}");
+        }
     }
 
     #[test]

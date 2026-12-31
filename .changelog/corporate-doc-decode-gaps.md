@@ -1,0 +1,1 @@
+- Corporate: `ManagedClient::tin` is read from a string or a number. Docs: jars and `AccessRequest::new`, the `d`/`c` answer of `client_info`, the statement limiter key.

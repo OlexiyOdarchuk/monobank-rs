@@ -4,7 +4,7 @@
 
 API monobank для фізичних осіб: публічні запити, що не потребують токена (курси валют,
 публічний ключ банку, банки), і персональне API з токеном (рахунки, виписки, платежі, встановлення
-вебхука) з приймачем його вебхук-подій (feature `axum` дає готовий роутер).
+вебхука) з приймачем його вебхук-подій (feature `axum` дає готовий роутер, feature `actix-web` готовий ресурс actix-web).
 
 Щоб створювати платежі, увімкніть їх для токена на <https://api.monobank.ua/>.
 `Client::create_payment` надсилає запит на підтвердження у застосунку. Клієнт має
@@ -34,7 +34,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let jar = JarClient::new()
         .by_long_id(&LongJarId::new("2zQL6sqnKgTYi7e69271YYWKTXTfMK8g"))
         .await?;
-    println!("{}: {}", jar.title, jar.amount());
+    if let Some(amount) = jar.amount() {
+        println!("{}: {amount}", jar.title);
+    }
     Ok(())
 }
 ```
@@ -49,7 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Виписка до 31 доби (токен) | `Client` | `statement()` |
 | Виписка за будь-який період (токен) | `Client` | `statement_stream()` |
 | Платежі клієнта (токен) | `Client` | `create_payment()`, `payment_status()`, `cancel_payment()` |
-| Куди банк надсилає події (токен) | `Client` | `set_webhook()` |
+| Куди банк надсилає події (токен) | `Client` | `set_webhook()`, `delete_webhook()` |
 | Передати події іншим програмам, кожній зі своїм фільтром | `webhook::Receiver` | `relay_to()` (модуль `webhook::relay`) |
 | Обробляти події лише своїх рахунків чи банок | `webhook::Receiver` | `accounts()` |
 
@@ -63,7 +65,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Запити до банок не описані в опублікованих специфікаціях банку й можуть змінитися без
 попередження.
 
-Features: `rustls` (типово) або `native-tls` для TLS.
+Features: `rustls` (типово) або `native-tls` для TLS. `tokio` (типово) дає асинхронні клієнти й
+приймач вебхуків; `blocking` дає блокувальні клієнти на ureq (`blocking::Client`,
+`blocking::PublicClient`, `blocking::JarClient`) без tokio і reqwest:
+`default-features = false, features = ["blocking", "rustls"]`. Щоб прибрати rustls, типові
+features треба вимкнути, а разом із rustls зникають `std` і `tokio`, тож із `native-tls`
+увімкніть також `tokio` або `blocking`:
+`default-features = false, features = ["native-tls", "tokio"]`. Без `std` (типово увімкнений)
+крейт збирається як `no_std` + `alloc` для пристроїв: моделі, чисті виклики `calls`, перевірка
+підпису й розбір вебхука.
 
 Ліцензія: MIT OR Apache-2.0.
 

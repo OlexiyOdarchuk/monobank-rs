@@ -1,7 +1,7 @@
 //! Helpers shared by the mock-server tests. The mock server speaks plain HTTP, so the
-//! client has no certificate: `configure_reqwest_0_13` (feature `reqwest-0_13`, on for
-//! the tests in Cargo.toml) lets it be built without one; tests/identity.rs checks the
-//! certificate over real TLS.
+//! async client has no certificate: `configure_reqwest_0_13` (feature `reqwest-0_13`,
+//! which its tests need: run them with `--all-features`) lets it be built without one;
+//! tests/identity.rs checks the certificate over real TLS.
 
 #![allow(
     dead_code,
@@ -12,17 +12,20 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
+#[cfg(feature = "reqwest-0_13")]
 use monobank_openbanking::{Client, ClientBuilder, Environment, RetryPolicy};
 use serde_json::Value;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 /// A mock server and a client of it that does not repeat requests.
+#[cfg(feature = "reqwest-0_13")]
 pub(crate) async fn setup() -> (MockServer, Client) {
     setup_with(|builder| builder.retry(RetryPolicy::none())).await
 }
 
 /// As [`setup`], with other settings on the builder (the default retries unless
 /// `configure` changes them).
+#[cfg(feature = "reqwest-0_13")]
 pub(crate) async fn setup_with(
     configure: impl FnOnce(ClientBuilder) -> ClientBuilder,
 ) -> (MockServer, Client) {
@@ -111,17 +114,37 @@ pub(crate) fn is_uuid(text: &str) -> bool {
         })
 }
 
-/// The headers of the customer that only some calls send.
-pub(crate) fn assert_no_psu(request: &Request) {
-    for name in [
-        "psu-id",
-        "psu-id-type",
-        "psu-corporate-id",
-        "psu-corporate-id-type",
-        "psu-ip-address",
-        "tpp-redirect-uri",
-        "consent-id",
-    ] {
-        assert_eq!(header(request, name), None, "{name}");
+/// The headers of the customer, the TPP and the consent that only some calls send.
+const OPTIONAL_HEADERS: [&str; 8] = [
+    "psu-id",
+    "psu-id-type",
+    "psu-corporate-id",
+    "psu-corporate-id-type",
+    "psu-ip-address",
+    "tpp-redirect-uri",
+    "tpp-sca-approach-preference",
+    "consent-id",
+];
+
+/// Of the headers only some calls send, `request` carries exactly `expected`
+/// (lowercase names): the others are absent.
+pub(crate) fn assert_only_headers(request: &Request, expected: &[&str]) {
+    for name in expected {
+        assert!(
+            OPTIONAL_HEADERS.contains(name),
+            "not an optional header: {name}"
+        );
     }
+    let present: Vec<&str> = OPTIONAL_HEADERS
+        .into_iter()
+        .filter(|name| request.headers.contains_key(*name))
+        .collect();
+    let mut expected = expected.to_vec();
+    expected.sort_unstable_by_key(|name| OPTIONAL_HEADERS.iter().position(|n| n == name));
+    assert_eq!(present, expected);
+}
+
+/// None of the headers only some calls send.
+pub(crate) fn assert_no_psu(request: &Request) {
+    assert_only_headers(request, &[]);
 }

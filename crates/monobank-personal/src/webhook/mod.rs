@@ -16,18 +16,22 @@
 //!    with the URL afterwards.
 //! 3. For each transaction the bank POSTs `{"type": "StatementItem", "data":
 //!    {"account": ..., "statementItem": ...}}`, a [`WebhookEvent`]. Answer 200 within
-//!    5 s; otherwise it delivers again after 60 and 600 s, and after the third failure
-//!    it switches the webhook off (the spec). Asked about delivery attempts,
-//!    monobank's support answered "after three attempts" on 2026-12-23.
+//!    5 s. According to the spec, with no reply the bank retries after 60 and 600 s
+//!    and disables the webhook after the third failure. Bank support confirmed on
+//!    2026-12-24 that sending stops after the failures, and said on 2026-12-30 that
+//!    the webhook has to be registered again for later transactions. Fix the
+//!    endpoint, then call [`Client::set_webhook`](crate::Client::set_webhook) again.
 //!
 //! A [client payment](crate::payment) created without a `callbackUrl` sends its final
-//! status to this webhook too. That body is no statement event, so the receiver hands
-//! it to your handler as [`WebhookEvent::Unparsed`], or answers 401 if it comes
-//! unsigned. Whether and how the bank signs it is unknown until a live check: give
-//! payments a callback URL of their own
+//! status to this webhook too, without a `type`: [`WebhookEvent::Payment`]. The spec does
+//! not say whether the bank signs it, and no live check has shown it: an unsigned one is
+//! answered 401 like any other, so do not rely on it for a payment's result. Ask
+//! [`Client::payment_status`](crate::Client::payment_status), or give the payment a
+//! callback URL of its own
 //! ([`PaymentRequest::callback_url`](crate::payment::PaymentRequest::callback_url)).
 //!
-//! Signatures: the spec (`v250818`) documents none, but a live check on 2026-12-16
+//! Signatures: the personal spec (`v250818`) documents none (the corporate spec
+//! v261113 describes the same scheme for its webhooks), but a live check on 2026-12-16
 //! (issue #7) showed every event signed: `X-Key-Id` is the `serverKeyId` of
 //! `GET /bank/sync`, and `X-Sign` is base64 of a raw 64-byte `r||s` ECDSA signature
 //! (secp256k1) over SHA-256 of the exact body. The receiver does not check a GET.
@@ -77,11 +81,11 @@
 //!   runs out after the [lease](ReceiverBuilder::dedup_lease) and the bank's
 //!   redelivery is processed), but a task of its own lets the processing finish.
 //!   The examples below do this; `Receiver::into_router` does it for you.
-//! - A delivery of an event that another delivery is processing right now is answered
-//!   503 ([`WebhookError::InProgress`]), so the bank tries again later, when the first
-//!   one has finished.
+//! - A delivery of an event that another one is processing right now waits for its
+//!   result; if another process holds the event, it is answered 503
+//!   ([`WebhookError::InProgress`]), allowing a later attempt.
 //! - A request that names an unknown key id in `X-Key-Id` makes the receiver fetch the
-//!   bank's key again, at most once per 30 s. Only the current key is accepted: after
+//!   bank's key again, at most once per 30 s (5 s after a failed fetch). Only the current key is accepted: after
 //!   a fetch, a key id that is not the bank's is 401. Inside the throttle, or when the
 //!   fetch failed, it is 503 (it could be the bank right after it changed its key), so
 //!   scanners and forged requests also show up as 5xx in monitoring.
@@ -156,9 +160,19 @@
 //! # }
 //! ```
 //!
+//! # actix-web
+//!
+//! The ready resource (feature `actix-web`): `Receiver::into_actix_resource(path,
+//! handler)` gives an `actix_web::Resource` at `path` (such as
+//! `/webhooks/monobank/personal/<secret>`) with the answers, limits and `on_rejected` reports of
+//! the axum router. actix-web builds the app once per worker thread, so clone the
+//! receiver into the `HttpServer::new` factory; the method's docs have an example.
+//! The relay's HTTP API has its twin too: `Receiver::relay_api_actix_service`, a `Route`
+//! for `App::default_service`.
+//!
 //! # Laravel for Rust
 //!
-//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.5.0)
+//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.7.0)
 //! runs on axum 0.8, http 1 and tokio 1, as the SDK does. Four things differ from a
 //! plain axum handler:
 //!
@@ -197,7 +211,7 @@
 //! mounts the receiver at the secret path from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`.
 //! By hand, the route file below is `monobank-laravel`'s
 //! [`examples/personal_by_hand.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank-laravel/examples/personal_by_hand.rs),
-//! compiled in CI against `laravel-rust` 0.5.0 (`tests/manual_pattern.rs` runs the same
+//! compiled in CI (`tests/manual_pattern.rs` runs the same
 //! pattern in each of the places above):
 //!
 //! ```ignore
@@ -277,8 +291,8 @@
 //!
 //! # Events this SDK cannot read
 //!
-//! When the bank changes its format (a fractional `amount`, `mcc: null`, a field of
-//! another type), the SDK may not be able to parse a signed event. The receiver does
+//! When the bank changes its format (a fractional `amount`, `currencyCode: null`, no
+//! `id`), the SDK may not be able to parse a signed event. The receiver does
 //! not refuse it: answering 400 would make the bank deliver it twice more and then
 //! switch the webhook off, for every program on the token. Your handler gets it as
 //! [`WebhookEvent::Unparsed`]: the bank's bytes ([`UnparsedEvent::body`]) and the
@@ -304,7 +318,7 @@
 //!     match event {
 //!         WebhookEvent::StatementItem(event) => println!("{}", event.statement_item.amount),
 //!         WebhookEvent::Unparsed(event) => {
-//!             // Keep the bytes first: an error here answers 500 and the bank retries.
+//!             // Keep the bytes first: an error here answers 500 and releases the event.
 //!             keep(event.body()).await?;
 //!             tracing::error!("{}", event.report());
 //!         }
@@ -340,22 +354,32 @@
 //! [`monobank_core::webhook`].
 
 pub(crate) mod event;
+mod payment;
+#[cfg(feature = "tokio")]
 pub(crate) mod receiver;
+#[cfg(feature = "tokio")]
 pub mod relay;
+mod text;
 mod unparsed;
 mod verify;
 
 pub use event::{StatementEvent, UnknownEvent, WebhookEvent, parse};
+pub use payment::PaymentEvent;
+#[cfg(feature = "tokio")]
 pub use receiver::{DEFAULT_KEY_TIMEOUT, Receiver, ReceiverBuilder};
 pub use unparsed::UnparsedEvent;
 
+#[cfg(feature = "tokio")]
 pub use monobank_core::report::Report;
 pub use verify::verify;
 
+#[cfg(feature = "tokio")]
 pub use http::HeaderMap;
 pub use monobank_core::SignatureError;
+pub use monobank_core::webhook::InvalidBody;
+#[cfg(feature = "tokio")]
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL,
-    Deduper, Delivery, InvalidBody, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending,
-    WebhookError,
+    Deduper, Delivery, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
+    WebhookNotice,
 };

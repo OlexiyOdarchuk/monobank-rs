@@ -22,20 +22,25 @@
 //!    [`DEFAULT_LEASE`], 30 s; from [`MIN_LEASE`] to [`MAX_LEASE`], 1 to 59 s):
 //!    [`Delivery::Duplicate`] if the event was processed
 //!    already, [`WebhookError::InProgress`] (503) if another delivery of it is being
-//!    processed now.
+//!    processed now. The API crates' receivers first wait for a delivery of the same
+//!    event in their own process, so there the 503 is about another process.
 //! 5. Runs your handler with the new event, then **confirms** the key if the handler
 //!    succeeded (later deliveries are duplicates) or **releases** it if it failed (the
 //!    bank's redelivery is processed).
 //!
 //! If step 5 never ends (the process crashed, or the bank hung up and the framework
-//! dropped the request's future), the claim's lease runs out, and the bank's
-//! redelivery 60 s later is processed: the event is not lost. A delivery that arrives
-//! while the first one's lease holds is answered 503, and the bank tries again later.
+//! dropped the request's future), the claim expires and a later delivery
+//! can be processed. Retry rules depend on the API. A delivery that arrives
+//! while the lease of such a claim holds is answered 503, allowing a later retry.
+//!
+//! Each call to the deduper has 2 s, measured with tokio's timer: claiming, confirming and
+//! releasing need a tokio runtime with time enabled.
 //!
 //! Receivers have two ways in, and the difference is step 5:
 //!
 //! - **Recommended: `handle(&headers, &body, |event| async { .. })`**, one call (built
-//!   on [`handle_with`]); with axum, `into_router(handler)`. The receiver runs your
+//!   on [`handle_with`]); with axum, `into_router(handler)`, with actix-web,
+//!   `into_actix_resource(path, handler)`. The receiver runs your
 //!   closure, confirms the key when it succeeds, and when it fails releases the key
 //!   and answers [`WebhookError::Handler`] (HTTP 500), so the bank's redelivery is
 //!   processed. You never see the claim.
@@ -45,8 +50,8 @@
 //!   drop is safe: its claim holds until the lease runs out (a redelivery is answered
 //!   503 until then and processed after it).
 //!
-//! [`WebhookError::status`] is the HTTP status to answer with; with the `axum` feature
-//! a handler can return the error as is.
+//! [`WebhookError::status`] is the HTTP status to answer with; with the `axum` or the
+//! `actix-web` feature a handler can return the error as is.
 //!
 //! A receiver of your own, with the closure flow (the signature check is a stand-in
 //! for the real one of the API crate):
@@ -130,8 +135,16 @@
 //! # }
 //! ```
 
+#[doc(hidden)]
+#[path = "body.rs"]
+pub mod __body;
+#[cfg(feature = "actix-web")]
+mod actix;
 mod dedup;
+mod deliveries;
 mod keys;
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+mod serve;
 
 use std::borrow::Cow;
 use std::convert::Infallible;
@@ -140,13 +153,38 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::StatusCode;
+use tokio::time::Instant;
 
 pub use dedup::{
     Claim, ClaimToken, DEFAULT_LEASE, Deduper, MAX_LEASE, MIN_LEASE, MemoryDeduper, check_lease,
 };
 pub use keys::{BankKey, DEFAULT_MIN_REFRESH_INTERVAL, KeyCache, KeyUnavailable};
 
+/// The actix-web glue of the API crates' resources. Not API.
+#[cfg(feature = "actix-web")]
+#[doc(hidden)]
+pub mod __actix {
+    pub use super::__body::BodyError;
+    pub use super::actix::{
+        accepted, malformed_headers, not_allowed, read_body, request_headers, request_method,
+        response,
+    };
+}
+#[doc(hidden)]
+pub use deliveries::{Deliveries, NoticeHook, Origin, within_limit};
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+#[doc(hidden)]
+pub use serve::{DetachedHandler, run_detached};
+
+use deliveries::Held;
+
 use crate::error::{Error, SignatureError};
+pub use crate::webhook_body::{DedupKey, InvalidBody};
+
+/// Time to read a whole request body in the ready routers and resources.
+/// Webhooks are small JSON messages sent at once. The personal API even gives
+/// the whole exchange just five seconds.
+pub const DEFAULT_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The largest webhook body a receiver accepts unless told otherwise: 1 MiB.
 ///
@@ -255,20 +293,6 @@ impl<T, S, O> Delivery<T, S, O> {
     }
 }
 
-/// The key that tells deliveries of one webhook from those of another.
-///
-/// The webhook events of the API crates implement it (personal: `account|id` of the
-/// transaction; acquiring: `invoiceId`, `modifiedDate` and the state); it is what
-/// their receivers [`claim`] in the [`Deduper`], and then confirm or release
-/// ([`Pending`]).
-pub trait DedupKey {
-    /// The key, or `None` if the event carries no id: such an event is always new and
-    /// is never recorded. Return `None` when the id is empty, never a key built from
-    /// empty parts such as `"acc|"`: a store would record it once and take every later
-    /// event without an id for a duplicate. (An empty key is treated as `None`.)
-    fn dedup_key(&self) -> Option<Cow<'_, str>>;
-}
-
 /// The key of `event`, if it has a usable one.
 fn key_of<T: DedupKey>(event: &T) -> Option<Cow<'_, str>> {
     event.dedup_key().filter(|key| !key.is_empty())
@@ -331,9 +355,66 @@ fn key_of<T: DedupKey>(event: &T) -> Option<Cow<'_, str>> {
 #[must_use = "confirm or release it when processed; dropped, its claim holds until the lease runs out"]
 pub struct Pending<T, D = Arc<dyn Deduper>> {
     event: T,
-    /// The key and the token of the claim; `None` for an event without a key.
-    claim: Option<(String, ClaimToken)>,
+    /// `None` for an event without a key.
+    claim: Option<Claimed>,
     dedup: D,
+    /// What a receiver's process holds until the event is dealt with; `None` for the
+    /// free [`claim`]. Last, so it is let go after everything else.
+    held: Option<Held>,
+}
+
+/// A claim in the deduper.
+struct Claimed {
+    key: String,
+    token: ClaimToken,
+    since: Instant,
+    lease: Duration,
+}
+
+impl Claimed {
+    /// Confirms the key; a failure is only logged, see [`Pending::confirm`], and the
+    /// process remembers that the event was handled.
+    async fn confirm<D: Deduper + ?Sized>(&self, dedup: &D, held: Option<&Held>) {
+        let mut recording = held.map(|held| held.recording(&self.key));
+        match in_store_time(dedup.confirm(&self.key)).await {
+            Ok(()) => {
+                if let Some(recording) = &mut recording {
+                    recording.recorded = true;
+                }
+            }
+            Err(error) => {
+                // Dropped first, so the hook finds the event remembered.
+                drop(recording);
+                // The error is the deduper's own; the key (transaction ids) is not logged.
+                tracing::warn!(
+                    %error,
+                    "monobank: the webhook was processed but could not be recorded; its \
+                     redelivery may be processed again after the lease, by another process \
+                     or after a restart"
+                );
+                if let Some(held) = held {
+                    held.notify(&WebhookNotice::NotRecorded(error));
+                }
+            }
+        }
+    }
+}
+
+/// How long the deduper's store has for one answer: 2 s. The bank waits 5 s for its own
+/// (personal), so a store that hangs must not take all of it.
+const STORE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// `call`'s result, or [`Error::Deduper`] after [`STORE_TIMEOUT`].
+async fn in_store_time<T>(
+    call: impl Future<Output = crate::error::Result<T>>,
+) -> crate::error::Result<T> {
+    tokio::time::timeout(STORE_TIMEOUT, call)
+        .await
+        .unwrap_or_else(|_| {
+            Err(Error::Deduper(
+                "the store did not answer within 2 seconds".into(),
+            ))
+        })
 }
 
 impl<T, D: Deduper> Pending<T, D> {
@@ -343,39 +424,74 @@ impl<T, D: Deduper> Pending<T, D> {
     }
 
     /// The event, giving up the claim: it can no longer be confirmed or released, and
-    /// holds until its lease runs out.
+    /// holds until its lease runs out. What a receiver's process holds for the event ends
+    /// here: its repeats no longer wait but get 503 while the claim holds, another state of
+    /// the object may run, and `wait_for_handlers` no longer counts it.
     pub fn into_event(self) -> T {
         self.event
+    }
+
+    /// The event is being dealt with, so its process holds it past the lease too, if the
+    /// lease has not ended yet.
+    fn keep_held(&mut self) {
+        if let Some(held) = &mut self.held {
+            held.keep();
+        }
+    }
+
+    /// Gives the report of what a receiver saw in the event, if anything.
+    fn answered(&mut self, status: u16) {
+        if let Some(held) = &mut self.held {
+            held.answered(status);
+        }
     }
 
     /// Marks the event processed: the bank's later deliveries of it are
     /// [`Delivery::Duplicate`]. Then answer 200.
     ///
+    /// If the event was one the SDK could not read, or had a value it does not know, this
+    /// is where that is reported (see [`crate::report`]): the SDK does not know what you
+    /// answer without it. An event your app always releases is therefore never reported.
+    ///
     /// It returns nothing because there is nothing to do about a failure. If the
-    /// deduper's store fails, a `warn` event is logged (without the key or the body)
-    /// and the claim holds until its lease runs out. Answering 200 is still right: the
-    /// event was processed, and an error answer would make the bank deliver it again,
+    /// deduper's store fails or does not answer within 2 s, a `warn` event is logged
+    /// (without the key or the body) and the claim holds until its lease runs out; a
+    /// receiver remembers the event and answers its repeats as duplicates. Answering 200 is still right: the
+    /// event was processed, and an error answer could make the bank deliver it again,
     /// which after the lease would process it a second time.
-    pub async fn confirm(self) {
-        if let Some((key, _)) = &self.claim {
-            confirm_or_warn(&self.dedup, key).await;
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
+    pub async fn confirm(mut self) {
+        self.keep_held();
+        if let Some(claim) = &self.claim {
+            if claim.since.elapsed() > claim.lease {
+                warn_past_the_lease();
+            }
+            claim.confirm(&self.dedup, self.held.as_ref()).await;
         }
+        self.answered(200);
     }
 
     /// Frees the event's claim, so the bank's redelivery is processed: call it when
     /// processing failed, before answering with an error. Frees only this claim: if
     /// the lease ran out and a redelivery claimed the event since, or another delivery
-    /// confirmed it, nothing changes.
+    /// confirmed it, nothing changes. Nothing is reported of the event
+    /// (see [`confirm`](Self::confirm)).
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
     ///
     /// # Errors
     ///
-    /// [`WebhookError::Deduper`] if the deduper's store fails; the claim then holds
-    /// until its lease runs out, and the redelivery after that is processed.
-    pub async fn release(self) -> Result<(), WebhookError> {
+    /// [`WebhookError::Deduper`] if the deduper's store fails or does not answer within
+    /// 2 s; the claim then holds until its lease runs out, and the redelivery after that is processed.
+    pub async fn release(mut self) -> Result<(), WebhookError> {
+        self.keep_held();
         match &self.claim {
-            Some((key, token)) => self
-                .dedup
-                .release(key, token)
+            Some(claim) => in_store_time(self.dedup.release(&claim.key, &claim.token))
                 .await
                 .map_err(WebhookError::Deduper),
             None => Ok(()),
@@ -389,36 +505,60 @@ impl<T, D: Deduper> Pending<T, D> {
     ///
     /// A failed confirm or release is logged and handled as in [`handle_with`].
     ///
+    /// Call it within the lease: a receiver then holds the event until the handler is done.
+    /// Once the lease has ended, another delivery may have been given the event, and the
+    /// handler runs a second time.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
+    ///
     /// # Errors
     ///
     /// [`WebhookError::Handler`] with the handler's error.
-    pub async fn handle<F, Fut, E>(self, handler: F) -> Result<(), WebhookError>
+    pub async fn handle<F, Fut, E>(mut self, handler: F) -> Result<(), WebhookError>
     where
         F: FnOnce(T) -> Fut,
         Fut: Future<Output = Result<(), E>>,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
+        self.keep_held();
         let Self {
             event,
             claim,
             dedup,
+            mut held,
         } = self;
-        let result = handler(event).await;
-        let Some((key, token)) = claim else {
-            return result.map_err(WebhookError::handler);
+        let Some(claim) = claim else {
+            let result = handler(event).await.map_err(WebhookError::handler);
+            if let Some(held) = &mut held {
+                held.answered(if result.is_ok() { 200 } else { 500 });
+            }
+            return result;
         };
+        let result = warning_past(claim.since, claim.lease, handler(event)).await;
         match result {
             Ok(()) => {
-                confirm_or_warn(&dedup, &key).await;
+                claim.confirm(&dedup, held.as_ref()).await;
+                if let Some(held) = &mut held {
+                    held.answered(200);
+                }
                 Ok(())
             }
             Err(error) => {
-                if let Err(release_error) = dedup.release(&key, &token).await {
+                let released = in_store_time(dedup.release(&claim.key, &claim.token)).await;
+                if let Err(release_error) = released {
                     tracing::warn!(
                         error = %release_error,
                         "monobank: the webhook handler failed and its claim could not be \
                          released; the redelivery will be processed once the lease runs out"
                     );
+                    if let Some(held) = &held {
+                        held.notify(&WebhookNotice::NotReleased(release_error));
+                    }
+                }
+                if let Some(held) = &mut held {
+                    held.answered(500);
                 }
                 Err(WebhookError::handler(error))
             }
@@ -435,6 +575,56 @@ impl<T: fmt::Debug, D> fmt::Debug for Pending<T, D> {
     }
 }
 
+/// Something a receiver did not refuse a delivery for, and that still asks for a look:
+/// what its builder's `on_notice` hook gets. The errors a delivery is answered with go to
+/// `on_rejected`.
+///
+/// Only a delivery whose signature checked out causes one. `Display` names no event; an
+/// error in it is your deduper's own.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum WebhookNotice {
+    /// The event was handled and answered 200, and the [`Deduper`] could not record it.
+    /// This process remembers it; another one, or this one after a restart, handles the
+    /// bank's repeat again.
+    NotRecorded(Error),
+    /// The handler failed, or the event could not be passed on, and the [`Deduper`] could
+    /// not free its claim: repeats are answered 503 until the lease runs out.
+    NotReleased(Error),
+    /// The event is older than the receiver's age limit (acquiring's `max_age`,
+    /// personal's `max_event_age`): answered 200, and the handler did not get it.
+    #[non_exhaustive]
+    Stale {
+        /// How old it was.
+        age: Duration,
+    },
+}
+
+impl WebhookNotice {
+    /// [`Stale`](Self::Stale), for the receivers of our crates.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn stale(age: Duration) -> Self {
+        Self::Stale { age }
+    }
+}
+
+impl fmt::Display for WebhookNotice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRecorded(error) => {
+                write!(f, "a handled webhook event was not recorded: {error}")
+            }
+            Self::NotReleased(error) => {
+                write!(f, "the claim of a webhook event was not released: {error}")
+            }
+            Self::Stale { age } => {
+                write!(f, "a webhook event {} s old was set aside", age.as_secs())
+            }
+        }
+    }
+}
+
 /// Claims `event` in `dedup` for `lease`: [`Delivery::New`] with a [`Pending`] event if
 /// it was free, [`Delivery::Duplicate`] if it was processed already. An event without
 /// a key is always new and is never recorded.
@@ -445,11 +635,22 @@ impl<T: fmt::Debug, D> fmt::Debug for Pending<T, D> {
 /// when it failed. Without either, the claim holds until `lease` runs out, and then
 /// the next delivery is processed. [`handle_with`] does all of it.
 ///
+/// A receiver written by hand with this has the lease alone: a handler that outlives it
+/// can run twice at once, a repeat is answered 503 instead of waiting for the first
+/// delivery's result, an event that was handled but not recorded runs again after the
+/// lease, and two states of one payment, order or invoice may run at the same time. The
+/// `Receiver` of each API crate prevents all of these inside one process, for its `handle`
+/// and its ready routes; for a [`Pending`] from its `receive`, only until the lease ends.
+///
 /// `lease` should be within [`MIN_LEASE`]..=[`MAX_LEASE`] (1 to 59 s; receivers check
 /// it with [`check_lease`] when they are built): longer than the handler takes,
 /// shorter than the bank's first redelivery (60 s). The claim must end before that
 /// redelivery, so a receiver that waits for the bank's key first also keeps the lease
 /// plus that wait under 60 s.
+///
+/// # Panics
+///
+/// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
 ///
 /// # Errors
 ///
@@ -465,22 +666,41 @@ where
     T: DedupKey,
     D: Deduper,
 {
-    let Some(key) = key_of(&event).map(Cow::into_owned) else {
+    let key = key_of(&event).map(Cow::into_owned);
+    claim_held(dedup, event, key, lease, None).await
+}
+
+/// [`claim`] of an event whose key was read, with what the process holds for it.
+async fn claim_held<T, D: Deduper>(
+    dedup: D,
+    event: T,
+    key: Option<String>,
+    lease: Duration,
+    held: Option<Held>,
+) -> Result<Delivery<Pending<T, D>>, WebhookError> {
+    let Some(key) = key else {
         return Ok(Delivery::New(Pending {
             event,
             claim: None,
             dedup,
+            held,
         }));
     };
-    match dedup
-        .claim(&key, lease)
+    let since = Instant::now();
+    let found = in_store_time(dedup.claim(&key, lease))
         .await
-        .map_err(WebhookError::Deduper)?
-    {
+        .map_err(WebhookError::Deduper)?;
+    match found {
         Claim::Claimed(token) => Ok(Delivery::New(Pending {
             event,
-            claim: Some((key, token)),
+            claim: Some(Claimed {
+                key,
+                token,
+                since,
+                lease,
+            }),
             dedup,
+            held,
         })),
         Claim::Done => Ok(Delivery::Duplicate),
         Claim::InProgress => Err(WebhookError::InProgress),
@@ -496,6 +716,8 @@ where
 /// without running the handler: answer it with 200 like a processed event. `lease`
 /// as in [`claim`] (1 to 59 s).
 ///
+/// It has the lease alone, as [`claim`] says: the `Receiver` of each API crate does more.
+///
 /// If this future is dropped while the handler runs, nothing is confirmed or released:
 /// the claim holds until `lease` runs out, and the next delivery after that runs the
 /// handler again. The release frees only this call's claim (by its token), so a
@@ -503,9 +725,13 @@ where
 ///
 /// If confirming fails (the deduper's store is down), a `warn` event is logged (without
 /// the key) and the result is still `Ok`: the event was processed, and an error answer
-/// would make the bank deliver it again, which after the lease would process it a
+/// could make the bank deliver it again, which after the lease would process it a
 /// second time. If releasing fails, a `warn` event is logged and the result is still
 /// [`WebhookError::Handler`]; the redelivery is processed once the lease runs out.
+///
+/// # Panics
+///
+/// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
 ///
 /// # Errors
 ///
@@ -533,16 +759,22 @@ where
     }
 }
 
-/// Confirms `key`; a failure is only logged, see [`Pending::confirm`].
-async fn confirm_or_warn<D: Deduper + ?Sized>(dedup: &D, key: &str) {
-    if let Err(error) = dedup.confirm(key).await {
-        // The error is the deduper's own; the key (transaction ids) is not logged.
-        tracing::warn!(
-            %error,
-            "monobank: the webhook was processed but could not be confirmed; \
-             a redelivery after the lease runs out will be processed again"
-        );
+/// Runs `handler`, with a `warn` when the claim's lease runs out first.
+async fn warning_past<F: Future>(since: Instant, lease: Duration, handler: F) -> F::Output {
+    let mut handler = std::pin::pin!(handler);
+    let left = lease.saturating_sub(since.elapsed());
+    if let Ok(done) = tokio::time::timeout(left, &mut handler).await {
+        return done;
     }
+    warn_past_the_lease();
+    handler.await
+}
+
+fn warn_past_the_lease() {
+    tracing::warn!(
+        "monobank: a webhook handler ran longer than its claim in the deduper (dedup_lease); \
+         another process may handle the bank's redelivery at the same time"
+    );
 }
 
 /// Why a webhook was not accepted, and the HTTP status to answer with
@@ -560,20 +792,24 @@ async fn confirm_or_warn<D: Deduper + ?Sized>(dedup: &D, key: &str) {
 /// | [`TokensUnavailable`](Self::TokensUnavailable) | 503 | No access token to check the request with (business). |
 /// | [`OutsideWindow`](Self::OutsideWindow) | 503 | Signed, but its time is too far from this server's clock (business). |
 /// | [`UnsupportedVersion`](Self::UnsupportedVersion) | 503 | A signature version this SDK does not know (business). |
-/// | [`IncompleteBody`](Self::IncompleteBody) | 408 | The body did not arrive whole (business, axum router). |
+/// | [`IncompleteBody`](Self::IncompleteBody) | 408 | The body did not arrive whole (the ready routers and resources, `refuse_incomplete_body`). |
 /// | [`Handler`](Self::Handler) | 500 | Your handler failed. |
 ///
-/// Every answer other than 200 makes the bank deliver the webhook again later (the
-/// personal API: after 60 and 600 seconds, and after the third failure it switches the
-/// webhook off until it is set again). That is what you want after a 5xx; after a 4xx
-/// the redelivery fails the same way, so log those: a 400 for a signed body means the
-/// bank sends something the SDK cannot read.
+/// Which answers bring the webhook again differs by API. corp-api (business) delivers
+/// again after a 5xx, a 408 or a 429, and not after another 4xx. Acquiring tries again
+/// after an answer that is not 200 (its docs: up to 3 attempts in all). The personal spec
+/// asks for exactly 200 and says the bank tries again after 60 and 600 s when no answer
+/// comes within 5 s, and switches the webhook off after the third failure; it does not
+/// say what follows another answer. The installment docs do not say. A redelivery is
+/// what you want after a 5xx; after a 4xx it would fail the same way, so log those: a
+/// 400 for a signed body means the bank sends something the SDK cannot read.
 ///
 /// `Display` and `Debug` contain nothing the SDK adds from the request (no body, no
 /// signature, no ids), so the error is safe to log as long as the errors of your
 /// handler and deduper inside ([`Handler`](Self::Handler), [`Deduper`](Self::Deduper))
-/// are. With the `axum` feature it implements `axum::response::IntoResponse`: the
-/// status and a short fixed text.
+/// are. With the `axum` feature it implements `axum::response::IntoResponse`, and with
+/// the `actix-web` feature `actix_web::ResponseError`: the status and a short fixed
+/// text.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum WebhookError {
@@ -598,9 +834,8 @@ pub enum WebhookError {
     KeyUnavailable(#[from] KeyUnavailable),
 
     /// Another delivery of this webhook holds its claim in the [`Deduper`], and the
-    /// claim's lease has not run out: its handler may still be running. The bank
-    /// delivers again later; by then the webhook is confirmed (a duplicate) or free
-    /// (processed then).
+    /// claim's lease has not run out: its handler may still be running. On a later
+    /// delivery the webhook may be confirmed (a duplicate) or free for processing.
     #[error("the webhook is being processed by another delivery")]
     InProgress,
 
@@ -608,8 +843,8 @@ pub enum WebhookError {
     #[error(transparent)]
     Deduper(Error),
 
-    /// The receiver is shutting down and takes no more events; the bank delivers again
-    /// later. (The personal receiver's relay, after its `shutdown`.)
+    /// The receiver is shutting down and takes no more events; this is the personal
+    /// receiver's relay after its `shutdown`. Redelivery is not guaranteed.
     #[error("the webhook receiver is shutting down")]
     ShuttingDown,
 
@@ -640,7 +875,9 @@ pub enum WebhookError {
     UnsupportedVersion,
 
     /// The body did not arrive whole (the connection broke or stalled while it was
-    /// read). Answered 408, which the bank retries. (The business receiver's router.)
+    /// read). Answered 408; corp-api and acquiring document another attempt after it.
+    /// (Every receiver's ready router and resource, and its `refuse_incomplete_body` for
+    /// a host that reads the body itself.)
     #[error("the webhook body did not arrive whole")]
     IncompleteBody,
 
@@ -741,11 +978,13 @@ impl WebhookError {
     }
 }
 
-#[cfg(feature = "axum")]
-impl axum::response::IntoResponse for WebhookError {
-    fn into_response(self) -> axum::response::Response {
-        // A fixed text per variant: nothing from the request goes back to the sender.
-        let text = match &self {
+impl WebhookError {
+    /// The text a ready router answers with (axum and actix-web alike): fixed per
+    /// variant, so nothing from the request goes back to the sender.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn public_text(&self) -> &'static str {
+        match self {
             Self::Signature(_) => "invalid signature",
             Self::InvalidBody(_) => "invalid body",
             Self::TooLarge { .. } => "body too large",
@@ -756,92 +995,18 @@ impl axum::response::IntoResponse for WebhookError {
             Self::ShuttingDown => "shutting down",
             Self::OutsideWindow { .. } => "timestamp outside the allowed window",
             Self::UnsupportedVersion => "signature version not supported",
-            Self::IncompleteBody => "request body did not arrive whole",
+            Self::IncompleteBody => "the body did not arrive whole",
             Self::Handler(_) => "handler failed",
-        };
-        (self.status(), text).into_response()
-    }
-}
-
-/// A signed webhook body the SDK cannot read: not JSON, or JSON of another shape.
-///
-/// `Display` and `Debug` say what kind of mismatch it was and where, never a value
-/// from the body: `serde_json`'s own message quotes the offending value, which may be
-/// a name or an IBAN. That message is behind [`serde_error`](Self::serde_error) only,
-/// and not in the error chain.
-pub struct InvalidBody(Reason);
-
-enum Reason {
-    Json(serde_json::Error),
-    Other(&'static str),
-}
-
-impl InvalidBody {
-    /// A body `serde_json` could not decode.
-    #[must_use]
-    pub fn json(error: serde_json::Error) -> Self {
-        Self(Reason::Json(error))
-    }
-
-    /// A body that decoded but cannot be used, with a fixed reason (no values from the
-    /// body), such as `"invoiceId is empty"`.
-    #[must_use]
-    pub fn new(reason: &'static str) -> Self {
-        Self(Reason::Other(reason))
-    }
-
-    /// The error of `serde_json`, which names the field. For debugging only: its
-    /// message may quote a value from the body (personal data).
-    #[must_use]
-    pub fn serde_error(&self) -> Option<&serde_json::Error> {
-        match &self.0 {
-            Reason::Json(e) => Some(e),
-            Reason::Other(_) => None,
         }
     }
 }
 
-impl fmt::Display for InvalidBody {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use serde_json::error::Category;
-        match &self.0 {
-            Reason::Json(e) => {
-                let what = match e.classify() {
-                    Category::Data => "has another shape than expected",
-                    Category::Syntax => "is not valid JSON",
-                    Category::Eof => "ends too early",
-                    Category::Io => "could not be read",
-                };
-                write!(
-                    f,
-                    "the webhook body {what}, at line {}, column {}",
-                    e.line(),
-                    e.column()
-                )
-            }
-            Reason::Other(reason) => write!(f, "the webhook body is not valid: {reason}"),
-        }
+#[cfg(feature = "axum")]
+impl axum::response::IntoResponse for WebhookError {
+    fn into_response(self) -> axum::response::Response {
+        (self.status(), self.public_text()).into_response()
     }
 }
-
-impl fmt::Debug for InvalidBody {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.0 {
-            Reason::Json(e) => f
-                .debug_struct("InvalidBody")
-                .field("category", &e.classify())
-                .field("line", &e.line())
-                .field("column", &e.column())
-                .finish(),
-            Reason::Other(reason) => f
-                .debug_struct("InvalidBody")
-                .field("reason", reason)
-                .finish(),
-        }
-    }
-}
-
-impl std::error::Error for InvalidBody {}
 
 impl From<InvalidBody> for WebhookError {
     fn from(e: InvalidBody) -> Self {

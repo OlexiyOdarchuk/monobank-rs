@@ -21,12 +21,18 @@ use crate::sign::{SIGNATURE_HEADER, verify};
 /// # Errors
 ///
 /// [`WebhookError::InvalidBody`] if the body is not an order state with `order_id`
-/// and `state`. Its `Display` never quotes the body.
+/// and `state`, neither of them empty or blank. Its `Display` never quotes the body.
 pub fn parse_callback(body: &[u8]) -> std::result::Result<OrderStateInfo, WebhookError> {
     serde_json::from_slice(body).map_err(|e| InvalidBody::json(e).into())
 }
 
 impl Client {
+    /// How the reports of callbacks leave: the client's way, held back, since the
+    /// store's secret is the application's and not a key of the bank's.
+    fn callback_report_via(&self) -> report::Via {
+        self.report_via().clone().with_key_of_the_app()
+    }
+
     /// Checks that `signature` (the callback's `signature` header) is
     /// `base64(HMAC-SHA256(secret, body))` of this client's store secret over the
     /// exact `body` received.
@@ -84,7 +90,9 @@ impl Client {
     ///
     /// This checks one delivery and keeps no state. To run a handler once per state,
     /// use the [`Receiver`](crate::webhook::Receiver), which calls this and
-    /// deduplicates.
+    /// deduplicates. It also reports a value the SDK does not know (see
+    /// [`monobank_core::report`]); this method reports only a body it cannot read, as it
+    /// does not learn what you answer.
     ///
     /// # Errors
     ///
@@ -131,20 +139,23 @@ impl Client {
         headers: &HeaderMap,
         body: &[u8],
     ) -> std::result::Result<OrderStateInfo, WebhookError> {
-        self.receive_callback_within(headers, body, DEFAULT_MAX_BODY_BYTES)
+        let (state, _not_answered) =
+            self.receive_callback_within(headers, body, DEFAULT_MAX_BODY_BYTES)?;
+        Ok(state)
     }
 
     /// [`receive_callback`](Self::receive_callback) with the body limit the
-    /// [`Receiver`](crate::webhook::Receiver) was given.
+    /// [`Receiver`](crate::webhook::Receiver) was given, and with what is to be reported
+    /// of the state once the bank is answered.
     pub(crate) fn receive_callback_within(
         &self,
         headers: &HeaderMap,
         body: &[u8],
         max_body: usize,
-    ) -> std::result::Result<OrderStateInfo, WebhookError> {
+    ) -> std::result::Result<(OrderStateInfo, Option<report::Sighting>), WebhookError> {
         check_body_size(body, max_body)?;
         let signature = headers
-            .get(SIGNATURE_HEADER)
+            .get(SIGNATURE_HEADER.as_str())
             .ok_or(SignatureError::Missing)?;
         match verify(self.secret(), body, signature.as_bytes()) {
             Ok(()) => {}
@@ -157,20 +168,20 @@ impl Client {
         let parsed = parse_callback(body);
         let unknown = watch.saw_unknown();
         drop(watch);
-        let (answer, failed) = match parsed {
-            Ok(_) => (200, None),
-            Err(_) => (400, Some(report::Action::Answered400)),
-        };
-        report::webhook::<OrderStateInfo>(
-            "webhook:installment",
-            self.report_via(),
-            headers,
-            body,
-            answer,
-            failed,
-            unknown,
-        );
-        parsed
+        const WHERE: &str = "webhook:installment";
+        let via = &self.callback_report_via();
+        match parsed {
+            Ok(state) => {
+                let seen =
+                    report::Sighting::read::<OrderStateInfo>(WHERE, via, headers, body, unknown);
+                Ok((state, seen))
+            }
+            // Known at once: no handler gets it.
+            Err(error) => {
+                report::Sighting::unread::<OrderStateInfo>(WHERE, via, headers, body).answered(400);
+                Err(error)
+            }
+        }
     }
 }
 
@@ -178,8 +189,8 @@ impl DedupKey for OrderStateInfo {
     /// `order_id|state|order_sub_state`: the whole of what a callback says, so each
     /// change of state is new and a redelivery of the same one is a duplicate.
     ///
-    /// `None` when `order_id` is empty: such a callback is always new and never
-    /// recorded, so a receiver runs its handler on every delivery of it.
+    /// `None` when `order_id` is empty, which no callback read by this SDK has (it is
+    /// refused): only a value changed in code.
     fn dedup_key(&self) -> Option<Cow<'_, str>> {
         if self.order_id.as_str().is_empty() {
             return None;
@@ -189,6 +200,11 @@ impl DedupKey for OrderStateInfo {
             "{}|{}|{sub}",
             self.order_id, self.state
         )))
+    }
+
+    /// The order: its states are handled one after the other in one process.
+    fn serial_key(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.order_id.as_str()))
     }
 }
 
@@ -211,6 +227,25 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("signature", HeaderValue::from_str(signature).unwrap());
         headers
+    }
+
+    /// Reports of callbacks are held: the store's secret comes from the application. A
+    /// client set up for tests has a reason of its own, and the proxy is kept.
+    #[test]
+    fn reports_of_callbacks_are_held() {
+        let via = |client: &Client| format!("{:?}", client.callback_report_via());
+        let builder = || Client::builder("store", "secret");
+        let app = via(&client());
+        assert!(app.contains("comes from the application"), "{app}");
+        let proxied = builder().proxy("http://127.0.0.1:9").build().unwrap();
+        let proxied = via(&proxied);
+        assert!(proxied.contains("comes from the application"), "{proxied}");
+        assert!(proxied.contains("proxy: true"), "{proxied}");
+        let mock = builder().base_url("http://127.0.0.1:9").build().unwrap();
+        let mock = via(&mock);
+        assert!(mock.contains("base URL is overridden"), "{mock}");
+        // Its calls are the bank's answers, whatever the secret: not held.
+        assert!(format!("{:?}", client().report_via()).contains("held: None"));
     }
 
     #[test]

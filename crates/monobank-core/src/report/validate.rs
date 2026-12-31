@@ -67,7 +67,7 @@ pub(crate) fn check(report: &Behaviour) -> Result<(), &'static str> {
         if !(1..=100).contains(&report.attempt()) {
             return Err("request");
         }
-        if !report.request_body.as_ref().is_none_or(names_known) {
+        if !report.request_body.as_ref().is_none_or(shape_allowed) {
             return Err("request");
         }
         if !(100..=599).contains(&report.status()) {
@@ -77,7 +77,7 @@ pub(crate) fn check(report: &Behaviour) -> Result<(), &'static str> {
     if !sorted_from(&report.headers, &vocab::HEADER_NAMES) || report.other_headers() > 10_000 {
         return Err("response");
     }
-    if !report.response_body.as_ref().is_none_or(names_known) {
+    if !report.response_body.as_ref().is_none_or(shape_allowed) {
         return Err("response");
     }
     if !valid_path(&report.path, report.kind) {
@@ -95,11 +95,14 @@ pub(crate) fn check(report: &Behaviour) -> Result<(), &'static str> {
         }
         _ => {}
     }
-    if !report.got.single() {
+    if !report.got.single() || report.is_hidden() && report.got != vocab::JsonType::STRING {
         return Err("got");
     }
+    // An unknown value has its class and length, but for a field that describes a
+    // person, which has neither.
     if report.kind == Kind::UnknownValue
-        && (report.class().is_empty() || report.length() > super::class::MAX_ENUM_LENGTH)
+        && (report.class().is_empty() != vocab::describes_a_person(&report.path)
+            || report.length() > super::class::MAX_ENUM_LENGTH)
     {
         return Err("got");
     }
@@ -113,14 +116,14 @@ pub(crate) fn release(sdk: &str) -> bool {
         .is_some_and(|version| plain_semver(version) && version != "0.0.0")
 }
 
-/// A release version: three numbers without leading zeros, no pre-release tag and no
-/// build metadata. A build of anything else only warns.
+/// A release version: three numbers of at most 4 digits without leading zeros, no
+/// pre-release tag and no build metadata, as the Worker takes it. A build of anything
+/// else only warns.
 pub(crate) fn plain_semver(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
-    version.len() <= 64
-        && parts.len() == 3
+    parts.len() == 3
         && parts.iter().all(|part| {
-            !part.is_empty()
+            (1..=4).contains(&part.len())
                 && part.bytes().all(|b| b.is_ascii_digit())
                 && (*part == "0" || !part.starts_with('0'))
         })
@@ -137,8 +140,8 @@ fn sorted_from(names: &[&str], list: &[&str]) -> bool {
 }
 
 /// Every key of the shape is a name of the vocabulary or `?`.
-fn names_known(shape: &Shape) -> bool {
-    shape.all_keys(&|key| key == "?" || vocab::is_field(key))
+fn shape_allowed(shape: &Shape) -> bool {
+    shape.all_keys(&|key| key == "?" || vocab::is_field(key)) && shape.hidden_as_strings()
 }
 
 /// A path of the models' names joined by `.`, with `[]` after a name (or alone at the
@@ -180,7 +183,7 @@ mod tests {
 
     #[test]
     fn only_a_plain_release_is_sent() {
-        for version in ["1.0.0", "0.1.0", "10.20.30"] {
+        for version in ["1.0.0", "0.1.0", "10.20.30", "9999.9999.9999"] {
             assert!(plain_semver(version), "{version}");
         }
         for version in [
@@ -191,6 +194,9 @@ mod tests {
             "1.0.0.0",
             "",
             "v1.0.0",
+            "10000.0.0",
+            "1.10000.0",
+            "1.0.10000",
         ] {
             assert!(!plain_semver(version), "{version}");
         }

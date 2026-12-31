@@ -10,6 +10,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -64,6 +65,32 @@ impl TokenCredentials {
         Self {
             login: Secret::new(login.into()),
             token_secret,
+        }
+    }
+
+    /// What is wrong with the pair, `None` when the token endpoint takes it: the check
+    /// [`TokenEndpointBuilder::build`] makes. Ask it before `build` to name your own
+    /// setting (an environment variable, a config key) in the message, without reading
+    /// the error's text. The login is checked first.
+    ///
+    /// ```
+    /// use monobank_business::Secret;
+    /// use monobank_business::webhook::{CredentialsProblem, TokenCredentials};
+    ///
+    /// let pair = TokenCredentials::new("shop-webhooks", Secret::new("too-short"));
+    /// assert_eq!(pair.problem(), Some(CredentialsProblem::ShortSecret));
+    /// ```
+    #[must_use]
+    pub fn problem(&self) -> Option<CredentialsProblem> {
+        let secret = self.token_secret.expose_secret();
+        if self.login.expose_secret().is_empty() {
+            Some(CredentialsProblem::EmptyLogin)
+        } else if secret.is_empty() {
+            Some(CredentialsProblem::EmptySecret)
+        } else if secret.len() < MIN_SECRET_BYTES {
+            Some(CredentialsProblem::ShortSecret)
+        } else {
+            None
         }
     }
 }
@@ -141,18 +168,39 @@ struct Pair {
 ///
 /// # Replacing the secret
 ///
-/// Add the new pair beside the old one ([`add_credentials`](TokenEndpointBuilder::add_credentials))
-/// in every instance, call `save_webhook` with the new pair, and remove the old pair
-/// 12 minutes later or more: until then tokens issued for it can still arrive. All
-/// pairs are of one company; for several companies build an endpoint for each.
+/// `save_webhook` replaces the token secret and the signing secret together.
+///
+/// 1. Add the new pair beside the old one
+///    ([`add_credentials`](TokenEndpointBuilder::add_credentials)) in every instance, and
+///    the new signing secret, if it changes too
+///    ([`add_signing_secret`](super::ReceiverBuilder::add_signing_secret)).
+/// 2. Wait 30 minutes after that rollout in which no instance was down and no delivery
+///    ended in a way the bank repeats (no answer within 15 s, 3xx, 408, 429, 5xx). Then
+///    call `save_webhook` with the new values.
+/// 3. If it returned an error, keep the old values and call it again: the old settings
+///    may still be in force. Once it succeeds, wait at least 30 minutes, then remove the
+///    old pair and the old signing secret.
+/// 4. Compare the statement with the payments received since before the change.
+///
+/// The old pair does not save a late repeat: a token is refused at most 12 minutes after
+/// it was issued, also while its pair is still here, and the bank does not repeat a
+/// delivery answered 401. The pair stays because the bank may still ask for a token with
+/// it. The bank does not document which token a repeated delivery carries.
+///
+/// If a secret has leaked, do not wait: call `save_webhook` as soon as every instance has
+/// the new values, and remove the old pair and the old signing secret right after it
+/// succeeds. If it returned an error, call it again at once; the old values go only after
+/// it succeeds. Find the payments lost in between in the statement.
+///
+/// All pairs are of one company; for several companies build an endpoint for each.
 ///
 /// # Answers
 ///
 /// | Request | Answer |
 /// |---|---|
-/// | not `POST` ([`into_router`](Self::into_router) only) | 405, `Allow: POST` |
-/// | body over [`MAX_TOKEN_REQUEST_BYTES`] | 413 |
-/// | body that did not arrive whole ([`into_router`](Self::into_router) only) | 408 |
+/// | not `POST` ([`into_router`] and [`into_actix_resource`] only) | 405, `Allow: POST` |
+/// | body over [`MAX_TOKEN_REQUEST_BYTES`] ([`issue`](Self::issue), [`into_router`], [`into_actix_resource`], or [`refuse_too_large`](Self::refuse_too_large) from your handler) | 413 |
+/// | body that did not arrive whole ([`into_router`], [`into_actix_resource`], or [`refuse_incomplete_body`](Self::refuse_incomplete_body) from your handler) | 408 |
 /// | not a JSON object; `client_id` or `client_secret` missing, empty, repeated or not a string | 400 |
 /// | not one of the pairs (the answer does not tell which field is wrong) | 401 |
 /// | otherwise | 200 `{"access_token":"…","expires_in":600}`, `Cache-Control: no-store` |
@@ -170,6 +218,30 @@ struct Pair {
 ///
 /// Cheap to clone (an `Arc` inside). `Debug` shows how many pairs there are, not the
 /// pairs.
+///
+// Without `axum` the method is not in this build: the link goes to the docs built with
+// every feature, so the table reads the same.
+#[cfg_attr(feature = "axum", doc = "[`into_router`]: Self::into_router")]
+#[cfg_attr(
+    feature = "actix-web",
+    doc = "[`into_actix_resource`]: Self::into_actix_resource"
+)]
+#[cfg_attr(
+    not(feature = "axum"),
+    doc = concat!(
+        "[`into_router`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/webhook/struct.TokenEndpoint.html#method.into_router"
+    )
+)]
+#[cfg_attr(
+    not(feature = "actix-web"),
+    doc = concat!(
+        "[`into_actix_resource`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/webhook/struct.TokenEndpoint.html#method.into_actix_resource"
+    )
+)]
 #[derive(Clone)]
 pub struct TokenEndpoint {
     inner: Arc<Inner>,
@@ -177,6 +249,7 @@ pub struct TokenEndpoint {
 
 struct Inner {
     pairs: Vec<Pair>,
+    body_timeout: Duration,
     on_rejected: Option<RejectionHook>,
 }
 
@@ -185,6 +258,7 @@ impl fmt::Debug for TokenEndpoint {
         f.debug_struct("TokenEndpoint")
             .field("credentials", &self.inner.pairs.len())
             .field("on_rejected", &self.inner.on_rejected.is_some())
+            .field("body_timeout", &self.inner.body_timeout)
             .finish()
     }
 }
@@ -193,6 +267,7 @@ impl fmt::Debug for TokenEndpoint {
 #[must_use]
 pub struct TokenEndpointBuilder {
     credentials: Vec<TokenCredentials>,
+    body_timeout: Duration,
     on_rejected: Option<RejectionHook>,
 }
 
@@ -201,6 +276,7 @@ impl fmt::Debug for TokenEndpointBuilder {
         f.debug_struct("TokenEndpointBuilder")
             .field("credentials", &self.credentials.len())
             .field("on_rejected", &self.on_rejected.is_some())
+            .field("body_timeout", &self.body_timeout)
             .finish()
     }
 }
@@ -209,6 +285,16 @@ impl TokenEndpointBuilder {
     /// Takes one more pair, while you replace the secret (see [`TokenEndpoint`]).
     pub fn add_credentials(mut self, credentials: TokenCredentials) -> Self {
         self.credentials.push(credentials);
+        self
+    }
+
+    /// Time to read the whole body in the ready axum and actix-web routes.
+    /// The default is 10 seconds from the first read. [`Duration::ZERO`] disables
+    /// this limit. Expiry is logged and reported to [`on_rejected`](Self::on_rejected)
+    /// as an incomplete body (408). The limit excludes processing and does not
+    /// apply when your server reads the body itself.
+    pub fn body_timeout(mut self, timeout: Duration) -> Self {
+        self.body_timeout = timeout;
         self
     }
 
@@ -228,28 +314,46 @@ impl TokenEndpointBuilder {
     /// secret is empty, or a token secret is shorter than 32 bytes. The error names the
     /// pair by its place (0 is the one given to [`TokenEndpoint::builder`], then the
     /// [`add_credentials`](Self::add_credentials) in order), as go-monobank-sdk's does,
-    /// and never quotes a value.
+    /// and never quotes a value. [`TokenCredentials::problem`] says the same of one pair
+    /// as data.
     pub fn build(self) -> crate::Result<TokenEndpoint> {
         for (index, credentials) in self.credentials.iter().enumerate() {
-            let secret = credentials.token_secret.expose_secret();
-            let problem = if credentials.login.expose_secret().is_empty() {
-                "login is empty"
-            } else if secret.is_empty() {
-                "token secret is empty"
-            } else if secret.len() < MIN_SECRET_BYTES {
-                "token secret is shorter than 32 bytes"
-            } else {
-                continue;
-            };
-            return Err(crate::Error::InvalidRequest(InvalidRequest::new(format!(
-                "token endpoint credentials {index}: the {problem}"
-            ))));
+            if let Some(problem) = credentials.problem() {
+                return Err(crate::Error::InvalidRequest(InvalidRequest::new(format!(
+                    "token endpoint credentials {index}: the {problem}"
+                ))));
+            }
         }
         Ok(TokenEndpoint {
             inner: Arc::new(Inner {
                 pairs: pairs(&self.credentials),
+                body_timeout: self.body_timeout,
                 on_rejected: self.on_rejected,
             }),
+        })
+    }
+}
+
+/// Why the token endpoint refuses a pair of credentials: from
+/// [`TokenCredentials::problem`]. `Display` is the words of the
+/// [`build`](TokenEndpointBuilder::build) error (`login is empty`), never a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CredentialsProblem {
+    /// The login (`client_id`) is empty.
+    EmptyLogin,
+    /// The token secret is empty.
+    EmptySecret,
+    /// The token secret is shorter than 32 bytes.
+    ShortSecret,
+}
+
+impl fmt::Display for CredentialsProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::EmptyLogin => "login is empty",
+            Self::EmptySecret => "token secret is empty",
+            Self::ShortSecret => "token secret is shorter than 32 bytes",
         })
     }
 }
@@ -268,18 +372,22 @@ impl TokenEndpoint {
     pub fn builder(credentials: TokenCredentials) -> TokenEndpointBuilder {
         TokenEndpointBuilder {
             credentials: vec![credentials],
+            body_timeout: monobank_core::webhook::DEFAULT_BODY_TIMEOUT,
             on_rejected: None,
         }
     }
 
     /// Reads a token request and returns the token of the pair it presents: the
     /// framework-free core of the endpoint. `body` is the whole request body; limit
-    /// it to [`MAX_TOKEN_REQUEST_BYTES`] while you read it, and answer a body that did
-    /// not arrive whole with [`TokenError::IncompleteBody`].
+    /// it to [`MAX_TOKEN_REQUEST_BYTES`] while you read it (a longer `body` is refused
+    /// here too). If your server stops reading at the limit, report it with
+    /// [`refuse_too_large`](Self::refuse_too_large), and a body that did not arrive
+    /// whole with [`refuse_incomplete_body`](Self::refuse_incomplete_body); answer with
+    /// what they return.
     ///
-    /// Answer `Ok` with 200, [`IssuedToken::body`], `Content-Type: application/json`
-    /// and `Cache-Control: no-store`; answer `Err` with [`TokenError::status`] and
-    /// [`TokenError::body`]. Refusals have been logged and given to
+    /// Answer `Ok` with [`IssuedToken::response`]; answer `Err` with
+    /// [`TokenError::status`] and [`TokenError::body`], as `application/json`. Refusals
+    /// have been logged and given to
     /// [`on_rejected`](TokenEndpointBuilder::on_rejected) already.
     ///
     /// # Errors
@@ -317,6 +425,83 @@ impl TokenEndpoint {
             expires_in: TOKEN_EXPIRES_IN,
         });
         issued.inspect_err(|error| self.rejected(error))
+    }
+
+    /// Reports a body over [`MAX_TOKEN_REQUEST_BYTES`] that your server refused while
+    /// it read it, before [`issue`](Self::issue) could see it, and returns the
+    /// [`TokenError::TooLarge`] to answer with. The refusal is logged and given to
+    /// [`on_rejected`](TokenEndpointBuilder::on_rejected) as `issue` does with its own,
+    /// so the hook sees every refusal whatever reads the body. A panic in the hook is
+    /// caught and logged, and the answer stays as it was.
+    ///
+    /// Answer with [`TokenError::status`] (413) and [`TokenError::body`], as
+    /// `application/json`. `into_router` (feature `axum`) and `into_actix_resource`
+    /// (feature `actix-web`) call this themselves; call
+    /// it when your own handler reads the body.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use monobank_business::Secret;
+    /// use monobank_business::webhook::{MAX_TOKEN_REQUEST_BYTES, TokenCredentials, TokenEndpoint};
+    ///
+    /// # fn run() -> monobank_business::Result<()> {
+    /// let tokens = TokenEndpoint::new(TokenCredentials::new(
+    ///     "shop-webhooks",
+    ///     Secret::new("a-random-secret-of-32-bytes-or-more"),
+    /// ))?;
+    /// // Your server reads at most one byte over the limit, and this body has it.
+    /// let read = vec![b' '; MAX_TOKEN_REQUEST_BYTES + 1];
+    /// if read.len() > MAX_TOKEN_REQUEST_BYTES {
+    ///     let refusal = tokens.refuse_too_large();
+    ///     assert_eq!(refusal.status(), 413);
+    ///     // Answer with `refusal.status()` and `refusal.body()`, as application/json.
+    /// }
+    /// # Ok(())
+    /// # }
+    /// # run().unwrap();
+    /// ```
+    #[must_use = "the error is the answer to send"]
+    pub fn refuse_too_large(&self) -> TokenError {
+        let error = TokenError::TooLarge {
+            limit: MAX_TOKEN_REQUEST_BYTES,
+        };
+        self.rejected(&error);
+        error
+    }
+
+    /// Reports a body that did not arrive whole (the connection broke, or the server's
+    /// read timed out) before [`issue`](Self::issue) could see it, and returns the
+    /// [`TokenError::IncompleteBody`] to answer with: 408, which the bank retries. Logged
+    /// and given to [`on_rejected`](TokenEndpointBuilder::on_rejected) as
+    /// [`refuse_too_large`](Self::refuse_too_large) is.
+    ///
+    /// Answer with [`TokenError::status`] (408) and [`TokenError::body`], as
+    /// `application/json`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use monobank_business::Secret;
+    /// use monobank_business::webhook::{TokenCredentials, TokenEndpoint};
+    ///
+    /// # fn run() -> monobank_business::Result<()> {
+    /// let tokens = TokenEndpoint::new(TokenCredentials::new(
+    ///     "shop-webhooks",
+    ///     Secret::new("a-random-secret-of-32-bytes-or-more"),
+    /// ))?;
+    /// // Reading the body failed halfway.
+    /// let refusal = tokens.refuse_incomplete_body();
+    /// assert_eq!(refusal.status(), 408);
+    /// # Ok(())
+    /// # }
+    /// # run().unwrap();
+    /// ```
+    #[must_use = "the error is the answer to send"]
+    pub fn refuse_incomplete_body(&self) -> TokenError {
+        let error = TokenError::IncompleteBody;
+        self.rejected(&error);
+        error
     }
 
     /// The pair a request presents.
@@ -368,56 +553,32 @@ impl TokenEndpoint {
     /// refused with 413 while it is read, and one that does not arrive whole is
     /// answered 408 (axum's own answer would be 400); both go to
     /// [`on_rejected`](TokenEndpointBuilder::on_rejected) like any refusal. Other
-    /// methods get 405 with `Allow: POST`. Set the server's read timeouts: the
-    /// endpoint sets none.
+    /// methods get 405 with `Allow: POST`. The whole body must arrive within
+    /// [`body_timeout`](TokenEndpointBuilder::body_timeout) (10 seconds by default)
+    /// or the endpoint reports an incomplete body (408).
     #[cfg(feature = "axum")]
     pub fn into_router(self) -> axum::Router {
-        use axum::body::Bytes;
+        use axum::body::Body;
         use axum::extract::DefaultBodyLimit;
-        use axum::extract::rejection::BytesRejection;
-        use axum::response::IntoResponse as _;
         use axum::routing::post;
-        use http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE};
+        use monobank_core::webhook::__body::{BodyError, read_axum};
 
-        let endpoint = move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
+        let endpoint = move |headers: HeaderMap, request: axum::extract::Request| {
             let tokens = self.clone();
             async move {
-                let issued = match body {
-                    Ok(body) => tokens.issue(&headers, &body),
-                    // Refused before `issue` sees it, so reported here.
-                    Err(rejection) => {
-                        let error = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                            TokenError::TooLarge {
-                                limit: MAX_TOKEN_REQUEST_BYTES,
-                            }
-                        } else {
-                            TokenError::IncompleteBody
-                        };
-                        tokens.rejected(&error);
-                        Err(error)
-                    }
-                };
-                match issued {
-                    Ok(issued) => (
-                        StatusCode::OK,
-                        [
-                            (CONTENT_TYPE, "application/json"),
-                            (CACHE_CONTROL, "no-store"),
-                        ],
-                        issued.body(),
-                    )
-                        .into_response(),
-                    Err(error) => error.into_response(),
-                }
+                let issued =
+                    match read_axum(request, MAX_TOKEN_REQUEST_BYTES, tokens.inner.body_timeout)
+                        .await
+                    {
+                        Ok(body) => tokens.issue(&headers, &body),
+                        // Refused before `issue` sees it, so reported here.
+                        Err(BodyError::TooLarge) => Err(tokens.refuse_too_large()),
+                        Err(BodyError::Incomplete) => Err(tokens.refuse_incomplete_body()),
+                    };
+                answer(issued).map(Body::from)
             }
         };
-        let not_allowed = || async {
-            (
-                StatusCode::METHOD_NOT_ALLOWED,
-                [(ALLOW, "POST"), (CONTENT_TYPE, "application/json")],
-                error_body("method not allowed"),
-            )
-        };
+        let not_allowed = || async { method_not_allowed().map(Body::from) };
         axum::Router::new()
             .route("/", post(endpoint).fallback(not_allowed))
             .layer(DefaultBodyLimit::max(MAX_TOKEN_REQUEST_BYTES))
@@ -442,6 +603,58 @@ impl TokenEndpoint {
             })
             .collect()
     }
+}
+
+/// The answer of the ready endpoints to what [`TokenEndpoint::issue`] returned, the same
+/// on every framework: 200 with the token and `Cache-Control: no-store`, or the refusal's
+/// status and body; JSON either way.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+fn answer(issued: Result<IssuedToken, TokenError>) -> http::Response<Vec<u8>> {
+    match issued {
+        Ok(issued) => issued.response(),
+        Err(error) => json_answer(error.status(), error.body()),
+    }
+}
+
+/// The answer of the ready webhook routes: 200 with no body, or the refusal in JSON.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+pub(super) fn answered(
+    done: Result<(), monobank_core::webhook::WebhookError>,
+) -> http::Response<Vec<u8>> {
+    match done {
+        Ok(()) => http::Response::new(Vec::new()),
+        Err(error) => super::refusal(&error),
+    }
+}
+
+/// `{"error":"<text>"}` with `status`.
+pub(super) fn json_refusal(status: StatusCode, text: &str) -> http::Response<Vec<u8>> {
+    json_answer(status, error_body(text))
+}
+
+fn json_answer(status: StatusCode, body: Vec<u8>) -> http::Response<Vec<u8>> {
+    use http::header::{CONTENT_TYPE, HeaderValue};
+
+    let mut answer = http::Response::new(body);
+    *answer.status_mut() = status;
+    answer
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    answer
+}
+
+/// The answer of the ready endpoints to a method other than POST: 405 with
+/// `Allow: POST` and a JSON refusal, not reported (it is no delivery and no token
+/// request).
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+pub(super) fn method_not_allowed() -> http::Response<Vec<u8>> {
+    use http::header::{ALLOW, HeaderValue};
+
+    let mut answer = json_refusal(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    answer
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static("POST"));
+    answer
 }
 
 /// A token issued by [`TokenEndpoint::issue`].
@@ -470,6 +683,22 @@ impl IssuedToken {
             access_token: self.access_token.expose_secret(),
             expires_in: self.expires_in,
         })
+    }
+
+    /// The whole answer, as the ready endpoints send it: 200, `Content-Type:
+    /// application/json`, `Cache-Control: no-store` and [`body`](Self::body). For a
+    /// server the SDK has no ready endpoint for; the token must not be cached.
+    ///
+    /// `{:?}` of the answer shows its body, the token included: do not log it.
+    #[must_use]
+    pub fn response(&self) -> http::Response<Vec<u8>> {
+        use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+
+        let mut answer = http::Response::new(self.body());
+        let headers = answer.headers_mut();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        answer
     }
 }
 
@@ -529,7 +758,7 @@ impl TokenError {
     pub fn public_text(&self) -> &'static str {
         match self {
             Self::TooLarge { .. } => "request body too large",
-            Self::IncompleteBody => "request body did not arrive whole",
+            Self::IncompleteBody => "the body did not arrive whole",
             Self::Malformed(_) => "malformed token request",
             Self::Unauthorized => "unknown client credentials",
         }
@@ -755,6 +984,9 @@ fn is_json_media(headers: &HeaderMap) -> bool {
             .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
     })
 }
+
+#[cfg(feature = "actix-web")]
+mod with_actix;
 
 #[cfg(test)]
 mod tests;

@@ -15,7 +15,7 @@
     feature = "business"
 ))]
 use laravel::event::Event;
-#[cfg(any(feature = "acquiring", feature = "installment"))]
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
 use laravel::queue::Queueable;
 
 /// A verified event of the personal API's webhook, from
@@ -41,11 +41,14 @@ use laravel::queue::Queueable;
 /// }
 /// ```
 ///
-/// Not [`Queueable`](laravel::queue::Queueable): the SDK's `WebhookEvent` has no
-/// serde form yet. A listener that has slow work queues a job of its own with the
-/// fields it needs.
+/// [`Queueable`](laravel::queue::Queueable): a queued listener
+/// (`#[listener(queued)]`) gets the event through the queue, in the serde form of
+/// [`WebhookEvent`](monobank::personal::webhook::WebhookEvent) (the bank's envelope; an
+/// unparsed body as base64). Its dedup key was used before the event was queued.
+/// Queuing an unparsed event counts as seeing it (the queue stores its body), so the
+/// receiver logs no warning that a listener ignored it.
 #[cfg(feature = "personal")]
-#[derive(Debug, Clone, Event)]
+#[derive(Debug, Clone, Event, Queueable)]
 #[non_exhaustive]
 pub struct PersonalWebhook {
     /// The event as the bank sent it.
@@ -61,24 +64,32 @@ impl PersonalWebhook {
     }
 }
 
-/// A verified acquiring webhook, the invoice as it is now, from
+/// A verified acquiring webhook, the invoice as it is now or a body the SDK could not
+/// read, from
 /// [`webhook::acquiring`](crate::webhook::acquiring).
 ///
 /// Before acting on a webhook, match its `invoiceId`, amount, currency and `reference`
 /// to an invoice your app created. The bank may deliver the states of one invoice out of
-/// order; compare `invoice.modified_date` with what you stored before acting on one.
+/// order; compare the invoice's `modified_date` with what you stored before acting on one.
 ///
 /// ```no_run
 /// use laravel::event::{Event, listener};
 /// use monobank::acquiring::invoice::InvoiceStatus;
+/// use monobank::acquiring::webhook::WebhookEvent;
 /// use monobank_laravel::AcquiringWebhook;
 ///
 /// // Queued: the bank gets its answer as soon as the job is on the queue.
 /// #[listener(queued)]
 /// pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
-///     if event.invoice.status == InvoiceStatus::Success {
-///         // Find the order by `invoice_id`, check the amount and currency, then mark it
-///         // paid.
+///     match &event.event {
+///         WebhookEvent::Invoice(invoice) if invoice.status == InvoiceStatus::Success => {
+///             // Find the order by `invoice_id`, check the amount and currency, then mark
+///             // it paid.
+///         }
+///         // A signed event the SDK could not read, never a payment: store
+///         // `unparsed.body()`.
+///         WebhookEvent::Unparsed(unparsed) => eprintln!("{}", unparsed.report()),
+///         _ => {}
 ///     }
 ///     Ok(())
 /// }
@@ -87,16 +98,16 @@ impl PersonalWebhook {
 #[derive(Debug, Clone, Event, Queueable)]
 #[non_exhaustive]
 pub struct AcquiringWebhook {
-    /// The invoice the bank sent.
-    pub invoice: monobank::acquiring::invoice::Invoice,
+    /// The event as the bank sent it.
+    pub event: monobank::acquiring::webhook::WebhookEvent,
 }
 
 #[cfg(feature = "acquiring")]
 impl AcquiringWebhook {
-    /// Wraps an invoice, for tests of your listeners.
+    /// Wraps an event, for tests of your listeners.
     #[must_use]
-    pub fn new(invoice: monobank::acquiring::invoice::Invoice) -> Self {
-        Self { invoice }
+    pub fn new(event: monobank::acquiring::webhook::WebhookEvent) -> Self {
+        Self { event }
     }
 }
 

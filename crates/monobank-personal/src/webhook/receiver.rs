@@ -9,24 +9,27 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use http::HeaderMap;
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use k256::ecdsa::VerifyingKey;
 use monobank_core::report;
 use monobank_core::webhook::{
     BankKey, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper,
     Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, WebhookError, check_body_size,
-    check_lease, claim,
+    check_lease,
 };
+use monobank_core::webhook::{Deliveries, NoticeHook, Origin, WebhookNotice, within_limit};
 use monobank_core::{Error, InvalidRequest, Result, SignatureError};
 
 use super::event::{StatementEvent, WebhookEvent, parse};
+use super::payment::is_payment;
 use super::relay::{
-    Accounts, DEFAULT_MAX_EVENT_AGE, Filter, OwnerAccounts, RawEvent, Registration, Relay,
-    RelayApi, Rule, Sender, Source, Target, TargetUrl, event_time,
+    Accounts, DEFAULT_MAX_EVENT_AGE, Filter, OwnerAccounts, RawEvent, Relay, RelayApi, Rule,
+    Sender, Source, SourceClient, Target, TargetUrl, event_time,
 };
 use super::unparsed::UnparsedEvent;
 use super::verify::XSign;
 use crate::client_info::AccountId;
+use crate::payment::PaymentStatus;
 use crate::public::PublicClient;
 use crate::server_key::ServerKey;
 
@@ -51,18 +54,30 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 ///
 /// - **Recommended:** [`handle`](Self::handle), one call that runs your closure on a
 ///   new event; if the closure succeeds, the event is confirmed, and if it fails, the
-///   event is released and the answer is 500, so the bank's redelivery is processed.
+///   event is released and the answer is 500, so a redelivery is processed.
 ///   With the `axum` feature, `into_router` gives a ready axum router built on it.
 /// - [`receive`](Self::receive) returns a [`Pending`] event for you to process; then
 ///   [`confirm`](Pending::confirm) it when that succeeded, or
 ///   [`release`](Pending::release) it before answering with an error when it failed.
 ///
-/// A new event is claimed in the deduper for a lease
-/// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s): a delivery of the same event
-/// while the lease holds is answered 503 ([`WebhookError::InProgress`]), and the bank
-/// tries again later. If the processing never ends (the process crashed, the request
-/// was dropped), the lease runs out and the bank's redelivery 60 s later is
-/// processed: the event is not lost.
+/// **One run at a time.** A repeat of an event that comes while the first delivery is
+/// handled waits for it, as long as its own request lives, and gets its result: 200 if
+/// the handler succeeded, a run of its own if it failed.
+/// A direct [`handle`](Self::handle) or [`receive`](Self::receive) does not see its request
+/// end, so it waits 3 s at most from its start, then returns
+/// [`WebhookError::InProgress`] (503). Different events are handled at the same time, those of one account too.
+/// An event that was handled but that the deduper could not record is
+/// remembered, the last 1024 of them, and not handled again.
+///
+/// All that holds inside one process, and for a [`Pending`] from `receive` only until its
+/// lease ends. Between processes, and across a restart, there is
+/// the deduper alone: a new event is claimed there for a lease
+/// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s), and a delivery of it to
+/// another process while the lease holds is answered 503
+/// ([`WebhookError::InProgress`]).
+/// The spec describes retries after a timeout, but not after a 503.
+/// If processing stops before confirmation, the lease expires and the receiver
+/// can process a later attempt.
 ///
 /// **Run `handle` and `receive` in a task of their own** (`tokio::spawn`, then await
 /// the handle), as `into_router` does. The bank hangs up after 5 s, and most
@@ -89,10 +104,9 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// SHA-256 of the body (see [`verify`](super::verify)). So the signature is
 /// required: an unsigned POST is answered 401.
 ///
-/// Every answer other than 200 within 5 s makes the bank deliver the event again after
-/// 60 and 600 s, and after the third failure it switches the webhook off until it is
-/// set again (the spec). That includes 401, which the bank's own events never get
-/// unless something is wrong. A signed body the SDK cannot parse (after the bank
+/// Answer exactly 200 within 5 s. With no response in time, the bank retries after
+/// 60 and 600 s and disables the webhook after the third failure. The spec does
+/// not say whether a non-200 response triggers those retries. A signed body the SDK cannot parse (after the bank
 /// changed a field's type, say) is not refused: your handler gets it as
 /// [`WebhookEvent::Unparsed`], with the bank's bytes and the reason, and the answer is
 /// 200 once the handler succeeds (500 when it fails), as for any event. Repeats of it
@@ -100,6 +114,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 ///
 /// | Step | Fails with | Status |
 /// |---|---|---|
+/// | (`into_router`, `into_actix_resource` or [`Receiver::refuse_incomplete_body`], while the body is read) The body arrived whole | [`WebhookError::IncompleteBody`] | 408 |
 /// | The receiver is not shut down ([`Relay::shutdown`]) | [`WebhookError::ShuttingDown`] | 503 |
 /// | The body is not empty; an empty one is the bank's test POST and ends here, answered 200 without the steps below | none | 200 |
 /// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
@@ -109,7 +124,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// | The body is an event the SDK can parse; a signed body it cannot parse goes on as [`WebhookEvent::Unparsed`] through the steps below, never 400 | none | |
 /// | With an age check: the event is not older than [`max_event_age`](ReceiverBuilder::max_event_age); otherwise it is answered 200 and nothing else (see below) | none | 200 |
 /// | With [`accounts`](ReceiverBuilder::accounts): the event's account is one of them; otherwise it is answered 200 without the deduper or your handler ([`Delivery::OtherAccount`]), unless relaying it fails, as for any event (the relay row below) | none | 200 |
-/// | No other delivery of the event is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
+/// | No other process is handling the event, and the request did not end, nor a direct call's 3 s, while it waited for this one ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | With [relay targets](ReceiverBuilder::relay_to): the event is queued for them (its record in the relay's deduper answers; a tokio runtime is there) | [`WebhookError::Deduper`], [`WebhookError::Handler`] | 503, 500 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
@@ -121,7 +136,8 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// passing events on to other programs.
 ///
 /// The key: anyone can POST to the URL and name any key id, so the receiver fetches
-/// the key at most once per 30 s ([`min_key_refresh_interval`](ReceiverBuilder::min_key_refresh_interval)),
+/// the key at most once per 30 s ([`min_key_refresh_interval`](ReceiverBuilder::min_key_refresh_interval);
+/// 5 s after a failed fetch),
 /// one fetch at a time, and the fetch is not cancelled when the request that started
 /// it goes away (core's [`KeyCache`]): a stranger can neither make it call the bank
 /// often nor keep it from fetching.
@@ -137,8 +153,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// - otherwise (inside the 30 s throttle, the fetch failed, it took longer than
 ///   [`key_timeout`](ReceiverBuilder::key_timeout), or it had started before the
 ///   delivery arrived and may predate a change of key), the named key may be the bank's
-///   new one: 503, so the bank tries again a minute later, when the receiver can
-///   fetch. So requests naming made-up key ids, sent faster than one per 30 s,
+///   new one: 503. A later request can refresh the key. So requests naming made-up key ids, sent faster than one per 30 s,
 ///   show up as 503 in your monitoring, not only as 401.
 ///
 /// A delivery waits for the key at most [`key_timeout`](ReceiverBuilder::key_timeout)
@@ -148,10 +163,12 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// (`https://api.monobank.ua` unless you give another with
 /// [`key_client`](ReceiverBuilder::key_client)), never through the client the
 /// webhook was set with: whatever receives or registers events, the key that checks
-/// them comes from the bank.
+/// them comes from the bank. For the same reason an application name given to your
+/// [`Client`](crate::Client) with `user_agent` is not on this request: without a
+/// `key_client` of yours it carries the SDK's name only.
 ///
 /// Redeliveries are recognised by the account and the transaction id (`account|id`;
-/// see [`WebhookEvent`]'s `DedupKey`) with a [`MemoryDeduper`] of the last 10 000
+/// see [`WebhookEvent`]'s `DedupKey`) with a [`MemoryDeduper`] of 100 000
 /// events unless you give another [`Deduper`]. A processed event is a
 /// [`Delivery::Duplicate`], answered 200. Never use `X-Sign` for this: one event
 /// has several valid signatures. It forgets everything when the
@@ -196,26 +213,32 @@ struct Inner {
     keys: KeyCache<StampedKey>,
     /// Only for `Debug`: the key cache holds its own clone inside the fetch closure.
     key_client: PublicClient,
-    dedup: Arc<dyn Deduper>,
-    lease: Duration,
+    deliveries: Deliveries,
+    /// Zero for none.
+    handler_timeout: Duration,
     max_body: usize,
+    body_timeout: Duration,
     key_timeout: Duration,
     relay: Relay,
     /// Events older than this are ignored; `None`: no age check.
     max_event_age: Option<Duration>,
-    source: Option<Registration>,
+    source: Option<SourceClient>,
     /// The accounts whose events reach the handler; `None`: every account.
     accounts: Option<HashSet<AccountId>>,
     on_other_account: Option<OtherAccountHook>,
-    #[cfg(feature = "axum")]
     on_rejected: Option<RejectedHook>,
+    /// Whether this is the providers' webhook: GET is not answered, keys say so.
+    #[cfg_attr(
+        not(any(feature = "axum", feature = "actix-web")),
+        allow(dead_code, reason = "only the ready routes answer by method")
+    )]
+    corporate: bool,
 }
 
 /// What [`ReceiverBuilder::on_other_account`] keeps.
 type OtherAccountHook = Arc<dyn Fn(&WebhookEvent) + Send + Sync>;
 
 /// What [`ReceiverBuilder::on_rejected`] keeps.
-#[cfg(feature = "axum")]
 type RejectedHook = Arc<dyn Fn(&WebhookError) + Send + Sync>;
 
 impl Default for Receiver {
@@ -229,8 +252,10 @@ impl fmt::Debug for Receiver {
         f.debug_struct("Receiver")
             .field("keys", &self.inner.keys)
             .field("key_client", &self.inner.key_client)
-            .field("dedup_lease", &self.inner.lease)
+            .field("dedup_lease", &self.inner.deliveries.lease())
+            .field("handler_timeout", &self.inner.handler_timeout)
             .field("max_body_bytes", &self.inner.max_body)
+            .field("body_timeout", &self.inner.body_timeout)
             .field("key_timeout", &self.inner.key_timeout)
             .field("relay", &self.inner.relay)
             .field("max_event_age", &self.inner.max_event_age)
@@ -275,7 +300,9 @@ impl Receiver {
             key_client: None,
             dedup: None,
             lease: DEFAULT_LEASE,
+            handler_timeout: Duration::ZERO,
             max_body: DEFAULT_MAX_BODY_BYTES,
+            body_timeout: monobank_core::webhook::DEFAULT_BODY_TIMEOUT,
             min_refresh: DEFAULT_MIN_REFRESH_INTERVAL,
             key_timeout: DEFAULT_KEY_TIMEOUT,
             targets: Vec::new(),
@@ -288,19 +315,26 @@ impl Receiver {
             relay_api: None,
             accounts: None,
             on_other_account: None,
-            #[cfg(feature = "axum")]
             on_rejected: None,
+            on_notice: None,
+            corporate: false,
         }
     }
 
-    fn from_builder(builder: ReceiverBuilder, relay: Relay, source: Option<Registration>) -> Self {
+    fn from_builder(builder: ReceiverBuilder, relay: Relay, source: Option<SourceClient>) -> Self {
         // The age check guards relayed events against replays: on with relay targets
         // or a relay as the source, or when set explicitly.
         let max_event_age = builder.max_event_age.or_else(|| {
             (relay.has_targets() || source.as_ref().is_some_and(|s| s.to_relay))
                 .then_some(DEFAULT_MAX_EVENT_AGE)
         });
-        let key_client = builder.key_client.unwrap_or_default();
+        // Past the client's rate limiter: a fetch repeated after a failure would wait there
+        // longer than the cache gives a fetch, and no key would come. The cache allows one
+        // fetch per `min_key_refresh_interval`.
+        let key_client = builder
+            .key_client
+            .unwrap_or_default()
+            .without_rate_limiter();
         let fetch_client = key_client.clone();
         let keys = KeyCache::new(move || {
             let client = fetch_client.clone();
@@ -317,21 +351,27 @@ impl Receiver {
         let dedup = builder
             .dedup
             .unwrap_or_else(|| Arc::new(MemoryDeduper::new()));
+        let api = if builder.corporate {
+            "corporate"
+        } else {
+            "personal"
+        };
         Self {
             inner: Arc::new(Inner {
                 keys,
                 key_client,
-                dedup,
-                lease: builder.lease,
+                deliveries: Deliveries::new(dedup, builder.lease, api, builder.on_notice),
+                handler_timeout: builder.handler_timeout,
                 max_body: builder.max_body,
+                body_timeout: builder.body_timeout,
                 key_timeout: builder.key_timeout,
                 relay,
                 max_event_age,
                 source,
                 accounts: builder.accounts.map(|ids| ids.into_iter().collect()),
                 on_other_account: builder.on_other_account,
-                #[cfg(feature = "axum")]
                 on_rejected: builder.on_rejected,
+                corporate: builder.corporate,
             }),
         }
     }
@@ -346,13 +386,13 @@ impl Receiver {
     /// leaves out: the handler does not run for it. An empty `body`, the bank's test
     /// of a corporate webhook's URL, is `Ok` too, without the handler. If the handler
     /// fails, the event is released and the result is [`WebhookError::Handler`] (500),
-    /// so the bank's redelivery runs the handler again. A signed body the SDK cannot
+    /// so a redelivery runs the handler again. A signed body the SDK cannot
     /// parse comes to the handler as [`WebhookEvent::Unparsed`]; if the handler returns
     /// `Ok` without looking at it (its body, reason or report), as a wildcard arm does,
     /// `handle` logs its [report](super::UnparsedEvent::report) at `warn`, the first
     /// time for that body in the process (later, a short line). A delivery that comes
-    /// while another delivery of the event is being handled gets
-    /// [`WebhookError::InProgress`] (503). The handler runs inside the request, within
+    /// while another one of the event is being handled waits for its result; it gets
+    /// [`WebhookError::InProgress`] (503) if another process handles it. The handler runs inside the request, within
     /// the bank's 5 s: put long work on a queue, and keep it well inside the
     /// [lease](ReceiverBuilder::dedup_lease).
     ///
@@ -362,6 +402,10 @@ impl Receiver {
     /// after that runs the handler again. Run the call in a task of its own, as below
     /// and as `into_router` does, so it finishes. A panic in the handler is not caught
     /// either; `into_router` releases the event then.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled.
     ///
     /// # Errors
     ///
@@ -413,9 +457,29 @@ impl Receiver {
         Fut: Future<Output = std::result::Result<(), E>>,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
+        let limit = self.inner.handler_timeout;
+        let handler = |event| within_limit(limit, handler, event);
+        self.run(headers, body, self.inner.deliveries.direct(), handler)
+            .await
+    }
+
+    /// [`handle`](Self::handle) for a delivery from `origin`, with a handler that keeps
+    /// the time limit itself.
+    async fn run<F, Fut, E>(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        mut origin: Origin,
+        handler: F,
+    ) -> std::result::Result<(), WebhookError>
+    where
+        F: FnOnce(WebhookEvent) -> Fut,
+        Fut: Future<Output = std::result::Result<(), E>>,
+        E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    {
         let arrived = Instant::now();
-        let event = match self.accepted_event(headers, body, arrived).await? {
-            Accepted::Fresh(event) => event,
+        let (event, seen) = match self.accepted_event(headers, body, arrived).await? {
+            Accepted::Fresh(event, seen) => (event, seen),
             Accepted::Stale(_) | Accepted::Test => return Ok(()),
             Accepted::OtherAccount(event) => {
                 self.relay_other_account(headers, body, &event, arrived)
@@ -424,8 +488,8 @@ impl Receiver {
                 return Ok(());
             }
         };
-        let Delivery::New(pending) = claim(&*self.inner.dedup, event, self.inner.lease).await?
-        else {
+        origin = origin.with_sighting(seen);
+        let Delivery::New(pending) = self.inner.deliveries.claim(event, &mut origin).await? else {
             return Ok(());
         };
         let pending = self
@@ -437,20 +501,7 @@ impl Receiver {
             WebhookEvent::Unparsed(event) => Some(event.clone()),
             _ => None,
         };
-        let unknown_type = match pending.event() {
-            WebhookEvent::Unknown(event) => Some(event.event_type().to_owned()),
-            _ => None,
-        };
-        let handled = pending.handle(handler).await;
-        report_undocumented(
-            self.inner.key_client.report_via(),
-            headers,
-            body,
-            unparsed.is_some(),
-            unknown_type,
-            handled.is_ok(),
-        );
-        handled?;
+        pending.handle(handler).await?;
         if let Some(event) = unparsed.filter(|event| !event.was_seen()) {
             tracing::warn!("{}", event.ignored_line(event.first_ignored()));
         }
@@ -475,7 +526,11 @@ impl Receiver {
     /// - when your processing of the event succeeded, call
     ///   [`pending.confirm()`](Pending::confirm), so later deliveries are duplicates;
     /// - when it failed, call [`pending.release()`](Pending::release) before
-    ///   answering with an error, so the bank's redelivery is processed.
+    ///   answering with an error, so a redelivery is processed.
+    ///
+    /// What the SDK could not read, or did not know, is reported by `confirm`
+    /// ([`monobank_core::report`]), so an unreadable event you always release is never
+    /// reported.
     ///
     /// A `Pending` dropped without either is safe: the claim holds until the lease runs
     /// out, deliveries until then are answered 503, and the one after is processed
@@ -485,8 +540,21 @@ impl Receiver {
     /// # Errors
     ///
     /// [`WebhookError`]; its [`status`](WebhookError::status) is the answer. See the
-    /// table on [`Receiver`]. [`WebhookError::InProgress`] when another delivery of the
-    /// event holds its claim.
+    /// table on [`Receiver`]. [`WebhookError::InProgress`] when another process, or
+    /// a `Pending` dropped before its lease ended, holds the claim.
+    ///
+    /// While a [`Pending`] lives, other deliveries of the event
+    /// wait for it, a direct call 3 s at most, and are then answered 503:
+    /// put slow work on a queue and confirm the event at once. It holds them until it is confirmed,
+    /// released or dropped, and no longer than the
+    /// [lease](ReceiverBuilder::dedup_lease), so one that got lost does not block them for
+    /// ever. After the lease the event can be processed a second time, in this process too, so
+    /// confirm it before, or begin [`Pending::handle`] before: that one holds them for as long
+    /// as its handler runs.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled.
     ///
     /// # Examples
     ///
@@ -523,9 +591,11 @@ impl Receiver {
         Delivery<Pending<WebhookEvent>, WebhookEvent, WebhookEvent>,
         WebhookError,
     > {
+        let origin = self.inner.deliveries.direct();
         let arrived = Instant::now();
-        let event = match self.accepted_event(headers, body, arrived).await? {
-            Accepted::Fresh(event) => event,
+        let accepted = self.accepted_event(headers, body, arrived).await?;
+        let (event, seen) = match accepted {
+            Accepted::Fresh(event, seen) => (event, seen),
             Accepted::Stale(event) => return Ok(Delivery::Stale(event)),
             // Nothing to claim, process or confirm, and 200 to answer, which is what
             // `Duplicate` asks of the caller (see `receive`).
@@ -536,7 +606,9 @@ impl Receiver {
                 return Ok(Delivery::OtherAccount(event));
             }
         };
-        match claim(Arc::clone(&self.inner.dedup), event, self.inner.lease).await? {
+        let origin = origin.with_sighting(seen);
+        let claimed = self.inner.deliveries.receive(event, origin).await?;
+        match claimed {
             Delivery::New(pending) => Ok(Delivery::New(
                 self.relay_or_release(headers, body, pending, arrived)
                     .await?,
@@ -612,7 +684,7 @@ impl Receiver {
             .await
     }
 
-    fn registration(&self) -> Result<&Registration> {
+    fn registration(&self) -> Result<&SourceClient> {
         self.inner.source.as_ref().ok_or_else(|| {
             invalid("the receiver has no source to register with: set one with `source`")
         })
@@ -641,12 +713,13 @@ impl Receiver {
             );
             return Ok(Accepted::Test);
         }
-        let event = self.verified_event(headers, body, arrived).await?;
-        if self.is_too_old(&event) {
+        let (event, unknown) = self.verified_event(headers, body, arrived).await?;
+        if let Some(age) = self.too_old(&event) {
             tracing::warn!(
                 "monobank: a webhook event older than max_event_age was ignored (a replay, \
                  or a delivery that took that long)"
             );
+            self.inner.deliveries.notify(&WebhookNotice::stale(age));
             return Ok(Accepted::Stale(event));
         }
         if self.is_other_account(&event) {
@@ -656,7 +729,9 @@ impl Receiver {
             );
             return Ok(Accepted::OtherAccount(event));
         }
-        Ok(Accepted::Fresh(event))
+        let via = self.inner.key_client.report_via();
+        let seen = undocumented(via, headers, body, &event, unknown);
+        Ok(Accepted::Fresh(event, seen))
     }
 
     /// Whether `accounts` is set and the event's account is not in it. A type the SDK
@@ -674,7 +749,7 @@ impl Receiver {
         };
         match event {
             WebhookEvent::StatementItem(event) => !accounts.contains(&event.account),
-            WebhookEvent::Unknown(_) => false,
+            WebhookEvent::Payment(_) | WebhookEvent::Unknown(_) => false,
             WebhookEvent::Unparsed(event) => {
                 let raw = RawEvent::from_body(event.unseen_body());
                 raw.account
@@ -697,7 +772,13 @@ impl Receiver {
         // redelivery from being relayed twice.
         self.inner
             .relay
-            .relay(headers, body, Some(event), self.inner.lease, arrived)
+            .relay(
+                headers,
+                body,
+                Some(event),
+                self.inner.deliveries.lease(),
+                arrived,
+            )
             .await
     }
 
@@ -717,30 +798,30 @@ impl Receiver {
         }
     }
 
-    /// Whether the event is older than `max_event_age`, by the time it carries: a
+    /// The event's age, if it is older than `max_event_age`, by the time it carries: a
     /// transaction's `statementItem.time`; for a type the SDK does not know yet, and
     /// for a body it cannot parse (read from the body as the relay reads it),
     /// `data.statementItem.time` or `data.time` in Unix seconds, if there is one. An
     /// event without a time cannot be checked; its dedup key still filters replays
     /// for as long as the deduper remembers it.
-    fn is_too_old(&self, event: &WebhookEvent) -> bool {
+    fn too_old(&self, event: &WebhookEvent) -> Option<Duration> {
         let time = match event {
             WebhookEvent::StatementItem(event) => Some(event.statement_item.time),
+            // Its `modified` is when the payment ended, however long the bank tried.
+            WebhookEvent::Payment(_) => None,
             WebhookEvent::Unknown(event) => time_in(event.data()),
             WebhookEvent::Unparsed(event) => event_time(event.unseen_body())
                 .and_then(|seconds| Timestamp::from_second(seconds).ok()),
         };
-        self.is_older_than_allowed(time)
+        self.age_past_the_limit(time)
     }
 
-    /// Whether an event at `time` is older than `max_event_age`; an event without a
-    /// time is not.
-    fn is_older_than_allowed(&self, time: Option<Timestamp>) -> bool {
-        let (Some(max_age), Some(time)) = (self.inner.max_event_age, time) else {
-            return false;
-        };
-        let age = Timestamp::now().duration_since(time);
-        SignedDuration::try_from(max_age).is_ok_and(|max_age| age > max_age)
+    /// How old an event at `time` is, if that is more than `max_event_age`; an event
+    /// without a time is not.
+    fn age_past_the_limit(&self, time: Option<Timestamp>) -> Option<Duration> {
+        let (max_age, time) = (self.inner.max_event_age?, time?);
+        let age = Duration::try_from(Timestamp::now().duration_since(time)).ok()?;
+        (age > max_age).then_some(age)
     }
 
     /// Queues a new event for the relay targets; on failure releases its claim, so the
@@ -759,7 +840,7 @@ impl Receiver {
                 headers,
                 body,
                 Some(pending.event()),
-                self.inner.lease,
+                self.inner.deliveries.lease(),
                 arrived,
             )
             .await;
@@ -778,13 +859,14 @@ impl Receiver {
         }
     }
 
-    /// Size, signature and parsing; everything but the deduper.
+    /// Size, signature and parsing; everything but the deduper. And whether the event has
+    /// a value the SDK does not know.
     async fn verified_event(
         &self,
         headers: &HeaderMap,
         body: &[u8],
         arrived: Instant,
-    ) -> std::result::Result<WebhookEvent, WebhookError> {
+    ) -> std::result::Result<(WebhookEvent, bool), WebhookError> {
         check_body_size(body, self.inner.max_body)?;
         // Before the key: a request that cannot verify must not cause a fetch.
         let x_sign = header(headers, "x-sign")?.ok_or(SignatureError::Missing)?;
@@ -813,7 +895,11 @@ impl Receiver {
         // The bank signed it, so it is the bank's even when the SDK cannot read it: an
         // error answer would only bring it back and, after three, switch the webhook
         // off (maintainer, 2026-12-17). It goes on as any event, by its body.
-        Ok(parse(body).unwrap_or_else(|_| {
+        let watch = report::DecodeWatch::start();
+        let parsed = parse(body);
+        let unknown = watch.saw_unknown();
+        drop(watch);
+        let event = parsed.unwrap_or_else(|_| {
             let event = UnparsedEvent::from_body(body);
             tracing::warn!(
                 reason = event.unseen_reason(),
@@ -821,7 +907,8 @@ impl Receiver {
                  WebhookEvent::Unparsed"
             );
             WebhookEvent::Unparsed(event)
-        }))
+        });
+        Ok((event, unknown))
     }
 
     /// The key named `key_id`, or the cached one; waits at most `key_timeout`.
@@ -867,7 +954,8 @@ enum Accepted {
     /// A POST with an empty body, which the bank sends to test a new webhook URL:
     /// answered 200, no event.
     Test,
-    Fresh(WebhookEvent),
+    /// For the handler, with what is to be reported of it once the bank is answered.
+    Fresh(WebhookEvent, Option<report::Sighting>),
     /// Older than `max_event_age`: answered 200, neither processed nor relayed.
     Stale(WebhookEvent),
     /// Of an account outside `accounts`: answered 200, not handled, not claimed.
@@ -904,7 +992,9 @@ pub struct ReceiverBuilder {
     key_client: Option<PublicClient>,
     dedup: Option<Arc<dyn Deduper>>,
     lease: Duration,
+    handler_timeout: Duration,
     max_body: usize,
+    body_timeout: Duration,
     min_refresh: Duration,
     key_timeout: Duration,
     /// Static relay targets, checked by `build`.
@@ -920,8 +1010,9 @@ pub struct ReceiverBuilder {
     /// `None`: every account; `Some`, even empty: the ones listed (checked by `build`).
     accounts: Option<Vec<AccountId>>,
     on_other_account: Option<OtherAccountHook>,
-    #[cfg(feature = "axum")]
     on_rejected: Option<RejectedHook>,
+    on_notice: Option<NoticeHook>,
+    corporate: bool,
 }
 
 impl fmt::Debug for ReceiverBuilder {
@@ -929,7 +1020,9 @@ impl fmt::Debug for ReceiverBuilder {
         f.debug_struct("ReceiverBuilder")
             .field("key_client", &self.key_client)
             .field("dedup_lease", &self.lease)
+            .field("handler_timeout", &self.handler_timeout)
             .field("max_body_bytes", &self.max_body)
+            .field("body_timeout", &self.body_timeout)
             .field("min_key_refresh_interval", &self.min_refresh)
             .field("key_timeout", &self.key_timeout)
             .field("relay_targets", &self.targets.len())
@@ -945,8 +1038,8 @@ impl fmt::Debug for ReceiverBuilder {
 }
 
 impl ReceiverBuilder {
-    /// Where redeliveries are remembered. Default: a [`MemoryDeduper`] of the last
-    /// 10 000 events, lost when the process restarts.
+    /// Where redeliveries are remembered. Default: a [`MemoryDeduper`] of
+    /// 100 000 events, lost when the process restarts.
     ///
     /// The keys it gets are the events' [`DedupKey`](monobank_core::webhook::DedupKey)
     /// (`account|id` for a transaction), never `X-Sign`, which differs between
@@ -967,10 +1060,12 @@ impl ReceiverBuilder {
     /// [`MAX_LEASE`](monobank_core::webhook::MAX_LEASE)), checked by
     /// [`build`](Self::build). Default: [`DEFAULT_LEASE`] (30 s).
     ///
-    /// While the lease holds, another delivery of the event is answered 503
+    /// While the lease holds, a delivery of the event to another process is answered 503
     /// ([`WebhookError::InProgress`]). When processing ends, the event is confirmed or
     /// released; if it never ends (a crash, a dropped request), the lease runs out and
-    /// the next delivery is processed. Keep it longer than your handler takes. It must
+    /// the next delivery is processed. Keep it longer than your handler
+    /// takes: one that outlives it (logged as a `warn`) still runs once in this process,
+    /// but another process may run the event too. It must
     /// end before the bank's first redelivery, 60 s after the first delivery, or a
     /// claim left by a crash makes that redelivery fail too: since the claim is made
     /// after the key, which can take up to [`key_timeout`](Self::key_timeout),
@@ -983,34 +1078,69 @@ impl ReceiverBuilder {
         self
     }
 
+    /// How long the handler may run. Default: [`Duration::ZERO`], no limit.
+    ///
+    /// Past the limit the handler's future is dropped where it waits, the event is
+    /// released and the answer is 500, so a redelivery runs it again. Set it only if
+    /// the handler can stop at any `await` without leaving work half done; what it
+    /// spawned goes on. Without a limit, one that never ends holds the event (and
+    /// [`wait_for_handlers`](Receiver::wait_for_handlers)) for as long as the process
+    /// lives. [`receive`](Receiver::receive) has no handler, so no limit either.
+    pub fn handler_timeout(mut self, timeout: Duration) -> Self {
+        self.handler_timeout = timeout;
+        self
+    }
+
     /// The largest body accepted, in bytes. Default:
     /// [`DEFAULT_MAX_BODY_BYTES`] (1 MiB); an event is a few kilobytes.
     ///
     /// Set the same limit in your framework, so a larger body is refused while it is
-    /// read rather than after; `Receiver::into_router` (feature `axum`) does.
+    /// read rather than after; `Receiver::into_router` (feature `axum`) and
+    /// `Receiver::into_actix_resource` (feature `actix-web`) do.
     pub fn max_body_bytes(mut self, max: usize) -> Self {
         self.max_body = max;
+        self
+    }
+
+    /// Time to read the whole body in the ready axum and actix-web routes.
+    /// The default is 10 seconds from the first read. [`Duration::ZERO`] disables
+    /// this limit. Expiry is logged and reported to [`on_rejected`](Self::on_rejected)
+    /// as an incomplete body (408). The limit excludes processing and does not
+    /// apply when your server reads the body itself.
+    /// The relay API routes use the same limit. Waiting for an event is separate.
+    pub fn body_timeout(mut self, timeout: Duration) -> Self {
+        self.body_timeout = timeout;
         self
     }
 
     /// The client the bank's key is fetched with (`GET /bank/sync`). Default:
     /// [`PublicClient::new`], which asks `https://api.monobank.ua`.
     ///
-    /// Give one for other HTTP settings (a proxy, timeouts), retries, a rate limiter,
-    /// or a test server. It must reach the bank's own `/bank/sync`: the key decides
+    /// Give one for other HTTP settings (a proxy, timeouts), retries,
+    /// your application's name in the `User-Agent`
+    /// ([`user_agent`](crate::PublicClientBuilder::user_agent); the default client sends
+    /// the SDK's only), or a test server. It must reach the bank's own `/bank/sync`: the key decides
     /// which events are genuine, so never point it at anything that also forwards or
     /// receives events.
+    ///
+    /// The client's rate limiter, if it has one, does not cover this call: after a failed
+    /// fetch the repeat would wait out the limiter's interval while deliveries are
+    /// answered 503. The receiver itself fetches the key at most once per
+    /// [`min_key_refresh_interval`](Self::min_key_refresh_interval) (plus the client's
+    /// repeats of a failed request).
     pub fn key_client(mut self, client: PublicClient) -> Self {
         self.key_client = Some(client);
         self
     }
 
     /// The shortest time between two fetches of the key. Default:
-    /// [`DEFAULT_MIN_REFRESH_INTERVAL`] (30 s).
+    /// [`DEFAULT_MIN_REFRESH_INTERVAL`] (30 s). After a fetch that failed the next one may
+    /// start 5 s later, or after this interval if it is shorter; one that hangs is given up
+    /// after 45 s, before the bank's repeat at 60 s.
     ///
     /// Shorter picks up a new key of the bank sooner, but lets forged requests cause
     /// more calls to the bank; a delivery that came inside the interval with a new key
-    /// is answered 503 and delivered again a minute later anyway.
+    /// is answered 503 and may need reconciliation.
     pub fn min_key_refresh_interval(mut self, interval: Duration) -> Self {
         self.min_refresh = interval;
         self
@@ -1031,7 +1161,8 @@ impl ReceiverBuilder {
     ///
     /// `url` must be `https`, or plain `http` to this machine or with
     /// [`allow_insecure_relay_targets`](Self::allow_insecure_relay_targets); no user name
-    /// or password, no fragment. It is checked by [`build`](Self::build), with the
+    /// or password, no fragment, and nothing that is read otherwise than it is written
+    /// (spaces, backslashes, `..` in the path, a host like `127.1`). It is checked by [`build`](Self::build), with the
     /// filter's ranges. `Debug` never shows its path or query.
     ///
     /// Relaying turns on the age check ([`max_event_age`](Self::max_event_age), 24 h).
@@ -1066,7 +1197,7 @@ impl ReceiverBuilder {
 
     /// Where the relay records the events it queued, so that the bank's redelivery of
     /// an event whose handler failed is not relayed again. Default: a
-    /// [`MemoryDeduper`] of the last 10 000 events, lost when the process restarts.
+    /// [`MemoryDeduper`] of 100 000 events, lost when the process restarts.
     ///
     /// The keys are the receiver's dedup keys prefixed with `relay|`, so this may be
     /// the same store as the [`deduper`](Self::deduper). Keep its confirmed keys at
@@ -1099,26 +1230,53 @@ impl ReceiverBuilder {
         self
     }
 
-    /// Calls `hook` with every error [`Receiver::into_router`] answers a POST with (a
-    /// bad signature or body, no key, the deduper, your handler, shutting down), for
-    /// metrics or alerts. The router also logs each one (`debug` for what a stranger
-    /// can cause, `warn` otherwise), naming the kind only, never the body, URL or ids.
-    /// The error's `Display` carries none of them either.
+    /// Calls `hook` with every error the ready router or resource (`into_router`,
+    /// feature `axum`; `into_actix_resource`, feature `actix-web`) answers a POST with
+    /// (a bad signature or body, no key, the deduper, your handler, shutting down), for
+    /// metrics or alerts. They also log each one (`debug` for what a stranger can
+    /// cause, `warn` otherwise), naming the kind only, never the body, URL or ids. The
+    /// error's `Display` carries none of them either.
     ///
-    /// Called once per rejected request, also for a body over
-    /// [`max_body_bytes`](Self::max_body_bytes) that the router refuses while it reads
-    /// it ([`WebhookError::TooLarge`], 413) and for a panic outside your handler, in a
-    /// deduper for one ([`WebhookError::Handler`], 500). Other failures to read the
-    /// body, such as a client that disconnects halfway, are answered as axum answers
-    /// them and not reported. The hook runs in the request's task: keep it quick. A
-    /// panic in it is caught and logged, and the answer stays as it was (401 stays
-    /// 401, not 500).
-    #[cfg(feature = "axum")]
+    /// Called once per rejected request, also for a body refused while it is read:
+    /// over [`max_body_bytes`](Self::max_body_bytes) ([`WebhookError::TooLarge`], 413)
+    /// or not arriving whole ([`WebhookError::IncompleteBody`], 408); and for a panic
+    /// outside your handler, in a deduper for one ([`WebhookError::Handler`], 500). A
+    /// host that reads the body itself reports those two refusals with
+    /// [`Receiver::refuse_too_large`] and [`Receiver::refuse_incomplete_body`];
+    /// `handle` and `receive` do not call the hook. The hook runs in the request's
+    /// task: keep it quick. A panic in it is caught and logged, and the answer stays as
+    /// it was (401 stays 401, not 500).
     pub fn on_rejected<F>(mut self, hook: F) -> Self
     where
         F: Fn(&WebhookError) + Send + Sync + 'static,
     {
         self.on_rejected = Some(Arc::new(hook));
+        self
+    }
+
+    /// Calls `hook` with what the receiver did not refuse a delivery for and that still
+    /// asks for a look: a handled event the deduper could not record
+    /// ([`WebhookNotice::NotRecorded`]), a claim it could not free
+    /// ([`WebhookNotice::NotReleased`]), an event
+    /// older than [`max_event_age`](Self::max_event_age) ([`WebhookNotice::Stale`]). Unset by default; they are logged either way.
+    ///
+    /// It runs inside the delivery, as [`on_rejected`](Self::on_rejected): keep it quick
+    /// and do not block in it. A panic in it is caught and logged.
+    pub fn on_notice(mut self, hook: impl Fn(&WebhookNotice) + Send + Sync + 'static) -> Self {
+        self.on_notice = Some(Arc::new(hook));
+        self
+    }
+
+    /// Receives the webhook of the providers API (`monobank_corporate`'s
+    /// `Client::set_webhook`) instead of the personal one: the same events, signed with
+    /// the same key.
+    ///
+    /// Two things differ. The spec describes a `GET` before the URL is accepted only for
+    /// the personal API, so the ready routes answer `GET` and `HEAD` 405 with
+    /// `Allow: POST`. And the deduper's keys begin with `corporate|`, not `personal|`: a
+    /// service that has both webhooks gets an event from each, also with one store.
+    pub fn corporate(mut self) -> Self {
+        self.corporate = true;
         self
     }
 
@@ -1186,7 +1344,7 @@ impl ReceiverBuilder {
     /// which events are passed on to relay targets, `accounts` which ones your handler
     /// gets. An event left out here is still relayed when the relay's rules let it
     /// through; if relaying it fails, the answer is that error (503 or 500), as for any
-    /// event, so the bank delivers it again.
+    /// event. Redelivery is not guaranteed.
     ///
     /// [`build`](Self::build) refuses an empty list (`accounts([])`) and an empty id:
     /// to handle every account, do not call it.
@@ -1248,7 +1406,10 @@ impl ReceiverBuilder {
     /// Switches on the relay's HTTP API ([`RelayApi`]): relay keys over HTTP, served by
     /// [`Relay::serve`](super::relay::Relay::serve). With a [`Source::Bank`] client,
     /// the API's account-token check reads the owner's `clientId` with it (sharing the
-    /// account rule's reads of client-info). See "HTTP API" in [`relay`](super::relay).
+    /// account rule's reads of client-info). Needs one of the rules of whose events the
+    /// relay passes on (a [`Source::Bank`], [`relay_accounts`](Self::relay_accounts),
+    /// [`relay_any_account`](Self::relay_any_account)): targets registered over HTTP get
+    /// only those. See "HTTP API" in [`relay`](super::relay).
     pub fn relay_api(mut self, api: RelayApi) -> Self {
         self.relay_api = Some(api);
         self
@@ -1266,10 +1427,14 @@ impl ReceiverBuilder {
     /// - `dedup_lease` plus [`key_timeout`](Self::key_timeout) is 60 s or more. The
     ///   claim is made after the key, which can take up to `key_timeout`, and must end
     ///   before the bank's redelivery 60 s after the first delivery.
+    ///   The bound does not count what else comes before the claim's end: the wait for
+    ///   another delivery of this process (3 s in a direct call, longer in a ready route)
+    ///   and up to 2 s of the store. Leave room for them if you raise either.
     /// - a relay target's URL is not valid (see [`relay_to`](Self::relay_to)), or its
     ///   filter breaks the protocol's rules (a value out of range, a list with no values,
     ///   `minAmount` above `maxAmount`);
-    /// - relay targets with no way to tell whose events to relay: none of a
+    /// - relay targets, or a [`relay_api`](Self::relay_api) to register them with, with
+    ///   no way to tell whose events to relay: none of a
     ///   [`Source::Bank`], [`relay_accounts`](Self::relay_accounts) and
     ///   [`relay_any_account`](Self::relay_any_account);
     /// - a [`Source::Relay`] whose `api_url` is not a valid base URL;
@@ -1327,26 +1492,36 @@ impl ReceiverBuilder {
             Some(Source::Bank(client)) => Some(Arc::new(OwnerAccounts::new(client.clone()))),
             _ => None,
         };
-        let api = self
-            .relay_api
-            .take()
-            .map(|api| api.build(owner.clone()))
-            .transpose()?;
         let accounts = if self.relay_any_account {
             Accounts::Any
         } else {
-            if !targets.is_empty() && owner.is_none() && self.relay_accounts.is_empty() {
+            if (!targets.is_empty() || self.relay_api.is_some())
+                && owner.is_none()
+                && self.relay_accounts.is_empty()
+            {
                 return Err(invalid(
-                    "relay targets need the accounts whose events they get: a \
-                     Source::Bank client (the owner's accounts and jars), relay_accounts, or \
-                     relay_any_account",
+                    "relay targets, and a relay API to register them with, need the \
+                     accounts whose events they get: a Source::Bank client (the owner's \
+                     accounts and jars), relay_accounts, or relay_any_account",
                 ));
             }
-            Accounts::listed(&self.relay_accounts, owner)
+            Accounts::listed(&self.relay_accounts, owner.clone())
         };
-        let relay = Relay::new(targets, sender, record)
-            .with_accounts(accounts)
-            .with_api(api);
+        if let Some(api) = &self.relay_api
+            && api.pull_bytes() < self.max_body
+        {
+            return Err(invalid(
+                "relay_api: max_pull_bytes must be at least the receiver's max_body_bytes, \
+                 or the mailboxes would drop every event of the largest size",
+            ));
+        }
+        let relay = Relay::new(targets, sender, record);
+        let api = self
+            .relay_api
+            .take()
+            .map(|api| api.build(owner, relay.statics()))
+            .transpose()?;
+        let relay = relay.with_accounts(accounts).with_api(api);
         let source = self
             .source
             .take()
@@ -1356,29 +1531,37 @@ impl ReceiverBuilder {
     }
 }
 
-/// Reports undocumented behaviour of a delivery the handler got (`monobank_core::report`):
-/// a signed body the SDK could not parse, or an event of a type it does not know. The
-/// report holds names and JSON types only; it is logged once per process, and sent only
-/// with the `autoreport` feature.
-fn report_undocumented(
+/// What is undocumented in a signed event for the handler (`monobank_core::report`: names
+/// and JSON types only): a body the SDK could not parse, a type it does not know, a payment
+/// with a value it does not know (`unknown`). Reported once the bank is answered.
+fn undocumented(
     via: &report::Via,
     headers: &HeaderMap,
     body: &[u8],
-    unparsed: bool,
-    unknown_type: Option<String>,
-    handled: bool,
-) {
+    event: &WebhookEvent,
+    unknown: bool,
+) -> Option<report::Sighting> {
     // Personal and corporate statement webhooks share this receiver and one `where`.
     const WHERE: &str = "webhook:statement";
-    if unparsed {
-        let (answer, action) = if handled {
-            (200, report::Action::Answered200ToOnUnparsed)
-        } else {
-            (500, report::Action::Answered500)
-        };
-        report::webhook::<Delivered>(WHERE, via, headers, body, answer, Some(action), false);
-    } else if let Some(event_type) = unknown_type.filter(|_| handled) {
-        report::webhook_unknown_type(WHERE, via, headers, body, "type", &event_type);
+    match event {
+        WebhookEvent::Unparsed(_) if is_payment(body) => Some(report::Sighting::unread::<
+            PaymentStatus,
+        >(WHERE, via, headers, body)),
+        WebhookEvent::Unparsed(_) => Some(report::Sighting::unread::<Delivered>(
+            WHERE, via, headers, body,
+        )),
+        WebhookEvent::Unknown(event) => Some(report::Sighting::of_unknown_type(
+            WHERE,
+            via,
+            headers,
+            body,
+            "type",
+            event.event_type(),
+        )),
+        WebhookEvent::Payment(_) => {
+            report::Sighting::read::<PaymentStatus>(WHERE, via, headers, body, unknown)
+        }
+        WebhookEvent::StatementItem(_) => None,
     }
 }
 
@@ -1392,53 +1575,112 @@ pub(crate) struct Delivered {
     data: StatementEvent,
 }
 
-#[cfg(feature = "axum")]
-mod with_axum {
-    use axum::Router;
-    use axum::body::Bytes;
-    use axum::extract::DefaultBodyLimit;
-    use axum::extract::rejection::BytesRejection;
-    use axum::response::IntoResponse as _;
-    use axum::routing::get;
-    use http::{HeaderMap, StatusCode};
-    use tracing::Level;
-
-    use super::Receiver;
-    use crate::webhook::{WebhookError, WebhookEvent};
-
-    type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
-
-    /// What the relay API's router reads of a body: one byte past the API's limit, so
-    /// the API sees that it is too large.
-    const API_BODY_CAP: usize = (64 << 10) + 1;
-
-    /// The body, read up to `cap` bytes; a body that breaks off is what came of it.
-    async fn read_capped(body: axum::body::Body, cap: usize) -> Vec<u8> {
-        use futures_util::StreamExt as _;
-        let mut stream = body.into_data_stream();
-        let mut out = Vec::new();
-        while out.len() < cap {
-            match stream.next().await {
-                Some(Ok(chunk)) => {
-                    let room = cap - out.len();
-                    out.extend_from_slice(chunk.get(..room.min(chunk.len())).unwrap_or_default());
-                }
-                _ => break,
-            }
-        }
-        out
+/// Refusals made before `handle`, for a host that reads the body itself.
+impl Receiver {
+    /// Waits until no delivery is being handled, for `timeout` at most, and returns how
+    /// many did not finish: those that still run, and those that were cut since the
+    /// receiver was built. 0 when every one came to its end.
+    ///
+    /// The ready routes run each delivery in a task of its own, which goes on when the
+    /// bank hung up. Keep a clone of the receiver and call this before the runtime ends:
+    ///
+    /// - axum: once the server has stopped (`with_graceful_shutdown` returned). It does
+    ///   not wait for a handler whose sender is gone.
+    /// - actix-web: before the server stops: `handle.pause()`, this, `handle.stop(true)`.
+    ///   A worker without connections ends at once, and the handlers of senders whose
+    ///   connection was reset are cut with it.
+    ///
+    /// A handler that was cut leaves its claim until the lease runs out. Only the ready
+    /// routes can tell that: a direct [`handle`](Self::handle) whose future was dropped is
+    /// not counted. A [`Pending`] from [`receive`](Self::receive) counts until it is
+    /// confirmed, released or dropped.
+    ///
+    /// Events queued for relay targets are not handlers: end the relay with
+    /// [`Relay::shutdown`] first. The receiver then answers new deliveries 503, and a
+    /// waiting pull ends, which the server would otherwise wait for.
+    ///
+    /// It stops nothing: deliveries that come meanwhile are handled, and waited for.
+    ///
+    /// ```no_run
+    /// # use std::time::Duration;
+    /// # use monobank_personal::webhook::Receiver;
+    /// # async fn stop(receiver: Receiver) {
+    /// let left = receiver.wait_for_handlers(Duration::from_secs(20)).await;
+    /// if left > 0 {
+    ///     tracing::warn!(left, "stopping with webhook handlers that did not finish");
+    /// }
+    /// # }
+    /// ```
+    pub async fn wait_for_handlers(&self, timeout: Duration) -> usize {
+        self.inner.deliveries.wait(timeout).await
     }
 
-    /// Logs a POST the router answers with an error (the variant and status only,
-    /// never the body, URL or ids) and gives it to the `on_rejected` hook.
-    fn rejected(receiver: &Receiver, error: &WebhookError) {
+    /// Reports a body over [`max_body_bytes`](ReceiverBuilder::max_body_bytes) that your
+    /// server refused while reading it, before `handle` or `receive` could see it, and
+    /// returns what to answer with: [`WebhookError::TooLarge`] with this receiver's
+    /// limit, 413.
+    ///
+    /// For a host that reads the body itself (the Laravel routes, a framework of your
+    /// own): the refusal is logged and goes to
+    /// [`on_rejected`](ReceiverBuilder::on_rejected), as the failures of `handle` do (a
+    /// panicking hook changes nothing). Call it only when your server stopped reading at
+    /// the limit: `handle` refuses a longer body itself. `into_router` (feature `axum`)
+    /// and `into_actix_resource` (feature `actix-web`) call this themselves.
+    ///
+    /// ```
+    /// use monobank_personal::webhook::Receiver;
+    ///
+    /// let receiver = Receiver::new();
+    /// // Your server stopped reading the body at the receiver's limit:
+    /// let refusal = receiver.refuse_too_large();
+    /// assert_eq!(refusal.status(), 413);
+    /// ```
+    #[must_use = "the error is the answer to send"]
+    pub fn refuse_too_large(&self) -> WebhookError {
+        let error = WebhookError::TooLarge {
+            limit: self.inner.max_body,
+        };
+        self.rejected(&error);
+        error
+    }
+
+    /// Reports a body that did not arrive whole (the connection broke or stalled while
+    /// your server read it) and returns what to answer with:
+    /// [`WebhookError::IncompleteBody`], 408. The spec asks for exactly 200 and says
+    /// the bank tries again after 60 and 600 s when no answer comes within 5 s, and
+    /// switches the webhook off after the third failure; it does not say what follows
+    /// another answer, so a redelivery after a 408 is assumed, not confirmed.
+    ///
+    /// For a host that reads the body itself, as
+    /// [`refuse_too_large`](Self::refuse_too_large): logged and given to
+    /// [`on_rejected`](ReceiverBuilder::on_rejected). `into_router` (feature `axum`) and
+    /// `into_actix_resource` (feature `actix-web`) call this themselves.
+    ///
+    /// ```
+    /// use monobank_personal::webhook::Receiver;
+    ///
+    /// let receiver = Receiver::new();
+    /// // The connection broke while your server read the body:
+    /// let refusal = receiver.refuse_incomplete_body();
+    /// assert_eq!(refusal.status(), 408);
+    /// ```
+    #[must_use = "the error is the answer to send"]
+    pub fn refuse_incomplete_body(&self) -> WebhookError {
+        let error = WebhookError::IncompleteBody;
+        self.rejected(&error);
+        error
+    }
+
+    /// Logs a POST answered with an error (the variant and status only, never the body,
+    /// URL or ids) and gives it to the `on_rejected` hook.
+    fn rejected(&self, error: &WebhookError) {
         let (variant, status) = (error.log_name(), error.status().as_u16());
-        if error.log_level() == Level::WARN {
+        if error.log_level() == tracing::Level::WARN {
             tracing::warn!(variant, status, "monobank webhook rejected");
         } else {
             tracing::debug!(variant, status, "monobank webhook rejected");
         }
-        if !error.notify(receiver.inner.on_rejected.as_deref()) {
+        if !error.notify(self.inner.on_rejected.as_deref()) {
             tracing::warn!(
                 variant,
                 status,
@@ -1446,6 +1688,25 @@ mod with_axum {
             );
         }
     }
+}
+
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+mod serving;
+#[cfg(feature = "actix-web")]
+mod with_actix;
+
+#[cfg(feature = "axum")]
+mod with_axum {
+    use axum::Router;
+    use axum::extract::DefaultBodyLimit;
+    use axum::response::IntoResponse as _;
+    use axum::routing::get;
+    use http::{HeaderMap, StatusCode};
+    use monobank_core::webhook::__body::{BodyError, read_axum};
+
+    use super::Receiver;
+    use super::serving::deliver;
+    use crate::webhook::WebhookEvent;
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -1460,20 +1721,29 @@ mod with_axum {
         /// the path with a trailing slash, so set the webhook's URL without one. Bodies over
         /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused
         /// with 413 while they are read. A handler error answers 500 and the event is
-        /// released, so the bank delivers it again; other failures answer
-        /// [`WebhookError::status`] with a short fixed text (503 for a delivery of an
-        /// event another one is processing). Other methods get 405.
+        /// released, allowing a later retry; other failures answer
+        /// [`WebhookError::status`](crate::webhook::WebhookError::status) with a short
+        /// fixed text (503 for a delivery of
+        /// an event another process is handling). Other methods get 405.
+        ///
+        /// [`body_timeout`](super::ReceiverBuilder::body_timeout) gives the whole body
+        /// 10 seconds by default. A timeout is reported as an incomplete body (408).
+        /// The handler runs outside this limit.
+        /// The route sees a request only after its headers, so limit the time to read them
+        /// in the server in front of it.
+        ///
+        /// Before the process ends, wait for the handlers with
+        /// [`wait_for_handlers`](Self::wait_for_handlers) on a clone of the receiver.
         ///
         /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
         /// even when the bank hangs up after 5 s and axum drops the request, and is not
         /// stopped halfway. If the handler panics, the answer is 500 and the event is
-        /// released, so the redelivery runs it again.
+        /// released, so a redelivery can run it again.
         ///
         /// Every failure (a body over the limit and a panic outside the handler
         /// included) is logged with its variant and status, and given to
-        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. Other failures
-        /// to read the body, such as a client that disconnects halfway, are answered
-        /// as axum answers them and not reported.
+        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. A body cut off mid-request
+        /// gets the same reporting and a 408 (`IncompleteBody`).
         ///
         /// Needs the `axum` feature.
         ///
@@ -1501,56 +1771,36 @@ mod with_axum {
             E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
         {
             let limit = self.inner.max_body;
-            let post = move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
+            let corporate = self.inner.corporate;
+            let post = move |headers: HeaderMap, request: axum::extract::Request| {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
-                    let body = match body {
+                    let body = match read_axum(request, limit, receiver.inner.body_timeout).await {
                         Ok(body) => body,
                         // `DefaultBodyLimit` refuses it before `handle` sees it; it is
                         // reported here, so the hook sees every failure.
-                        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                            let error = WebhookError::TooLarge { limit };
-                            rejected(&receiver, &error);
-                            return error.into_response();
+                        Err(BodyError::TooLarge) => {
+                            return receiver.refuse_too_large().into_response();
                         }
-                        Err(rejection) => return rejection.into_response(),
+                        // axum's own answer would be 400.
+                        Err(BodyError::Incomplete) => {
+                            return receiver.refuse_incomplete_body().into_response();
+                        }
                     };
-                    let reporter = receiver.clone();
-                    // A task of its own: axum dropping the request does not stop it.
-                    let task = tokio::spawn(async move {
-                        // The handler runs in a task of its own too, from the call that
-                        // makes its future: a panic there or while it runs comes back
-                        // as a `JoinError`, a handler error, so `handle` releases the
-                        // claim by its token, as for any failure.
-                        let handler = move |event| async move {
-                            match tokio::spawn(async move { handler(event).await }).await {
-                                Ok(result) => result.map_err(Into::into),
-                                Err(join_error) => Err(BoxError::from(join_error)),
-                            }
-                        };
-                        let result = receiver.handle(&headers, &body, handler).await;
-                        if let Err(error) = &result {
-                            rejected(&receiver, error);
-                        }
-                        result
-                    });
-                    match task.await {
-                        Ok(result) => result.map_or_else(WebhookError::into_response, |()| {
-                            StatusCode::OK.into_response()
-                        }),
-                        // Only a panic outside the handler gets here (the handler's own
-                        // comes back above); the claim then runs out with its lease.
-                        Err(join_error) => {
-                            let error = WebhookError::handler(join_error);
-                            rejected(&reporter, &error);
-                            error.into_response()
-                        }
+                    match deliver(receiver, headers, body, handler).await {
+                        Ok(()) => StatusCode::OK.into_response(),
+                        Err(error) => error.into_response(),
                     }
                 }
             };
+            let route = if corporate {
+                axum::routing::post(post)
+            } else {
+                get(async || StatusCode::OK).post(post)
+            };
             Router::new()
-                .route("/", get(async || StatusCode::OK).post(post))
+                .route("/", route)
                 .layer(DefaultBodyLimit::max(limit))
         }
 
@@ -1562,9 +1812,14 @@ mod with_axum {
         /// [`RelayApi::trusted_proxies`] behind a proxy).
         ///
         /// It answers every path (a fallback): serve it as the router of the API host,
-        /// and nest the webhook in it if the ingress is on the same host. Bodies are read
+        /// and nest the webhook in it if the ingress is on the same host. The route and
+        /// the credential are checked first, then the body is read,
         /// up to the API's limit of 64 KiB and one byte more, so a larger body gets the
         /// API's own `400 BAD_REQUEST`.
+        /// The receiver's [`body_timeout`](super::ReceiverBuilder::body_timeout)
+        /// covers reading the request, excluding the wait for an event. A timeout
+        /// or broken stream is logged, sent to `on_rejected` and answered with the API's
+        /// own `408 BAD_REQUEST`.
         ///
         /// Needs the `axum` feature.
         ///
@@ -1609,10 +1864,10 @@ mod with_axum {
                         .uri
                         .path_and_query()
                         .map_or_else(|| parts.uri.path().to_owned(), |pq| pq.as_str().to_owned());
-                    let body = read_capped(body, API_BODY_CAP).await;
+                    let read_body = || receiver.read_relay_body(body.into_data_stream());
                     let answer = receiver
                         .relay()
-                        .serve(parts.method, &target, &parts.headers, &body, peer)
+                        .serve_reading(&parts.method, &target, &parts.headers, read_body, peer)
                         .await;
                     answer.map(axum::body::Body::from)
                 }
@@ -1620,6 +1875,52 @@ mod with_axum {
             Router::new()
                 .fallback(api)
                 .layer(DefaultBodyLimit::disable())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::*;
+    use crate::PublicClient;
+
+    /// The receiver has one source of keys, `GET /bank/sync` through its key client: an
+    /// unchanged one gives the bank's key, whoever forwards the events. A client the app
+    /// redirected or adjusted may have fetched another, so its reports are held.
+    #[test]
+    fn reports_are_held_unless_the_key_is_the_banks() {
+        let via = |builder: ReceiverBuilder| {
+            let receiver = builder.build().unwrap();
+            format!("{:?}", receiver.inner.key_client.report_via())
+        };
+        let relay = Source::Relay {
+            api_url: "https://relay.example".to_owned(),
+            key: "relay key".into(),
+        };
+        for unchanged in [
+            Receiver::builder(),
+            Receiver::builder().corporate(),
+            Receiver::builder().key_client(PublicClient::new()),
+            Receiver::builder().source(relay),
+        ] {
+            assert!(via(unchanged).contains("held: None"));
+        }
+        let elsewhere = PublicClient::builder()
+            .base_url("http://127.0.0.1:9")
+            .build()
+            .unwrap();
+        let elsewhere = via(Receiver::builder().key_client(elsewhere));
+        assert!(elsewhere.contains("base URL is overridden"), "{elsewhere}");
+        #[cfg(feature = "reqwest-0_13")]
+        {
+            let adjusted = PublicClient::builder()
+                .configure_reqwest_0_13(|http| http)
+                .build()
+                .unwrap();
+            let adjusted = via(Receiver::builder().key_client(adjusted));
+            assert!(adjusted.contains("adjusted by the app"), "{adjusted}");
         }
     }
 }

@@ -1,17 +1,23 @@
 //! Split payments: one invoice paid out to several receivers, line by line of the
 //! basket ([`BasketItem::split_receiver`](crate::order::BasketItem::split_receiver)).
 
-use std::fmt;
+use core::fmt;
 
-use monobank_core::{ApiRequest, Result};
+use monobank_core::ApiRequest;
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id};
-use crate::common::{Iban, ListBody, SplitReceiverId};
+use crate::answer;
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::require_id;
+use crate::common::{Iban, SplitReceiverId};
+use crate::prelude::*;
 use crate::redact::redact_opt;
 
-const LIST: &str = "/api/merchant/split-receiver/list";
-const BY_ID: &str = "/api/merchant/split-receiver/get-by-id";
+pub(crate) const LIST: &str = "/api/merchant/split-receiver/list";
+pub(crate) const BY_ID: &str = "/api/merchant/split-receiver/get-by-id";
 
 /// A split receiver, from [`Client::split_receivers`].
 ///
@@ -20,12 +26,21 @@ const BY_ID: &str = "/api/merchant/split-receiver/get-by-id";
 #[non_exhaustive]
 pub struct SplitReceiver {
     /// The receiver's id (`id`).
+    #[serde(deserialize_with = "crate::answer::id")]
     pub id: SplitReceiverId,
     /// Its ЄДРПОУ or tax number (`edrpou`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub edrpou: Option<String>,
     /// Its name (`name`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub name: Option<String>,
 }
 
@@ -62,17 +77,31 @@ monobank_core::string_enum! {
 #[non_exhaustive]
 pub struct SplitReceiverDetails {
     /// The receiver's id (`id`).
+    #[serde(deserialize_with = "crate::answer::id")]
     pub id: SplitReceiverId,
     /// Its ЄДРПОУ or tax number (`edrpou`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub edrpou: Option<String>,
     /// Its name, shortened by the bank to the first two words (`name`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub name: Option<String>,
     /// Whether it can be paid (`status`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub status: SplitReceiverStatus,
     /// Its IBAN (`iban`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub iban: Option<Iban>,
 }
 
@@ -88,7 +117,11 @@ impl fmt::Debug for SplitReceiverDetails {
     }
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// The receivers of split payments.
     ///
     /// `GET /api/merchant/split-receiver/list`.
@@ -111,13 +144,10 @@ impl Client {
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[guard(guard_split("split_receivers"))]
     #[doc(alias = "/api/merchant/split-receiver/list")]
-    pub async fn split_receivers(&self) -> Result<Vec<SplitReceiver>> {
-        self.guard_split("split_receivers")?;
-        Ok(self
-            .send::<ListBody<SplitReceiver>>(ApiRequest::get(LIST))
-            .await?
-            .list)
+    pub fn split_receivers(&self) -> Vec<SplitReceiver> {
+        answer::list(ApiRequest::get(LIST))
     }
 
     /// A split receiver in any status.
@@ -142,11 +172,10 @@ impl Client {
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[guard(guard_split("split_receiver"))]
     #[doc(alias = "/api/merchant/split-receiver/get-by-id")]
-    pub async fn split_receiver(&self, receiver: &SplitReceiverId) -> Result<SplitReceiverDetails> {
-        self.guard_split("split_receiver")?;
+    pub fn split_receiver(&self, receiver: &SplitReceiverId) -> SplitReceiverDetails {
         require_id(receiver.as_str(), "the split receiver id is empty")?;
-        let api = ApiRequest::get(BY_ID).query("splitReceiverId", receiver.as_str());
-        self.send(api).await
+        answer::json(ApiRequest::get(BY_ID).query("splitReceiverId", receiver.as_str()))
     }
 }

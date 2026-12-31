@@ -13,8 +13,8 @@
 //!    ([`InvoiceRequest::webhook_url`](crate::invoice::InvoiceRequest::webhook_url)).
 //! 3. At each change of the invoice's status the bank POSTs the invoice, in the form of
 //!    [`Client::invoice_status`](crate::Client::invoice_status), signed with `X-Sign`
-//!    ([`verify`]). Answer 200; anything else makes it try again (up to 3 times, no
-//!    timing given).
+//!    ([`verify`]). Answer 200; anything else makes it try again (up to 3 attempts in
+//!    all, no timing given).
 //!
 //! What to rely on:
 //!
@@ -38,6 +38,11 @@
 //!   webhook (developer chat; noted 2026-12-17).
 //! - A delivery the bank gave up on is not sent again: reconcile with the statement
 //!   ([`reconcile`](crate::reconcile)).
+//! - **A signed body the SDK cannot read is not an error**: no `invoiceId`, `status`,
+//!   `amount` or `ccy`, a field of another type, a repeated key. The handler gets it as
+//!   [`WebhookEvent::Unparsed`], never as an invoice, so it cannot look like a payment:
+//!   store [`UnparsedEvent::body`] and ask the bank for the invoice's status. It is
+//!   answered 200 once the handler succeeded: refused, it would only come twice more.
 //! - A rejected delivery is logged (variant and status only); give
 //!   [`ReceiverBuilder::on_rejected`] to count or alert on them.
 //!
@@ -57,14 +62,19 @@
 #![cfg_attr(feature = "axum", doc = "```no_run")]
 #![cfg_attr(not(feature = "axum"), doc = "```ignore")]
 //! use monobank_acquiring::Client;
-//! use monobank_acquiring::invoice::{Invoice, InvoiceStatus};
-//! use monobank_acquiring::webhook::Receiver;
+//! use monobank_acquiring::invoice::InvoiceStatus;
+//! use monobank_acquiring::webhook::{Receiver, WebhookEvent};
 //!
-//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! # async fn run() -> Result<(), Box<dyn core::error::Error>> {
 //! let client = Client::new(std::env::var("MONO_ACQUIRING_TOKEN")?);
-//! let webhook = Receiver::new(client).into_router(|invoice: Invoice| async move {
-//!     if invoice.status == InvoiceStatus::Success {
-//!         println!("{} paid", invoice.invoice_id);
+//! let webhook = Receiver::new(client).into_router(|event: WebhookEvent| async move {
+//!     match event {
+//!         WebhookEvent::Invoice(invoice) if invoice.status == InvoiceStatus::Success => {
+//!             println!("{} paid", invoice.invoice_id);
+//!         }
+//!         // Signed, and not readable by this SDK: store `event.body()`.
+//!         WebhookEvent::Unparsed(event) => eprintln!("{}", event.report()),
+//!         _ => {}
 //!     }
 //!     Ok::<_, std::convert::Infallible>(())
 //! });
@@ -96,8 +106,10 @@
 //!     // state claimed until the lease runs out.)
 //!     tokio::spawn(async move {
 //!         receiver
-//!             .handle(&headers, &body, |invoice| async move {
-//!                 println!("{} is {}", invoice.invoice_id, invoice.status);
+//!             .handle(&headers, &body, |event| async move {
+//!                 if let Some(invoice) = event.as_invoice() {
+//!                     println!("{} is {}", invoice.invoice_id, invoice.status);
+//!                 }
 //!                 Ok::<_, std::convert::Infallible>(())
 //!             })
 //!             .await
@@ -119,9 +131,17 @@
 //! # }
 //! ```
 //!
+//! # actix-web
+//!
+//! The ready resource (feature `actix-web`): `Receiver::into_actix_resource(path,
+//! handler)` gives an `actix_web::Resource` at `path` (such as
+//! `/webhooks/monobank/acquiring/<secret>`) with the answers, limits and `on_rejected` reports of
+//! the axum router. actix-web builds the app once per worker thread, so clone the
+//! receiver into the `HttpServer::new` factory; the method's docs have an example.
+//!
 //! # Laravel for Rust
 //!
-//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.5.0)
+//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.7.0)
 //! runs on axum 0.8, http 1 and tokio 1, as the SDK does. Four things differ from a
 //! plain axum handler:
 //!
@@ -142,7 +162,7 @@
 //! - **Take the body as `Bytes`** and the headers as `HeaderMap`, not Laravel's
 //!   `Request`: `Request` parses a JSON body by its `Content-Type` and answers 400 when
 //!   it is not JSON, before the receiver sees it. A signed body that is not an invoice
-//!   is then the receiver's to answer (400) and report. A multipart body, which the bank
+//!   is then the receiver's to pass on ([`WebhookEvent::Unparsed`]) and report. A multipart body, which the bank
 //!   never sends, is only bytes too, and fails the signature check.
 //! - **Run the receiver in `laravel::task::spawn`**, not `tokio::spawn`, which loses the
 //!   app's context (`resolve`, `event::dispatch`, logging). Register the receiver once,
@@ -160,7 +180,7 @@
 //! mounts the receiver at the secret path from `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.
 //! By hand, the route file below is `monobank-laravel`'s
 //! [`examples/acquiring_by_hand.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank-laravel/examples/acquiring_by_hand.rs),
-//! compiled in CI against `laravel-rust` 0.5.0 (`tests/manual_pattern.rs` runs the same
+//! compiled in CI (`tests/manual_pattern.rs` runs the same
 //! pattern in each of the places above):
 //!
 //! ```ignore
@@ -171,7 +191,7 @@
 //! use laravel::http::middleware::LimitBody;
 //! use laravel::prelude::*;
 //! use monobank::acquiring::invoice::InvoiceStatus;
-//! use monobank::acquiring::webhook::{Receiver, WebhookError};
+//! use monobank::acquiring::webhook::{Receiver, WebhookError, WebhookEvent};
 //! use monobank::webhook::DEFAULT_MAX_BODY_BYTES;
 //!
 //! pub fn routes(route: &mut Router) {
@@ -200,9 +220,16 @@
 //!     // dropped.
 //!     laravel::task::spawn(async move {
 //!         receiver
-//!             .handle(&headers, &body, |invoice| async move {
-//!                 if invoice.status == InvoiceStatus::Success {
-//!                     tracing::info!(amount = invoice.amount, "monobank: invoice paid");
+//!             .handle(&headers, &body, |event| async move {
+//!                 match event {
+//!                     WebhookEvent::Invoice(invoice) if invoice.status == InvoiceStatus::Success => {
+//!                         tracing::info!(amount = invoice.amount, "monobank: invoice paid");
+//!                     }
+//!                     // Signed, and not readable by the SDK: never a payment.
+//!                     WebhookEvent::Unparsed(event) => {
+//!                         tracing::warn!("{}", event.report());
+//!                     }
+//!                     _ => {}
 //!                 }
 //!                 Ok::<_, std::convert::Infallible>(())
 //!             })
@@ -246,7 +273,8 @@
 //! reads the invoice; the deduper and the errors are re-exported here, and the key
 //! cache is in [`monobank_core::webhook`].
 //!
-//! A signed body the receiver cannot read (answered 400), or reads with an enum value
+//! A signed body the receiver cannot read (given to your handler as
+//! [`WebhookEvent::Unparsed`]), or reads with an enum value
 //! the SDK does not know, is logged once at `warn` with a link to a prefilled issue
 //! ([`monobank_core::report`]). With the `autoreport` feature, turned on in the final
 //! application, the receiver sends that report too: names and JSON types only, never a
@@ -254,19 +282,28 @@
 
 mod event;
 pub(crate) mod key;
+#[cfg(feature = "tokio")]
 mod receiver;
+#[cfg(feature = "tokio")]
+mod unparsed;
 mod verify;
 
 pub(crate) use event::BodyDigest;
 pub use event::parse;
 pub use key::{InvalidWebhookKey, WebhookKey};
+#[cfg(feature = "tokio")]
 pub use receiver::{DEFAULT_KEY_TIMEOUT, Receiver, ReceiverBuilder};
+#[cfg(feature = "tokio")]
+pub use unparsed::{UnparsedEvent, WebhookEvent};
 pub use verify::verify;
 
+#[cfg(feature = "tokio")]
 pub use http::HeaderMap;
 pub use monobank_core::SignatureError;
+#[cfg(feature = "tokio")]
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL,
-    DedupKey, Deduper, Delivery, InvalidBody, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper,
-    Pending, WebhookError,
+    Deduper, Delivery, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
+    WebhookNotice,
 };
+pub use monobank_core::webhook::{DedupKey, InvalidBody};

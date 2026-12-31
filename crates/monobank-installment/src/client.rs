@@ -3,45 +3,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use bytes::Bytes;
-use monobank_core::{ApiRequest, ApiResponse, Result, Secret, Transport, TransportBuilder};
-use serde::de::DeserializeOwned;
+use monobank_core::{Call, Result, Secret, Transport, TransportBuilder};
 
+use crate::Environment;
 use crate::sign::StoreAuth;
-
-/// Where the installment API runs: the bank's three hosts, each with its own store
-/// ids and secrets.
-///
-/// | Environment | Host | What it is for |
-/// |---|---|---|
-/// | [`Production`](Self::Production) | `https://u2.monobank.com.ua` | Real orders, with the store id and secret the bank gave you. |
-/// | [`Sandbox`](Self::Sandbox) | `https://u2-demo-ext.mono.st4g3.com` | First tests: no app, the answer depends on the last digit of the phone (`…1` approved, `…2` waits for the client, `…3` over the limit, `…4` waits for the store). Public test store: `test_store_with_confirm`, secret `secret_98765432--123-123`. |
-/// | [`Stage`](Self::Stage) | `https://u2-ext.mono.st4g3.com` | Pre-production with the real monobank app, store `COMFY`, secret `sign_key`, and test QR codes (see the [QR cart docs](crate::qr)). |
-///
-/// The hosts come from the docs' "Середовища" section and go-monobank-sdk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum Environment {
-    /// Real orders: `https://u2.monobank.com.ua`.
-    #[default]
-    Production,
-    /// The sandbox: `https://u2-demo-ext.mono.st4g3.com`.
-    Sandbox,
-    /// Pre-production with the real app: `https://u2-ext.mono.st4g3.com`.
-    Stage,
-}
-
-impl Environment {
-    /// The base URL of the environment.
-    #[must_use]
-    pub fn base_url(self) -> &'static str {
-        match self {
-            Self::Production => "https://u2.monobank.com.ua",
-            Self::Sandbox => "https://u2-demo-ext.mono.st4g3.com",
-            Self::Stage => "https://u2-ext.mono.st4g3.com",
-        }
-    }
-}
 
 /// A client for the installment API (Покупка частинами) of one store.
 ///
@@ -122,6 +87,8 @@ impl Client {
     ///
     /// # fn run() -> monobank_installment::Result<()> {
     /// let client = Client::builder("COMFY", "sign_key")
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .environment(Environment::Stage)
     ///     .build()?;
     /// # let _ = client;
@@ -146,16 +113,10 @@ impl Client {
         self.inner.auth.secret()
     }
 
-    /// Sends `request` and decodes the answer.
-    pub(crate) async fn send<T: DeserializeOwned>(&self, request: ApiRequest) -> Result<T> {
+    /// Sends `call` and reads its answer.
+    pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
         let inner = &*self.inner;
-        Ok(inner.transport.execute(request, &inner.auth).await?.body)
-    }
-
-    /// Sends `request` and returns the answer with its body as is.
-    pub(crate) async fn send_bytes(&self, request: ApiRequest) -> Result<ApiResponse<Bytes>> {
-        let inner = &*self.inner;
-        inner.transport.execute_bytes(request, &inner.auth).await
+        inner.transport.execute_call(call, &inner.auth).await
     }
 }
 
@@ -188,6 +149,8 @@ impl ClientBuilder {
     ///
     /// # Errors
     ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the store id is
+    ///   blank or has characters not allowed in an HTTP header.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the base URL is not
     ///   an absolute `http` or `https` URL, or has a user name, password, query or
     ///   fragment.
@@ -195,11 +158,16 @@ impl ClientBuilder {
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url): the body and its
     ///   signature together are a valid request, so they travel only encrypted.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
+    ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
+    ///   ASCII and spaces.
     pub fn build(self) -> Result<Client> {
+        let auth = StoreAuth::new(self.store_id, self.secret);
+        auth.store_id_header()?;
         Ok(Client {
             inner: Arc::new(Inner {
                 transport: self.transport.build()?,
-                auth: StoreAuth::new(self.store_id, self.secret),
+                auth,
             }),
         })
     }
@@ -210,20 +178,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn environments_have_the_documented_hosts() {
-        assert_eq!(Environment::default(), Environment::Production);
-        assert_eq!(
-            Environment::Production.base_url(),
-            "https://u2.monobank.com.ua"
-        );
-        assert_eq!(
-            Environment::Sandbox.base_url(),
-            "https://u2-demo-ext.mono.st4g3.com"
-        );
-        assert_eq!(
-            Environment::Stage.base_url(),
-            "https://u2-ext.mono.st4g3.com"
-        );
+    fn every_environment_builds() {
         for env in [
             Environment::Production,
             Environment::Sandbox,

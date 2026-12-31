@@ -36,6 +36,8 @@ laravel::db::migrations!(fn migrations = "tests/migrations");
 
 const SIGNING_SECRET: &str = "synthetic signing secret";
 const SIGNING_VARIABLE: &str = "MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET";
+const PREVIOUS_SIGNING_SECRET: &str = "synthetic previous signing secret";
+const PREVIOUS_SIGNING_VARIABLE: &str = "MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET";
 const TOKEN: &str = "synthetic-token";
 const EVENT_ID: &str = "8e2dfb3c-b479-4623-a239-b0cc1b850d41";
 const DELIVERY_ID: &str = "c886ec90-a348-42ad-8340-f8fa25807ec9";
@@ -113,12 +115,16 @@ fn configured(runs: &Arc<Runs>) -> ApplicationBuilder {
 }
 
 fn signed(body: &str) -> Vec<(&'static str, String)> {
+    signed_with(SIGNING_SECRET, body)
+}
+
+fn signed_with(secret: &str, body: &str) -> Vec<(&'static str, String)> {
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
     let kind = "payment.incoming";
-    let mut mac = Hmac::<Sha256>::new_from_slice(SIGNING_SECRET.as_bytes()).unwrap();
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(format!("{time}.{EVENT_ID}.{DELIVERY_ID}.{kind}.").as_bytes());
     mac.update(body.as_bytes());
     let signature = mac
@@ -222,6 +228,57 @@ async fn a_body_that_breaks_off_is_408() {
     assert_eq!(runs.seen(), ["payment"]);
 }
 
+/// `builder` with a receiver of the app's own that reports to `seen`.
+fn with_reporting_receiver(
+    builder: ApplicationBuilder,
+    seen: &Arc<Mutex<Vec<(&'static str, u16)>>>,
+) -> ApplicationBuilder {
+    let seen = Arc::clone(seen);
+    builder.with_services(move |app| {
+        let seen = Arc::clone(&seen);
+        app.singleton(move |_: Container| {
+            let seen = Arc::clone(&seen);
+            let receiver =
+                Receiver::builder(Secret::from(SIGNING_SECRET), || Some(Secret::from(TOKEN)))
+                    .on_rejected(move |error| {
+                        seen.lock()
+                            .unwrap()
+                            .push((error.log_name(), error.status().as_u16()));
+                    })
+                    .build();
+            ready(receiver.map_err(laravel::Error::from))
+        });
+    })
+}
+
+/// What the route refuses while it reads the body goes through the receiver: a body
+/// that breaks off (408) and one that goes over the limit with no `Content-Length` to
+/// refuse it by (413) reach its `on_rejected` hook (#334).
+#[laravel::test]
+async fn refusals_while_the_body_is_read_reach_the_hook() {
+    let runs = Runs::new(0);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+
+    let app = with_reporting_receiver(configured(&runs), &seen).create();
+    app.boot().await.unwrap();
+    let broken = vec![
+        Ok(&BODY[..20]),
+        Err(std::io::Error::other("connection reset")),
+    ];
+    assert_eq!(stream(app, broken).await, 408);
+
+    let app = with_reporting_receiver(configured(&runs), &seen).create();
+    app.boot().await.unwrap();
+    let half: &'static str = Box::leak("x".repeat(600 * 1024).into_boxed_str());
+    assert_eq!(stream(app, vec![Ok(half), Ok(half)]).await, 413);
+
+    assert!(runs.seen().is_empty());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("IncompleteBody", 408), ("TooLarge", 413)]
+    );
+}
+
 #[laravel::test]
 async fn a_forged_or_unsigned_delivery_is_401() {
     let runs = Runs::new(0);
@@ -241,6 +298,60 @@ async fn a_forged_or_unsigned_delivery_is_401() {
     .await
     .assert_status(401);
     assert!(runs.seen().is_empty());
+}
+
+/// The token and the headers are checked before the body: a stranger's body is not read
+/// at all, and the refusal has the JSON body the corp-api spec suggests.
+#[laravel::test]
+async fn a_strangers_body_is_not_read_and_the_refusal_is_json() {
+    let runs = Runs::new(0);
+    for (token, read) in [("another-token", false), (TOKEN, true)] {
+        let app = configured(&runs).create();
+        app.boot().await.unwrap();
+        let polled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::clone(&polled);
+        let body = Body::from_stream(futures_util::stream::once(async move {
+            seen.store(true, Ordering::SeqCst);
+            Ok::<_, std::io::Error>("{}")
+        }));
+        let mut request = Request::post(BUSINESS_PATH).header("sec-fetch-site", "cross-site");
+        for (name, value) in signed(BODY) {
+            let value = if name == "authorization" {
+                format!("Bearer {token}")
+            } else {
+                value
+            };
+            request = request.header(name, value);
+        }
+        let answer = app
+            .into_router()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        // Signed for another body, so a known token is refused too, after the read.
+        assert_eq!(answer.status().as_u16(), 401);
+        assert_eq!(answer.headers()["content-type"], "application/json");
+        let text = laravel::axum::body::to_bytes(answer.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&text[..], b"{\"error\":\"invalid signature\"}\n");
+        assert_eq!(polled.load(Ordering::SeqCst), read);
+    }
+    assert!(runs.seen().is_empty());
+}
+
+/// A failed listener is the bank's 500 to retry, in the same JSON, without its text.
+#[laravel::test]
+async fn a_failed_listener_is_500_in_json_and_the_repeat_runs() {
+    let runs = Runs::new(1);
+    let app = configured(&runs).create();
+
+    post(&app, signed(BODY), BODY)
+        .await
+        .assert_status(500)
+        .assert_json_path("error", "handler failed");
+    post(&app, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment", "payment"]);
 }
 
 #[laravel::test]
@@ -329,6 +440,36 @@ async fn a_mounted_route_needs_the_signing_secret() {
 
     let error = boot_error(app).await;
     assert!(error.contains(SIGNING_VARIABLE), "{error}");
+}
+
+/// While the signing secret is replaced, the route takes a delivery signed with either.
+#[laravel::test]
+async fn either_signing_secret_is_accepted_and_a_third_is_refused() {
+    for (secret, status, expected) in [
+        (SIGNING_SECRET, 200, vec!["payment"]),
+        (PREVIOUS_SIGNING_SECRET, 200, vec!["payment"]),
+        ("synthetic third signing secret", 401, vec![]),
+    ] {
+        let runs = Runs::new(0);
+        let app = configured(&runs)
+            .with_env(PREVIOUS_SIGNING_VARIABLE, PREVIOUS_SIGNING_SECRET)
+            .create();
+        app.boot().await.unwrap();
+
+        post(&app, signed_with(secret, BODY), BODY)
+            .await
+            .assert_status(status);
+        assert_eq!(runs.seen(), expected, "{secret}");
+    }
+}
+
+#[laravel::test]
+async fn a_previous_signing_secret_without_the_current_one_stops_the_start() {
+    let app = bare().with_env(PREVIOUS_SIGNING_VARIABLE, PREVIOUS_SIGNING_SECRET);
+    let error = boot_error(app).await;
+    assert!(error.contains(SIGNING_VARIABLE), "{error}");
+    assert!(error.contains(PREVIOUS_SIGNING_VARIABLE), "{error}");
+    assert!(!error.contains(PREVIOUS_SIGNING_SECRET), "{error}");
 }
 
 #[laravel::test]

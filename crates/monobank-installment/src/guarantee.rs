@@ -9,18 +9,27 @@
 //!
 //! The letter holds the buyer's name, tax number and passport: its `Debug` hides them.
 
-use std::fmt;
+use core::fmt;
 
-use bytes::Bytes;
-use http::header::{ACCEPT, CONTENT_TYPE, HeaderValue};
-use monobank_core::{ApiRequest, ApiResponse, DecodeError, Error, Method, Result};
+use monobank_core::{Answer, ApiRequest, Call, DecodeError, Error, Method, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
-use crate::Client;
-use crate::common::{OrderId, initial_opt, redact_opt, require_id};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+// Doc links name `Client::x`; without the async client they go to the blocking client
+// or the pure call.
+#[cfg(not(feature = "tokio"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use crate::LinkClient as Client;
+use crate::cms::looks_like_letter;
+pub use crate::cms::{ExtractPdfError, extract_pdf};
+use crate::common::{Ends, OrderId, initial_opt, null_as_default, redact_opt, require_id};
 use crate::money::LetterAmount;
 use crate::order::read_only;
+use crate::prelude::*;
 
 const PDF: &str = "/api/order/guarantee/letter";
 const DATA_V1: &str = "/api/order/data/for/guarantee/letter";
@@ -95,27 +104,12 @@ impl GuaranteeLetterRequest {
     }
 }
 
-/// Whether a success answer is a PDF: its magic `%PDF-`, or a non-empty body the
-/// server calls `application/pdf` (a PDF may start with a few bytes of junk).
-fn is_pdf(response: &ApiResponse<Bytes>) -> bool {
-    let labelled = response
-        .headers
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.trim_start()
-                .to_ascii_lowercase()
-                .starts_with("application/pdf")
-        });
-    response.body.starts_with(b"%PDF-") || (labelled && !response.body.is_empty())
-}
-
 /// Text of the letter as the bank sent it: a JSON string's contents, or a number's
 /// text (`"inn": 1234567890` stays `1234567890`), so a value the signature covers is
 /// never refused or changed because the bank wrote it as a number.
 fn text<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<String>, D::Error> {
+) -> core::result::Result<Option<String>, D::Error> {
     let Some(raw) = Option::<Box<RawValue>>::deserialize(deserializer)? else {
         return Ok(None);
     };
@@ -466,7 +460,7 @@ pub struct LetterInvoice {
 }
 
 /// Where the bank pays the store (`payment_destination`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "Payment")]
 pub struct PaymentDestination {
@@ -507,6 +501,23 @@ pub struct PaymentDestination {
     pub dest_acc_number: Option<String>,
 }
 
+impl fmt::Debug for PaymentDestination {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The payee can be a sole trader: their tax number, name and account are a
+        // person's.
+        f.debug_struct("PaymentDestination")
+            .field("dest_id", &redact_opt(self.dest_id.as_ref()))
+            .field("dest_name", &initial_opt(self.dest_name.as_ref()))
+            .field("dest_mfo", &self.dest_mfo)
+            .field("dest_bank_name", &self.dest_bank_name)
+            .field(
+                "dest_acc_number",
+                &self.dest_acc_number.as_deref().map(|acc| Ends::new(acc, 2)),
+            )
+            .finish()
+    }
+}
+
 monobank_core::string_enum! {
     /// The credit product (`product_types`).
     pub enum ProductType {
@@ -516,7 +527,7 @@ monobank_core::string_enum! {
 }
 
 /// The credit and the lending bank (`bank`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "Bank")]
 pub struct LetterBank {
@@ -581,8 +592,25 @@ pub struct LetterBank {
     pub credit_product: Option<String>,
 }
 
+impl fmt::Debug for LetterBank {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LetterBank")
+            .field("agreement", &self.agreement)
+            .field("agreement_date", &self.agreement_date)
+            .field("credit_amount", &self.credit_amount)
+            .field("customer_pay_amount", &self.customer_pay_amount)
+            .field("product_types", &self.product_types)
+            .field("bank_id", &self.bank_id)
+            .field("bank_name", &self.bank_name)
+            .field("bank_executive", &initial_opt(self.bank_executive.as_ref()))
+            .field("available_parts_count", &self.available_parts_count)
+            .field("credit_product", &self.credit_product)
+            .finish()
+    }
+}
+
 /// The letter's body (`expansion`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "Expansion")]
 pub struct LetterExpansion {
@@ -615,21 +643,36 @@ pub struct LetterExpansion {
     pub stamp: Option<String>,
 }
 
+impl fmt::Debug for LetterExpansion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LetterExpansion")
+            .field("customer", &self.customer)
+            .field("invoice", &self.invoice)
+            .field("payment_destination", &self.payment_destination)
+            .field("bank", &self.bank)
+            .field("sign", &redact_opt(self.sign.as_ref()))
+            .field("stamp", &redact_opt(self.stamp.as_ref()))
+            .finish()
+    }
+}
+
 /// A guarantee letter's data: what [`Client::guarantee_letter`] (and the older
 /// [`Client::guarantee_letter_v1`]) return.
 ///
-/// `Debug` hides the buyer's personal data. `Serialize` writes it all, the amounts as
-/// strings of the text the bank sent.
+/// `Debug` hides the buyer's personal data and the payee's code, name and account,
+/// shows the bank officer's name as its first letter and only whether the signature and
+/// the seal are there. `Serialize` writes it all, the amounts as strings of the text
+/// the bank sent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "OrderDataHeaderV2")]
 #[doc(alias = "OrderDataHeader")]
 pub struct GuaranteeLetter {
     /// The header (`header`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub header: LetterHeader,
     /// The body (`expansion`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub expansion: LetterExpansion,
 }
 
@@ -696,66 +739,11 @@ impl GuaranteeLetter {
     }
 }
 
-impl Client {
-    /// The guarantee letter of an order as a PDF document.
-    ///
-    /// `POST /api/order/guarantee/letter`, answered with `application/pdf`.
-    /// [Official docs](https://monobank.ua/api-docs/chast/servisy/harantiini-lysty/post--api--order--guarantee--letter).
-    ///
-    /// Reads up to 50 MiB; a larger answer fails with
-    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), so a cut PDF is
-    /// never returned. Repeated after a temporary failure (it only reads).
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::Api`](crate::Error::Api): 400 (no letter for this order); 401; 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the order id or a
-    ///   given invoice number is blank; nothing sent.
-    /// - [`Error::Decode`](crate::Error::Decode): a success answer that is not a PDF
-    ///   (neither starts with `%PDF-` nor says `Content-Type: application/pdf`), such
-    ///   as a proxy's page.
-    /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use monobank_installment::guarantee::GuaranteeLetterRequest;
-    /// use monobank_installment::{Client, OrderId};
-    ///
-    /// # async fn run(client: Client) -> Result<(), Box<dyn std::error::Error>> {
-    /// let order = OrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377");
-    /// let pdf = client.guarantee_letter_pdf(&GuaranteeLetterRequest::new(order)).await?;
-    /// std::fs::write("guarantee.pdf", &pdf)?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[doc(alias = "/api/order/guarantee/letter")]
-    #[doc(alias = "getOrderContract")]
-    pub async fn guarantee_letter_pdf(&self, request: &GuaranteeLetterRequest) -> Result<Bytes> {
-        // Errors come as JSON, the letter as a PDF: a server that negotiates the
-        // answer's type must be allowed both.
-        let api = request
-            .api(PDF)?
-            .header(
-                ACCEPT,
-                HeaderValue::from_static("application/pdf, application/json"),
-            )
-            .max_body(MAX_PDF_BYTES);
-        let response = self.send_bytes(api).await?;
-        if is_pdf(&response) {
-            Ok(response.body)
-        } else {
-            let source = <serde_json::Error as serde::de::Error>::custom("the answer is not a PDF");
-            Err(Error::Decode(DecodeError::new(
-                Method::POST,
-                PDF,
-                response.status,
-                source,
-                &response.body,
-            )))
-        }
-    }
+monobank_core::endpoints! {
+    pub(crate) mod guarantee_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
 
     /// The guarantee letter of an order as data, to make your own document, with the
     /// bank's signature over it.
@@ -776,32 +764,180 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/v2/order/data/for/guarantee/letter")]
     #[doc(alias = "getOrderData_v2")]
-    pub async fn guarantee_letter(
-        &self,
-        request: &GuaranteeLetterRequest,
-    ) -> Result<GuaranteeLetter> {
-        self.send(request.api(DATA_V2)?).await
+    pub fn guarantee_letter(&self, request: &GuaranteeLetterRequest) -> GuaranteeLetter {
+        request.api(DATA_V2)?
     }
 
     /// The guarantee letter as data, without the store's contract in the header: the
-    /// older form of [`guarantee_letter`](Self::guarantee_letter).
+    /// older form of [`guarantee_letter`](crate::LinkClient::guarantee_letter).
     ///
     /// `POST /api/order/data/for/guarantee/letter`, deprecated by the bank.
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/harantiini-lysty/post--api--order--data--for--guarantee--letter).
     ///
     /// # Errors
     ///
-    /// As [`guarantee_letter`](Self::guarantee_letter).
+    /// As [`guarantee_letter`](crate::LinkClient::guarantee_letter).
+    #[doc(alias = "/api/order/data/for/guarantee/letter")]
     #[deprecated(
         note = "the bank deprecated /api/order/data/for/guarantee/letter; use `guarantee_letter`"
     )]
-    #[doc(alias = "/api/order/data/for/guarantee/letter")]
+    // The async and blocking forms run the deprecated pure call.
+    #[allow(deprecated)]
     #[doc(alias = "getOrderData")]
-    pub async fn guarantee_letter_v1(
+    pub fn guarantee_letter_v1(&self, request: &GuaranteeLetterRequest) -> GuaranteeLetter {
+        request.api(DATA_V1)?
+    }
+}
+
+/// The PDF call, outside the `endpoints!` list: the async client keeps returning
+/// `Bytes`, as before the calls layer, while the pure call and the blocking client
+/// return `Vec<u8>`.
+pub(crate) mod pdf_calls {
+    use super::*;
+
+    /// The guarantee letter of an order as a PDF document.
+    ///
+    /// `POST /api/order/guarantee/letter`, answered with `application/pdf`.
+    /// [Official docs](https://monobank.ua/api-docs/chast/servisy/harantiini-lysty/post--api--order--guarantee--letter).
+    ///
+    /// The bytes are as the bank sent them: a PDF, or, as go-monobank-sdk documents,
+    /// a signed PDF in CMS `SignedData` (`.p7s`); [`extract_pdf`] gives the PDF of
+    /// either (it does not verify the signature).
+    ///
+    /// Reads up to 50 MiB; a larger answer fails with
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), so a cut PDF is
+    /// never returned. Repeated after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 (no letter for this order); 401; 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the order id or a
+    ///   given invoice number is blank; nothing sent.
+    /// - [`Error::Decode`](crate::Error::Decode): a success answer whose body neither
+    ///   starts with `%PDF` nor is CMS `SignedData` (a signed PDF), such as a proxy's
+    ///   page; `Content-Type` decides nothing.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///
+    /// # Sending
+    ///
+    /// This form builds the request and the step that reads its answer, and sends
+    /// nothing; its errors are those found before sending (a blank id). Run the
+    /// [`Call`] with a front-end: `Client::guarantee_letter_pdf` is the async one, and
+    /// the blocking client has a method of the same name.
+    #[doc(alias = "/api/order/guarantee/letter")]
+    #[doc(alias = "getOrderContract")]
+    pub fn guarantee_letter_pdf(request: &GuaranteeLetterRequest) -> Result<Call<Vec<u8>>> {
+        // Errors come as JSON, the letter as a PDF: a server that negotiates the
+        // answer's type must be allowed both.
+        let api = request
+            .api(PDF)?
+            .header("accept", "application/pdf, application/json")
+            .max_body(MAX_PDF_BYTES);
+        Ok(Call::new(api, |answer: &Answer<'_>| {
+            if looks_like_letter(answer.body()) {
+                Ok(answer.body().to_vec())
+            } else {
+                let source = <serde_json::Error as serde::de::Error>::custom(
+                    "the answer is neither a PDF nor CMS SignedData",
+                );
+                Err(Error::Decode(DecodeError::new(
+                    Method::POST,
+                    PDF,
+                    answer.status(),
+                    source,
+                    answer.body(),
+                )))
+            }
+        }))
+    }
+}
+
+#[cfg(feature = "tokio")]
+impl Client {
+    /// The guarantee letter of an order as a PDF document.
+    ///
+    /// `POST /api/order/guarantee/letter`, answered with `application/pdf`.
+    /// [Official docs](https://monobank.ua/api-docs/chast/servisy/harantiini-lysty/post--api--order--guarantee--letter).
+    ///
+    /// The bytes are as the bank sent them: a PDF, or, as go-monobank-sdk documents,
+    /// a signed PDF in CMS `SignedData` (`.p7s`); [`extract_pdf`] gives the PDF of
+    /// either (it does not verify the signature).
+    ///
+    /// Reads up to 50 MiB; a larger answer fails with
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), so a cut PDF is
+    /// never returned. Repeated after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 (no letter for this order); 401; 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the order id or a
+    ///   given invoice number is blank; nothing sent.
+    /// - [`Error::Decode`](crate::Error::Decode): a success answer whose body neither
+    ///   starts with `%PDF` nor is CMS `SignedData` (a signed PDF), such as a proxy's
+    ///   page; `Content-Type` decides nothing.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_installment::guarantee::GuaranteeLetterRequest;
+    /// use monobank_installment::{Client, OrderId};
+    ///
+    /// # async fn run(client: Client) -> Result<(), Box<dyn std::error::Error>> {
+    /// let order = OrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377");
+    /// let pdf = client.guarantee_letter_pdf(&GuaranteeLetterRequest::new(order)).await?;
+    /// std::fs::write("guarantee.pdf", &pdf)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/api/order/guarantee/letter")]
+    #[doc(alias = "getOrderContract")]
+    pub async fn guarantee_letter_pdf(
         &self,
         request: &GuaranteeLetterRequest,
-    ) -> Result<GuaranteeLetter> {
-        self.send(request.api(DATA_V1)?).await
+    ) -> Result<bytes::Bytes> {
+        let pdf = self.send(pdf_calls::guarantee_letter_pdf(request)?).await?;
+        Ok(bytes::Bytes::from(pdf))
+    }
+}
+
+#[cfg(feature = "blocking")]
+impl blocking::Client {
+    /// The guarantee letter of an order as a PDF document.
+    ///
+    /// `POST /api/order/guarantee/letter`, answered with `application/pdf`.
+    /// [Official docs](https://monobank.ua/api-docs/chast/servisy/harantiini-lysty/post--api--order--guarantee--letter).
+    ///
+    /// The bytes are as the bank sent them: a PDF, or, as go-monobank-sdk documents,
+    /// a signed PDF in CMS `SignedData` (`.p7s`); [`extract_pdf`] gives the PDF of
+    /// either (it does not verify the signature).
+    ///
+    /// Reads up to 50 MiB; a larger answer fails with
+    /// [`Error::ResponseTooLarge`], so a cut PDF is
+    /// never returned. Repeated after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`]: 400 (no letter for this order); 401; 500.
+    /// - [`Error::InvalidRequest`]: the order id or a
+    ///   given invoice number is blank; nothing sent.
+    /// - [`Error::Decode`]: a success answer whose body neither starts with `%PDF` nor
+    ///   is CMS `SignedData` (a signed PDF), such as a proxy's page; `Content-Type`
+    ///   decides nothing.
+    /// - [`Error::Transport`],
+    ///   [`Error::ResponseTooLarge`].
+    ///
+    /// # Blocking
+    ///
+    /// The blocking form of `Client::guarantee_letter_pdf`: the same call, made on the
+    /// calling thread, which waits for the answer (and for the retries and the rate
+    /// limiter). It returns the PDF as `Vec<u8>`. Do not call it from an async task.
+    #[doc(alias = "/api/order/guarantee/letter")]
+    #[doc(alias = "getOrderContract")]
+    pub fn guarantee_letter_pdf(&self, request: &GuaranteeLetterRequest) -> Result<Vec<u8>> {
+        self.send(pdf_calls::guarantee_letter_pdf(request)?)
     }
 }
 

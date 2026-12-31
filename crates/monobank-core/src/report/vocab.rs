@@ -6,7 +6,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What kind of undocumented behaviour a report describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,13 +241,14 @@ pub(crate) const CONTENT_TYPES: [&str; 8] = [
 
 pub(crate) const OTHER_CONTENT_TYPE: &str = "other";
 
-/// The query parameters the SDKs' clients set: Go's list and the two only Rust sets
-/// (`requestId`, `withBalance`). A report names a parameter only when it is here.
-pub(crate) const QUERY_NAMES: [&str; 28] = [
+/// The query parameters the SDKs' clients set, this one's and go-monobank-sdk's. A report
+/// names a parameter only when it is here.
+pub(crate) const QUERY_NAMES: [&str; 29] = [
     "bookingStatus",
     "cancelRef",
     "cardToken",
     "code",
+    "cursor",
     "dateFrom",
     "dateTo",
     "direction",
@@ -277,17 +277,19 @@ pub(crate) const QUERY_NAMES: [&str; 28] = [
 
 /// The client options a Rust report may name, by their own names (the Worker's list
 /// also has Go's).
-pub(crate) const OPTION_NAMES: [&str; 10] = [
+pub(crate) const OPTION_NAMES: [&str; 12] = [
     "base-url",
     "client-identity",
     "connect-timeout",
     "http-client",
     "insecure-base-url",
+    "max-response-size",
     "proxy",
     "rate-limiter",
     "retry",
     "root-certificate",
     "timeout",
+    "user-agent",
 ];
 
 /// The values of `std::env::consts::OS` a report may give; any other build sends
@@ -339,6 +341,16 @@ pub(crate) const KNOWN_ARCH: [&str; 16] = [
     "x86_64",
 ];
 
+/// The fields whose unknown values a report says nothing of, not even their class or
+/// length: they describe a person. `edge/report/hidden.json` is the Worker's copy.
+pub(crate) const HIDDEN_VALUE_FIELDS: [&str; 2] = ["documentType", "gender"];
+
+/// Whether `path` (`accounts[].gender`) is at or inside one of [`HIDDEN_VALUE_FIELDS`].
+pub(crate) fn describes_a_person(path: &str) -> bool {
+    path.split('.')
+        .any(|name| HIDDEN_VALUE_FIELDS.contains(&name.trim_end_matches("[]")))
+}
+
 /// The statuses a webhook answer may have in a report.
 #[cfg_attr(
     not(feature = "autoreport"),
@@ -369,10 +381,46 @@ struct Vocabulary {
     )]
     fields: HashSet<String>,
     routes: HashMap<String, Route>,
-    /// Each listed route's flag for [`first_look`], found by path, then method: so the
-    /// check on every successful call neither allocates nor locks.
+    /// Each listed route's models for [`first_look`], found by path, then method: so
+    /// the check on every successful call neither allocates nor locks.
     #[serde(skip)]
-    looked: HashMap<String, Vec<(String, AtomicBool)>>,
+    looked: HashMap<String, Vec<(String, Looked)>>,
+}
+
+/// The models one place's answers were already looked at with: a slot each, taken on
+/// the first look. More than two is not expected; past four the caller tracks them.
+#[derive(Debug)]
+struct Looked([OnceLock<&'static str>; 4]);
+
+impl Looked {
+    const fn new() -> Self {
+        Self([const { OnceLock::new() }; 4])
+    }
+
+    /// Whether a look with `model` was taken, or none can be.
+    fn has(&self, model: &'static str) -> bool {
+        self.0.iter().any(|slot| slot.get() == Some(&model))
+            || self.0.iter().all(|slot| slot.get().is_some())
+    }
+
+    /// Whether this is the first look with `model`; `None` when the slots are taken by
+    /// other models.
+    fn first(&self, model: &'static str) -> Option<bool> {
+        for slot in &self.0 {
+            let mut taken_now = false;
+            let taken_by = slot.get_or_init(|| {
+                taken_now = true;
+                model
+            });
+            if taken_now {
+                return Some(true);
+            }
+            if *taken_by == model {
+                return Some(false);
+            }
+        }
+        None
+    }
 }
 
 fn vocabulary() -> Option<&'static Vocabulary> {
@@ -388,7 +436,7 @@ fn vocabulary() -> Option<&'static Vocabulary> {
                         .looked
                         .entry(path.to_owned())
                         .or_default()
-                        .push((method.to_owned(), AtomicBool::new(false)));
+                        .push((method.to_owned(), Looked::new()));
                 }
             }
             Some(vocabulary)
@@ -396,26 +444,31 @@ fn vocabulary() -> Option<&'static Vocabulary> {
         .as_ref()
 }
 
-/// Whether a listed route or webhook is looked at for new fields now: `Some(true)` the
-/// first time in the process, `Some(false)` after; `None` for a route the vocabulary
-/// does not list, which the caller tracks itself.
-pub(crate) fn first_look(method: Option<&str>, place: &str) -> Option<bool> {
-    // Each flag stands alone: it publishes nothing else, so Relaxed is enough.
-    static WEBHOOK_LOOKED: [AtomicBool; WEBHOOKS.len()] =
-        [const { AtomicBool::new(false) }; WEBHOOKS.len()];
-    let flag = match method {
-        None => WEBHOOKS
-            .iter()
-            .position(|w| *w == place)
-            .and_then(|at| WEBHOOK_LOOKED.get(at)),
+fn webhook_looks(kind: &str) -> Option<&'static Looked> {
+    static LOOKED: [Looked; WEBHOOKS.len()] = [const { Looked::new() }; WEBHOOKS.len()];
+    let at = WEBHOOKS.iter().position(|w| *w == kind)?;
+    LOOKED.get(at)
+}
+
+/// Whether the webhook `kind` was looked at already for new fields of `model`.
+pub(crate) fn webhook_looked_at(kind: &str, model: &'static str) -> bool {
+    webhook_looks(kind).is_none_or(|looked| looked.has(model))
+}
+
+/// Whether a listed route or webhook is looked at now for new fields of `model`:
+/// `Some(true)` the first time in the process, `Some(false)` after; `None` for a route
+/// the vocabulary does not list, which the caller tracks itself.
+pub(crate) fn first_look(method: Option<&str>, place: &str, model: &'static str) -> Option<bool> {
+    let looked = match method {
+        None => webhook_looks(place),
         Some(method) => vocabulary()?
             .looked
             .get(place)?
             .iter()
             .find(|(m, _)| m == method)
-            .map(|(_, flag)| flag),
+            .map(|(_, looked)| looked),
     }?;
-    Some(!flag.swap(true, Ordering::Relaxed))
+    looked.first(model)
 }
 
 /// The route `where` (`GET /personal/client-info`), if the vocabulary has it.
@@ -490,6 +543,24 @@ mod tests {
     }
 
     #[test]
+    fn the_hidden_fields_are_the_worker_s() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../edge/report/hidden.json");
+        let listed: Vec<String> =
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(listed, HIDDEN_VALUE_FIELDS);
+    }
+
+    /// The unofficial endpoints of the jars: no spec, so no statuses.
+    #[test]
+    fn the_jar_endpoints_are_listed_without_statuses() {
+        for place in ["GET /bank/jar/{longJarId}", "POST /api/handler"] {
+            let listed = route(place).unwrap();
+            assert_eq!(listed.client, "personal", "{place}");
+            assert!(listed.statuses.is_empty(), "{place}");
+        }
+    }
+
+    #[test]
     fn the_crate_copy_matches_the_worker_lists() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../edge/report/");
         let read = |name: &str| std::fs::read_to_string(format!("{root}{name}")).unwrap();
@@ -523,6 +594,12 @@ mod tests {
                 }
             }
         }
+        fn is_host(text: &str) -> bool {
+            !text.is_empty()
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        }
         let crates = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
         let mut files = Vec::new();
         for name in [
@@ -547,11 +624,15 @@ mod tests {
                 let path = &rest[..rest.find('"').unwrap()];
                 for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
                     let call = format!("{method} {path}");
-                    let named = text.match_indices(&call).any(|(i, _)| {
-                        text[i + call.len()..]
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_whitespace() || c == '`' || c == '?')
+                    // As `GET /path`, or with the host, `GET https://host/path`.
+                    let named = text.match_indices(path).any(|(i, _)| {
+                        let after = text[i + path.len()..].chars().next();
+                        let before = &text[..i];
+                        after.is_some_and(|c| c.is_whitespace() || c == '`' || c == '?')
+                            && (before.ends_with(&format!("{method} "))
+                                || before
+                                    .rsplit_once(&format!("{method} https://"))
+                                    .is_some_and(|(_, host)| is_host(host)))
                     });
                     if named {
                         checked += 1;
@@ -569,15 +650,20 @@ mod tests {
     #[test]
     fn a_listed_place_is_looked_at_once() {
         // A route and a webhook no other test looks at.
-        assert_eq!(first_look(Some("GET"), "/api/merchant/details"), Some(true));
-        assert_eq!(
-            first_look(Some("GET"), "/api/merchant/details"),
-            Some(false)
-        );
-        assert_eq!(first_look(Some("POST"), "/api/merchant/details"), None);
-        assert_eq!(first_look(Some("GET"), "/personal/PRIVATE"), None);
-        assert_eq!(first_look(None, "webhook:business"), Some(true));
-        assert_eq!(first_look(None, "webhook:business"), Some(false));
-        assert_eq!(first_look(None, "webhook:other"), None);
+        let route = "/api/merchant/details";
+        assert_eq!(first_look(Some("GET"), route, "A"), Some(true));
+        assert_eq!(first_look(Some("GET"), route, "A"), Some(false));
+        // Another model of the same place is looked at once too.
+        assert_eq!(first_look(Some("GET"), route, "B"), Some(true));
+        assert_eq!(first_look(Some("GET"), route, "B"), Some(false));
+        assert_eq!(first_look(Some("GET"), route, "C"), Some(true));
+        assert_eq!(first_look(Some("GET"), route, "D"), Some(true));
+        assert_eq!(first_look(Some("GET"), route, "E"), None);
+        assert_eq!(first_look(Some("GET"), route, "A"), Some(false));
+        assert_eq!(first_look(Some("POST"), route, "A"), None);
+        assert_eq!(first_look(Some("GET"), "/personal/PRIVATE", "A"), None);
+        assert_eq!(first_look(None, "webhook:business", "A"), Some(true));
+        assert_eq!(first_look(None, "webhook:business", "A"), Some(false));
+        assert_eq!(first_look(None, "webhook:other", "A"), None);
     }
 }

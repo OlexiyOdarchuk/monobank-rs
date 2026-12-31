@@ -12,12 +12,20 @@
 //! known field names. A visitor's own `expecting` text is not kept: it can name the
 //! SDK's types.
 
-use std::borrow::Cow;
-use std::cell::RefCell;
+use alloc::borrow::Cow;
+use alloc::collections::BTreeSet;
+use core::cell::RefCell;
+use core::fmt;
+#[cfg(feature = "tokio")]
+use core::fmt::Write as _;
+#[cfg(feature = "tokio")]
 use std::collections::HashSet;
-use std::fmt::{self, Write as _};
+#[cfg(feature = "std")]
+use std::sync::OnceLock;
+#[cfg(feature = "tokio")]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+#[cfg(feature = "tokio")]
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde::de::value::BorrowedStrDeserializer;
@@ -27,20 +35,27 @@ use serde::de::{
 use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 
+#[cfg(feature = "tokio")]
 use monobank_core::report::{KIND_UNPARSED, Report, Shape as FormShape, Undocumented};
 
 use super::StatementEvent;
-use super::event::{STATEMENT_ITEM, hex};
-use super::relay::body_text;
+use super::event::{STATEMENT_ITEM, blank_id, hex};
+use super::payment::{Head as Keys, Unique, Whole};
+use super::text::body_text;
+use crate::payment::PaymentStatus;
+use crate::prelude::*;
 
+#[cfg(feature = "tokio")]
 /// The note that ends a shape cut to fit the link: a member in an object, an element
 /// in an array, so the shape stays JSON.
 const CUT: &str = "cut to fit the link";
 
+#[cfg(feature = "tokio")]
 /// Room the shape writer keeps free for a member (a known key and a type name), the
 /// note and the brackets it still has to close.
 const SHAPE_ROOM: usize = 128;
 
+#[cfg(feature = "tokio")]
 /// How many bodies [`UnparsedEvent::first_ignored`] remembers, so a stream of new
 /// bodies cannot grow memory without end.
 const MAX_IGNORED: usize = 1024;
@@ -55,8 +70,8 @@ const MAX_DEPTH: usize = 128;
 const MAX_PATH: usize = 160;
 
 /// A signed webhook event this SDK could not parse: a value of another JSON type than
-/// the SDK expects (a fractional `amount`, `mcc: null`), a field missing, or a body
-/// that is not JSON. The bank signed it, so the receiver answers it 200 once your
+/// the SDK expects (a fractional `amount`, `currencyCode: null`), a field it needs
+/// missing, or a body that is not JSON. The bank signed it, so the receiver answers it 200 once your
 /// handler succeeds, as any event, rather than 400, which would bring it back twice
 /// and then switch the webhook off.
 ///
@@ -74,7 +89,8 @@ pub struct UnparsedEvent {
     /// Whether the app looked at the event (its body, reason or report), shared by
     /// clones. A handler that drops it unseen (a wildcard arm) gets the report logged.
     /// Relaxed: it publishes nothing but itself, and the receiver reads it after the
-    /// handler's future (or task) has finished.
+    /// handler's future (or task) has finished. Only with the receiver (`tokio`).
+    #[cfg(feature = "tokio")]
     seen: Arc<AtomicBool>,
 }
 
@@ -96,6 +112,7 @@ impl UnparsedEvent {
             body: body.to_vec(),
             reason: reason_of(body),
             digest: hex(&Sha256::digest(body)),
+            #[cfg(feature = "tokio")]
             seen: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -144,6 +161,7 @@ impl UnparsedEvent {
     ///     let _link = report.issue_url();
     /// }
     /// ```
+    #[cfg(feature = "tokio")]
     #[must_use]
     pub fn report(&self) -> Report {
         self.mark_seen();
@@ -156,16 +174,19 @@ impl UnparsedEvent {
         format!("body|{}", self.digest)
     }
 
+    #[cfg(feature = "tokio")]
     /// The reason, without counting as the app's look at it.
     pub(crate) fn unseen_reason(&self) -> &str {
         &self.reason
     }
 
+    #[cfg(feature = "tokio")]
     /// The body, without counting as the app's look at it.
     pub(crate) fn unseen_body(&self) -> &[u8] {
         &self.body
     }
 
+    #[cfg(feature = "tokio")]
     /// The report, without counting as the app's look at it.
     pub(crate) fn unseen_report(&self) -> Report {
         let text = body_text(&self.body);
@@ -202,6 +223,7 @@ impl UnparsedEvent {
         .report()
     }
 
+    #[cfg(feature = "tokio")]
     /// Whether this is the first body of its kind the app ignored in this process:
     /// `true` once per body, for up to [`MAX_IGNORED`] bodies, then `false`.
     pub(crate) fn first_ignored(&self) -> bool {
@@ -209,6 +231,7 @@ impl UnparsedEvent {
         self.first_in(IGNORED.get_or_init(Mutex::default))
     }
 
+    #[cfg(feature = "tokio")]
     /// Remembers this body in `ignored`; `true` if it was not there and there was room.
     fn first_in(&self, ignored: &Mutex<HashSet<String>>) -> bool {
         // Nothing that holds the lock can panic midway: a poisoned set is still whole.
@@ -218,6 +241,7 @@ impl UnparsedEvent {
             && ignored.insert(self.digest.clone())
     }
 
+    #[cfg(feature = "tokio")]
     /// What `Receiver::handle` logs at `warn` when the handler ignored the event: the
     /// report, with its long link, for the `first` time the body came (the bank
     /// redelivers and the relay repeats), a short line with the reason after that.
@@ -237,13 +261,16 @@ impl UnparsedEvent {
         }
     }
 
+    #[cfg(feature = "tokio")]
     /// Whether the app looked at this event or a clone of it.
     pub(crate) fn was_seen(&self) -> bool {
         self.seen.load(Ordering::Relaxed)
     }
 
-    /// Counts as the app's look at it, so no report is logged.
+    /// Counts as the app's look at it, so no report is logged. Nothing without the
+    /// receiver (`tokio`), which is what reads it.
     pub(crate) fn mark_seen(&self) {
+        #[cfg(feature = "tokio")]
         self.seen.store(true, Ordering::Relaxed);
     }
 }
@@ -274,26 +301,40 @@ fn known_key(key: &str) -> bool {
 }
 
 /// The JSON field names of the webhook's models: the envelope's `type` and `data`, and
-/// every name [`StatementEvent`]'s derived `Deserialize` asks for, read from it by a
+/// every name the derived `Deserialize` of [`StatementEvent`] and [`PaymentStatus`] asks for, read from it by a
 /// [`Probe`], so a field added to a model is known without a list to keep up.
-fn known_keys() -> &'static HashSet<&'static str> {
-    static KEYS: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    KEYS.get_or_init(|| {
-        let keys = RefCell::new(HashSet::from(["type", "data"]));
-        // It ends in an error by design: only the names it asked for matter.
-        let _ = StatementEvent::deserialize(Probe {
-            keys: &keys,
-            depth: 0,
-        });
-        keys.into_inner()
-    })
+#[cfg(feature = "std")]
+fn known_keys() -> &'static BTreeSet<&'static str> {
+    static KEYS: OnceLock<BTreeSet<&'static str>> = OnceLock::new();
+    KEYS.get_or_init(probe_keys)
+}
+
+/// Without `std` there is no `OnceLock` to keep the set in, so it is made again for each
+/// key: only for a body that did not parse, from a few dozen field names.
+#[cfg(not(feature = "std"))]
+fn known_keys() -> BTreeSet<&'static str> {
+    probe_keys()
+}
+
+fn probe_keys() -> BTreeSet<&'static str> {
+    let keys = RefCell::new(BTreeSet::from(["type", "data"]));
+    // Each ends in an error by design: only the names it asked for matter.
+    let _ = StatementEvent::deserialize(Probe {
+        keys: &keys,
+        depth: 0,
+    });
+    let _ = PaymentStatus::deserialize(Probe {
+        keys: &keys,
+        depth: 0,
+    });
+    keys.into_inner()
 }
 
 /// A deserializer that records the field names a type's `Deserialize` asks for: each
 /// struct gets every one of its fields, with a probe as the value, so nested structs
 /// are asked too. Scalars get a zero or an empty string.
 struct Probe<'k> {
-    keys: &'k RefCell<HashSet<&'static str>>,
+    keys: &'k RefCell<BTreeSet<&'static str>>,
     depth: usize,
 }
 
@@ -391,7 +432,7 @@ impl<'de> SeqAccess<'de> for ProbeSeq<'_> {
 }
 
 struct ProbeMap<'k> {
-    fields: std::slice::Iter<'static, &'static str>,
+    fields: core::slice::Iter<'static, &'static str>,
     probe: Probe<'k>,
 }
 
@@ -416,6 +457,7 @@ impl<'de> MapAccess<'de> for ProbeMap<'_> {
     }
 }
 
+#[cfg(feature = "tokio")]
 /// The body with every value replaced by its JSON type, as JSON of at most `limit`
 /// bytes (ASCII only). A longer one is cut: its innermost open object or array gets a
 /// last member `"...":"cut to fit the link"` or element `"cut to fit the link"`, and
@@ -431,11 +473,13 @@ fn shape_of(root: &Node<'_>, limit: usize) -> String {
     shape.out
 }
 
+#[cfg(feature = "tokio")]
 /// The event types whose name the shape shows, as go-monobank-sdk does: any other
 /// `type` value is `"?"`, as an id of letters only (an account id such as
 /// `kKGVoZuHWzqVoZuH`) looks like a name.
 const KNOWN_TYPES: [&str; 1] = [STATEMENT_ITEM];
 
+#[cfg(feature = "tokio")]
 struct Shape {
     out: String,
     limit: usize,
@@ -444,6 +488,7 @@ struct Shape {
     cut: bool,
 }
 
+#[cfg(feature = "tokio")]
 impl Shape {
     /// Whether another member or element fits with room for the note and the brackets;
     /// once one did not, none does.
@@ -562,6 +607,7 @@ impl<'a> Node<'a> {
     }
 
     /// The JSON kind, as the shape writes it.
+    #[cfg(feature = "tokio")]
     fn kind(&self) -> &'static str {
         match self {
             Self::Null => "null",
@@ -625,11 +671,11 @@ impl<'de> Visitor<'de> for KeyText {
     }
 
     fn visit_borrowed_bytes<E>(self, key: &'de [u8]) -> Result<Self::Value, E> {
-        Ok(std::str::from_utf8(key).ok().map(Cow::Borrowed))
+        Ok(core::str::from_utf8(key).ok().map(Cow::Borrowed))
     }
 
     fn visit_bytes<E>(self, key: &[u8]) -> Result<Self::Value, E> {
-        Ok(std::str::from_utf8(key)
+        Ok(core::str::from_utf8(key)
             .ok()
             .map(|key| Cow::Owned(key.to_owned())))
     }
@@ -655,7 +701,7 @@ fn reason_of(body: &[u8]) -> String {
         None => "the body is not JSON".to_owned(),
         Some(Some(reason)) => reason,
         // `parse` refused what this reading accepts: say what can be said.
-        Some(None) if std::str::from_utf8(body).is_err() => {
+        Some(None) if core::str::from_utf8(body).is_err() => {
             "the body holds bytes that are not UTF-8".to_owned()
         }
         Some(None) => "the body could not be read".to_owned(),
@@ -671,21 +717,32 @@ fn find(root: &Node<'_>) -> Option<Mismatch> {
     }
     #[derive(Deserialize)]
     struct Body<T> {
-        #[allow(dead_code, reason = "only decoded, for its errors")]
         data: T,
     }
     #[derive(Deserialize)]
     struct Other {
         #[allow(dead_code, reason = "only decoded, for its errors")]
-        data: Option<serde_json::Value>,
+        data: Option<Unique>,
     }
 
+    if Keys::deserialize(De::root(root)).is_ok_and(|keys| keys.is_payment()) {
+        return match Whole::deserialize(De::root(root)) {
+            Ok(whole) => whole
+                .blank()
+                .map(|field| Mismatch::new(What::Empty(field)))
+                .or_else(|| PaymentStatus::deserialize(De::root(root)).err()),
+            Err(mismatch) => Some(mismatch),
+        };
+    }
     let head = match Head::deserialize(De::root(root)) {
         Ok(head) => head,
         Err(mismatch) => return Some(mismatch),
     };
     if head.event_type == STATEMENT_ITEM {
-        Body::<StatementEvent>::deserialize(De::root(root)).err()
+        match Body::<StatementEvent>::deserialize(De::root(root)) {
+            Ok(body) => blank_id(&body.data).map(|field| Mismatch::new(What::Empty(field))),
+            Err(mismatch) => Some(mismatch),
+        }
     } else {
         Other::deserialize(De::root(root)).err()
     }
@@ -762,6 +819,8 @@ enum What {
     Field,
     Missing(&'static str),
     Repeated(&'static str),
+    /// The whole path of a text that must say something.
+    Empty(&'static str),
     OutOfRange,
     NotUnicode,
     Deep,
@@ -816,6 +875,7 @@ impl Mismatch {
             What::Field => format!("{path}: a field this SDK does not accept"),
             What::Missing(name) => format!("{}: missing", field(name)),
             What::Repeated(name) => format!("{}: repeated", field(name)),
+            What::Empty(name) => format!("{name}: empty"),
             What::OutOfRange => format!("{path}: a number out of range"),
             What::NotUnicode => format!("{path}: a string that is not valid Unicode"),
             What::Deep => format!("{path}: nested deeper than {MAX_DEPTH} levels"),
@@ -840,7 +900,7 @@ impl fmt::Display for Mismatch {
     }
 }
 
-impl std::error::Error for Mismatch {}
+impl core::error::Error for Mismatch {}
 
 impl de::Error for Mismatch {
     fn custom<T: fmt::Display>(_message: T) -> Self {
@@ -1029,7 +1089,7 @@ impl<'n, 'a: 'n> Deserializer<'n> for De<'n, 'a> {
 }
 
 struct Seq<'n, 'a, 'p> {
-    items: std::iter::Enumerate<std::slice::Iter<'n, Node<'a>>>,
+    items: core::iter::Enumerate<core::slice::Iter<'n, Node<'a>>>,
     path: &'p Path,
 }
 
@@ -1054,7 +1114,7 @@ impl<'n, 'a: 'n> SeqAccess<'n> for Seq<'n, 'a, '_> {
 }
 
 struct Map<'n, 'a, 'p> {
-    members: std::slice::Iter<'n, (Option<Cow<'a, str>>, Node<'a>)>,
+    members: core::slice::Iter<'n, (Option<Cow<'a, str>>, Node<'a>)>,
     /// The value of the key just read, and its path.
     value: Option<(&'n Node<'a>, Path)>,
     path: &'p Path,
@@ -1156,16 +1216,12 @@ mod tests {
             "data.statementItem.amount: expected an integer, got a string"
         );
         assert_eq!(
-            reason(&item(r#""mcc":null"#)),
-            "data.statementItem.mcc: expected an integer, got null"
+            reason(&item(r#""amount":null"#)),
+            "data.statementItem.amount: expected an integer, got null"
         );
         assert_eq!(
-            reason(&item(r#""mcc":70000"#)),
-            "data.statementItem.mcc: an integer this SDK does not accept"
-        );
-        assert_eq!(
-            reason(&item(r#""hold":"no""#)),
-            "data.statementItem.hold: expected a boolean, got a string"
+            reason(&item(r#""currencyCode":70000"#)),
+            "data.statementItem.currencyCode: an integer this SDK does not accept"
         );
         // Out of jiff's range: jiff's message quotes the number, so it is dropped.
         assert_eq!(
@@ -1296,7 +1352,7 @@ mod tests {
         assert_eq!(s, inner);
         assert!(shape(b"nope", full).is_none());
         // Cut, it is still JSON and says so, in an object or in an array.
-        let body = item(r#""hold":1.5"#);
+        let body = item(r#""amount":1.5"#);
         for limit in [0, 10, 130, 200, 300] {
             let s = shape(body.as_bytes(), limit).unwrap();
             assert!(s.len() <= limit.max(SHAPE_ROOM), "{limit}: {s}");
@@ -1498,7 +1554,7 @@ mod tests {
             .map(|at| format!(r#"{{"amount":[1,true,null,{at}]}}"#))
             .collect();
         // Spliced in by hand: `item` splits its fields at `,"`.
-        let body = item(r#""hold":1.5"#).replace(
+        let body = item(r#""amount":1.5"#).replace(
             r#""balance":10050000"#,
             &format!(r#""balance":10050000,"extra":[{}]"#, fields.join(",")),
         );
@@ -1520,12 +1576,12 @@ mod tests {
         // The other fields are whole.
         assert_eq!(
             param(&url, "reason"),
-            "data.statementItem.hold: expected a boolean, got a number with a fraction or \
+            "data.statementItem.amount: expected an integer, got a number with a fraction or \
              an exponent"
         );
         assert_eq!(
             param(&url, "title"),
-            "Undocumented behaviour: unparsed webhook:statement (data.statementItem.hold)"
+            "Undocumented behaviour: unparsed webhook:statement (data.statementItem.amount)"
         );
         // A small event is not cut.
         let url = UnparsedEvent::from_body(item(r#""amount":1.5"#).as_bytes())

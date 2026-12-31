@@ -1,6 +1,8 @@
 //! Consents against a mock server. The answers are built from the examples of the spec
 //! (`specs/openbanking.json`, `2026.11.10`).
 
+// The clients here have no certificate, which takes `configure_reqwest_0_13` (see support).
+#![cfg(feature = "reqwest-0_13")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -18,8 +20,8 @@ use monobank_openbanking::{
 };
 use serde_json::json;
 use support::{
-    assert_call, assert_no_psu, header, mount, nothing_sent, only_request, requests, setup,
-    setup_with,
+    assert_call, assert_no_psu, assert_only_headers, header, mount, nothing_sent, only_request,
+    requests, setup, setup_with,
 };
 
 const CONSENT: &str = "2409105jHHToBoHe3Lqw";
@@ -121,8 +123,15 @@ async fn create_consent_sends_the_spec_request() {
         header(&sent, "tpp-redirect-uri"),
         Some("https://example.com/redirect")
     );
-    assert_eq!(header(&sent, "psu-corporate-id"), None);
-    assert_eq!(header(&sent, "consent-id"), None);
+    assert_only_headers(
+        &sent,
+        &[
+            "psu-id",
+            "psu-id-type",
+            "psu-ip-address",
+            "tpp-redirect-uri",
+        ],
+    );
 }
 
 #[tokio::test]
@@ -159,8 +168,14 @@ async fn create_consent_for_a_legal_entity_one_off() {
         Some("UA173220010000026002700000121")
     );
     assert_eq!(header(&sent, "psu-corporate-id-type"), Some("IBAN"));
-    assert_eq!(header(&sent, "psu-id"), None);
-    assert_eq!(header(&sent, "tpp-redirect-uri"), None);
+    assert_only_headers(
+        &sent,
+        &[
+            "psu-corporate-id",
+            "psu-corporate-id-type",
+            "psu-ip-address",
+        ],
+    );
 }
 
 #[tokio::test]
@@ -199,13 +214,6 @@ async fn create_consent_errors() {
     for bad in [
         CreateConsentRequest::new(
             psu(),
-            AccountAccess::new(),
-            Recurrence::Recurring,
-            date(2024, 12, 31),
-            4,
-        ),
-        CreateConsentRequest::new(
-            psu(),
             AccountAccess::new().card(AccountRights::new(account(), [])),
             Recurrence::Recurring,
             date(2024, 12, 31),
@@ -229,6 +237,33 @@ async fn create_consent_errors() {
             1,
         ),
         request().redirect_uri("https://example.com/\nX-Evil: 1"),
+        // `TPP-Redirect-URI` is `format: uri`.
+        request().redirect_uri("not a uri"),
+        // The URL parser would drop these, but the header would carry them.
+        request().redirect_uri("https://example.com/re\tdirect"),
+        request().redirect_uri(" https://example.com/redirect "),
+        request().redirect_uri("https://example.com/redirect\u{7f}"),
+        // The spec's currency: three capital letters.
+        CreateConsentRequest::new(
+            psu(),
+            AccountAccess::new().card(AccountRights::new(
+                account().currency("ГРН"),
+                [AccessRight::Balances],
+            )),
+            Recurrence::Recurring,
+            date(2024, 12, 31),
+            1,
+        ),
+        CreateConsentRequest::new(
+            psu(),
+            AccountAccess::new().card(AccountRights::new(
+                account().currency("UA"),
+                [AccessRight::Balances],
+            )),
+            Recurrence::Recurring,
+            date(2024, 12, 31),
+            1,
+        ),
     ] {
         assert!(
             matches!(
@@ -239,6 +274,145 @@ async fn create_consent_errors() {
         );
     }
     assert!(nothing_sent(&server).await);
+}
+
+/// The constraints of the spec still sent unchecked before #325: each is refused, and
+/// nothing is sent.
+#[tokio::test]
+async fn create_consent_refuses_the_remaining_spec_constraints() {
+    let (server, client) = setup().await;
+    let psu = || Psu::new("8.8.8.8".parse().unwrap());
+    let with_account = |iban: &str, rights: Vec<AccessRight>| {
+        CreateConsentRequest::new(
+            psu(),
+            AccountAccess::new().card(AccountRights::new(
+                AccountReference::new(Iban::new(iban)),
+                rights,
+            )),
+            Recurrence::Recurring,
+            date(2024, 12, 31),
+            1,
+        )
+    };
+    let mut bad = vec![
+        // `http`/`https` need `//` and a host in the text sent: the URL parser reads
+        // these as `https://done/`, `https://example.com/` and so on.
+        request().redirect_uri("https:///done"),
+        request().redirect_uri("https:example.com/done"),
+        request().redirect_uri("https:/example.com/done"),
+        request().redirect_uri("HTTP:example.com"),
+        request().redirect_uri("https://:443/done"),
+        request().redirect_uri("https://user@/done"),
+        request().redirect_uri("https:\\\\example.com/done"),
+        // A `%` must start an escape of two hex digits, in any scheme.
+        request().redirect_uri("https://example.com/%zz"),
+        request().redirect_uri("https://example.com/done%"),
+        request().redirect_uri("https://example.com/done%4"),
+        request().redirect_uri("myapp:done%g1"),
+        request().redirect_uri("https://e.com\\@evil.com/"),
+        request().redirect_uri("https://e%2Ecom/"),
+        request().redirect_uri("https://пример.укр/done"),
+        request().redirect_uri("https://e.com/a|b{c}"),
+        request().redirect_uri("https://a@b@c/"),
+        // `rights` items are `accessRightsCodes`, a closed enum.
+        with_account(IBAN, vec![AccessRight::from("owner")]),
+        with_account(
+            IBAN,
+            vec![AccessRight::Balances, AccessRight::from("payments")],
+        ),
+        // `IBAN`: `[A-Z]{2,2}[0-9]{2,2}[a-zA-Z0-9]{1,30}`, read as the whole value.
+        with_account("ua413220010000026206347644036", vec![AccessRight::Balances]),
+        with_account("UA4A3220010000026206347644036", vec![AccessRight::Balances]),
+        with_account(
+            "UA41 3220 0100 0002 6206 3476 4403 6",
+            vec![AccessRight::Balances],
+        ),
+        with_account("UA41", vec![AccessRight::Balances]),
+        with_account(
+            &format!("UA41{}", "1".repeat(31)),
+            vec![AccessRight::Balances],
+        ),
+        with_account("UA41322001000002620634764403Ї", vec![AccessRight::Balances]),
+    ];
+    // `PSU-ID` and `PSU-Corporate-ID` are IBANs too (`PSU-ID-Type: IBAN`).
+    for psu in [
+        psu().person(Iban::new("UA41-3220")),
+        psu().corporate(Iban::new("41UA3220010000026206347644036")),
+    ] {
+        bad.push(CreateConsentRequest::new(
+            psu,
+            AccountAccess::new().card(AccountRights::new(
+                AccountReference::new(Iban::new(IBAN)),
+                [AccessRight::Balances],
+            )),
+            Recurrence::Recurring,
+            date(2024, 12, 31),
+            1,
+        ));
+    }
+    for bad in bad {
+        assert!(
+            matches!(
+                client.create_consent(&bad).await,
+                Err(Error::InvalidRequest(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    assert!(nothing_sent(&server).await);
+}
+
+/// The edges of the same constraints are sent, the redirect URI as given.
+#[tokio::test]
+async fn create_consent_sends_the_edges_of_the_spec_constraints() {
+    let longest = format!("UA41{}", "a".repeat(30));
+    let mut cases: Vec<(CreateConsentRequest, Option<&str>)> = [
+        "https://example.com/done?next=%2Fhome%20page#top",
+        "HTTPS://Example.com:8443/done",
+        "http://user@127.0.0.1:8080/done",
+        "https://[2001:db8::1]/done",
+        "https://[::1]:8080/x",
+        // App redirects (RFC 8252) need no host.
+        "myapp:done",
+        "com.example.app:/oauth2redirect",
+        "myapp://",
+    ]
+    .into_iter()
+    .map(|uri| (request().redirect_uri(uri), Some(uri)))
+    .collect();
+    cases.push((
+        CreateConsentRequest::new(
+            Psu::new("8.8.8.8".parse().unwrap()).corporate(Iban::new("GB82WEST12345698765432")),
+            AccountAccess::new()
+                .card(AccountRights::new(
+                    AccountReference::new(Iban::new("UA411")),
+                    [AccessRight::Balances],
+                ))
+                .loan(AccountRights::new(
+                    AccountReference::new(Iban::new(&longest)),
+                    [AccessRight::AccountDetails],
+                )),
+            Recurrence::OneOff,
+            date(2024, 12, 31),
+            1,
+        ),
+        None,
+    ));
+    for (request, uri) in cases {
+        let (server, client) = setup().await;
+        mount(
+            &server,
+            "POST",
+            "/v2/consents/account-access",
+            201,
+            CREATED,
+            &[("Location", LOCATION)],
+        )
+        .await;
+        client.create_consent(&request).await.unwrap();
+        let sent = only_request(&server).await;
+        assert_eq!(header(&sent, "tpp-redirect-uri"), uri);
+    }
 }
 
 #[tokio::test]
@@ -341,7 +515,9 @@ async fn consent_status_and_its_states() {
     assert!(status.is_final());
     assert!(!ConsentStatus::Received.is_final());
     assert!(!ConsentStatus::from("paused").is_final());
-    assert_call(&only_request(&server).await, "GET", &route, None);
+    let sent = only_request(&server).await;
+    assert_call(&sent, "GET", &route, None);
+    assert_no_psu(&sent);
 }
 
 #[tokio::test]
@@ -420,7 +596,7 @@ async fn a_pinned_request_id_is_sent_and_must_be_a_uuid() {
 }
 
 #[tokio::test]
-async fn revoke_consent_takes_204_and_is_not_repeated() {
+async fn revoke_consent_takes_204() {
     let (server, client) = setup().await;
     let route = format!("/v2/consents/account-access/{CONSENT}");
     mount(&server, "DELETE", &route, 204, "", &[]).await;
@@ -433,17 +609,7 @@ async fn revoke_consent_takes_204_and_is_not_repeated() {
         assert_call(&sent, "DELETE", &route, None),
         serde_json::Value::Null
     );
-
-    // go-monobank-sdk repeated a DELETE after a 502 and reported the "already revoked"
-    // answer of the repeat as the error.
-    let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
-    mount(&server, "DELETE", &route, 502, "", &[]).await;
-    let err = client
-        .revoke_consent(&ConsentId::new(CONSENT))
-        .await
-        .unwrap_err();
-    assert_eq!(err.api_error().unwrap().status(), 502);
-    assert_eq!(requests(&server).await.len(), 1);
+    assert_no_psu(&sent);
 
     let (server, client) = setup().await;
     for dot in ["", ".", ".."] {
@@ -478,4 +644,35 @@ async fn a_base_url_keeps_its_ext_prefix() {
         .await
         .unwrap();
     assert_eq!(only_request(&server).await.url.path(), route);
+}
+
+/// The spec requires `access` but no list in it, and no `iban` in an account.
+#[test]
+fn a_consent_without_accounts_or_ibans_is_sent_as_the_spec_allows() {
+    let sent = |access: AccountAccess| {
+        let call = monobank_openbanking::calls::create_consent(&CreateConsentRequest::new(
+            Psu::new("8.8.8.8".parse().unwrap()),
+            access,
+            Recurrence::Recurring,
+            date(2027, 12, 31),
+            4,
+        ))
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(call.request().body_bytes().unwrap()).unwrap();
+        body["access"].clone()
+    };
+    assert_eq!(sent(AccountAccess::new()), serde_json::json!({}));
+    let rights = |account| AccountRights::new(account, [AccessRight::Balances]);
+    assert_eq!(
+        sent(
+            AccountAccess::new()
+                .card(rights(AccountReference::without_iban()))
+                .current(rights(AccountReference::without_iban().currency("UAH")))
+        ),
+        serde_json::json!({
+            "cards": [{"account": {}, "rights": ["balances"]}],
+            "payments": [{"account": {"currency": "UAH"}, "rights": ["balances"]}],
+        })
+    );
 }

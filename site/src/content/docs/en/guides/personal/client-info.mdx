@@ -31,8 +31,9 @@ whose `Debug` prints `***`.
 
 ## The client
 
-`Client::new` never fails and does no I/O. An empty token, or one an HTTP header cannot
-carry, is reported by the first call as `Error::InvalidRequest`. The client is cheap to
+`Client::new` never fails and does no I/O. An empty token, one with a space or
+line break at an end, or one an HTTP header cannot carry gives `Error::InvalidRequest` on the
+first call, and with a builder already in `build()`. The client is cheap to
 clone (clones share the connection pool and the rate limiter): make one when the program
 starts and share it.
 
@@ -47,12 +48,17 @@ starts and share it.
 | `permissions` | One letter per permission of the token, such as `"psfj"`. The spec does not list the letters. |
 | `web_hook_url` | The address the bank sends your transactions to, if one is set. |
 | `managed_clients` | Clients who gave you, as their accountant, access to their sole-proprietor accounts. |
-| `is_adult` | With grant `A`, whether the client is at least 18. Without it the value is `None`. |
+| `is_adult` | With grant `A`, whether the client is at least 18; `false` means under 18 or a date of birth the bank does not know (corporate spec v261113). Without the grant the value is `None`. |
 | `name`, `client_id` | Who you are. Personal data. |
 
-Amounts are fields of minor units (`account.balance` is an `i64`), and every amount has a
-method of the same name that gives a `Money` in the account's currency: `account.balance()`,
-`account.credit_limit()`. Use the methods. A balance of `12550` is `125.50 UAH`.
+Amounts are fields of minor units (`account.balance` is an `Option<i64>`), and every amount
+has a method of the same name that gives a `Money` in the account's currency:
+`account.balance()`, `account.credit_limit()`. Use the methods. A balance of `12550` is
+`125.50 UAH`.
+
+Only the ids are always there. A field that the bank leaves out, or sends in a form the SDK
+cannot read, is `None`, and the rest of the answer is still read. `None` is not zero: show
+that the balance is unknown.
 
 ## The account you mean
 
@@ -105,12 +111,17 @@ your accounts and jars to `url`. The rules of the bank, as the SDK documents the
   address is accepted and saved, and later events go to it. Three developers reported a
   successful response without a saved URL, so even after `200 ok`, compare
   `client_info().await?.web_hook_url` with the URL you sent. Respect the 60-second limit.
-- Each event is then a `POST` that must be answered `200` **within 5 seconds**. The bank
-  tries again after 60 and after 600 seconds, and after the third failure turns the
-  webhook off. Asked about delivery attempts, monobank's support answered "after three
-  attempts" on 2026-12-23. Call `set_webhook` again to turn it back on.
+- Each event is then a `POST` that must be answered `200` **within 5 seconds**. With no
+  reply, the bank tries again after 60 and after 600 seconds, and after the third failure
+  turns the webhook off. The spec does not say whether an answer other than `200` is
+  followed by another attempt. Asked about delivery attempts, monobank's support answered
+  "after three attempts" on 2026-12-23. Call `set_webhook` again to turn it back on.
 - Events of a managed client's accounts are not sent.
-- The bank accepts an empty `webHookUrl` for removal. The SDK setter rejects empty URLs.
+- `Client::delete_webhook()` turns the webhook off: it sends an empty `webHookUrl`, as the
+  spec describes. `set_webhook` refuses an empty URL. A token has one webhook, so this
+  turns delivery off for every program on the token, including a relay registered with
+  the bank and all its targets. What `client_info().web_hook_url` shows afterwards has
+  not been checked against the bank.
 - A token has one webhook address: a new call replaces the old one.
 - The call is not retried. If it fails with `Error::Transport` the webhook may or may not
   be set: read `ClientInfo::web_hook_url` to know.
@@ -118,7 +129,9 @@ your accounts and jars to `url`. The rules of the bank, as the SDK documents the
 Never act on a webhook you did not verify: the bank signs every event, and anyone can post
 to your URL. `monobank::personal::webhook::Receiver` does the checking for you: it verifies
 the signature, limits the body, filters redelivered events and hands your code a
-`WebhookEvent` (with the `axum` feature, `Receiver::into_router` is a ready `axum::Router`).
+`WebhookEvent` (with the `axum` feature, `Receiver::into_router` is a ready `axum::Router`;
+with the `actix-web` feature, `Receiver::into_actix_resource` is a ready `actix_web::Resource`,
+[below](#a-receiver-on-actix-web)).
 The bank signs the events of every customer with one key, so a signed event can be about
 an account that is not yours. An app that handles only some accounts names them with
 `ReceiverBuilder::accounts`: events of other accounts are answered `200` and do not reach
@@ -149,11 +162,31 @@ Developers also reported these behaviours:
 A complete receiver is in the guide [Payments into a jar](/rust/en/guides/personal/jar-payments/).
 For another framework or API, `monobank::webhook` has the pieces a receiver is built from:
 `KeyCache` for the bank's key, `Deduper` (with `MemoryDeduper`), `check_body_size`,
-`handle_with` and `WebhookError`, which knows the status to answer with.
+`handle_with` and `WebhookError`, which knows the status to answer with. If your server
+reads the body for `Receiver::handle` itself, report a body it refused while reading
+to the receiver: `refuse_too_large()` (413) or `refuse_incomplete_body()` (408, the
+body broke off or timed out). The refusal then reaches the log and `on_rejected`; the acquiring,
+Покупка частинами and corp-api receivers do the same.
+
+### A receiver on actix-web
+
+With the `actix-web` feature (`cargo add monobank --features actix-web`), the receiver gives
+a ready `actix_web::Resource` at an address with a secret segment: GET answers `200` (the
+bank's check of the address), POST checks the event and runs the handler, other methods get
+`405`. The answers, the body limit and `on_rejected` are those of the axum router. The
+handler:
+
+<Example example="monobank/webhooks_actix#personal" />
+
+actix-web builds the app once per worker thread, so clone the receiver into the
+`HttpServer::new` factory. Each POST runs in a tokio task of its own, so the handler runs to
+the end even when the bank stops waiting. A server with every receiver of the SDK:
+
+<Example example="monobank/webhooks_actix#server" />
 
 ## Events the SDK cannot read
 
-When the bank changes its format (a fractional amount, `mcc: null`, a field of another
+When the bank changes its format (a fractional amount, `amount: null`, a field of another
 type), the SDK may fail to parse an event that the bank did sign. The receiver does not
 refuse it: an error answer would bring the event back twice and then switch the webhook off,
 for every program on the token. Your handler gets it as `WebhookEvent::Unparsed`, with the
@@ -166,7 +199,7 @@ Store the body and alert someone, and expect such events after the bank changes 
 
 ```rust
 WebhookEvent::Unparsed(event) => {
-    save_raw(event.body()).await?; // an error here answers 500, and the bank retries
+    save_raw(event.body()).await?; // an error here answers 500 and releases the event
     tracing::error!("{}", event.report());
 }
 ```

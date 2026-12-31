@@ -13,14 +13,15 @@ Currency, Mcc, IntervalLimiter, RetryPolicy, Secret}`. The module also has `Time
 | Name, accounts, jars (token) | `Client` | `client_info()` |
 | Up to 31 days, one call (token) | `Client` | `statement()` |
 | Any period, newest first (token) | `Client` | `statement_stream()` |
-| Where the bank pushes events (token) | `Client` | `set_webhook()` |
+| Where the bank pushes events (token) | `Client` | `set_webhook()`, `delete_webhook()` to turn it off |
 
 A token comes from <https://api.monobank.ua/> and reads only its owner's accounts. Read it from
 the environment (`MONO_TOKEN`), never from the source.
 
 ## Rates
 
-The bank updates the table at most once in 5 minutes and answers frequent calls with 429, so keep
+The bank updates the table at most once in 5 minutes and answers frequent calls with 429 (the
+limit is 1 request per minute per IP, corporate spec v261113), so keep
 the `Rates` for 5 minutes and put a limiter on the client. The cache below refreshes in one
 background task, readers never wait for the bank, and a failed refresh keeps the old rates
 (each snapshot records when it was fetched, so a reader can refuse rates that are too old).
@@ -101,7 +102,8 @@ println!("{hundred} = {converted}");
 
 `Rates::convert` takes the buy rate from A to B and the sell rate from B to A, falls back to the
 cross rate, goes through the hryvnia when there is no direct pair, and rounds once at the end.
-`ConvertError::NoRate` means the table has no usable rate.
+`ConvertError::NoRate` means the table has no usable rate, `ConvertError::NegativeRate` that the
+bank's row is wrong. `Rate::date` is an `Option`.
 
 ## Jars (unofficial endpoints)
 
@@ -109,6 +111,7 @@ Not in the bank's specs; they can change. The share link `https://send.monobank.
 holds the short id; `by_short_id` (tight limits) returns `JarPage::long_jar_id`. Look it up once
 and keep it, then poll `by_long_id`. An unknown long id answers HTTP 400 `invalid alias`, not 404;
 `send.monobank.ua` can send an error with HTTP 200 (the SDK reports it as an `ApiError`).
+The link of a person looks the same; `by_short_id` then ends with `Error::MissingData`.
 Never show `owner_name` or `owner_icon` without the owner's consent.
 
 <!-- example: monobank/jar_progress#resolve -->
@@ -130,7 +133,8 @@ async fn long_id_of(
 // As often as your cache expires (every minute or two), not once per visitor.
 match client.by_long_id(&long_id).await {
     Ok(jar) => {
-        let amount = jar.amount();
+        // `None`: the answer has no balance or no currency, which is not zero.
+        let amount = jar.amount().ok_or("the bank did not send the balance")?;
         match jar.goal() {
             Some(goal) => {
                 let percent = progress_percent(amount.minor(), goal.minor());
@@ -177,19 +181,19 @@ is `crates/monobank/examples/jar_payments.rs`.
 
 One call per 60 s: keep the answer. Pick accounts by what you know (`accounts_by_currency`,
 `account_by_iban`, `account`), not by position. Amounts are minor units; the methods
-`balance()` and `credit_limit()` give `Money`.
+`balance()` and `credit_limit()` give `Option<Money>`. Only ids are certain: any other field
+the bank leaves out or garbles is `None`, never a zero (a text or a list of cards is empty).
 
 <!-- example: monobank/client_info#read -->
 ```rust
 // The bank allows one call per 60 seconds: keep `info` instead of asking again.
 let info = client.client_info().await?;
 for account in &info.accounts {
-    println!(
-        "{:?} account in {}: {}",
-        account.account_type,
-        account.currency_code,
-        account.balance(),
-    );
+    // `None`: the bank left the balance or the currency out, which is not zero.
+    match account.balance() {
+        Some(balance) => println!("{:?}: {balance}", account.account_type),
+        None => println!("{:?}: balance unknown", account.account_type),
+    }
 }
 println!("{} jars", info.jars.len());
 ```
@@ -205,14 +209,16 @@ per call; at most 500 rows per answer, newest first, older rows dropped without 
 
 `StatementItem` money: `operation_amount()` is in `currency_code` (the operation's currency;
 the spec is wrong); `amount_in(account_currency)` and `balance_in(..)` are in the account's.
+A row always has `id`, `time`, `amount` and `currency_code`; `mcc`, `hold`, `balance`,
+`operation_amount` and the rest are `Option`.
 `description`, `comment`, `counter_name`, `counter_iban` are personal data.
 
 <!-- example: monobank/statements#client -->
 ```rust
 // The spec allows one statement call per minute (per token, says monobank's
-// support). With this limiter each account has its own minute and the client waits
-// its turn instead of failing with HTTP 429; `IntervalLimiter::new` keeps one minute
-// for the whole client. The statement stream also waits a minute between its own calls.
+// support). With this limiter the client's statements, whatever the account, wait
+// their turn instead of failing with HTTP 429, and `client_info` has its own minute.
+// The statement stream also waits a minute between its own calls.
 let client = Client::builder(std::env::var("MONO_TOKEN")?)
     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
     .build()?;
@@ -231,12 +237,12 @@ loop {
     match rows.try_next().await {
         Ok(Some(row)) => {
             // Negative is money out. `amount` is in the account's currency, which
-            // the row does not name: take it from the account.
+            // the row does not name: a hryvnia one here.
             if row.amount < 0 {
                 let total = spent
-                    .entry(row.mcc.category())
-                    .or_insert_with(|| Money::new(0, account.currency_code));
-                *total = total.checked_add(row.amount_in(account.currency_code))?;
+                    .entry(row.mcc.map_or(Category::Unknown, Mcc::category))
+                    .or_insert_with(|| Money::new(0, Currency::UAH));
+                *total = total.checked_add(row.amount_in(Currency::UAH))?;
             }
         }
         Ok(None) => break,
@@ -260,5 +266,8 @@ sent (answering `GET` 200 is harmless). Then a `POST` per transaction must be an
 A 200 from `set_webhook` means the address is saved (monobank's support said on 2026-12-23), but developers have
 seen otherwise: compare `client_info().web_hook_url` afterwards. The call is not retried. Serve the URL at a path with a secret segment
 (`/webhooks/monobank/personal/<secret>`, the secret from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`),
-not in the query. Verifying the events you receive, and `ReceiverBuilder::accounts`: see
+not in the query. `delete_webhook()` turns the webhook off (an empty `webHookUrl`, as the spec
+says); a token has one webhook, so this stops delivery for every program on the token, a relay
+and its targets included. What `client_info().web_hook_url` shows afterwards is unverified.
+Verifying the events you receive, and `ReceiverBuilder::accounts`: see
 `webhooks.md`.

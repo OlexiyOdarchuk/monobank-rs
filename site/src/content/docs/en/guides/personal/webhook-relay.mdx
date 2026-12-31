@@ -103,15 +103,18 @@ target unchanged, and the relay cannot forge or change an event. It adds
 | Network error, timeout (5 s), `408`, `429`, `5xx` | Tried again 60 s after, then 600 s after that, then dropped for that target. |
 | Any other answer, including a redirect | Dropped for that target, not followed. |
 | More than 4 deliveries to one target at once | The rest wait; at most 1024 wait, then the oldest is dropped. |
-| Your handler fails | The bank delivers again and the handler runs again; the event is **not** sent to the targets a second time. |
+| Your handler fails | The event is released: if the bank delivers it again, the handler runs again; the event is **not** sent to the targets a second time. |
 | An event older than 24 h comes in (a replay) | Answered 200, not processed, not relayed (`max_event_age`). |
 | A request that fails the bank's signature | Never relayed. |
 | The bank delivers an event again after it was relayed | Not relayed again while the relay's record remembers it (`relay_record`; the in-memory one forgets on a restart). |
 | An event of an account that is not yours or listed | Processed by your handler, not relayed. |
 
 Proxies from the environment (`HTTP_PROXY`, `HTTPS_PROXY`) are never used. Dropped
-deliveries are logged with the host only, never the path, which is often the target's
-secret.
+deliveries are logged at `warn`. A delivery given up on, or pushed out of a full queue, is
+logged with the target's host. What is dropped because the target was removed or paused, or
+its key revoked or expired, is logged with the target's id and the number; what a changed
+filter or key scope no longer lets through, also with the reason. The path is never logged:
+it is often the target's secret.
 
 The queue is in memory. The record of relayed events protects against repeats; it does
 not guarantee delivery: if the process dies while an event is queued and the targets have
@@ -125,8 +128,9 @@ it lets the queue reach the targets.
 <Example example="monobank/webhook_relay#shutdown" />
 
 This is the one place the SDK runs work in the background: one task per target, on your
-tokio runtime. `shutdown` stops it: the receiver answers `503` from then on, so the bank
-delivers again later, and the queued deliveries get until the timeout.
+tokio runtime. `shutdown` stops it: the receiver answers `503` from then on, and the
+queued deliveries get until the timeout. The spec does not say whether the bank delivers an
+event again after a `503`.
 
 ## Register with a relay instead of the bank
 
@@ -138,9 +142,8 @@ as `/webhooks/monobank/personal/<secret>` with the secret from
 
 Registering with a relay is the bank's own request, `POST /personal/webhook`, sent to the
 relay's API with the key it issued. The receiver still fetches the bank's key from
-`api.monobank.ua`, never from the relay. A relay built with this SDK issues keys and
-answers `/relay/v1` (next section), but does not take registrations over HTTP yet:
-until it does, give it its targets in code.
+`api.monobank.ua`, never from the relay. A relay built with this SDK takes such
+registrations (next section).
 
 ## Keys for other programs: the relay's HTTP API
 
@@ -148,23 +151,82 @@ until it does, give it its targets in code.
 
 `relay_api` turns on the relay's HTTP API, protocol `relay/1`. Serve it with any HTTP
 server through `relay().serve(method, path, &headers, &body, client_address)`, or with
-the `axum` feature through `relay_api_router()`. Serve it at the root of a host: monobank
-SDKs drop the path of a base URL.
+the `axum` feature through `relay_api_router()`, or with the `actix-web` feature through
+`relay_api_actix_service()` in `App::default_service` (actix-web takes the client address
+from the connection). Serve it at the root of a host:
+go-monobank-sdk up to v2.3.0 drops the path of a base URL.
 
 | Request | Who | Answer |
 |---|---|---|
-| `GET /relay/v1/info` | anyone | `{"protocol":"relay/1"}` |
+| `GET /relay/v1/info` | anyone | `{"protocol":"relay/1","features":["pull"]}` |
 | `GET /relay/v1/whoami` | any credential | who the credential is, its scope and limits |
 | `GET /relay/v1/keys` | the account, the admin | the keys, without secrets |
 | `POST /relay/v1/keys` | the account, the admin | `{"id","key"}`: the key is shown only here |
 | `PATCH /relay/v1/keys/<id>` | the account, the admin | the changed key |
 | `DELETE /relay/v1/keys/<id>` | the account, the admin | `204`; the key stops working at once |
+| `POST /personal/webhook` | any credential | `200`: sets or clears its webhook, as at the bank |
+| `GET /personal/client-info` | any credential | where its webhook points; the account gets the bank's own answer |
+| `GET /relay/v1/targets` | any credential | its targets; the account and the admin see all |
+| `POST /relay/v1/targets` | the account, the admin | one more target, beside the webhook |
+| `PATCH /relay/v1/targets/<id>` | its owner, the account, the admin | the target with a new filter or paused |
+| `DELETE /relay/v1/targets/<id>` | its owner, the account, the admin | `204`; its queued deliveries are dropped |
+
+`relay_api` needs a rule of whose events go to targets, as static targets do: a
+`Source::Bank`, `relay_accounts` or `relay_any_account`.
+
+A program registers with the bank's own request: any monobank SDK pointed at the relay's
+host, with its key in `X-Token`, sets its webhook, reads it back from `client-info` and
+clears it with `""`. The account's token has one webhook, a key as many as its
+`max_targets`. Before a URL is taken, the relay sends it a `GET`, which must answer `200`
+within 5 seconds. The URL must be `https` on port 443 or above 1024, and the host must
+have only public addresses; the relay checks them again on every connection. Write an
+international host name in its `xn--` form; spaces, backslashes and `..` segments in the
+path are not taken.
+`allow_private_targets` lets the account and the admin register private addresses. In the
+relay's own URL (`RelayApi::new`) the host and the port are written as for targets added
+over HTTP: no extra zeros, an international name in its `xn--` form; a local address, any
+port and `http` are allowed in it. A
+target that keeps failing for a day (`failure_ttl`) is removed. With `state_file`, the
+targets are kept across restarts. While a key's revocation or a target's removal is
+being written to that file, the events that come for its targets are queued but not sent:
+if the write fails, the change is undone and they are delivered, so a failed write loses
+nothing; once it succeeds, they are dropped with the target. When a target's URL is
+replaced, the old URL gets events until the new one is written. Pulls are affected only by
+a revocation: a new pull with the key is refused with `403` at once, and one already
+waiting gets no event during the write. It ends with `403` once the write succeeds, goes
+on as before if it fails, and ends with the usual `204` if its `wait` runs out first.
+
+When, after a restart, the options no longer allow a stored target, it stays in the file
+but is paused: listed with `paused: true` and logged once with its `id` and owner (never
+the URL). That happens when `admin_secret` is removed (the admin's targets) or
+`account_token_check` is (the account's), when `max_targets` is lowered, or when the
+address rules or the ingress change. A new value of the secret pauses nothing: the
+targets belong to the admin, not to one value. While the options do not allow the
+target, `{"paused":false}` and registering the same URL again get that error (`409
+TOO_MANY_TARGETS` or `KEY_FULL`, `422 TARGET_ADDRESS_FORBIDDEN`). To resume it, set the
+option back and restart the relay; a target held back by a limit of targets also resumes
+with `{"paused":false}` once another is deleted. Delete a target you no longer need.
+
+### Put the relay in front of the current webhook
+
+`relay().adopt_existing(&client)`, with the account's client, reads the webhook from the
+bank, checks it with a `GET`, makes it a target and sets the bank's webhook to the
+relay's ingress, which must already be served. If the bank refuses, the target is
+removed again, and so it is when the call was not sent at all (`AdoptError::NotSent`, for
+example for a plain `http` ingress). If it is unknown whether the bank switched (a timeout, a `5xx`), the error
+says so (`is_unknown()`): call `adopt_existing` again. A program that checks its webhook
+at the bank and sets it again takes it back from the relay; check now and then with
+`relay().bank_webhook_points_here(&client)`, or point that program at the relay with a
+key of its own.
 
 All credentials come in `X-Token`, as with the bank:
 
 - **a relay key** (`mrk_…`) for one program, limited by its scope. The relay keeps only
-  its SHA-256, in memory or in `state_file` (mode `0600`, written atomically);
-- **the admin secret**, for you: at least 32 characters, it manages keys without the bank
+  its SHA-256, in memory or in `state_file` (mode `0600`, written atomically). `expiresAt`
+  is at most `253402207200` (the end of the year 9999), and `maxTargets` cannot be made less
+  than the number of targets the key has: delete some first;
+- **the admin secret**, for you: at least 32 visible ASCII characters, with no space or
+  line break at either end, or `build()` refuses it; it manages keys without the bank
   token and keeps working when the bank is down;
 - **the account's own token**, with `account_token_check`: the relay asks the bank
   whose token it is, about new tokens at most once per 5 s, and remembers an accepted
@@ -172,10 +234,7 @@ All credentials come in `X-Token`, as with the bank:
   A value that cannot be a monobank token (longer than 128 bytes, or with a
   character outside `A-Z a-z 0-9 - _ . ~ + / =`) is refused without asking the bank.
   If the bank cannot answer, the answer is `503 BANK_UNAVAILABLE` with `Retry-After`,
-  never a refusal. If the bank's edge refuses a check with its page instead of an API
-  answer (it is blocking the relay's address), every check that would call the bank
-  answers `503` for up to 5 minutes: a token accepted in the last 10 minutes keeps
-  working from the kept answer, any other works again when the pause ends.
+  never a refusal.
 
 After 10 refused credentials in a minute from one address, the relay answers `429
 RATE_LIMITED` with `Retry-After`; a valid key still works from there. A `503
@@ -183,6 +242,81 @@ BANK_UNAVAILABLE` answer is not counted towards this limit. Behind a reverse
 proxy, list its address in `trusted_proxies`, or every client counts as the proxy.
 Errors have the bank's shape, `{"errCode","errText"}`; the full table is in the
 `webhook::relay` docs.
+
+When the bank's edge refuses a check with its own page instead of an API answer
+(it is blocking the relay's address), every check that would call the bank answers `503`
+for up to 5 minutes. A token accepted in the last 10 minutes keeps working from the kept
+answer; any other works again when the pause ends.
+
+### Devices that pull their events
+
+A device behind NAT (a microcontroller at home, a phone) cannot receive webhooks. With a
+relay key of its own it asks `GET /relay/v1/events/next?after=<cursor>&wait=25` instead:
+the answer is the next event exactly as the bank sent it, with the bank's `X-Sign` and
+`X-Key-Id`, so the device checks the signature with the same code as a webhook. A `204`
+means nothing came within `wait` seconds; ask again with the cursor from
+`X-Mono-Relay-Cursor`.
+
+- An event stays until the device asks with a later cursor as `after`. Store the cursor
+  only after the event is processed, and drop repeats by the event's id: delivery is at
+  least once.
+- The cursor is `<epoch>.<seq>`. A new epoch, a gap in `seq`, or a `204` whose cursor is
+  above your `after` means events may have been lost (the relay restarted, the mailbox
+  overflowed): make one statement call to catch up. A gap or such a `204` can also come
+  from events the key's scope no longer lets through, so it is not always a loss. The
+  relay logs every drop, and every removed mailbox that still held events, as a `warn`
+  with the key id and the count.
+- The mailbox is made on the key's first pull and keeps at most 1024 events, and all
+  mailboxes together `max_pull_bytes` (64 MiB; at least the receiver's
+  `max_body_bytes`). It is removed with its key, or after a day with no pull. One pull
+  per key at a time: a second one gets `409 PULL_IN_PROGRESS`.
+- Let a request to the relay's API run at least 26 seconds: a read or write timeout under
+  that cuts a pull that waits 25. `axum::serve` has no such timeout unless you add one
+  (a `tower_http` timeout layer, for example: set it above 26 s). Neither has
+  actix-web's `HttpServer`: its `client_request_timeout` (5 s) covers only reading the
+  request's head. [The SDK in a web app](/rust/en/solutions/web-frameworks/) serves the
+  API next to the webhook on both.
+
+#### The worker loop
+
+A program on a home server pulls with `reqwest`, checks each event with a `Receiver`
+(the bank's key, the signature, repeats) and stores the cursor only after the event is
+processed. The cursor rules and the step after each answer (`on_answer`: process the
+event, decide on a catch-up, catch up, then move the cursor) are plain functions with
+tests (`cargo test -p monobank --example relay_pull`). A gap or a `204` ahead is only a possible loss: it can also be
+events the key's scope no longer lets through, and the statement call tells.
+
+<Example example="monobank/relay_pull#cursor" />
+
+<Example example="monobank/relay_pull#worker" />
+
+A `204` acknowledges everything issued so far, so its cursor is stored too. A `4xx` from
+`handle` means the event will never pass (its signature is not the bank's): the worker
+skips it. A `5xx` (the bank's key could not be fetched) leaves the
+cursor as it was, so the same event comes again. `409` means another pull with the same
+key is waiting: one program per key. A `400` here is "the cursor is ahead of the relay":
+the relay no longer knows the stored cursor (one restored from an old backup, say), so
+the worker drops it, starts again from the relay's oldest event and catches up.
+
+#### Catching up after a loss
+
+When the cursor says events may be missing, one statement call per followed account
+covers the gap (`MONO_ACCOUNTS`: the ids from client-info). The rows go into the store
+under the same `(account, id)` key as the account's events, so the overlap counts once.
+The start is taken before the event that showed the gap is handled, a little before the
+newest event processed until then, and it is kept until the catch-up succeeds. The relay
+key cannot read a statement: the catch-up needs the account's token, so it runs only
+where the token may be kept.
+
+<Example example="monobank/relay_pull#catch_up" />
+
+The spec allows one statement call a minute per token (see
+[statements](/rust/en/guides/personal/statements/)): the example's client has a limiter,
+so with several accounts it waits its turn. One call returns at most 500 rows; past
+that, use `statement_stream`. If a call fails, the worker keeps the old cursor and the
+same start, and tries again a minute later. One call reaches back 31 days and 1 hour: if
+the catch-up keeps failing longer than that, it asks from as far back as one call
+reaches, and the events before that are lost.
 
 ## Personal data
 

@@ -24,12 +24,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The bank allows one call per 60 seconds: keep `info` instead of asking again.
     let info = client.client_info().await?;
     for account in &info.accounts {
-        println!(
-            "{:?} account in {}: {}",
-            account.account_type,
-            account.currency_code,
-            account.balance(),
-        );
+        // `None`: the bank left the balance or the currency out, which is not zero.
+        match account.balance() {
+            Some(balance) => println!("{:?}: {balance}", account.account_type),
+            None => println!("{:?}: balance unknown", account.account_type),
+        }
     }
     println!("{} jars", info.jars.len());
     // endregion
@@ -37,7 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // region: find
     // Pick the account you mean by what you know about it, not by its position.
     match info.accounts_by_currency(Currency::UAH).next() {
-        Some(account) => println!("first hryvnia account: {}", account.balance()),
+        Some(account) => println!("first hryvnia account: {:?}", account.account_type),
         None => println!("no hryvnia account"),
     }
     // endregion

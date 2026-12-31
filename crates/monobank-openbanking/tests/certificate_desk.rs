@@ -1,6 +1,7 @@
 //! The test-certificate desk against a mock server, with the spec's examples
 //! (`specs/openbanking.json`, `2026.11.10`).
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -24,6 +25,9 @@ async fn setup(retry: RetryPolicy) -> (MockServer, CertificateDesk) {
     (server, desk)
 }
 
+/// A certificate signing request, base64 of its PEM.
+const CSR: &str = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0KTUlJQgotLS0tLUVORCBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0K";
+
 fn application() -> CertificateRequest {
     CertificateRequest::new(
         "ТОВ \"Фінтех Сервіс\"",
@@ -32,7 +36,7 @@ fn application() -> CertificateRequest {
         "test@example.com",
         "Інтеграція з Open Banking API для надання послуг агрегації рахунків",
         "12345678",
-        &Csr::from_base64("LS0tLS1CRUdJTi..."),
+        &Csr::from_base64(CSR).unwrap(),
     )
 }
 
@@ -45,6 +49,29 @@ async fn answer(server: &MockServer, route: &str, status: u16, body: &str) {
         )
         .mount(server)
         .await;
+}
+
+/// What every call of the desk sends: `POST` with a JSON body to `route`, no query, and
+/// none of the headers of the Open Banking calls (the customer, the TPP, the consent).
+fn assert_desk_call(request: &wiremock::Request, route: &str) {
+    assert_eq!(request.method.as_str(), "POST");
+    assert_eq!(request.url.path(), route);
+    assert_eq!(request.url.query(), None);
+    let header = |name: &str| request.headers.get(name).map(|v| v.to_str().unwrap());
+    assert_eq!(header("content-type"), Some("application/json"));
+    assert_eq!(header("accept"), Some("application/json"));
+    for name in [
+        "psu-id",
+        "psu-id-type",
+        "psu-corporate-id",
+        "psu-corporate-id-type",
+        "psu-ip-address",
+        "tpp-redirect-uri",
+        "tpp-sca-approach-preference",
+        "consent-id",
+    ] {
+        assert_eq!(header(name), None, "{name}");
+    }
 }
 
 #[test]
@@ -68,8 +95,7 @@ async fn request_certificate_sends_the_spec_body_once() {
     assert_eq!(status, Some(ApplicationStatus::Pending));
     let sent = server.received_requests().await.unwrap();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].url.path(), "/test-integration/cert-request");
-    assert_eq!(sent[0].url.query(), None);
+    assert_desk_call(&sent[0], "/test-integration/cert-request");
     // The spec gives the desk no X-Request-ID.
     assert!(sent[0].headers.get("x-request-id").is_none());
     let body: serde_json::Value = serde_json::from_slice(&sent[0].body).unwrap();
@@ -82,7 +108,7 @@ async fn request_certificate_sends_the_spec_body_once() {
             "email": "test@example.com",
             "description": "Інтеграція з Open Banking API для надання послуг агрегації рахунків",
             "edrpou": "12345678",
-            "csrPem": "LS0tLS1CRUdJTi..."
+            "csrPem": CSR
         })
     );
 
@@ -100,7 +126,8 @@ async fn request_certificate_sends_the_spec_body_once() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 
     let (server, desk) = setup(RetryPolicy::default()).await;
-    let empty = CertificateRequest::new("", "c", "p", "e", "d", "1", &Csr::from_base64("x"));
+    let empty =
+        CertificateRequest::new("", "c", "p", "e", "d", "1", &Csr::from_base64(CSR).unwrap());
     assert!(matches!(
         desk.request_certificate(&empty).await,
         Err(Error::InvalidRequest(_))
@@ -124,7 +151,7 @@ async fn certificate_status_reads_the_spec_example_and_is_repeated() {
     )
     .await;
     let status = desk
-        .certificate_status(&Csr::from_base64("LS0tLS1CRUdJTi..."))
+        .certificate_status(&Csr::from_base64(CSR).unwrap())
         .await
         .unwrap();
     assert_eq!(status.status, ApplicationStatus::Approved);
@@ -134,18 +161,17 @@ async fn certificate_status_reads_the_spec_example_and_is_repeated() {
     assert_eq!(status.reject_reason.as_deref(), Some("Невалідний CSR"));
     let sent = server.received_requests().await.unwrap();
     assert_eq!(sent.len(), 2);
+    for request in &sent {
+        assert_desk_call(request, "/test-integration/cert-request/status");
+    }
     let body: serde_json::Value = serde_json::from_slice(&sent[1].body).unwrap();
-    assert_eq!(body, json!({"csrPem": "LS0tLS1CRUdJTi..."}));
+    assert_eq!(body, json!({"csrPem": CSR}));
 
     let (server, desk) = setup(RetryPolicy::none()).await;
     answer(&server, "/test-integration/cert-request/status", 404, "").await;
     let err = desk
-        .certificate_status(&Csr::from_base64("x"))
+        .certificate_status(&Csr::from_base64(CSR).unwrap())
         .await
         .unwrap_err();
     assert!(err.api_error().unwrap().is_not_found());
-    assert!(matches!(
-        desk.certificate_status(&Csr::from_base64("")).await,
-        Err(Error::InvalidRequest(_))
-    ));
 }

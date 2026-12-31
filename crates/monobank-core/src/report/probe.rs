@@ -26,7 +26,7 @@ use serde::de::{
 };
 
 use super::tree::Node;
-use super::vocab::JsonType;
+use super::vocab::{HIDDEN_VALUE_FIELDS, JsonType, describes_a_person};
 
 /// One step of a path inside the body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +35,8 @@ pub(crate) enum Seg {
     Name(&'static str),
     /// An element of an array.
     Elem,
-    /// A value of a map: the key is data.
-    MapValue,
+    /// A value of a map: the key is data, kept only when it names a hidden field.
+    MapValue(Option<&'static str>),
     /// A key the model does not read.
     Unknown,
 }
@@ -65,6 +65,8 @@ pub(crate) struct Mismatch {
     pub(crate) in_map: bool,
     /// A field the model needs was not there; `path` names it.
     pub(crate) missing: bool,
+    /// It is at or inside a field that describes a person; the path may not say so.
+    pub(crate) hidden: bool,
 }
 
 /// What a probe found.
@@ -73,8 +75,15 @@ pub(crate) struct Findings {
     /// By [`schema_key`] of the place.
     pub(crate) schema: HashMap<String, Schema>,
     pub(crate) mismatch: Option<Mismatch>,
+    /// The path of the first field that came twice: the model takes neither value.
+    pub(crate) repeated: Option<String>,
     /// Paths and values of the enum values kept as `Unknown`, each once.
     pub(crate) unknown: Vec<(String, String)>,
+    /// The paths in `unknown` whose value a report leaves out.
+    pub(crate) unshown: HashSet<String>,
+    /// The JSON types of the entries of `unknown` that did not come as a string, by
+    /// path and value.
+    pub(crate) unknown_types: HashMap<(String, String), JsonType>,
     /// Paths (ending in `?`) and value types of the keys the model did not read, each
     /// once.
     pub(crate) new_fields: Vec<(String, JsonType)>,
@@ -83,9 +92,14 @@ pub(crate) struct Findings {
 #[derive(Default)]
 struct State {
     path: Vec<Seg>,
+    /// Keys of the body itself that are no new fields.
+    known: &'static [&'static str],
     /// Above zero while a made-up value is fed to the model: what it does then is not
     /// the body's.
     synthetic: u32,
+    /// Above zero while the model reads a field that may be of any form: what does not
+    /// fit there does not fail the body.
+    lenient: u32,
     /// `string_enum!` is about to read the next leaf.
     next_is_enum: bool,
     /// The last leaf read was made up: an `Unknown` made of it is not the body's.
@@ -106,19 +120,45 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     PROBE.with(|probe| probe.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
+/// Whether a probe runs on this thread.
+pub(crate) fn is_running() -> bool {
+    with(|_| ()).is_some()
+}
+
 /// Called by `string_enum!` before it reads its value.
 pub(crate) fn note_enum() {
     let _ = with(|state| state.next_is_enum = true);
 }
 
-/// Called by `string_enum!` when it made `Unknown(value)`.
-pub(crate) fn note_unknown(value: &str) {
+/// Called by `string_enum!` when it made `Unknown(value)`; `shown` is false for an enum
+/// whose values a report leaves out. An empty string is not noted: the bank documents
+/// empty fields.
+pub(crate) fn note_unknown(value: &str, shown: bool) {
+    if value.is_empty() {
+        // The mark of a made-up leaf goes, as with any other value.
+        let _ = with(|state| state.made_up &= state.synthetic > 0);
+        return;
+    }
+    note_unknown_as(value, shown, JsonType::STRING);
+}
+
+/// [`note_unknown`] for a value that came as `got`, with its JSON text for `value`.
+pub(crate) fn note_unknown_as(value: &str, shown: bool, got: JsonType) {
     let probed = with(|state| {
         if state.synthetic > 0 || std::mem::take(&mut state.made_up) {
             return;
         }
-        let (path, _) = render(&state.path);
+        let path = value_path(&state.path);
+        if !shown {
+            state.found.unshown.insert(path.clone());
+        }
         if state.seen_unknown.insert((path.clone(), value.to_owned())) {
+            if got != JsonType::STRING {
+                state
+                    .found
+                    .unknown_types
+                    .insert((path.clone(), value.to_owned()), got);
+            }
             state.found.unknown.push((path, value.to_owned()));
         }
     });
@@ -129,6 +169,24 @@ pub(crate) fn note_unknown(value: &str) {
             }
         });
     }
+}
+
+/// Whether this thread's decode is a probe's.
+pub(crate) fn probing() -> bool {
+    with(|_| ()).is_some()
+}
+
+/// Runs `read`, which reads a field that may be of any form: a probe then looks inside it
+/// for unknown values and new fields, but does not take what does not fit for the reason
+/// that the body does not decode.
+pub(crate) fn leniently<R>(read: impl FnOnce() -> R) -> R {
+    let _ = with(|state| state.lenient += 1);
+    let out = read();
+    let _ = with(|state| {
+        state.lenient = state.lenient.saturating_sub(1);
+        state.next_is_enum = false;
+    });
+    out
 }
 
 /// Watches a decode on the fast path for `Unknown` values: [`Watch::saw_unknown`] says
@@ -153,11 +211,16 @@ impl Drop for Watch {
 }
 
 /// Probes `T` against `root`. The decoded value is dropped: only the findings matter.
-pub(crate) fn probe<T: DeserializeOwned>(root: &Node) -> Findings {
+/// A key of the body itself that is in `known` is not a new field, though `T` does not
+/// read it.
+pub(crate) fn probe<T: DeserializeOwned>(root: &Node, known: &'static [&'static str]) -> Findings {
     // A probe inside a probe (a model whose `Deserialize` makes a report) is not run.
     let started = PROBE.with(|probe| match probe.try_borrow_mut() {
         Ok(mut slot) if slot.is_none() => {
-            *slot = Some(State::default());
+            *slot = Some(State {
+                known,
+                ..State::default()
+            });
             true
         }
         _ => false,
@@ -197,7 +260,7 @@ pub(crate) fn render(path: &[Seg]) -> (String, bool) {
                 out.push_str(name);
             }
             Seg::Elem => out.push_str("[]"),
-            Seg::MapValue => return (out, true),
+            Seg::MapValue(_) => return (out, true),
             Seg::Unknown => {
                 if !out.is_empty() {
                     out.push('.');
@@ -207,6 +270,31 @@ pub(crate) fn render(path: &[Seg]) -> (String, bool) {
         }
     }
     (out, false)
+}
+
+/// The path of an unknown value: as [`render`] writes it, but what is at or inside a
+/// hidden field keeps that field's name inside a map too (`metadata.gender`), so that the
+/// report knows to say nothing about its value.
+fn value_path(path: &[Seg]) -> String {
+    let (cut, _) = render(path);
+    let map = path.iter().position(|seg| matches!(seg, Seg::MapValue(_)));
+    let Some(map) = map.filter(|_| !describes_a_person(&cut)) else {
+        return cut;
+    };
+    let rest = path.get(map..).unwrap_or_default();
+    let own = rest.iter().enumerate().find_map(|(at, seg)| match seg {
+        // With what follows it, such as `documentType[]`.
+        Seg::Name(name) if describes_a_person(name) => {
+            Some(render(rest.get(at..).unwrap_or_default()).0)
+        }
+        Seg::MapValue(name) => name.map(str::to_owned),
+        _ => None,
+    });
+    match own {
+        Some(own) if cut.is_empty() => own,
+        Some(own) => format!("{cut}.{own}"),
+        None => cut,
+    }
 }
 
 /// The key under which the schema of a place is kept: the path with a map's value as
@@ -220,7 +308,7 @@ pub(crate) fn schema_key(path: &[Seg]) -> String {
                 out.push_str(name);
             }
             Seg::Elem => out.push_str("[]"),
-            Seg::MapValue => out.push_str("{}"),
+            Seg::MapValue(_) => out.push_str("{}"),
             Seg::Unknown => out.push_str(".?"),
         }
     }
@@ -247,9 +335,16 @@ impl de::Error for Error {
         Self { recorded: false }
     }
 
+    /// Not `recorded`: a report about it says what it always said, that the object
+    /// could not be read.
+    fn duplicate_field(field: &'static str) -> Self {
+        repeated(field);
+        Self { recorded: false }
+    }
+
     fn missing_field(field: &'static str) -> Self {
         let recorded = with(|state| {
-            if state.synthetic == 0 && state.found.mismatch.is_none() {
+            if state.synthetic == 0 && state.lenient == 0 && state.found.mismatch.is_none() {
                 let mut path = state.path.clone();
                 path.push(Seg::Name(field));
                 let (path, in_map) = render(&path);
@@ -260,6 +355,7 @@ impl de::Error for Error {
                     is_enum: false,
                     in_map,
                     missing: true,
+                    hidden: false,
                 });
             }
         });
@@ -269,14 +365,29 @@ impl de::Error for Error {
     }
 }
 
+/// Records a field that came twice, unless something before it did not fit.
+fn repeated(field: &'static str) {
+    let _ = with(|state| {
+        if state.synthetic > 0 || state.found.mismatch.is_some() || state.found.repeated.is_some() {
+            return;
+        }
+        let mut path = state.path.clone();
+        path.push(Seg::Name(field));
+        state.found.repeated = Some(render(&path).0);
+    });
+}
+
 /// Records the first mismatch at the current place.
 fn record(expected: JsonType, got: JsonType) {
     let _ = with(|state| {
         let is_enum = std::mem::take(&mut state.next_is_enum);
-        if state.synthetic > 0 || state.found.mismatch.is_some() {
+        if state.synthetic > 0 || state.lenient > 0 || state.found.mismatch.is_some() {
             return;
         }
         let (path, in_map) = render(&state.path);
+        // A hidden field always shows as a string.
+        let hidden = hidden(&state.path);
+        let got = if hidden { JsonType::STRING } else { got };
         state.found.mismatch = Some(Mismatch {
             path,
             expected,
@@ -284,6 +395,7 @@ fn record(expected: JsonType, got: JsonType) {
             is_enum,
             in_map,
             missing: false,
+            hidden,
         });
     });
 }
@@ -323,11 +435,34 @@ fn learn(schema: Schema) {
     });
 }
 
-fn new_field(got: JsonType) {
+/// The hidden field `key` names, if it names one.
+fn hidden_name(key: &str) -> Option<&'static str> {
+    HIDDEN_VALUE_FIELDS.into_iter().find(|name| *name == key)
+}
+
+/// Whether `path` is at or inside a field that describes a person.
+fn hidden(path: &[Seg]) -> bool {
+    path.iter().any(|seg| match seg {
+        Seg::Name(name) => describes_a_person(name),
+        Seg::MapValue(name) => name.is_some(),
+        Seg::Elem | Seg::Unknown => false,
+    })
+}
+
+fn new_field(key: &str, got: JsonType) {
     let _ = with(|state| {
-        if state.synthetic > 0 {
+        if state.synthetic > 0 || (state.path.is_empty() && state.known.contains(&key)) {
             return;
         }
+        // Nothing inside a hidden field is told of, and it shows as a string itself.
+        if hidden(&state.path) {
+            return;
+        }
+        let got = if describes_a_person(key) {
+            JsonType::STRING
+        } else {
+            got
+        };
         let mut path = state.path.clone();
         path.push(Seg::Unknown);
         let (path, in_map) = render(&path);
@@ -631,11 +766,11 @@ impl<'de> MapAccess<'de> for Map<'_> {
             Some(Some(fields)) => match fields.iter().find(|name| **name == key) {
                 Some(name) => Seg::Name(name),
                 None => {
-                    new_field(node.json_type());
+                    new_field(key, node.json_type());
                     Seg::Unknown
                 }
             },
-            Some(None) | None => Seg::MapValue,
+            Some(None) | None => Seg::MapValue(hidden_name(key)),
         };
         self.value = Some((node, seg));
         let key: StrDeserializer<'_, Error> = key.as_str().into_deserializer();
@@ -649,6 +784,8 @@ impl<'de> MapAccess<'de> for Map<'_> {
         push(seg);
         let out = seed.deserialize(De { node });
         pop();
+        // An enum read from a copy of the value took no leaf here: the next field is none.
+        take_enum();
         out
     }
 
@@ -756,7 +893,7 @@ mod tests {
     }
 
     fn findings(body: &str) -> Findings {
-        probe::<ClientInfo>(&Node::read(body.as_bytes()).unwrap())
+        probe::<ClientInfo>(&Node::read(body.as_bytes()).unwrap(), &[])
     }
 
     #[test]
@@ -840,6 +977,39 @@ mod tests {
         assert_eq!(mismatch.got, JsonType::NUMBER);
     }
 
+    /// A report's path stops at a map; a field that describes a person keeps its name, or
+    /// the report would tell its value's class and length under the map's name.
+    #[test]
+    fn a_field_that_describes_a_person_is_named_inside_a_map() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Person {
+            gender: AccountType,
+            document_type: Vec<AccountType>,
+            #[serde(rename = "type")]
+            kind: AccountType,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct People {
+            metadata: HashMap<String, Vec<Person>>,
+        }
+        let body = r#"{"metadata":{"PRIVATE":[{"gender":"a","documentType":["b"],"type":"c"}]}}"#;
+        let found = probe::<People>(&Node::read(body.as_bytes()).unwrap(), &[]);
+        let paths: Vec<&str> = found
+            .unknown
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            ["metadata.gender", "metadata.documentType[]", "metadata"]
+        );
+        assert!(describes_a_person(paths[0]));
+        assert!(describes_a_person(paths[1]));
+    }
+
     #[test]
     fn a_missing_field_is_named() {
         let found = findings(r#"{"clientId":"x","accounts":[]}"#);
@@ -856,6 +1026,15 @@ mod tests {
             let _: AccountType = serde_json::from_str(r#""black""#).unwrap();
             assert!(!watch.saw_unknown());
             let _: AccountType = serde_json::from_str(r#""PRIVATE""#).unwrap();
+            assert!(watch.saw_unknown());
+        }
+        {
+            // An empty field is documented; a blank one is not.
+            let watch = Watch::start();
+            let empty: AccountType = serde_json::from_str(r#""""#).unwrap();
+            assert_eq!(empty, AccountType::Unknown(String::new()));
+            assert!(!watch.saw_unknown());
+            let _: AccountType = serde_json::from_str(r#"" ""#).unwrap();
             assert!(watch.saw_unknown());
         }
         // Not watched: nothing is kept.

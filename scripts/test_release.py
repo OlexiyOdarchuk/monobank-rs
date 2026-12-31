@@ -4,7 +4,7 @@ from datetime import date
 import hashlib
 import unittest
 
-from endpoints import aliases, missing, paths, portal_routes, unchanged
+from endpoints import aliases, dead_doc_links, missing, paths, portal_routes, unchanged
 from changelog import combine
 
 
@@ -78,6 +78,61 @@ class Pins(unittest.TestCase):
             portal_routes({"personal": {}})
 
 
+class DocLinks(unittest.TestCase):
+    """Every link to a page of the portal's acquiring or chast section names a pinned page."""
+
+    PINS = {"installment": {}, "chast-portal/index": {},
+            "chast-portal/servisy/zaiavky-na-pch/post--api--order--create": {},
+            "acquiring-portal/index": {}, "acquiring-portal/methods/ia": {}}
+
+    def test_pinned_pages_and_section_roots_pass(self):
+        text = """/// [docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--create)
+            /// <https://monobank.ua/api-docs/chast>, https://monobank.ua/api-docs/chast/.
+            /// https://monobank.ua/api-docs/acquiring/methods/ia#section and
+            /// `https://monobank.ua/api-docs/acquiring`; https://monobank.ua/api-docs/monobank"""
+        self.assertEqual(dead_doc_links(self.PINS, {"a.rs": text}), [])
+
+    def test_a_page_that_is_not_pinned_is_dead(self):
+        text = """/// https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--gone
+            /// [x](https://monobank.ua/api-docs/acquiring/methods/ia/old)"""
+        self.assertEqual(dead_doc_links(self.PINS, {"src/a.rs": text}), [
+            "src/a.rs: https://monobank.ua/api-docs/acquiring/methods/ia/old",
+            "src/a.rs: https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--gone",
+        ])
+
+    def test_the_section_name_ends_at_a_slash_or_the_link(self):
+        # Without the roots pinned, reading these as the roots would report them.
+        pins = {name: pin for name, pin in self.PINS.items() if not name.endswith("/index")}
+        text = """/// https://monobank.ua/api-docs/acquiring-old/x
+            /// https://monobank.ua/api-docs/chastx/y and https://monobank.ua/api-docs/chast2"""
+        self.assertEqual(dead_doc_links(pins, {"a.rs": text}), [])
+
+    def test_http_and_www_are_checked_too(self):
+        text = """/// http://monobank.ua/api-docs/chast/gone
+            /// https://www.monobank.ua/api-docs/acquiring/methods/ia/old"""
+        self.assertEqual(dead_doc_links(self.PINS, {"a.rs": text}), [
+            "a.rs: http://monobank.ua/api-docs/chast/gone",
+            "a.rs: https://www.monobank.ua/api-docs/acquiring/methods/ia/old",
+        ])
+
+    def test_an_encoded_or_non_ascii_tail_is_part_of_the_link(self):
+        text = """/// https://monobank.ua/api-docs/acquiring/methods/ia%2Fold
+            /// https://monobank.ua/api-docs/chast/servisy/заявки)"""
+        self.assertEqual(dead_doc_links(self.PINS, {"a.rs": text}), [
+            "a.rs: https://monobank.ua/api-docs/acquiring/methods/ia%2Fold",
+            "a.rs: https://monobank.ua/api-docs/chast/servisy/заявки",
+        ])
+
+    def test_index_is_not_a_page_of_the_portal(self):
+        text = "/// https://monobank.ua/api-docs/chast/index"
+        self.assertEqual(dead_doc_links(self.PINS, {"a.rs": text}),
+                         ["a.rs: https://monobank.ua/api-docs/chast/index"])
+
+    def test_no_pins_of_a_section_is_an_error(self):
+        with self.assertRaises(ValueError):
+            dead_doc_links({"acquiring-portal/index": {}}, {"a.rs": "https://monobank.ua/api-docs/chast"})
+
+
 class Changelog(unittest.TestCase):
     def test_keep_history_and_unreleased_heading(self):
         self.assertEqual(
@@ -94,6 +149,38 @@ class Changelog(unittest.TestCase):
     def test_missing_unreleased_heading(self):
         with self.assertRaises(ValueError):
             combine("# Log\n", "1.0.0", ["one"], date(2026, 1, 5))
+
+
+
+class ReleaseTags(unittest.TestCase):
+    def args(self, tag, packages=""):
+        from release import publish_args
+        return publish_args(tag, packages, "1.2.3", "0.7.1")
+
+    def test_laravel_only(self):
+        for packages in ("", "monobank-laravel"):
+            self.assertEqual(self.args("monobank-laravel-v0.7.1", packages),
+                             ["--package", "monobank-laravel"])
+
+    def test_sdk_excludes_laravel_even_on_resume(self):
+        self.assertEqual(self.args("v1.2.3"), ["--workspace", "--exclude", "monobank-laravel"])
+        self.assertEqual(self.args("v1.2.3", "monobank-core monobank"),
+                         ["--package", "monobank-core", "--package", "monobank"])
+
+    def test_wrong_version_scope_or_unsafe_package(self):
+        for tag, packages in [
+            ("v0.7.1", ""), ("monobank-laravel-v1.2.3", ""), ("v1.2.3-extra", ""),
+            ("monobank-laravel-v0.7.1", "monobank-laravel monobank"),
+            ("v1.2.3", "monobank-laravel"), ("v1.2.3", "monobank\n--allow-dirty"),
+        ]:
+            with self.subTest(tag=tag, packages=packages), self.assertRaises(ValueError):
+                self.args(tag, packages)
+
+    def test_placeholder_version_is_never_released(self):
+        from release import publish_args
+        for tag in ("v0.0.0", "monobank-laravel-v0.0.0"):
+            with self.assertRaises(ValueError):
+                publish_args(tag, "", "0.0.0", "0.0.0")
 
 
 if __name__ == "__main__":

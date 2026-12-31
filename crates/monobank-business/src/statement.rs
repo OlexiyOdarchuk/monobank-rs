@@ -1,17 +1,28 @@
 //! The statement of an account: operations over a period, and one operation by id.
 
-use std::fmt;
+use core::fmt;
 
+#[cfg(feature = "tokio")]
 use futures_util::Stream;
+#[cfg(feature = "tokio")]
+use futures_util::future::Either;
 use jiff::Timestamp;
 use monobank_core::serde_helpers::{unix_seconds, unix_seconds_option};
-use monobank_core::{ApiRequest, Result};
+use monobank_core::{ApiRequest, endpoints};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::common::{ExternalReference, Iban, PaymentId, invalid, require_text, text_or_number};
-use crate::pages::{self, STATEMENT_PAGE_ROWS, STATEMENT_ROUTE};
+use crate::common::{
+    ExternalReference, Iban, PaymentId, invalid, null_as_default, require_text, text_or_number,
+};
+#[cfg(feature = "tokio")]
+use crate::pages;
+use crate::pages::{STATEMENT_PAGE_ROWS, STATEMENT_ROUTE};
+use crate::prelude::*;
 use crate::redact::{Initial, Redacted, initial_opt, redact_opt};
 
 const STATEMENT_FROM: &str = "/ext/v1/statement/{account}/{from}";
@@ -30,7 +41,7 @@ monobank_core::string_enum! {
 }
 
 monobank_core::string_enum! {
-    /// The order of [`Client::statement`]'s answer (`direction`).
+    /// The order of [`Client::statement`](crate::LinkClient::statement)'s answer (`direction`).
     ///
     /// The spec (`1.0.2`) marks the parameter deprecated, defaults it to `DOWN`, and
     /// says "UP - Спочатку повертати нові операції, DOWN - спочатку повертати старі
@@ -70,15 +81,15 @@ impl fmt::Debug for StatementUltimateDebit {
 /// A currency as the statement writes it, or `None` for anything else.
 fn lenient_currency<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<Currency>, D::Error> {
+) -> Result<Option<Currency>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(Currency::deserialize(value).ok())
 }
 
 /// One operation of an account's statement (`StatementItem`).
 ///
-/// `Debug` hides the purpose, the counterparty and the real payer. The spec marks
-/// no field required; `id`, `time` and `amount` are read as required all the same,
+/// `Debug` hides the receipt id, purpose, counterparty and real payer.
+/// The spec marks no field required; `id`, `time` and `amount` are read as required all the same,
 /// as a row without them cannot be told apart or placed in time.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,7 +111,7 @@ pub struct StatementItem {
     )]
     pub completed_time: Option<Timestamp>,
     /// The purpose of the payment (`description`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub description: String,
     /// The amount in minor units of the account's currency (`amount`): negative for
     /// money out. See [`amount()`](Self::amount).
@@ -131,7 +142,7 @@ pub struct StatementItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter_name: Option<String>,
     /// Whether this is a reversal (`reverse`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub reverse: bool,
     /// Where the operation is (`status`); `None` if the bank leaves it out (the spec
     /// marks no field required).
@@ -160,7 +171,7 @@ impl fmt::Debug for StatementItem {
             .field("description", &Redacted)
             .field("amount", &self.amount)
             .field("currency_code", &self.currency_code)
-            .field("receipt_id", &self.receipt_id)
+            .field("receipt_id", &redact_opt(self.receipt_id.as_ref()))
             .field("counter_edrpou", &redact_opt(self.counter_edrpou.as_ref()))
             .field("counter_iban", &self.counter_iban)
             .field("counter_name", &self.counter_name.as_deref().map(Initial))
@@ -171,7 +182,7 @@ impl fmt::Debug for StatementItem {
     }
 }
 
-/// Which operations [`Client::statement`] reads: from a time, to a time or now, at most
+/// Which operations [`Client::statement`](crate::LinkClient::statement) reads: from a time, to a time or now, at most
 /// `limit` of them.
 ///
 /// ```
@@ -224,7 +235,7 @@ impl StatementQuery {
     }
 }
 
-/// Which operation [`Client::statement_payment`] reads: by the bank's id or by yours.
+/// Which operation [`Client::statement_payment`](crate::LinkClient::statement_payment) reads: by the bank's id or by yours.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaymentLookup {
     /// By the bank's id (`id`).
@@ -245,27 +256,35 @@ impl From<ExternalReference> for PaymentLookup {
     }
 }
 
-impl Client {
+endpoints! {
+    /// The pure forms of the statement endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod statement_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// The operations of an account in a period, as one call returns them.
     ///
     /// `GET /ext/v1/statement/{account}/{from}/{to}?limit=..&direction=..`, or
     /// without `/{to}` when the query has no end (the bank then reads up to now).
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-statement).
     ///
-    /// A `from` equal to `to` is sent as is; go-monobank-sdk saw the bank refuse it
-    /// with 400 (not confirmed here). [`statement_stream`](Self::statement_stream)
-    /// never sends it.
+    /// `to` must be at least one second after `from` once both are cut to whole
+    /// seconds, as they go on the wire. go-monobank-sdk saw the bank
+    /// refuse `from == to` with 400 (not confirmed here), so the SDK refuses it before
+    /// sending, as go-monobank-sdk does. [`statement_stream`]
+    /// never sends it either.
     ///
     /// One call returns at most `limit` operations (the bank's default is 10, the
     /// maximum 500) and says nothing of the ones it left out. For a whole period use
-    /// [`statement_stream`](Self::statement_stream). The spec states no longest
+    /// [`statement_stream`]. The spec states no longest
     /// period. Retried after a temporary failure (it only reads).
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `account` is empty,
-    ///   `from` is before 1970, `to` is before `from`, or `limit` is not 1 to 500;
-    ///   nothing was sent.
+    ///   `from` is before 1970, `to` is not after `from` in whole seconds (`to ==
+    ///   from` included), or `limit` is not 1 to 500; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a period or account the bank
     ///   refuses; 403 for a wrong token; 404 for an account that is not the
     ///   company's; 429 when the company's limit is spent.
@@ -275,36 +294,50 @@ impl Client {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// use jiff::{Timestamp, ToSpan};
+    /// ```
     /// use monobank_business::statement::StatementQuery;
-    /// use monobank_business::{Client, Iban};
+    /// use monobank_business::{Iban, Timestamp, calls};
     ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::new("token");
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let iban = Iban::new("UA293220010000026000000000001");
-    /// let since = Timestamp::now() - 24.hours();
-    /// for row in client.statement(&iban, &StatementQuery::since(since).limit(500)).await? {
-    ///     println!("{} {:?} {:?}", row.time, row.amount(), row.status);
-    /// }
+    /// let since = Timestamp::from_second(1_767_225_600)?;
+    /// // The async client: `for row in client.statement(&iban, &query).await? { .. }`.
+    /// let call = calls::statement(&iban, &StatementQuery::since(since).limit(500))?;
+    /// assert_eq!(call.request().query_string().as_deref(), Some("limit=500"));
     /// # Ok(())
     /// # }
     /// ```
+    ///
     #[doc(alias = "/ext/v1/statement/{account}/{from}/{to}")]
+    #[cfg_attr(
+        any(feature = "tokio", feature = "blocking"),
+        doc = "[`statement_stream`]: crate::LinkClient::statement_stream"
+    )]
+    #[cfg_attr(
+        not(any(feature = "tokio", feature = "blocking")),
+        doc = concat!(
+            "[`statement_stream`]: https://docs.rs/monobank-business/",
+            env!("CARGO_PKG_VERSION"),
+            "/monobank_business/struct.Client.html#method.statement_stream"
+        )
+    )]
     #[doc(alias = "get-statement")]
-    pub async fn statement(
+    pub fn statement(
         &self,
         account: &Iban,
         query: &StatementQuery,
-    ) -> Result<Vec<StatementItem>> {
+    ) -> Vec<StatementItem> {
         require_text(account.as_str(), "the account's IBAN is empty")?;
         let from = query.from.as_second();
         if from < 0 {
             return Err(invalid("the statement must not start before 1970"));
         }
         let to = query.to.map(Timestamp::as_second);
-        if to.is_some_and(|to| to < from) {
-            return Err(invalid("the statement ends before it starts"));
+        // Whole seconds, as on the wire: the bank refuses `from == to` (Go's B8).
+        if to.is_some_and(|to| to <= from) {
+            return Err(invalid(
+                "the statement must end at least a second after it starts",
+            ));
         }
         if query
             .limit
@@ -316,22 +349,77 @@ impl Client {
             Some(to) => ApiRequest::get(STATEMENT_ROUTE).param("to", to.to_string()),
             None => ApiRequest::get(STATEMENT_FROM),
         };
-        let request = request
+        request
             .param("account", account.as_str())
             .param("from", from.to_string())
             .query_opt(
                 "direction",
                 query.direction.as_ref().map(StatementDirection::as_str),
             )
-            .query_opt("limit", query.limit.map(|limit| limit.to_string()));
-        self.send(request).await
+            .query_opt("limit", query.limit.map(|limit| limit.to_string()))
     }
 
+    /// One operation of the statement, by the bank's id or by yours: to check that a
+    /// payment you prepared has reached the statement, and how it ended.
+    ///
+    /// `GET /ext/v1/statement?id=...` or `GET /ext/v1/statement?externalReference=...`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-payment-from-statement).
+    ///
+    /// The spec marks both query parameters required but says each is needed only
+    /// without the other; one is sent. Retried after a temporary failure (it only
+    /// reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the id is empty;
+    ///   nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 404 when no such operation is in the
+    ///   statement (yet); 400, 403, 406 as the spec lists them.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use monobank_business::{ExternalReference, calls};
+    ///
+    /// # fn main() -> monobank_business::Result<()> {
+    /// // The async client: `let row = client.statement_payment(&lookup).await?;`.
+    /// let call = calls::statement_payment(&ExternalReference::new("invoice-2025-0042").into())?;
+    /// assert_eq!(
+    ///     call.request().path_and_query()?,
+    ///     "/ext/v1/statement?externalReference=invoice-2025-0042"
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/ext/v1/statement")]
+    #[doc(alias = "get-payment-from-statement")]
+    pub fn statement_payment(&self, lookup: &PaymentLookup) -> StatementItem {
+        match lookup {
+            PaymentLookup::Id(id) => {
+                require_text(id.as_str(), "the payment id is empty")?;
+                ApiRequest::get(STATEMENT_ITEM).query("id", id.as_str())
+            }
+            PaymentLookup::ExternalReference(reference) => {
+                require_text(reference.as_str(), "the external reference is empty")?;
+                ApiRequest::get(STATEMENT_ITEM).query("externalReference", reference.as_str())
+            }
+        }
+    }
+}
+
+#[cfg(feature = "tokio")]
+impl Client {
     /// Every operation of an account from `from` to `to`, one at a time.
     ///
     /// Calls `GET /ext/v1/statement/{account}/{from}/{to}?limit=500` (see
-    /// [`statement`](Self::statement)) as often as needed. The endpoint has no cursor,
-    /// so the stream narrows the period past the operations it has:
+    /// [`statement`](Self::statement)) as often as needed.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-statement).
+    ///
+    /// The endpoint has no cursor, so the stream narrows the period past the
+    /// operations it has:
     ///
     /// - A period longer than 31 days is read in parts of 31 days, the oldest part
     ///   first (the spec gives no limit for this endpoint; the personal API's is 31
@@ -340,23 +428,38 @@ impl Client {
     ///   which from the answers (the spec says oldest first by default, which nobody
     ///   has confirmed) and yields each part's operations in the bank's order.
     /// - A full answer (500 operations) is followed by a call for the rest of the
-    ///   part, from the second where it was cut, which is asked again; operations
-    ///   already yielded are dropped by id.
+    ///   part, from the second where it was cut, which is asked again; the
+    ///   operations already yielded are dropped there: one for each yielded, with the
+    ///   same id, second and [`reverse`](StatementItem::reverse), and the same amount or
+    ///   (a hold that closed) another one of the same sign.
     /// - 500 or more operations in one second cannot be told apart by time: the
     ///   stream reads the rest of the period on both sides of that second, then ends
     ///   with [`Error::PageOverflow`](crate::Error::PageOverflow).
     /// - Whether the bank includes `{from}` and `{to}` is not documented (the spec's
     ///   example suggests it includes `{to}`). The stream asks for one second more on
-    ///   each side and drops the operations there, which is right either way; once an
+    ///   each side and drops the operations there; once an
     ///   answer shows that the bank includes a bound, it sends that bound exactly. It
+    ///   does not ask for a second yet to come, unless a single second is read. It
     ///   never sends `from == to`: one second goes out with a neighbouring second,
     ///   whose operations are dropped.
     ///
     /// `from` and `to` are included, in whole seconds (a fraction is dropped).
-    /// `to = None` means the moment the stream is first polled; the call then asks up
-    /// to one second past it, a second in the future. Nothing is fetched until the
+    /// `to = None` means the moment the stream is first polled. A `to` more than an hour
+    /// after that moment is cut to that hour: no operation can be later, and the walk, oldest
+    /// first, would otherwise spend a call on every 31 days up to it (a `to` ten years
+    /// ahead: about 118 empty calls). If the computer's clock is behind by more than an
+    /// hour, newer operations are left out without an error. Nothing is fetched until the
     /// stream is polled, at most one answer is held, and dropping the stream stops it.
     /// There is no pacing of its own: the calls go through the client's rate limiter.
+    /// The walk itself is [`calls::StatementPager`](crate::calls::StatementPager), which a
+    /// front-end of your own runs the same way.
+    ///
+    /// To go on later, start the next stream at `to`, or at the time just before the
+    /// first poll if that is earlier or `to` is `None`; not at the second after it, as an
+    /// operation may still come in that second. Skip the operations you already have. If
+    /// the bank leaves `{to}` out, the operations of that second come only then.
+    /// If your clock may be ahead of the bank's, start a little earlier: you skip the
+    /// rows you already have anyway.
     ///
     /// What the stream cannot see: an answer with fewer than 500 operations is taken
     /// as all the bank has for the period asked, and a bank that left out `{from}`
@@ -367,9 +470,9 @@ impl Client {
     /// An error is the stream's last item; the operations before it are correct.
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `to` is before
-    ///   `from`, or `to = None` and `from` is in the future, or `from` is before 1970,
-    ///   or `to` is the last second a [`Timestamp`] holds, or `account` is empty;
-    ///   nothing was sent.
+    ///   `from`, or `from` is more than an hour in the future (in the future with
+    ///   `to = None`), or `from` is before 1970, or `account` is empty; nothing was
+    ///   sent.
     /// - [`Error::PageOverflow`](crate::Error::PageOverflow): 500 or more operations
     ///   share one second, so some of them may be missing.
     ///   [`at`](crate::PageOverflow::at) is the first such second the stream met; a
@@ -407,10 +510,16 @@ impl Client {
         account: &Iban,
         from: Timestamp,
         to: Option<Timestamp>,
-    ) -> impl Stream<Item = Result<StatementItem>> + Send + 'static {
+    ) -> impl Stream<Item = monobank_core::Result<StatementItem>> + Send + 'static {
+        // Before the period, as `calls::StatementPager::new` and the blocking client do.
+        if let Err(refused) = require_text(account.as_str(), "the account's IBAN is empty") {
+            return Either::Left(futures_util::stream::once(core::future::ready(Err(
+                refused,
+            ))));
+        }
         let client = self.clone();
         let account = account.clone();
-        pages::statement_rows(
+        Either::Right(pages::statement_rows(
             from.as_second(),
             to.map(Timestamp::as_second),
             usize::from(STATEMENT_PAGE_ROWS),
@@ -418,65 +527,11 @@ impl Client {
                 let client = client.clone();
                 let account = account.clone();
                 async move {
-                    let query = StatementQuery {
-                        from: crate::common::second(from)?,
-                        to: Some(crate::common::second(to)?),
-                        limit: Some(STATEMENT_PAGE_ROWS),
-                        direction: None,
-                    };
-                    client.statement(&account, &query).await
+                    client
+                        .send(crate::calls::statement_window(&account, from, to))
+                        .await
                 }
             },
-        )
-    }
-
-    /// One operation of the statement, by the bank's id or by yours: to check that a
-    /// payment you prepared has reached the statement, and how it ended.
-    ///
-    /// `GET /ext/v1/statement?id=...` or `GET /ext/v1/statement?externalReference=...`.
-    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-payment-from-statement).
-    ///
-    /// The spec marks both query parameters required but says each is needed only
-    /// without the other; one is sent. Retried after a temporary failure (it only
-    /// reads).
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the id is empty;
-    ///   nothing was sent.
-    /// - [`Error::Api`](crate::Error::Api): 404 when no such operation is in the
-    ///   statement (yet); 400, 403, 406 as the spec lists them.
-    /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use monobank_business::{Client, ExternalReference};
-    ///
-    /// # async fn run() -> monobank_business::Result<()> {
-    /// let client = Client::new("token");
-    /// let row = client
-    ///     .statement_payment(&ExternalReference::new("invoice-2025-0042").into())
-    ///     .await?;
-    /// println!("{:?} {:?}", row.status, row.amount());
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[doc(alias = "/ext/v1/statement")]
-    #[doc(alias = "get-payment-from-statement")]
-    pub async fn statement_payment(&self, lookup: &PaymentLookup) -> Result<StatementItem> {
-        let request = match lookup {
-            PaymentLookup::Id(id) => {
-                require_text(id.as_str(), "the payment id is empty")?;
-                ApiRequest::get(STATEMENT_ITEM).query("id", id.as_str())
-            }
-            PaymentLookup::ExternalReference(reference) => {
-                require_text(reference.as_str(), "the external reference is empty")?;
-                ApiRequest::get(STATEMENT_ITEM).query("externalReference", reference.as_str())
-            }
-        };
-        self.send(request).await
+        ))
     }
 }

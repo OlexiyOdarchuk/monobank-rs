@@ -35,7 +35,7 @@ const fix = process.argv.includes('--fix');
 /** Names from outside the SDK that the skill may use. Extend when a page needs one. */
 const EXTERNAL_ROOTS = new Set([
   'std', 'core', 'alloc', 'tokio', 'jiff', 'futures_util', 'serde', 'serde_json', 'reqwest',
-  'http', 'axum', 'tracing', 'anyhow', 'thiserror', 'laravel',
+  'http', 'axum', 'actix_web', 'tracing', 'anyhow', 'thiserror', 'laravel',
 ]);
 const EXTERNAL_NAMES = new Set([
   // std and the usual libraries
@@ -43,6 +43,8 @@ const EXTERNAL_NAMES = new Set([
   'Some', 'None', 'Ok', 'Err', 'Self', 'Default', 'Clone', 'Debug', 'Display', 'Send', 'Sync',
   'Timestamp', 'SignedDuration', 'TryStreamExt', 'Stream', 'Cow', 'StatusCode', 'HeaderMap',
   'IntoResponse', 'Router', 'Rust', 'Cargo', 'Go', 'Ferris',
+  // actix-web
+  'HttpServer', 'App', 'default_service', 'Resource', 'Route', 'ResponseError',
   'Serialize', 'Deserialize', 'Hash', 'Ord', 'PartialEq', 'Eq', 'Copy',
   'unwrap', 'expect', 'await', 'clone', 'into', 'from', 'new', 'default', 'to_string', 'as_str',
   'try_next', 'from_secs', 'from_millis', 'from_hours', 'elapsed', 'checked_add', 'is_err',

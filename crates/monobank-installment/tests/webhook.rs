@@ -1,10 +1,15 @@
 //! The callback receiver: signature, size, redeliveries, a failed handler, and the axum
-//! router over a real socket. There is no bank to fake: the store's own secret signs
+//! router and the actix-web resource over a real socket. There is no bank to fake: the store's own secret signs
 //! the callbacks, so the receiver makes no request.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
-    reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "helpers and the shared tests run on each framework are outside #[test] \
+              functions: clippy.toml allows these only inside them"
 )]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -135,27 +140,88 @@ async fn the_handler_gets_the_state_the_bank_sent() {
     );
 }
 
-#[tokio::test]
-async fn a_callback_without_an_order_id_is_never_deduplicated() {
-    let receiver = receiver();
-    let nameless =
-        r#"{"order_id":"","state":"IN_PROCESS","order_sub_state":"WAITING_FOR_STORE_CONFIRM"}"#;
-    let headers = signed(nameless);
-    let runs = AtomicUsize::new(0);
-    for _ in 0..3 {
-        receiver
-            .handle(&headers, nameless.as_bytes(), |_| async {
-                runs.fetch_add(1, Ordering::SeqCst);
-                Ok::<_, std::convert::Infallible>(())
-            })
-            .await
-            .unwrap();
+/// Signed bodies that are no order state: blank ids and states, and garbage.
+const UNREADABLE: [&str; 7] = [
+    r#"{"order_id":"","state":"IN_PROCESS"}"#,
+    r#"{"order_id":"  ","state":"IN_PROCESS"}"#,
+    r#"{"order_id":"a","state":""}"#,
+    r#"{"order_id":"a","state":" "}"#,
+    r#"{"hello":"world"}"#,
+    "not json",
+    "",
+];
+
+/// No signature, one that is no signature, another body's and a foreign store's.
+fn unsigned(body: &str) -> [HeaderMap; 4] {
+    [
+        HeaderMap::new(),
+        with_signature("not base64!"),
+        with_signature(&signature(SECRET, "another body")),
+        with_signature(&signature("another secret", body)),
+    ]
+}
+
+/// A deduper that counts what it is asked to do.
+#[derive(Clone, Default)]
+struct Counting(Arc<AtomicUsize>);
+
+impl Deduper for Counting {
+    fn claim<'a>(&'a self, _: &'a str, _: Duration) -> BoxFuture<'a, Result<Claim>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Claim::Done) })
     }
-    assert_eq!(
-        runs.load(Ordering::SeqCst),
-        3,
-        "no key: every delivery runs"
-    );
+
+    fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn release<'a>(&'a self, _: &'a str, _: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The signature is checked before the body is read: an unsigned body that could not be
+/// read is 401, not 400.
+#[tokio::test]
+async fn the_signature_is_checked_before_the_body_is_read() {
+    let deduper = Counting::default();
+    let receiver = Receiver::builder(client())
+        .deduper(deduper.clone())
+        .build()
+        .unwrap();
+    let runs = AtomicUsize::new(0);
+    for body in UNREADABLE {
+        for headers in unsigned(body) {
+            assert_eq!(
+                deliver(&receiver, &headers, body, &runs).await,
+                401,
+                "{body}"
+            );
+        }
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert_eq!(deduper.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_callback_with_a_blank_id_or_state_is_refused() {
+    let receiver = receiver();
+    let runs = AtomicUsize::new(0);
+    for body in [
+        r#"{"order_id":"","state":"IN_PROCESS"}"#,
+        r#"{"order_id":"  ","state":"IN_PROCESS"}"#,
+        r#"{"order_id":"a","state":""}"#,
+        r#"{"order_id":"a","state":" "}"#,
+    ] {
+        assert_eq!(
+            deliver(&receiver, &signed(body), body, &runs).await,
+            400,
+            "{body}"
+        );
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -293,13 +359,10 @@ async fn receive_claims_until_confirm_or_release_or_the_lease_ends() {
     };
     assert_eq!(pending.event().state, OrderState::InProcess);
 
-    // Before confirm: another delivery is in progress, 503, not a duplicate.
-    let error = receiver
-        .receive(&headers, accepted.as_bytes())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, WebhookError::InProgress), "{error:?}");
-    assert_eq!(error.status().as_u16(), 503);
+    // Before confirm: another delivery waits 3 s, then is 503.
+    let second = receiver.receive(&headers, accepted.as_bytes());
+    let second = tokio::time::timeout(Duration::from_secs(4), second).await;
+    assert!(matches!(second, Ok(Err(WebhookError::InProgress))));
 
     // Released: the next delivery is new again.
     pending.release().await.unwrap();
@@ -397,7 +460,13 @@ async fn a_deduper_of_your_own_is_shared_by_receivers() {
 async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let hook_seen = Arc::clone(&seen);
+    let store = Arc::new(MemoryDeduper::new());
+    let another_instance = Receiver::builder(client())
+        .deduper(Arc::clone(&store))
+        .build()
+        .unwrap();
     let receiver = Receiver::builder(client())
+        .deduper(store)
         .max_body_bytes(256)
         .on_rejected(move |error: &WebhookError| {
             let kind = match error {
@@ -427,9 +496,9 @@ async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     // 400: signed, but not an order state.
     let hello = r#"{"hello":"world"}"#;
     deliver(&receiver, &signed(hello), hello, &runs).await;
-    // 503: the state is being processed by another delivery.
+    // 503: another instance of the service is processing the state.
     let headers = signed(&accepted);
-    let Delivery::New(pending) = receiver
+    let Delivery::New(pending) = another_instance
         .receive(&headers, accepted.as_bytes())
         .await
         .unwrap()
@@ -502,24 +571,183 @@ fn build_checks_the_lease() {
     }
 }
 
-#[cfg(feature = "axum")]
+/// A host that reads the body itself (the Laravel routes, a framework of your own)
+/// reports what it refused before `handle` through the receiver: logged, given to
+/// `on_rejected` and answered with the receiver's statuses (#334).
+#[tokio::test]
+async fn refusals_made_before_handle_reach_the_hook() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hook = Arc::clone(&seen);
+    let receiver = Receiver::builder(client())
+        .max_body_bytes(4096)
+        .on_rejected(move |error: &WebhookError| {
+            hook.lock()
+                .unwrap()
+                .push((error.log_name(), error.status().as_u16()));
+        })
+        .build()
+        .unwrap();
+    let too_large = receiver.refuse_too_large();
+    assert!(
+        matches!(too_large, WebhookError::TooLarge { limit: 4096 }),
+        "{too_large:?}"
+    );
+    let incomplete = receiver.refuse_incomplete_body();
+    assert!(
+        matches!(incomplete, WebhookError::IncompleteBody),
+        "{incomplete:?}"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("TooLarge", 413), ("IncompleteBody", 408)]
+    );
+}
+
+/// A panicking hook changes no refusal made before `handle`.
+#[tokio::test]
+async fn a_panicking_hook_changes_no_refusal_made_before_handle() {
+    let receiver = Receiver::builder(client())
+        .on_rejected(|_: &WebhookError| panic!("the hook fails"))
+        .build()
+        .unwrap();
+    assert_eq!(receiver.refuse_too_large().status().as_u16(), 413);
+    assert_eq!(receiver.refuse_incomplete_body().status().as_u16(), 408);
+}
+
+#[cfg(any(feature = "axum", feature = "actix-web"))]
 mod router {
-    use axum::Router;
     use http::StatusCode;
     use tokio::sync::Notify;
 
     use super::*;
 
-    async fn serve(router: Router) -> String {
-        let app = Router::new().nest("/monobank/installment", router);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        format!("http://{address}/monobank/installment")
+    /// The framework a test serves the receiver with: every test below runs on each
+    /// (the list at the end), so the axum router and the actix-web resource are held
+    /// to the same answers.
+    #[derive(Clone, Copy, Debug)]
+    enum Framework {
+        #[cfg(feature = "axum")]
+        Axum,
+        #[cfg(feature = "actix-web")]
+        Actix,
     }
 
-    #[tokio::test]
-    async fn the_router_answers_the_bank() {
+    impl Framework {
+        const fn drops_the_request_on_hang_up(self) -> bool {
+            match self {
+                #[cfg(feature = "axum")]
+                Self::Axum => true,
+                #[cfg(feature = "actix-web")]
+                Self::Actix => false,
+            }
+        }
+    }
+
+    /// A receiver and the handler its ready router or resource runs.
+    struct Ready<F> {
+        receiver: Receiver,
+        handler: F,
+        /// Held while each request is in flight, until the framework drops it.
+        held: Option<Arc<tokio::sync::Mutex<()>>>,
+    }
+
+    trait IntoReady: Sized {
+        fn ready<F>(self, handler: F) -> Ready<F>;
+    }
+
+    impl IntoReady for Receiver {
+        fn ready<F>(self, handler: F) -> Ready<F> {
+            Ready {
+                receiver: self,
+                handler,
+                held: None,
+            }
+        }
+    }
+
+    impl<F> Ready<F> {
+        fn holding(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
+            self.held = Some(lock);
+            self
+        }
+    }
+
+    const PATH: &str = "/monobank/installment";
+
+    /// Serves the receiver at [`PATH`] on a local port with `framework`'s ready router
+    /// or resource; returns its URL.
+    async fn serve<F, Fut, E>(framework: Framework, ready: Ready<F>) -> String
+    where
+        F: Fn(OrderStateInfo) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = std::result::Result<(), E>> + Send + 'static,
+        E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
+    {
+        match framework {
+            #[cfg(feature = "axum")]
+            Framework::Axum => {
+                let mut router = ready.receiver.into_router(ready.handler);
+                if let Some(lock) = ready.held {
+                    router = router.layer(axum::middleware::from_fn(
+                        move |req, next: axum::middleware::Next| {
+                            let lock = Arc::clone(&lock);
+                            async move {
+                                let _guard = lock.lock().await;
+                                next.run(req).await
+                            }
+                        },
+                    ));
+                }
+                let app = axum::Router::new().nest(PATH, router);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                format!("http://{address}{PATH}")
+            }
+            #[cfg(feature = "actix-web")]
+            Framework::Actix => {
+                let (sent, address) = tokio::sync::oneshot::channel();
+                // actix-web runs its own runtime per worker thread: a server of its own,
+                // as an app would run it.
+                std::thread::spawn(move || {
+                    actix_web::rt::System::new().block_on(async move {
+                        let Ready {
+                            receiver,
+                            handler,
+                            held,
+                        } = ready;
+                        let server = actix_web::HttpServer::new(move || {
+                            let held = held.clone();
+                            actix_web::App::new()
+                                .wrap_fn(move |request, service| {
+                                    use actix_web::dev::Service as _;
+                                    let held = held.clone();
+                                    let answer = service.call(request);
+                                    async move {
+                                        let _guard = match &held {
+                                            Some(lock) => Some(lock.lock().await),
+                                            None => None,
+                                        };
+                                        answer.await
+                                    }
+                                })
+                                .service(
+                                    receiver.clone().into_actix_resource(PATH, handler.clone()),
+                                )
+                        })
+                        .workers(1)
+                        .disable_signals()
+                        .bind(("127.0.0.1", 0))
+                        .unwrap();
+                        sent.send(server.addrs()[0]).unwrap();
+                        server.run().await.unwrap();
+                    });
+                });
+                format!("http://{}{PATH}", address.await.unwrap())
+            }
+        }
+    }
+
+    async fn the_router_answers_the_bank(framework: Framework) {
         let started = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&started);
         let rejected = Arc::new(Mutex::new(Vec::new()));
@@ -531,7 +759,7 @@ mod router {
             })
             .build()
             .unwrap()
-            .into_router(move |state: OrderStateInfo| {
+            .ready(move |state: OrderStateInfo| {
                 let seen = Arc::clone(&seen);
                 async move {
                     if state.state == OrderState::Fail {
@@ -541,12 +769,15 @@ mod router {
                     Ok(())
                 }
             });
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let http = reqwest::Client::new();
 
-        // A GET needs no signature and gets 200.
-        let ping = http.get(&url).send().await.unwrap();
-        assert_eq!(ping.status(), StatusCode::OK);
+        // The docs name only POST.
+        for request in [http.get(&url), http.head(&url), http.put(&url)] {
+            let refused = request.send().await.unwrap();
+            assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+            assert_eq!(refused.headers().get("allow").unwrap(), "POST");
+        }
 
         let post =
             |body: String, headers: HeaderMap| http.post(&url).headers(headers).body(body).send();
@@ -574,6 +805,7 @@ mod router {
 
         let put = http.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(put.headers()["allow"], "POST");
 
         // Each failure reached the hook once, the one axum refused while reading too.
         assert_eq!(*rejected.lock().unwrap(), vec![401, 500, 413]);
@@ -609,15 +841,20 @@ mod router {
         }
     }
 
-    fn gated_router(gate: &Arc<Gate>) -> Router {
+    /// A run of the gated handler.
+    type GatedRun = BoxFuture<'static, std::result::Result<(), std::convert::Infallible>>;
+
+    fn gated_router(
+        gate: &Arc<Gate>,
+    ) -> Ready<impl Fn(OrderStateInfo) -> GatedRun + Clone + Send + Sync + 'static> {
         let gate = Arc::clone(gate);
         Receiver::builder(client())
             .deduper(Arc::clone(&gate))
             .build()
             .unwrap()
-            .into_router(move |state: OrderStateInfo| {
+            .ready(move |state: OrderStateInfo| -> GatedRun {
                 let gate = Arc::clone(&gate);
-                async move {
+                Box::pin(async move {
                     let first = gate.started.fetch_add(1, Ordering::SeqCst) == 0;
                     if first {
                         gate.entered.notify_one();
@@ -628,29 +865,19 @@ mod router {
                         "handler panics on its first run"
                     );
                     gate.finished.fetch_add(1, Ordering::SeqCst);
-                    Ok::<_, std::convert::Infallible>(())
-                }
+                    Ok(())
+                })
             })
     }
 
-    #[tokio::test]
-    async fn a_bank_that_hangs_up_does_not_lose_the_state() {
+    async fn a_bank_that_hangs_up_does_not_lose_the_state(framework: Framework) {
         let gate = Arc::new(Gate::default());
         let router = gated_router(&gate);
-        // The request owns this lock until axum drops its future. Wait for
+        // The request owns this lock until the framework drops its future. Wait for
         // that drop before letting the handler return.
         let request = Arc::new(tokio::sync::Mutex::new(()));
-        let lock = Arc::clone(&request);
-        let router = router.layer(axum::middleware::from_fn(
-            move |req, next: axum::middleware::Next| {
-                let lock = Arc::clone(&lock);
-                async move {
-                    let _guard = lock.lock().await;
-                    next.run(req).await
-                }
-            },
-        ));
-        let url = serve(router).await;
+        let router = router.holding(Arc::clone(&request));
+        let url = serve(framework, router).await;
         let accepted = accepted();
         let sent = reqwest::Client::new()
             .post(&url)
@@ -663,7 +890,12 @@ mod router {
                 () = gate.entered.notified() => {}
                 response = sent => panic!("client finished before the handler: {response:?}"),
             }
-            drop(request.lock().await);
+            // axum drops the request future when the client goes; actix-web does not
+            // notice a hang-up while the handler runs and keeps the future to the end,
+            // so there is no drop to wait for (core's `run_detached` tests cover a drop).
+            if framework.drops_the_request_on_hang_up() {
+                drop(request.lock().await);
+            }
             gate.resume.notify_one();
             gate.confirmed.notified().await;
             assert_eq!(gate.started.load(Ordering::SeqCst), 1);
@@ -691,11 +923,12 @@ mod router {
         .expect("disconnect, confirmation and redelivery");
     }
 
-    #[tokio::test]
-    async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate() {
+    async fn a_delivery_while_the_handler_runs_gets_its_result_and_the_next_is_a_duplicate(
+        framework: Framework,
+    ) {
         let gate = Arc::new(Gate::default());
         let router = gated_router(&gate);
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let accepted = accepted();
         let deliver = || {
             reqwest::Client::new()
@@ -707,10 +940,10 @@ mod router {
         tokio::time::timeout(Duration::from_secs(20), async {
             let first = tokio::spawn(deliver());
             gate.entered.notified().await;
-            let during = deliver().await.unwrap();
-            assert_eq!(during.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let during = tokio::spawn(deliver());
             gate.resume.notify_one();
             assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            assert_eq!(during.await.unwrap().unwrap().status(), StatusCode::OK);
             let after = deliver().await.unwrap();
             assert_eq!(after.status(), StatusCode::OK);
             assert_eq!(
@@ -723,12 +956,13 @@ mod router {
         .expect("concurrent delivery, completion and duplicate");
     }
 
-    #[tokio::test]
-    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again() {
+    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again(
+        framework: Framework,
+    ) {
         let gate = Arc::new(Gate::default());
         gate.resume.notify_one();
         let router = gated_router(&gate);
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let failed = failed();
         let http = reqwest::Client::new();
         let deliver = || {
@@ -745,8 +979,7 @@ mod router {
         assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
-    async fn a_panicking_hook_keeps_the_answer_and_runs_once() {
+    async fn a_panicking_hook_keeps_the_answer_and_runs_once(framework: Framework) {
         let calls = Arc::new(AtomicUsize::new(0));
         let hook_calls = Arc::clone(&calls);
         let router = Receiver::builder(client())
@@ -756,8 +989,8 @@ mod router {
             })
             .build()
             .unwrap()
-            .into_router(|_: OrderStateInfo| async { Ok::<_, std::convert::Infallible>(()) });
-        let url = serve(router).await;
+            .ready(|_: OrderStateInfo| async { Ok::<_, std::convert::Infallible>(()) });
+        let url = serve(framework, router).await;
         let unsigned = reqwest::Client::new()
             .post(&url)
             .body(accepted())
@@ -787,8 +1020,7 @@ mod router {
         }
     }
 
-    #[tokio::test]
-    async fn a_panic_outside_the_handler_answers_500_and_is_reported_once() {
+    async fn a_panic_outside_the_handler_answers_500_and_is_reported_once(framework: Framework) {
         let rejected = Arc::new(Mutex::new(Vec::new()));
         let hook = Arc::clone(&rejected);
         let runs = Arc::new(AtomicUsize::new(0));
@@ -800,11 +1032,11 @@ mod router {
             })
             .build()
             .unwrap()
-            .into_router(move |_: OrderStateInfo| {
+            .ready(move |_: OrderStateInfo| {
                 handler_runs.fetch_add(1, Ordering::SeqCst);
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let accepted = accepted();
         let answer = reqwest::Client::new()
             .post(&url)
@@ -817,4 +1049,146 @@ mod router {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert_eq!(*rejected.lock().unwrap(), vec![500]);
     }
+
+    /// A store that is down answers 503, which the bank retries, without the handler.
+    async fn a_deduper_that_fails_answers_503_and_is_reported(framework: Framework) {
+        let rejected = Arc::new(Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let router = Receiver::builder(client())
+            .deduper(DownDeduper)
+            .on_rejected(move |error: &WebhookError| {
+                hook.lock().unwrap().push(error.status().as_u16());
+            })
+            .build()
+            .unwrap()
+            .ready(move |_: OrderStateInfo| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        let accepted = accepted();
+        let answer = reqwest::Client::new()
+            .post(&url)
+            .headers(signed(&accepted))
+            .body(accepted)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(*rejected.lock().unwrap(), vec![503]);
+    }
+    /// Leave the write side open to simulate a stalled sender, or close it early.
+    async fn post_partial(url: &str, disconnect: bool) -> u16 {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        let (host, path) = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        let request = format!(
+            "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Content-Length: 100\r\nConnection: close\r\n\r\n{{\"order_id\""
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        if disconnect {
+            stream.shutdown().await.unwrap();
+        }
+        let mut answer = String::new();
+        BufReader::new(stream).read_line(&mut answer).await.unwrap();
+        answer.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+
+    /// A closed connection (#334) and a stalled body (#389) get the same refusal.
+    async fn body_timeout_and_disconnect_are_408_and_reported(framework: Framework) {
+        let rejected = Arc::new(Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let router = Receiver::builder(client())
+            .body_timeout(Duration::from_millis(100))
+            .on_rejected(move |error: &WebhookError| {
+                hook.lock()
+                    .unwrap()
+                    .push((error.log_name(), error.status().as_u16()));
+            })
+            .build()
+            .unwrap()
+            .ready(move |_: OrderStateInfo| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        assert_eq!(post_partial(&url, true).await, 408);
+        let stalled = post_partial(&url, false);
+        // Only against a hang: a loaded machine may take seconds over 100 ms.
+        let status = tokio::time::timeout(Duration::from_secs(30), stalled)
+            .await
+            .expect("the receiver must answer before the client closes");
+        assert_eq!(status, 408);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408); 2]);
+    }
+    /// Runs each test above once with every framework that is on.
+    macro_rules! on_each_framework {
+        ($($name:ident),* $(,)?) => {
+            #[cfg(feature = "axum")]
+            mod on_axum {
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        super::$name(super::Framework::Axum).await;
+                    }
+                )*
+            }
+            #[cfg(feature = "actix-web")]
+            mod on_actix {
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        super::$name(super::Framework::Actix).await;
+                    }
+                )*
+            }
+        };
+    }
+
+    async fn the_router_checks_the_signature_before_the_body(framework: Framework) {
+        let deduper = Counting::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let router = Receiver::builder(client())
+            .deduper(deduper.clone())
+            .build()
+            .unwrap()
+            .ready(move |_: OrderStateInfo| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        let http = reqwest::Client::new();
+        for body in UNREADABLE {
+            for headers in unsigned(body) {
+                let answer = http.post(&url).headers(headers).body(body).send().await;
+                assert_eq!(answer.unwrap().status(), StatusCode::UNAUTHORIZED, "{body}");
+            }
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(deduper.0.load(Ordering::SeqCst), 0);
+    }
+
+    on_each_framework!(
+        the_router_checks_the_signature_before_the_body,
+        the_router_answers_the_bank,
+        a_bank_that_hangs_up_does_not_lose_the_state,
+        a_delivery_while_the_handler_runs_gets_its_result_and_the_next_is_a_duplicate,
+        a_panicking_handler_answers_500_and_the_redelivery_runs_it_again,
+        a_panicking_hook_keeps_the_answer_and_runs_once,
+        a_panic_outside_the_handler_answers_500_and_is_reported_once,
+        a_deduper_that_fails_answers_503_and_is_reported,
+        body_timeout_and_disconnect_are_408_and_reported,
+    );
 }

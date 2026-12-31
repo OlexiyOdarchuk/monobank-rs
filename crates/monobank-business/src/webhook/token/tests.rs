@@ -309,6 +309,78 @@ fn build_refuses_bad_credentials() {
 }
 
 #[test]
+fn a_pair_says_its_own_problem() {
+    let good = "s".repeat(32);
+    for (login, secret, problem) in [
+        ("l", good.clone(), None),
+        ("", good, Some(CredentialsProblem::EmptyLogin)),
+        ("l", String::new(), Some(CredentialsProblem::EmptySecret)),
+        ("l", "s".repeat(31), Some(CredentialsProblem::ShortSecret)),
+        // In bytes: 16 two-byte letters are enough, 15 and one byte are not.
+        ("l", "ї".repeat(16), None),
+        (
+            "l",
+            format!("{}s", "ї".repeat(15)),
+            Some(CredentialsProblem::ShortSecret),
+        ),
+        // The login is checked first.
+        ("", String::new(), Some(CredentialsProblem::EmptyLogin)),
+    ] {
+        assert_eq!(
+            pair(login, &secret).problem(),
+            problem,
+            "{login:?} {secret:?}"
+        );
+    }
+}
+
+#[test]
+fn a_build_error_names_the_first_bad_pair_by_its_place_and_problem() {
+    let good = "s".repeat(32);
+    let short = "s".repeat(31);
+    for (first, more, text) in [
+        (
+            pair("", &good),
+            vec![pair("", "")],
+            "token endpoint credentials 0: the login is empty",
+        ),
+        (
+            pair("l", &good),
+            vec![pair("l", "")],
+            "token endpoint credentials 1: the token secret is empty",
+        ),
+        (
+            pair("l", &good),
+            vec![pair("l", &good), pair("l", &short)],
+            "token endpoint credentials 2: the token secret is shorter than 32 bytes",
+        ),
+    ] {
+        let err = more
+            .into_iter()
+            .fold(
+                TokenEndpoint::builder(first),
+                TokenEndpointBuilder::add_credentials,
+            )
+            .build()
+            .unwrap_err();
+        assert_eq!(err.to_string(), format!("invalid request: {text}"));
+    }
+}
+
+#[test]
+fn the_answer_with_a_token_is_200_json_and_not_cached() {
+    let issued = endpoint()
+        .issue_at(&json_headers(), &request(LOGIN, SECRET), at(AT))
+        .unwrap();
+    let answer = issued.response();
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.headers()["content-type"], "application/json");
+    assert_eq!(answer.headers()["cache-control"], "no-store");
+    assert_eq!(answer.headers().len(), 2);
+    assert_eq!(answer.body(), &issued.body());
+}
+
+#[test]
 fn issues_the_token_of_the_minute() {
     let issued = endpoint()
         .issue_at(&json_headers(), &request(LOGIN, SECRET), at(AT))
@@ -401,8 +473,54 @@ fn refusals_have_a_fixed_answer_and_reach_the_hook() {
     assert_eq!(broken.status(), 408);
     assert_eq!(
         broken.body(),
-        b"{\"error\":\"request body did not arrive whole\"}\n"
+        b"{\"error\":\"the body did not arrive whole\"}\n"
     );
+}
+
+/// A server that reads the body itself refuses an over-limit or cut-off body before
+/// `issue` sees it. It reports the refusal through the endpoint: the hook gets it once,
+/// like `issue`'s own, and the answer is the endpoint's (413 and 408, go-monobank-sdk's
+/// texts).
+#[test]
+fn refusals_made_before_issue_reach_the_hook() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let endpoint = reporting(&seen);
+
+    let too_large = endpoint.refuse_too_large();
+    assert!(matches!(
+        too_large,
+        TokenError::TooLarge {
+            limit: MAX_TOKEN_REQUEST_BYTES
+        }
+    ));
+    assert_eq!(too_large.status(), 413);
+    assert_eq!(
+        too_large.body(),
+        b"{\"error\":\"request body too large\"}\n"
+    );
+
+    let incomplete = endpoint.refuse_incomplete_body();
+    assert!(matches!(incomplete, TokenError::IncompleteBody));
+    assert_eq!(incomplete.status(), 408);
+    assert_eq!(
+        incomplete.body(),
+        b"{\"error\":\"the body did not arrive whole\"}\n"
+    );
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [too_large.to_string(), incomplete.to_string()]
+    );
+}
+
+#[test]
+fn a_panicking_hook_changes_no_refusal_made_before_issue() {
+    let endpoint = TokenEndpoint::builder(pair(LOGIN, SECRET))
+        .on_rejected(|_| panic!("hook"))
+        .build()
+        .unwrap();
+    assert_eq!(endpoint.refuse_too_large().status(), 413);
+    assert_eq!(endpoint.refuse_incomplete_body().status(), 408);
 }
 
 /// A `Content-Type` other than `application/json`, or none, refuses nothing.
@@ -555,32 +673,201 @@ async fn the_receiver_takes_the_issued_tokens() {
     assert_eq!(deliver(only_new, fresh).await, 401);
 }
 
-#[cfg(feature = "axum")]
+/// The answers of the ready endpoints, the same on every framework: the tests run once
+/// with each framework that is on (the list at the end).
+#[cfg(any(feature = "axum", feature = "actix-web"))]
 mod router {
-    use axum::body::{Body, Bytes};
-    use http::Request;
-    use tower::ServiceExt as _;
-
     use super::*;
 
-    async fn send(app: axum::Router, request: Request<Body>) -> (u16, HeaderMap, Vec<u8>) {
-        let answer = app.oneshot(request).await.unwrap();
-        let (parts, body) = answer.into_parts();
-        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-        (parts.status.as_u16(), parts.headers, body.to_vec())
+    #[derive(Clone, Copy, Debug)]
+    enum Framework {
+        #[cfg(feature = "axum")]
+        Axum,
+        #[cfg(feature = "actix-web")]
+        Actix,
     }
 
-    fn post(body: impl Into<Body>) -> Request<Body> {
-        Request::post("/")
-            .header("content-type", "application/json")
-            .body(body.into())
-            .unwrap()
+    /// A request body: whole, streamed with no `Content-Length` (in two chunks), or a
+    /// first chunk followed by a broken connection or a delay.
+    enum Sent {
+        Whole(Vec<u8>),
+        Chunked(Vec<u8>),
+        BrokenAfter(&'static [u8]),
+        Delayed(Vec<u8>),
     }
 
-    #[tokio::test]
-    async fn issues_a_token() {
+    fn delayed<B: From<Vec<u8>>, E>(
+        mut body: Vec<u8>,
+    ) -> impl futures_util::Stream<Item = Result<B, E>> {
+        use futures_util::StreamExt as _;
+        let rest = body.split_off(body.len() / 2);
+        futures_util::stream::once(async move { Ok(B::from(body)) }).chain(
+            futures_util::stream::once(async move {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+                Ok(B::from(rest))
+            }),
+        )
+    }
+
+    impl From<&str> for Sent {
+        fn from(body: &str) -> Self {
+            Self::Whole(body.as_bytes().to_vec())
+        }
+    }
+
+    impl From<Vec<u8>> for Sent {
+        fn from(body: Vec<u8>) -> Self {
+            Self::Whole(body)
+        }
+    }
+
+    /// Sends `method` with `body` and `Content-Type: application/json` to `endpoint`
+    /// served by `framework`, in process; returns the status, headers and body.
+    async fn send(
+        framework: Framework,
+        endpoint: TokenEndpoint,
+        method: &str,
+        body: Sent,
+    ) -> (u16, HeaderMap, Vec<u8>) {
+        send_as(framework, endpoint, method, Some("application/json"), body).await
+    }
+
+    /// As [`send`], with `content_type` (`None`: no such header).
+    async fn send_as(
+        framework: Framework,
+        endpoint: TokenEndpoint,
+        method: &str,
+        content_type: Option<&str>,
+        body: Sent,
+    ) -> (u16, HeaderMap, Vec<u8>) {
+        match framework {
+            #[cfg(feature = "axum")]
+            Framework::Axum => {
+                use axum::body::{Body, Bytes};
+                use tower::ServiceExt as _;
+
+                let body = match body {
+                    Sent::Whole(body) => Body::from(body),
+                    Sent::Chunked(mut body) => {
+                        let second = body.split_off(body.len() / 2);
+                        Body::from_stream(futures_util::stream::iter([
+                            Ok::<_, std::io::Error>(Bytes::from(body)),
+                            Ok(Bytes::from(second)),
+                        ]))
+                    }
+                    Sent::Delayed(body) => {
+                        Body::from_stream(delayed::<Bytes, std::io::Error>(body))
+                    }
+                    Sent::BrokenAfter(first) => Body::from_stream(futures_util::stream::iter([
+                        Ok(Bytes::from_static(first)),
+                        Err(std::io::Error::other("PRIVATE connection reset")),
+                    ])),
+                };
+                let mut request = http::Request::builder().method(method).uri("/");
+                if let Some(content_type) = content_type {
+                    request = request.header("content-type", content_type);
+                }
+                let request = request.body(body).unwrap();
+                let answer = endpoint.into_router().oneshot(request).await.unwrap();
+                let (parts, body) = answer.into_parts();
+                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                (parts.status.as_u16(), parts.headers, body.to_vec())
+            }
+            #[cfg(feature = "actix-web")]
+            Framework::Actix => {
+                use actix_web::dev::Payload;
+                use actix_web::error::PayloadError;
+                use actix_web::test::{TestRequest, call_service, init_service, read_body};
+                use actix_web::web::Bytes;
+
+                let app =
+                    init_service(actix_web::App::new().service(endpoint.into_actix_resource("/")))
+                        .await;
+                type Stream = std::pin::Pin<
+                    Box<dyn futures_util::Stream<Item = Result<Bytes, PayloadError>>>,
+                >;
+                let streamed = |request: TestRequest, chunks: Vec<Result<Bytes, PayloadError>>| {
+                    let payload: Stream = Box::pin(futures_util::stream::iter(chunks));
+                    request
+                        .to_request()
+                        .replace_payload(Payload::Stream { payload })
+                        .0
+                };
+                let mut request = TestRequest::default()
+                    .method(actix_web::http::Method::from_bytes(method.as_bytes()).unwrap())
+                    .uri("/");
+                if let Some(content_type) = content_type {
+                    request = request.insert_header(("content-type", content_type));
+                }
+                let request = match body {
+                    // `set_payload` also sets `Content-Length`.
+                    Sent::Whole(body) => request.set_payload(body).to_request(),
+                    Sent::Chunked(mut body) => {
+                        let second = body.split_off(body.len() / 2);
+                        streamed(
+                            request,
+                            vec![Ok(Bytes::from(body)), Ok(Bytes::from(second))],
+                        )
+                    }
+                    Sent::Delayed(body) => {
+                        let payload: Stream = Box::pin(delayed(body));
+                        request
+                            .to_request()
+                            .replace_payload(Payload::Stream { payload })
+                            .0
+                    }
+                    Sent::BrokenAfter(first) => streamed(
+                        request,
+                        vec![
+                            Ok(Bytes::from_static(first)),
+                            Err(PayloadError::Incomplete(None)),
+                        ],
+                    ),
+                };
+                let answer = call_service(&app, request).await;
+                let status = answer.status().as_u16();
+                let mut headers = HeaderMap::new();
+                for (name, value) in answer.headers() {
+                    headers.append(
+                        http::HeaderName::from_bytes(name.as_str().as_bytes()).unwrap(),
+                        http::HeaderValue::from_bytes(value.as_bytes()).unwrap(),
+                    );
+                }
+                (status, headers, read_body(answer).await.to_vec())
+            }
+        }
+    }
+
+    async fn body_timeout_can_be_shortened_or_disabled(framework: Framework) {
+        tokio::time::pause();
+        for (seconds, expected) in [(2, 408), (0, 200)] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let hook = Arc::clone(&seen);
+            let endpoint = TokenEndpoint::builder(pair(LOGIN, SECRET))
+                .body_timeout(Duration::from_secs(seconds))
+                .on_rejected(move |error| hook.lock().unwrap().push(error.log_name()))
+                .build()
+                .unwrap();
+            let start = tokio::time::Instant::now();
+            let body = Sent::Delayed(request(LOGIN, SECRET));
+            let (status, _, answer) = send(framework, endpoint, "POST", body).await;
+            assert_eq!(status, expected);
+            if expected == 408 {
+                assert!(
+                    (Duration::from_secs(2)..Duration::from_millis(2_005))
+                        .contains(&start.elapsed())
+                );
+                assert_eq!(answer, b"{\"error\":\"the body did not arrive whole\"}\n");
+                assert_eq!(*seen.lock().unwrap(), ["IncompleteBody"]);
+            } else {
+                assert!(seen.lock().unwrap().is_empty());
+            }
+        }
+    }
+
+    async fn issues_a_token(framework: Framework) {
         let (status, headers, body) =
-            send(endpoint().into_router(), post(request(LOGIN, SECRET))).await;
+            send(framework, endpoint(), "POST", request(LOGIN, SECRET).into()).await;
         assert_eq!(status, 200);
         assert_eq!(headers["content-type"], "application/json");
         assert_eq!(headers["cache-control"], "no-store");
@@ -593,70 +880,107 @@ mod router {
         assert!(body.ends_with(b"}\n"));
     }
 
-    #[tokio::test]
-    async fn other_methods_get_405_and_are_not_reported() {
+    async fn other_methods_get_405_and_are_not_reported(framework: Framework) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let app = reporting(&seen).into_router();
         for method in ["GET", "HEAD", "PUT", "OPTIONS"] {
-            let request = Request::builder()
-                .method(method)
-                .uri("/")
-                .body(Body::from(request(LOGIN, SECRET)))
-                .unwrap();
-            let (status, headers, body) = send(app.clone(), request).await;
+            let body = request(LOGIN, SECRET).into();
+            let (status, headers, body) = send(framework, reporting(&seen), method, body).await;
             assert_eq!(status, 405, "{method}");
             assert_eq!(headers["allow"], "POST", "{method}");
+            assert!(headers.get("cache-control").is_none(), "{method}");
             if method != "HEAD" {
+                assert_eq!(headers["content-type"], "application/json", "{method}");
                 assert_eq!(body, b"{\"error\":\"method not allowed\"}\n", "{method}");
             }
         }
         assert!(seen.lock().unwrap().is_empty());
     }
 
-    #[tokio::test]
-    async fn refusals_are_answered_and_reported() {
+    async fn refusals_are_answered_and_reported(framework: Framework) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let app = reporting(&seen).into_router();
         let good = request(LOGIN, SECRET);
         let fits = [
             good.clone(),
             vec![b' '; MAX_TOKEN_REQUEST_BYTES - good.len()],
         ]
         .concat();
-        assert_eq!(send(app.clone(), post(fits.clone())).await.0, 200);
+        let sent = send(framework, reporting(&seen), "POST", fits.clone().into()).await;
+        assert_eq!(sent.0, 200);
 
-        let broken = futures_util::stream::iter([
-            Ok(Bytes::from_static(b"{\"client_id\":")),
-            Err(std::io::Error::other("PRIVATE connection reset")),
-        ]);
-        for (request, status, text) in [
+        let over = [fits, vec![b' ']].concat();
+        for (body, status, text) in [
+            (Sent::Whole(over.clone()), 413, "request body too large"),
+            // No `Content-Length` to refuse it by: cut off while it is read.
+            (Sent::Chunked(over), 413, "request body too large"),
             (
-                post([fits, vec![b' ']].concat()),
-                413,
-                "request body too large",
-            ),
-            (
-                post(Body::from_stream(broken)),
+                Sent::BrokenAfter(b"{\"client_id\":"),
                 408,
-                "request body did not arrive whole",
+                "the body did not arrive whole",
             ),
-            (post("{}"), 400, "malformed token request"),
+            ("{}".into(), 400, "malformed token request"),
             (
-                post(request(LOGIN, "wrong")),
+                request(LOGIN, "wrong").into(),
                 401,
                 "unknown client credentials",
             ),
         ] {
-            let (got, headers, body) = send(app.clone(), request).await;
+            let before = seen.lock().unwrap().len();
+            let (got, headers, body) = send(framework, reporting(&seen), "POST", body).await;
             assert_eq!(got, status, "{text}");
             assert_eq!(headers["content-type"], "application/json", "{text}");
+            assert!(headers.get("cache-control").is_none(), "{text}");
             assert_eq!(body, format!("{{\"error\":\"{text}\"}}\n").into_bytes());
+            assert_eq!(seen.lock().unwrap().len(), before + 1, "{text}: one report");
         }
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len(), 5);
         assert!(
             seen.iter().all(|report| !report.contains("PRIVATE")),
             "{seen:?}"
         );
     }
+
+    /// The content type refuses nothing, as in `issue`: another one, or none, is
+    /// answered as `application/json` would be.
+    async fn any_content_type_is_taken(framework: Framework) {
+        for content_type in [Some("text/plain"), None] {
+            let body = request(LOGIN, SECRET).into();
+            let (status, headers, _) =
+                send_as(framework, endpoint(), "POST", content_type, body).await;
+            assert_eq!(status, 200, "{content_type:?}");
+            assert_eq!(headers["cache-control"], "no-store", "{content_type:?}");
+        }
+    }
+
+    /// Runs each test above once with every framework that is on.
+    macro_rules! on_each_framework {
+        ($($name:ident),* $(,)?) => {
+            #[cfg(feature = "axum")]
+            mod on_axum {
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        super::$name(super::Framework::Axum).await;
+                    }
+                )*
+            }
+            #[cfg(feature = "actix-web")]
+            mod on_actix {
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        super::$name(super::Framework::Actix).await;
+                    }
+                )*
+            }
+        };
+    }
+
+    on_each_framework!(
+        body_timeout_can_be_shortened_or_disabled,
+        issues_a_token,
+        other_methods_get_405_and_are_not_reported,
+        refusals_are_answered_and_reported,
+        any_content_type_is_taken,
+    );
 }

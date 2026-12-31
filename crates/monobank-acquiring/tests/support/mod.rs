@@ -9,6 +9,7 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
+#[cfg(feature = "tokio")]
 use monobank_acquiring::{Client, ClientBuilder, RetryPolicy};
 use serde_json::Value;
 use wiremock::matchers::{method, path};
@@ -17,11 +18,13 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 pub(crate) const TOKEN: &str = "test-acquiring-token";
 
 /// A mock server and a client of it that does not repeat requests.
+#[cfg(feature = "tokio")]
 pub(crate) async fn setup() -> (MockServer, Client) {
     setup_with(|builder| builder).await
 }
 
 /// As [`setup`], with more settings on the builder.
+#[cfg(feature = "tokio")]
 pub(crate) async fn setup_with(
     configure: impl FnOnce(ClientBuilder) -> ClientBuilder,
 ) -> (MockServer, Client) {
@@ -81,4 +84,23 @@ pub(crate) fn body(request: &Request) -> Value {
 /// Whether the server got no request at all.
 pub(crate) async fn nothing_sent(server: &MockServer) -> bool {
     server.received_requests().await.unwrap().is_empty()
+}
+
+/// The model reads every field of `body` (a spec example): no key it skips, no enum
+/// value kept as `Unknown`, nothing that does not fit. The report machinery's probe
+/// decides, as it would for a live answer.
+pub(crate) fn assert_reads_all<T: serde::de::DeserializeOwned>(body: &str) {
+    let misread = monobank_core::report::__misread_by::<T>(body.as_bytes());
+    assert!(misread.is_empty(), "{misread:?} in {body}");
+}
+
+/// [`assert_reads_all`] for each element of the array at `key` of `body`: the answer's
+/// wrapper (`{"list": [...]}`) is the SDK's own and not public.
+pub(crate) fn assert_reads_all_in<T: serde::de::DeserializeOwned>(body: &str, key: &str) {
+    let value: Value = serde_json::from_str(body).unwrap();
+    let items = value.get(key).and_then(Value::as_array).unwrap();
+    assert!(!items.is_empty(), "no {key} in {body}");
+    for item in items {
+        assert_reads_all::<T>(&item.to_string());
+    }
 }

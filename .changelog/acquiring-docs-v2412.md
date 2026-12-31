@@ -1,0 +1,1 @@
+- Docs: acquiring rustdoc follows the portal spec v2412 (`metadata`, discount values, length limits, samples, error codes).

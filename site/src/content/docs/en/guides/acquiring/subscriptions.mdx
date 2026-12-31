@@ -1,0 +1,116 @@
+---
+title: "Subscriptions with monobank acquiring in Rust: regular payments"
+description: "Regular payments in Rust: create a monobank subscription, let the buyer pay the first charge, read its charges to decide on access, list subscriptions, cancel with a refund or remove one."
+sidebar:
+  order: 7
+  label: "Subscriptions"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** charge a buyer every month (or day, week, year) without asking again. The
+buyer pays the first charge on monobank's page; after that the bank charges the saved
+card at each interval by itself.
+
+The program is
+[`examples/acquiring_subscription.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_subscription.rs).
+On a test token it takes no money:
+
+```sh
+export MONO_ACQUIRING_TEST_TOKEN=...
+cargo run -p monobank --features acquiring --example acquiring_subscription -- create 9900
+cargo run -p monobank --features acquiring --example acquiring_subscription -- status s2_AbrCdXyZ13
+```
+
+## 1. Create the subscription
+
+<Example example="monobank/acquiring_subscription#create" />
+
+- `Interval::months(1)` sends `1m`; there are also `days`, `weeks` and `years`.
+- `validity` is how long the first charge can be paid: 24 hours by default, at most 30
+  days.
+- `webhooks(SubscriptionWebhooks::new().charge_url(...).status_url(...))` asks the bank
+  to tell you about each charge and each change of status. It documents neither the body
+  of these posts nor a signature on them, so treat one only as a sign to read the
+  subscription (step 2).
+- `create_subscription` is sent once: a repeat after a lost answer would make a second
+  subscription.
+
+## 2. Decide on access
+
+`subscription_status` gives the subscription, its next charge date and the card it
+charges; `subscription_payments_stream` gives its charges from a date on, reading every
+page.
+
+<Example example="monobank/acquiring_subscription#status" />
+
+Pass the number of successful charges (`summary.total_paid`) to `classify_charge`.
+If the bank sends no count, the example uses zero only when none of the charges it read
+went through. Until the first successful
+charge, a pending, failed or unknown charge gives no access or grace period.
+A successful charge counts even before the summary catches up: if the list has one, pass
+at least 1.
+
+<Example example="monobank/acquiring_subscription#access" />
+
+| `Access` | When | What the shop does |
+|---|---|---|
+| `Grant` | The latest charge went through, or is pending after a paid one | Give access |
+| `Grace` | The latest charge failed after a paid one, and the card is still saved | Ask the buyer to top up the card; how long to wait is your decision |
+| `Ending` | Cancelled, but the last paid charge still covers this interval | Keep access until that instant |
+| `Stop` | Cancelled and the paid interval is past or cannot be read, or the card could not be saved | End access. For the card, cancel the subscription before you make a new one: no call binds another card, and the bank does not document that the charges stop |
+| `NotPaid` | No charge went through yet | Give no access, not even a grace period |
+
+- `summary.total_paid` counts every charge ever paid, also those older than the ones read,
+  so it does not show that the current interval is paid. If no charge is listed, the
+  summary and the card decide.
+- `classify_charge` does not see a cancelled subscription: check its status first.
+  `classify_subscription` reads the subscription itself, for when there is no charge at
+  hand: it also says `Cancelled`.
+- After a failed charge the bank charges again at the next interval. It does not say
+  whether it retries sooner.
+- `Ending` is counted from the last paid charge's `charged_at` and the interval, as
+  `next_charge_date` is not documented after a cancel. A later failed or pending charge
+  does not shorten it.
+- The example reads the charges of the last two intervals (400 days if the interval
+  cannot be read), so a yearly subscriber's latest charge is in the list. It reads every
+  page and compares the dates, as the bank documents no order. The charges do not show
+  refunds: if you refunded one, take it into account yourself.
+- The bank gives no "paid until" date. Read `next_charge_date`, and keep the dates as the
+  text the bank sends: `start_date_timestamp()` and the other `*_timestamp()` methods
+  read a date-time with an offset and give `None` for anything else.
+- A charge has no id of its own: the subscription and `charged_at` name it.
+
+## 3. List subscriptions
+
+<Example example="monobank/acquiring_subscription#list" />
+
+`subscriptions_stream` and `subscription_payments_stream` read page after page as you ask
+for more (the blocking client's are iterators). An error is the last item, also when the
+bank's answers do not say where the list ends. `subscriptions` and `subscription_payments`
+read one page: 20 items unless you give `limit`; `page` counts from 1, and `pagination` says
+how many there are. The list has no currency per row: read the subscription for it.
+
+## 4. Stop a subscription
+
+<Example example="monobank/acquiring_subscription#cancel" />
+
+- `cancel_subscription(id, None)` stops the charges. `Some(amount)` also refunds that
+  many kopiykas; 0 or less is refused, not taken for "no refund". It is sent once.
+  After [a lost answer](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt), read
+  `subscription_status` first: it says whether the subscription is cancelled. No field
+  says whether the refund was made, so never send the amount again blindly.
+- `remove_subscription(id)` deletes a subscription that has no charges yet (its first
+  payment was never made).
+
+## Links
+
+- Rustdoc: [`subscription`](https://docs.rs/monobank/latest/monobank/acquiring/subscription/index.html),
+  [`classify_charge`](https://docs.rs/monobank/latest/monobank/acquiring/subscription/fn.classify_charge.html),
+  [`classify_subscription`](https://docs.rs/monobank/latest/monobank/acquiring/subscription/fn.classify_subscription.html).
+- The bank: [subscription/create](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--create),
+  [status](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--status),
+  [payments](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--payments),
+  [list](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--list),
+  [edit](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--edit),
+  [remove](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--remove).

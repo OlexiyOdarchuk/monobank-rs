@@ -34,6 +34,10 @@ ALLOWED = {
     "futures_core",  # Stream of the paginators: futures-core 0.3, see ARCHITECTURE.md
     "axum",          # Router, only with the axum feature
     "axum_core",     # IntoResponse (axum re-exports it), only with the axum feature
+    # Resource, Route, ResponseError, only with the actix-web feature. actix-web 4 is on
+    # http 0.2, and rustdoc names that crate "http" too, so the "http" entry above lets
+    # its StatusCode through: see ARCHITECTURE.md ("Public dependencies").
+    "actix_web",
 }
 
 # Versioned features that expose a 0.x crate on purpose (`reqwest-0_13`, `k256-0_14`):

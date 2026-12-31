@@ -2,14 +2,14 @@
 
 🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
-monobank для [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.5): один
+monobank для [Laravel for Rust](https://laravel.com/rust/docs): один
 сервіс-провайдер дає застосунку клієнти monobank, налаштовані з `.env`.
 [Посібник](https://monobank.ishawyha.dev/rust/guides/laravel/monobank-laravel/) на сайті
 документації проводить через це крок за кроком.
 
 ```toml
 [dependencies]
-monobank-laravel = { version = "0.5", features = ["personal", "acquiring"] }
+monobank-laravel = { version = "0.7", features = ["personal", "acquiring"] }
 ```
 
 Жоден API не ввімкнено за замовчуванням: перелічіть ті, якими користується застосунок.
@@ -33,6 +33,12 @@ Application::configure()
 | Покупка частинами | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
 | корпоративний (провайдери) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, необов'язкові `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
+
+`MONOBANK_USER_AGENT=shop/2.0` (необов'язкова) називає ваш застосунок у `User-Agent`
+кожного клієнта: `shop/2.0 monobank-rs/<version>`. Дозволені лише друковані символи ASCII та
+пробіли. Банк отримує цей рядок із кожним запитом, тож без секретів і персональних даних.
+Якщо змінної немає або вона порожня, у заголовку лише назва SDK; `APP_NAME` для цього не
+береться.
 
 Жодна змінна не підміняє іншу. Тестовий токен еквайрингу з <https://api.monobank.ua/> це
 ваш особистий токен, і в нього своя змінна, `MONOBANK_ACQUIRING_TEST_TOKEN`: клієнт із неї
@@ -65,7 +71,7 @@ Application::configure()
   сертифікатом.
 - `MONOBANK_OPENBANKING_ENVIRONMENT`: `production` (якщо не задано) або `stage`, для
   тестового сертифіката із сервісу видачі. `MONOBANK_OPENBANKING_ROOT_CERT_FILE`: файл
-  PEM із приватним центром сертифікації, якому теж довіряти, для тестового хоста; робочому
+  PEM із приватним центром сертифікації, якому довіряти замість системних, для тестового хоста; робочому
   він не потрібен. Жодна з двох не є окремим клієнтом: задані без сертифіката й ключа,
   вони зупиняють запуск.
 - Файл, якого немає, що не читається або не є придатним ключем чи сертифікатом, зупиняє
@@ -94,18 +100,22 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
   іншою базовою адресою), зареєстрований у `with_services` або в провайдері, доданому
   після цього, обслуговує й маршрут. Спрямовуйте його лише на банк або на проксі, якому
   довіряєте: через нього приходить ключ, яким перевіряються події. Обмеження частоти на
-  цьому клієнті затримує й ключ вебхука: якщо обмежуєте курси, дайте їм окремий клієнт.
+  цьому клієнті стосується лише курсів: ключ вебхука приймач отримує повз нього.
 - Помилка банку (`monobank::Error`), що дійшла до `?`, дає відповідь 502. Так і для
   відмов самого SDK до надсилання (`Error::InvalidRequest`), хоч це помилки застосунку;
   щоб відповісти на них інакше, розберіть помилку в обробнику. Інший статус задається в
   `with_errors`.
-- Змінна, задана без feature свого API, не зупиняє запуск: у журнал іде попередження з
-  назвою змінної й feature.
-- Застосунок не запускається, якщо змінна задана, але порожня (самі пробіли), задано
-  лише одну з пари Покупки частинами або лише сертифікат чи лише ключ Open Banking,
-  задано обидва токени еквайрингу, середовище Open Banking не `production` і не `stage`
-  або `MONOBANK_ACQUIRING_TOKEN` дорівнює `MONOBANK_PERSONAL_TOKEN`. Повідомлення
-  називає змінну й ніколи її значення. Під час запуску пакет не звертається до банку.
+- Змінна, задана без feature свого API, не зупиняє запуск (якщо вона є UTF-8): у журнал іде
+  попередження з назвою змінної й feature.
+- Застосунок не запускається, якщо значення змінної `MONOBANK_*` у середовищі процесу не є
+  UTF-8 (під `APP_ENV=testing` це не перевіряється; якщо `Env` застосунку не схожий на
+  середовище процесу, є лише попередження), якщо в `MONOBANK_USER_AGENT` є щось, крім
+  друкованих символів ASCII та пробілів, змінна задана, але порожня (самі пробіли), задано
+  лише одну з пари Покупки частинами або лише сертифікат чи лише ключ Open Banking, задано
+  обидва токени еквайрингу, попередній секрет підпису вебхука business задано без поточного
+  або він дорівнює йому, середовище Open Banking не `production` і не `stage` або
+  `MONOBANK_ACQUIRING_TOKEN` дорівнює `MONOBANK_PERSONAL_TOKEN`. Повідомлення називає змінну
+  й ніколи її значення. Під час запуску пакет не звертається до банку.
 - Токени зберігаються як `Secret`, тож `Debug` показує `***`.
 
 ## Вебхуки
@@ -125,14 +135,24 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 | `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
 | `installment` | `installment_routes` | `POST /webhooks/monobank/installment` | `InstallmentCallback` |
 | `business` | `business_routes` | `POST /webhooks/monobank/business` | `BusinessWebhook` |
+| `business` | `business_token_routes` | `POST /webhooks/monobank/business/token` | немає: token endpoint |
 
 `monobank_laravel::webhooks` додає маршрути всіх увімкнених API.
 
 Маршрут corp-api потребує змінної `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`
-(`signingSecret` вебхука) і зареєстрованого в `with_services` `BusinessWebhookTokens`:
-чинних `access_token`, які видав ваш token endpoint. Якщо немає ні змінної, ні списку,
-`monobank_laravel::webhooks` лишає цей маршрут вимкненим (404, один рядок `info` у лозі);
-якщо є лише щось одне, застосунок не стартує.
+(`signingSecret` вебхука) і чинних `access_token` token endpoint. Цей endpoint пакет
+обслуговує сам: запишіть `login` і `token_secret` вебхука в
+`MONOBANK_BUSINESS_WEBHOOK_LOGIN` і `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (щонайменше
+32 байти), додайте `business_token_routes` (або `webhooks`) і дайте банку
+`<домен>/webhooks/monobank/business/token` як `token_url`; токени цього маршруту приймає
+маршрут corp-api. Поки секрет замінюють, стара пара йде в
+`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` і `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`,
+а старий `signingSecret`, якщо він теж змінюється, в
+`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`: приймач пропускає доставки з будь-яким із
+двох. Якщо token endpoint у вас свій, зареєструйте натомість `BusinessWebhookTokens` у
+`with_services`. Якщо немає ні секрету підпису, ні токенів, `monobank_laravel::webhooks` лишає
+цей маршрут вимкненим (404, один рядок `info` у лозі); якщо є лише щось одне, застосунок не
+стартує. Маршрут токенів під `webhooks` так само вимкнений без облікових даних token endpoint.
 
 Власний `monobank::business::webhook::Receiver` застосунку теж вмикає маршрут, тож потрібен
 слухач `BusinessWebhook`. `hook_url` вебхука складайте з вашого домену та
@@ -180,7 +200,7 @@ mono.set_webhook(&laravel::url::to(path.expose_secret()))
   такого вигляду, а також якщо змінну задано не такого вигляду, хай навіть маршрут не
   додано (як і для порожнього токена). Повідомлення називає змінну й ніколи її значення. Секрет зберігається
   як `Secret`, а `route:list` показує `{secret}`, не значення.
-- laravel-rust 0.5 записує шлях запиту разом із секретом у кожен рядок журналу,
+- laravel-rust записує шлях запиту разом із секретом у кожен рядок журналу,
   написаний під час запиту (`request.path`, у тексті й у JSON): також у звіт про помилку
   5xx, наприклад слухача, що не спрацював, і в журнали слухачів, які виконуються в
   межах запиту. Він є і в рядку доступу (`debug` поза `local`), і в `url.path` спану
@@ -207,7 +227,10 @@ use monobank_laravel::AcquiringWebhook;
 
 #[listener(queued)]
 pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
-    if event.invoice.status == InvoiceStatus::Success {
+    // `None`: підписано банком, але SDK не зміг прочитати. Це не оплата.
+    if let Some(invoice) = event.event.as_invoice()
+        && invoice.status == InvoiceStatus::Success
+    {
         // Знайти замовлення за `invoice_id`, звірити суму й валюту, тоді позначити
         // його оплаченим.
     }
@@ -217,18 +240,18 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
 
 - Перш ніж діяти за вебхуком еквайрингу, звірте його `invoiceId`, суму, валюту й
   `reference` з рахунком, який створив ваш застосунок.
-- Відповіді банку: 200 (оброблено або повтор; на особистому маршруті й маршруті corp-api
+- Відповіді банку: 200 (оброблено або повтор; на всіх маршрутах, крім частин,
   також підписане тіло, яке SDK не розібрав, а на маршруті corp-api ще й невідомий SDK тип
   події: слухачі отримують його як `WebhookEvent::Unparsed`), 401 (немає підпису чи він не банку; corp-api: токена немає
-  серед ваших), 400 (еквайринг і частини: підписане тіло не є подією API; будь-який маршрут:
-  тіло multipart; будь-який маршрут, крім corp-api: тіло, що не дійшло повністю), 408
-  (corp-api: тіло, що не дійшло повністю; будь-який маршрут: тіло повільніше за
-  `body_timeout` сервера), 413, 503 (на маршруті corp-api також: токенів немає, їхній
+  серед ваших), 400 (частини: підписане тіло не є станом замовлення; будь-який маршрут:
+  тіло multipart), 408 (тіло, що не дійшло повністю чи йшло довше за `body_timeout`
+  сервера), 413, 503 (на маршруті corp-api також: токенів немає, їхній
   пошук у `BusinessWebhookTokens::try_new` повернув помилку, годинник сервера розходиться
   з банківським більш ніж на 300 с чи версія підпису невідома), а 500, якщо слухач
   повернув помилку чи запанікував. Після 500 банк надішле
   подію ще раз, і виконаються всі слухачі, також ті, що вже спрацювали, тож роблять їх
-  такими, що їх можна повторити.
+  такими, що їх можна повторити. Маршрут corp-api відмовляє тілом JSON, яке радить
+  специфікація: `{"error":"…"}`.
 - Слухач із чергою (`queued`) вважається виконаним, щойно його завдання в черзі: пізнішу
   помилку обробляють повтори черги й `failed_jobs`, а не банк. Завдання зберігає подію з
   особистими даними в сховищі черги й у `failed_jobs`.
@@ -245,7 +268,8 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
   `memory` повтори розпізнаються лише в пам'яті процесу.
 - Подія, обробку якої обірвали (процес убито), лишається зайнятою не довше 30 с від
   початку: повтор раніше отримує 503, пізніший виконує слухачів спочатку.
-- `PersonalWebhook` не можна поставити в чергу; дві інші події можна.
+- `PersonalWebhook`, `AcquiringWebhook` і `InstallmentCallback` можна віддати слухачу в черзі
+  (`#[listener(queued)]`), `BusinessWebhook` не можна.
 
 ## Команда
 
@@ -277,10 +301,9 @@ laravel monobank:webhook https://shop.example.com/hooks/mono  # власна а�
 Feature, по одній на API, жодна не ввімкнена за замовчуванням: `personal`, `acquiring`,
 `business`, `installment`, `corporate`, `openbanking`; TLS `rustls` (за замовчуванням) або `native-tls`;
 `autoreport` (нижче). Потрібен
-Rust 1.99, як і для `laravel-rust` 0.5.
+Rust 1.99, як і для `laravel-rust`.
 
-Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.5.x працює з
-`laravel-rust` 0.5.
+Вибирайте однакову мінорну версію `monobank-laravel` і `laravel-rust`.
 
 Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust
 SDK для API monobank.

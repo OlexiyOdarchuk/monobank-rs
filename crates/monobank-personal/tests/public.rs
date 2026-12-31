@@ -64,7 +64,7 @@ async fn rates_sends_get_bank_currency_and_decodes_the_spec_example() {
     assert_public_get(&only_request(&server).await, "/bank/currency");
     assert_eq!(rates.len(), 1);
     let row = rates.pair(Currency::USD, Currency::UAH).unwrap();
-    assert_eq!(row.date.as_second(), 1_552_392_228);
+    assert_eq!(row.date.unwrap().as_second(), 1_552_392_228);
     assert_eq!(row.rate_sell, Some(27.0));
     assert_eq!(row.rate_buy, Some(27.2));
     assert_eq!(row.rate_cross, Some(27.1));
@@ -86,7 +86,7 @@ async fn server_key_sends_get_bank_sync_and_decodes_the_spec_example() {
         key.key_id.as_str(),
         "2626ff34473bb66260b930af946fa9641a06bcd4"
     );
-    assert_eq!(key.server_time.as_millisecond(), 1_755_509_467_397);
+    assert_eq!(key.server_time.unwrap().as_millisecond(), 1_755_509_467_397);
     let point = key.public_key.to_sec1_bytes();
     assert_eq!(&point[..4], [0x04, 0xd0, 0xd9, 0x3f]);
 }
@@ -124,6 +124,45 @@ async fn too_many_requests_is_an_api_error() {
     assert!(api.is_rate_limited());
     assert_eq!(api.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(api.description(), Some("Too many requests"));
+}
+
+/// The 429 body of the corporate spec v261113 (`structs.DefaultError`) for the same
+/// endpoint; its values are the schema's examples.
+#[tokio::test]
+async fn an_err_code_429_body_is_read_into_code_and_description() {
+    let server = MockServer::start().await;
+    Mock::given(path("/bank/currency"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .set_body_string(r#"{"errCode":"DEFAULT_ERROR","errText":"Щось пішло не так"}"#),
+        )
+        .mount(&server)
+        .await;
+    let err = client(&server).rates().await.unwrap_err();
+    let api = err.api_error().unwrap();
+    assert!(api.is_rate_limited());
+    assert_eq!(api.code(), Some("DEFAULT_ERROR"));
+    assert_eq!(api.description(), Some("Щось пішло не так"));
+}
+
+/// The `SyncInfo` example of the corporate spec v261113 is invalid: its `serverPubKey`
+/// is 65 bytes starting with `0x04`, but they are not a point of secp256k1, so the
+/// SDK refuses it.
+#[tokio::test]
+async fn the_invalid_key_of_the_corporate_spec_example_is_a_decode_error() {
+    let server = MockServer::start().await;
+    Mock::given(path("/bank/sync"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{
+                "serverKeyId": "6b1f0a8c0d9d3f0f3d4c4d3a9d1f1c0e2a3b4c5d",
+                "serverPubKey": "BA0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8Y=",
+                "serverTimeMsec": 1554466347000
+            }"#,
+        ))
+        .mount(&server)
+        .await;
+    let err = client(&server).server_key().await.unwrap_err();
+    assert!(matches!(err, Error::Decode(_)), "{err:?}");
 }
 
 #[tokio::test]

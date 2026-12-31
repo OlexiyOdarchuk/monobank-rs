@@ -1,5 +1,7 @@
 //! Registration and the company's own calls against a mock server.
 
+#![cfg(feature = "tokio")]
+
 mod support;
 
 use base64::Engine as _;
@@ -302,6 +304,31 @@ async fn update_sends_only_what_changes() {
             "permissions": "psfj",
         })
     );
+}
+
+#[tokio::test]
+async fn update_sends_a_phone_and_an_email_as_given() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/personal/corp/update",
+        200,
+        PROVIDER_INFO_EXAMPLE,
+    )
+    .await;
+
+    let update = CompanyUpdate::new().phone("+38 (067) 123-45-67").email("");
+    client.update(&update).await.unwrap();
+
+    let body = assert_call(
+        &only_request(&server).await,
+        "POST",
+        "/personal/corp/update",
+        None,
+        &Signed::Plain,
+    );
+    assert_eq!(body, json!({ "phone": "+38 (067) 123-45-67", "email": "" }));
 }
 
 #[tokio::test]

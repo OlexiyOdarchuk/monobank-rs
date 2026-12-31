@@ -41,9 +41,13 @@ type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// # }
 /// ```
 ///
-/// The provider registers an empty placeholder, which the app's registration replaces: put
-/// it in `with_services`, a `#[singleton]` function, or a provider added after
-/// `MonobankServiceProvider`.
+/// An app that sets `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and
+/// `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` needs none of this: the provider serves the
+/// token endpoint itself and builds these tokens from it (see
+/// [`webhook`](crate::webhook#the-token-endpoint)). Register your own for a token endpoint
+/// of the app's own; it replaces the provider's (the endpoint's tokens, or an empty
+/// placeholder without the variables): put it in `with_services`, a `#[singleton]`
+/// function, or a provider added after `MonobankServiceProvider`.
 ///
 /// The lookup runs on every delivery and is not async: keep it local and quick. With
 /// several instances, every one has to know a token that any of them issued. No token,
@@ -118,6 +122,25 @@ pub(crate) struct BusinessRouteOff(AtomicBool);
 
 impl BusinessRouteOff {
     pub(crate) fn set(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn get(&self) -> bool {
+        // Relaxed: the flag publishes no other data.
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// Whether the provider's `TokenEndpoint` found no credentials in the config, set when
+/// it is first asked for. An app's own `TokenEndpoint` never sets it, so its failure is
+/// reported, not taken for "not set up".
+#[derive(Debug, Default)]
+pub(crate) struct TokenEndpointUnset(AtomicBool);
+
+impl TokenEndpointUnset {
+    pub(crate) fn set(&self) {
+        // Relaxed: the flag publishes no other data; the boot check reads it after the
+        // factory that set it has returned.
         self.0.store(true, Ordering::Relaxed);
     }
 

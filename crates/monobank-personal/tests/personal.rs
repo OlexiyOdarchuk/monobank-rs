@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use monobank_personal::{
-    AccountId, AccountType, CashbackType, Client, ClientInfo, Currency, Error, Iban, JarId, Mcc,
-    Money, RateLimitContext, RateLimiter, RetryPolicy, StatementItem, Timestamp,
+    AccountId, AccountType, CashbackType, Client, ClientInfo, Currency, Error, Iban,
+    IntervalLimiter, JarId, Mcc, Money, RateLimitContext, RateLimiter, RetryPolicy, StatementItem,
+    Timestamp,
 };
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -68,10 +69,13 @@ async fn client_info_sends_the_token_and_decodes_the_spec_example() {
     assert_eq!(info.name, "Мазепа Іван");
     assert_eq!(info.permissions, "psfj");
     let card = &info.accounts[0];
-    assert_eq!(card.account_type, AccountType::Black);
+    assert_eq!(card.account_type, Some(AccountType::Black));
     assert_eq!(card.cashback_type, Some(CashbackType::Uah));
-    assert_eq!(card.balance(), Money::new(10_000_000, Currency::UAH));
-    assert_eq!(card.credit_limit(), Money::new(10_000_000, Currency::UAH));
+    assert_eq!(card.balance(), Some(Money::new(10_000_000, Currency::UAH)));
+    assert_eq!(
+        card.credit_limit(),
+        Some(Money::new(10_000_000, Currency::UAH))
+    );
     assert_eq!(card.masked_pan[0].as_str(), "537541******1234");
     assert_eq!(card.send_id.as_ref().unwrap().as_str(), "uHWzqVoZuH");
     let jar = &info.jars[0];
@@ -79,7 +83,7 @@ async fn client_info_sends_the_token_and_decodes_the_spec_example() {
     assert_eq!(jar.goal(), Some(Money::new(10_000_000, Currency::UAH)));
     let managed = &info.managed_clients[0];
     assert_eq!(managed.tin.as_ref().unwrap().as_str(), "1234567890");
-    assert_eq!(managed.accounts[0].account_type, AccountType::Fop);
+    assert_eq!(managed.accounts[0].account_type, Some(AccountType::Fop));
     assert_eq!(managed.accounts[0].send_id, None);
 
     // Lookups.
@@ -109,23 +113,58 @@ async fn client_info_sends_the_token_and_decodes_the_spec_example() {
 fn client_info_debug_masks_personal_data() {
     let info: ClientInfo = serde_json::from_str(CLIENT_INFO_EXAMPLE).unwrap();
     let debug = format!("{info:?}");
-    for hidden in [
+    let pretty = format!("{info:#?}");
+    for shown in [
+        "accounts: 1",
+        "jars: 1",
+        "managed_clients: 1",
+        "name: М***",
+        "https://example.com/***",
+        "ClientId(***)",
+    ] {
+        assert!(debug.contains(shown), "{shown} not in {debug}");
+    }
+    for text in [
+        "psfj",
+        "Account {",
+        "Jar {",
+        "ManagedClient {",
         "Мазепа",
         "Іван",
         "some_random_data_for_security",
+        "3MSaMMtczs",
+    ] {
+        assert!(
+            !debug.contains(text) && !pretty.contains(text),
+            "{text} in {debug}"
+        );
+    }
+}
+
+#[test]
+fn account_debug_masks_personal_data() {
+    let mut info: ClientInfo = serde_json::from_str(CLIENT_INFO_EXAMPLE).unwrap();
+    // The spec example gives balance and credit limit the same value.
+    info.accounts[0].credit_limit = Some(87_654_321);
+    info.accounts[0].cashback_type = Some(CashbackType::Miles);
+    let values = (&info.accounts[0], &info.jars[0], &info.managed_clients[0]);
+    let debug = format!("{values:?} {values:#?}");
+    for hidden in [
+        "87654321",
+        "Miles",
         "kKGVoZuHWzqVoZuH",
         "UA733220010000026201234567890",
         "537541",
         "1234567890",
         "Шевченко",
-        "3MSaMMtczs",
         "uHWzqVoZuH",
+        // A jar's title and description are the owner's own text, like a statement
+        // row's description and comment.
+        "тепловізор",
     ] {
         assert!(!debug.contains(hidden), "{hidden} in {debug}");
     }
     for shown in [
-        "name: М***",
-        "https://example.com/***",
         "Iban(UA***7890)",
         "MaskedPan(***1234)",
         "AccountId(***)",
@@ -134,11 +173,11 @@ fn client_info_debug_masks_personal_data() {
         "name: Ш***",
         "ClientId(***)",
         "SendId(***)",
+        "title: ***",
+        "description: ***",
     ] {
         assert!(debug.contains(shown), "{shown} not in {debug}");
     }
-    let alternate = format!("{info:#?}");
-    assert!(!alternate.contains("Мазепа"));
 }
 
 #[tokio::test]
@@ -229,6 +268,48 @@ async fn set_webhook_is_not_retried() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
+/// The spec (`SetWebHook`, `v250818`): "порожній рядок вимикає вебхук".
+#[tokio::test]
+async fn delete_webhook_posts_an_empty_url() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/personal/webhook"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"status":"ok"}"#))
+        .mount(&server)
+        .await;
+
+    client(&server).delete_webhook().await.unwrap();
+
+    let request = only_request(&server).await;
+    assert_eq!(request.method.as_str(), "POST");
+    assert_eq!(request.url.path(), "/personal/webhook");
+    assert_eq!(request.url.query(), None);
+    assert_token(&request);
+    assert_eq!(
+        request.headers.get("content-type").unwrap(),
+        "application/json"
+    );
+    // The exact bytes: an empty string, not `null` and not a missing field.
+    assert_eq!(request.body, br#"{"webHookUrl":""}"#);
+}
+
+#[tokio::test]
+async fn delete_webhook_is_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let client = Client::builder(TOKEN)
+        .base_url(server.uri())
+        .retry(RetryPolicy::default())
+        .build()
+        .unwrap();
+    let err = client.delete_webhook().await.unwrap_err();
+    assert_eq!(err.api_error().unwrap().status().as_u16(), 503);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn statement_sends_the_window_and_decodes_the_spec_example() {
     let server = MockServer::start().await;
@@ -259,20 +340,23 @@ async fn statement_sends_the_window_and_decodes_the_spec_example() {
     };
     assert_eq!(row.id.as_str(), "ZuHWzqkKGVo=");
     assert_eq!(row.time, at(1_554_466_347));
-    assert_eq!(row.mcc, Mcc::new(7997));
-    assert_eq!(row.original_mcc, Mcc::new(7997));
-    assert!(!row.hold);
-    assert_eq!(row.operation_amount(), Money::new(-95_000, Currency::UAH));
+    assert_eq!(row.mcc, Some(Mcc::new(7997)));
+    assert_eq!(row.original_mcc, Some(Mcc::new(7997)));
+    assert_eq!(row.hold, Some(false));
+    assert_eq!(
+        row.operation_amount(),
+        Some(Money::new(-95_000, Currency::UAH))
+    );
     assert_eq!(
         row.amount_in(Currency::UAH),
         Money::new(-95_000, Currency::UAH)
     );
     assert_eq!(
         row.balance_in(Currency::UAH),
-        Money::new(10_050_000, Currency::UAH)
+        Some(Money::new(10_050_000, Currency::UAH))
     );
-    assert_eq!(row.cashback_amount, 19_000);
-    assert_eq!(row.commission_rate, 0);
+    assert_eq!(row.cashback_amount, Some(19_000));
+    assert_eq!(row.commission_rate, Some(0));
     assert_eq!(row.comment.as_deref(), Some("За каву"));
     assert_eq!(row.receipt_id.as_deref(), Some("XXXX-XXXX-XXXX-XXXX"));
     assert_eq!(row.invoice_id.as_deref(), Some("2103.в.27"));
@@ -286,8 +370,10 @@ async fn statement_sends_the_window_and_decodes_the_spec_example() {
     let back: StatementItem = serde_json::from_str(&serde_json::to_string(row).unwrap()).unwrap();
     assert_eq!(&back, row);
 
-    let debug = format!("{row:?}");
+    let debug = format!("{row:?} {row:#?}");
     for hidden in [
+        "2103.в.27",
+        "10050000",
         "Покупка",
         "За каву",
         "3096889974",
@@ -510,7 +596,7 @@ impl RateLimiter for RecordingLimiter {
 }
 
 #[tokio::test]
-async fn the_statement_limiter_key_is_the_account_and_client_info_has_none() {
+async fn every_statement_has_one_limiter_key_and_client_info_has_none() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/personal/client-info"))
@@ -529,13 +615,13 @@ async fn the_statement_limiter_key_is_the_account_and_client_info_has_none() {
         .build()
         .unwrap();
     client.client_info().await.unwrap();
-    let account = AccountId::new("acc1");
     client
-        .statement(&account, at(0), Some(at(10)))
+        .statement(&AccountId::new("acc1"), at(0), Some(at(10)))
         .await
         .unwrap();
+    let yesterday = at(Timestamp::now().as_second() - 86_400);
     client
-        .statement(&account, at(Timestamp::now().as_second() - 86_400), None)
+        .statement(&AccountId::new("acc2"), yesterday, None)
         .await
         .unwrap();
     let calls = limiter.0.lock().unwrap().clone();
@@ -545,13 +631,114 @@ async fn the_statement_limiter_key_is_the_account_and_client_info_has_none() {
             ("/personal/client-info".to_owned(), None),
             (
                 "/personal/statement/{account}/{from}/{to}".to_owned(),
-                Some("acc1".to_owned())
+                Some("/personal/statement".to_owned())
             ),
             (
                 "/personal/statement/{account}/{from}".to_owned(),
-                Some("acc1".to_owned())
+                Some("/personal/statement".to_owned())
             ),
         ]
+    );
+}
+
+/// `IntervalLimiter::per_key` of 60 s that notes when it let each call go, then refuses
+/// it: nothing is sent, so on the paused clock only the limiter moves the time.
+struct MinutePerKey {
+    inner: IntervalLimiter,
+    start: tokio::time::Instant,
+    passed: std::sync::Mutex<Vec<(String, u64)>>,
+}
+
+impl MinutePerKey {
+    fn client() -> (Client, std::sync::Arc<Self>) {
+        let limiter = std::sync::Arc::new(Self {
+            inner: IntervalLimiter::per_key(Duration::from_secs(60)),
+            start: tokio::time::Instant::now(),
+            passed: std::sync::Mutex::default(),
+        });
+        let client = Client::builder(TOKEN)
+            .rate_limiter(std::sync::Arc::clone(&limiter))
+            .build()
+            .unwrap();
+        (client, limiter)
+    }
+
+    /// The route and the second of each call, in the order they were let go.
+    fn passed(&self) -> Vec<(String, u64)> {
+        self.passed.lock().unwrap().clone()
+    }
+}
+
+impl RateLimiter for MinutePerKey {
+    fn acquire<'a>(
+        &'a self,
+        call: RateLimitContext<'a>,
+    ) -> monobank_personal::BoxFuture<'a, monobank_personal::Result<()>> {
+        Box::pin(async move {
+            let route = call.route().to_owned();
+            self.inner.acquire(call).await?;
+            let second = self.start.elapsed().as_secs();
+            self.passed.lock().unwrap().push((route, second));
+            Err(Error::RateLimiter("not sent: a test".into()))
+        })
+    }
+}
+
+const WITH_TO: &str = "/personal/statement/{account}/{from}/{to}";
+const WITHOUT_TO: &str = "/personal/statement/{account}/{from}";
+
+// The bank counts statements per token (monobank's support, 2026-12-23).
+#[tokio::test(start_paused = true)]
+async fn with_per_key_statements_of_two_accounts_are_a_minute_apart() {
+    let (client, limiter) = MinutePerKey::client();
+    let (first, second) = (AccountId::new("acc1"), AccountId::new("acc2"));
+    let yesterday = at(Timestamp::now().as_second() - 86_400);
+    let _ = client.statement(&first, at(0), Some(at(10))).await;
+    let _ = client.statement(&second, at(0), Some(at(10))).await;
+    let _ = client.statement(&first, yesterday, None).await;
+    assert_eq!(
+        limiter.passed(),
+        [
+            (WITH_TO.to_owned(), 0),
+            (WITH_TO.to_owned(), 60),
+            (WITHOUT_TO.to_owned(), 120),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_per_key_client_info_does_not_wait_for_a_statement() {
+    let (client, limiter) = MinutePerKey::client();
+    let _ = client
+        .statement(&AccountId::new("acc1"), at(0), Some(at(10)))
+        .await;
+    let _ = client.client_info().await;
+    assert_eq!(
+        limiter.passed(),
+        [
+            (WITH_TO.to_owned(), 0),
+            ("/personal/client-info".to_owned(), 0),
+        ]
+    );
+}
+
+// The key of every later window of a stream is checked in `pages.rs`.
+#[tokio::test(start_paused = true)]
+async fn with_per_key_two_streams_of_one_client_share_the_interval() {
+    let (client, limiter) = MinutePerKey::client();
+    let (first, second) = (AccountId::new("acc1"), AccountId::new("acc2"));
+    futures_util::future::join(
+        client
+            .statement_stream(&first, at(0), Some(at(10)))
+            .collect::<Vec<_>>(),
+        client
+            .statement_stream(&second, at(0), Some(at(10)))
+            .collect::<Vec<_>>(),
+    )
+    .await;
+    assert_eq!(
+        limiter.passed(),
+        [(WITH_TO.to_owned(), 0), (WITH_TO.to_owned(), 60)]
     );
 }
 

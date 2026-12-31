@@ -1,18 +1,27 @@
 //! Regular payments (subscriptions): the buyer pays the first charge on a page, then the
 //! bank charges the saved card at each interval by itself.
 
-use std::fmt;
-use std::time::Duration;
+use core::fmt;
+use core::time::Duration;
 
 use jiff::Timestamp;
 use monobank_core::{ApiRequest, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id, require_positive};
-use crate::common::{CardToken, WalletId};
+use crate::answer;
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::empty;
+use crate::common::{CardToken, WalletId, instant};
+use crate::common::{check_return_url, check_url, require_id, require_positive};
 use crate::invoice::WalletStatus;
-use crate::redact::origin_opt;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+use crate::pages::{self, PageWalk};
+use crate::prelude::*;
+use crate::redact::{UrlOrigin, origin_opt};
 
 const CREATE: &str = "/api/merchant/subscription/create";
 const STATUS: &str = "/api/merchant/subscription/status";
@@ -77,7 +86,7 @@ impl Serialize for Interval {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
+    ) -> core::result::Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
@@ -187,6 +196,9 @@ impl SubscriptionRequest {
     }
 
     /// Where the buyer goes after paying the first charge (`redirectUrl`).
+    ///
+    /// Written as `scheme://host/path`: `https://shop.ua/paid`, or your app's own
+    /// `myshop://paid`. Without the `//`, or with a space, it is refused before sending.
     pub fn redirect_url(mut self, url: impl Into<String>) -> Self {
         self.redirect_url = Some(url.into());
         self
@@ -206,15 +218,27 @@ impl SubscriptionRequest {
     }
 }
 
-/// A new subscription, from [`Client::create_subscription`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A new subscription, from [`Client::create_subscription`]. `Debug` shows the page as
+/// its origin.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CreatedSubscription {
     /// The subscription's id (`subscriptionId`).
+    #[serde(deserialize_with = "crate::answer::id")]
     pub subscription_id: SubscriptionId,
     /// The page where the buyer pays the first charge (`pageUrl`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub page_url: String,
+}
+
+impl fmt::Debug for CreatedSubscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreatedSubscription")
+            .field("subscription_id", &self.subscription_id)
+            .field("page_url", &UrlOrigin(&self.page_url))
+            .finish()
+    }
 }
 
 monobank_core::string_enum! {
@@ -232,12 +256,20 @@ monobank_core::string_enum! {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SubscriptionSummary {
-    /// Paid charges (`totalPaid`).
-    #[serde(default)]
-    pub total_paid: u64,
-    /// Failed charges (`totalFailed`).
-    #[serde(default)]
-    pub total_failed: u64,
+    /// Paid charges (`totalPaid`); `None` if missing or unreadable.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub total_paid: Option<u64>,
+    /// Failed charges (`totalFailed`); `None` if missing or unreadable.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub total_failed: Option<u64>,
 }
 
 /// The saved card a subscription charges (`walletData`).
@@ -249,22 +281,35 @@ pub struct SubscriptionSummary {
 pub struct SubscriptionWalletData {
     /// The card's token (`cardToken`); `None` when the bank sends none, as it likely
     /// does when saving the card failed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub card_token: Option<CardToken>,
     /// The wallet (`walletId`).
+    #[serde(deserialize_with = "crate::answer::id")]
     pub wallet_id: WalletId,
     /// Where saving the card is (`status`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub status: WalletStatus,
     /// Why it failed (`failureDescription`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub failure_description: Option<String>,
 }
 
 /// A subscription, from [`Client::subscription_status`].
 ///
-/// The dates stay text: the docs call them RFC 3339 date-times, and go-monobank-sdk's
-/// samples have plain dates (`2026-01-01`), so the SDK does not guess a format that
-/// would fail on the other. The bank gives no "paid until" date: read
+/// The dates stay text, as the bank sends them: the spec `v2412` calls them
+/// `date-time` with RFC 3339 examples (`2024-06-01T14:15:22Z`), go-monobank-sdk's
+/// samples have plain dates (`2026-01-01`), and nobody has seen the bank's real values.
+/// The `*_timestamp()` helpers ([`start_date_timestamp`](Self::start_date_timestamp) and
+/// the others) read a date-time with a UTC offset (RFC 3339, or the wider ISO 8601 forms
+/// jiff reads) and give `None` for anything else. The bank gives no "paid until" date: read
 /// [`next_charge_date`](Self::next_charge_date) right after a paid charge.
 ///
 /// `Debug` hides the card token; `Serialize` writes it in clear, on purpose, so you can
@@ -275,38 +320,94 @@ pub struct SubscriptionWalletData {
 #[doc(alias = "SubscriptionStatusResponse")]
 pub struct Subscription {
     /// The subscription's id (`subscriptionId`).
+    #[serde(deserialize_with = "crate::answer::id")]
     pub subscription_id: SubscriptionId,
     /// Whether it still charges (`status`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub status: SubscriptionStatus,
     /// The date of the first charge (`startDate`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub start_date: Option<String>,
     /// The date it ended (`endDate`); the docs describe it differently on two pages,
     /// and their samples set it on an active subscription.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub end_date: Option<String>,
     /// The amount of a charge in minor units (`amount`); see
     /// [`amount()`](Self::amount).
     pub amount: i64,
     /// The currency (`ccy`).
+    #[serde(deserialize_with = "crate::answer::currency")]
     pub ccy: Currency,
-    /// How often it charges (`interval`, such as `1m`).
-    pub interval: String,
+    /// How often it charges (`interval`, such as `1m`); `None` if missing or unreadable.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub interval: Option<String>,
     /// The date of the next charge (`nextChargeDate`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub next_charge_date: Option<String>,
     /// Why it was cancelled (`cancellationDesc`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cancellation_desc: Option<String>,
     /// Paid and failed charges (`summary`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::nested",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub summary: Option<SubscriptionSummary>,
     /// The card it charges (`walletData`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::nested",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub wallet_data: Option<SubscriptionWalletData>,
 }
 
 impl Subscription {
+    /// [`start_date`](Self::start_date) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn start_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.start_date.as_deref())
+    }
+
+    /// [`end_date`](Self::end_date) as an instant, if it is a date-time with a UTC offset
+    /// (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as `:59`);
+    /// `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn end_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.end_date.as_deref())
+    }
+
+    /// [`next_charge_date`](Self::next_charge_date) as an instant, if it is a date-time
+    /// with a UTC offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second
+    /// reads as `:59`); `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn next_charge_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.next_charge_date.as_deref())
+    }
+
     /// The amount of a charge as [`Money`].
     #[must_use]
     pub fn amount(&self) -> Money {
@@ -320,17 +421,33 @@ impl Subscription {
 #[non_exhaustive]
 pub struct Pagination {
     /// All items (`totalItems`).
-    #[serde(default)]
-    pub total_items: u64,
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub total_items: Option<u64>,
     /// Items on a page (`itemsPerPage`).
-    #[serde(default)]
-    pub items_per_page: u64,
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub items_per_page: Option<u64>,
     /// This page, from 1 (`currentPage`).
-    #[serde(default)]
-    pub current_page: u64,
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub current_page: Option<u64>,
     /// All pages (`totalPages`).
-    #[serde(default)]
-    pub total_pages: u64,
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub total_pages: Option<u64>,
 }
 
 /// A page and its size in a subscription query (`limit`, `page`): both from 1.
@@ -341,6 +458,12 @@ struct Paging {
 }
 
 impl Paging {
+    /// Where a walk over the pages starts. A page of 0 is kept, for the check to refuse.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    fn first(self) -> u32 {
+        self.page.unwrap_or(1)
+    }
+
     fn check(self) -> Result<()> {
         if self.limit == Some(0) || self.page == Some(0) {
             return Err(InvalidRequest::new("limit and page count from 1").into());
@@ -429,15 +552,30 @@ pub struct SubscriptionPayment {
     /// The amount in minor units (`amount`).
     pub amount: i64,
     /// The currency (`ccy`).
+    #[serde(deserialize_with = "crate::answer::currency")]
     pub ccy: Currency,
     /// Where it is (`status`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub status: SubscriptionPaymentStatus,
-    /// When it was charged (`chargedAt`), as text (see [`Subscription`]).
-    #[serde(default)]
-    pub charged_at: String,
+    /// When it was charged (`chargedAt`), as text (see [`Subscription`]); read it with
+    /// [`charged_at_timestamp`](Self::charged_at_timestamp).
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub charged_at: Option<String>,
 }
 
 impl SubscriptionPayment {
+    /// [`charged_at`](Self::charged_at) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date or an empty value included).
+    #[must_use]
+    pub fn charged_at_timestamp(&self) -> Option<Timestamp> {
+        instant(self.charged_at.as_deref())
+    }
+
     /// The amount as [`Money`].
     #[must_use]
     pub fn amount(&self) -> Money {
@@ -450,10 +588,14 @@ impl SubscriptionPayment {
 #[non_exhaustive]
 pub struct SubscriptionPayments {
     /// The charges (`payments`).
-    #[serde(default, deserialize_with = "crate::common::null_as_default")]
+    #[serde(deserialize_with = "crate::answer::null_as_default")]
     pub payments: Vec<SubscriptionPayment>,
     /// Paging (`pagination`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::nested",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pagination: Option<Pagination>,
 }
 
@@ -504,31 +646,89 @@ impl SubscriptionListQuery {
 }
 
 /// A subscription in a list (`list[]`). The list has no currency per row: read
-/// [`Client::subscription_status`] for it.
+/// [`Client::subscription_status`] for it. The dates stay text (see [`Subscription`]);
+/// the `*_timestamp()` helpers read them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SubscriptionListItem {
     /// The subscription's id (`subscriptionId`).
+    #[serde(deserialize_with = "crate::answer::id")]
     pub subscription_id: SubscriptionId,
     /// The amount of a charge in minor units (`amount`).
     pub amount: i64,
-    /// How often it charges (`interval`).
-    pub interval: String,
+    /// How often it charges (`interval`); `None` if missing or unreadable.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub interval: Option<String>,
     /// When it starts (`startDate`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub start_date: Option<String>,
     /// When it was created (`created`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub created: Option<String>,
     /// The date of the next charge (`nextChargeDate`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub next_charge_date: Option<String>,
     /// When it ends (`endDate`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub end_date: Option<String>,
     /// Whether it still charges (`status`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub status: SubscriptionStatus,
+}
+
+impl SubscriptionListItem {
+    /// [`start_date`](Self::start_date) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn start_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.start_date.as_deref())
+    }
+
+    /// [`created`](Self::created) as an instant, if it is a date-time with a UTC offset
+    /// (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as `:59`);
+    /// `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn created_timestamp(&self) -> Option<Timestamp> {
+        instant(self.created.as_deref())
+    }
+
+    /// [`next_charge_date`](Self::next_charge_date) as an instant, if it is a date-time
+    /// with a UTC offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second
+    /// reads as `:59`); `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn next_charge_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.next_charge_date.as_deref())
+    }
+
+    /// [`end_date`](Self::end_date) as an instant, if it is a date-time with a UTC offset
+    /// (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as `:59`);
+    /// `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn end_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.end_date.as_deref())
+    }
 }
 
 /// A page of subscriptions, from [`Client::subscriptions`].
@@ -536,10 +736,14 @@ pub struct SubscriptionListItem {
 #[non_exhaustive]
 pub struct SubscriptionList {
     /// The subscriptions (`list`).
-    #[serde(default, deserialize_with = "crate::common::null_as_default")]
+    #[serde(default, deserialize_with = "crate::answer::null_as_default")]
     pub list: Vec<SubscriptionListItem>,
     /// Paging (`pagination`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::nested",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pagination: Option<Pagination>,
 }
 
@@ -558,7 +762,11 @@ struct EditBody<'a> {
     refund_amount: Option<i64>,
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// Creates a subscription and returns the page where the buyer pays the first
     /// charge.
     ///
@@ -567,28 +775,48 @@ impl Client {
     ///
     /// Not retried: a repeat after a lost answer would make a second subscription.
     ///
+    /// # Unknown outcome
+    ///
+    /// After [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::Decode`](crate::Error::Decode),
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// the subscription may exist: look for it in the list
+    /// ([`subscriptions`](Client::subscriptions)) before you make another. The buyer never got
+    /// its page, so it charges nobody; [remove](Client::remove_subscription) it. An id in the
+    /// error ([`DecodeError::id`](crate::DecodeError::id)) names it.
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
     ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not
-    ///   positive or the interval is 0; nothing was sent.
+    ///   positive, the interval is 0, or an address is not a URL to be sent as written;
+    ///   nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the subscription may
     ///   exist.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
-    ///   with a success status, so the subscription exists; do not repeat, read
-    ///   the list ([`subscriptions`](Self::subscriptions)).
+    ///   with a success status, but not with a `subscriptionId` and a `pageUrl`; the
+    ///   subscription may exist.
     #[doc(alias = "/api/merchant/subscription/create")]
-    pub async fn create_subscription(
-        &self,
+    pub fn create_subscription(&self,
         request: &SubscriptionRequest,
-    ) -> Result<CreatedSubscription> {
+    ) -> CreatedSubscription {
         require_positive(request.amount, "the subscription amount must be positive")?;
         if request.interval.count == 0 {
             return Err(InvalidRequest::new("the subscription interval is 0").into());
         }
-        self.send(ApiRequest::post(CREATE).json(request)?).await
+        check_return_url(request.redirect_url.as_deref(), "redirectUrl")?;
+        if let Some(urls) = &request.web_hook_urls {
+            check_url(urls.charge_url.as_deref(), "chargeUrl")?;
+            check_url(urls.status_url.as_deref(), "statusUrl")?;
+        }
+        answer::of_write(
+            ApiRequest::post(CREATE).json(request)?,
+            "the subscription may exist: look for it in the list before you make another",
+            "subscriptionId",
+        )
     }
 
     /// A subscription: its status, dates, counters and card.
@@ -608,10 +836,9 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/subscription/status")]
-    pub async fn subscription_status(&self, subscription: &SubscriptionId) -> Result<Subscription> {
+    pub fn subscription_status(&self, subscription: &SubscriptionId) -> Subscription {
         require_id(subscription.as_str(), "the subscription id is empty")?;
-        let api = ApiRequest::get(STATUS).query("subscriptionId", subscription.as_str());
-        self.send(api).await
+        answer::json(ApiRequest::get(STATUS).query("subscriptionId", subscription.as_str()))
     }
 
     /// A page of a subscription's charges.
@@ -624,14 +851,13 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`subscription_status`](Self::subscription_status); also
+    /// As [`subscription_status`](Client::subscription_status); also
     /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) when `dateTo` is before
     /// `dateFrom` or `limit` or `page` is 0.
     #[doc(alias = "/api/merchant/subscription/payments")]
-    pub async fn subscription_payments(
-        &self,
+    pub fn subscription_payments(&self,
         query: &SubscriptionPaymentsQuery,
-    ) -> Result<SubscriptionPayments> {
+    ) -> SubscriptionPayments {
         require_id(query.subscription.as_str(), "the subscription id is empty")?;
         check_period(query.date_from, query.date_to)?;
         query.paging.check()?;
@@ -641,7 +867,7 @@ impl Client {
             .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?)
             .query_opt("limit", query.paging.limit.map(|n| n.to_string()))
             .query_opt("page", query.paging.page.map(|n| n.to_string()));
-        self.send(api).await
+        answer::json(api)
     }
 
     /// A page of the merchant's subscriptions.
@@ -662,7 +888,7 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/subscription/list")]
-    pub async fn subscriptions(&self, query: &SubscriptionListQuery) -> Result<SubscriptionList> {
+    pub fn subscriptions(&self, query: &SubscriptionListQuery) -> SubscriptionList {
         check_period(query.date_from, query.date_to)?;
         query.paging.check()?;
         let api = ApiRequest::get(LIST)
@@ -674,28 +900,40 @@ impl Client {
             .query_opt("page", query.paging.page.map(|n| n.to_string()))
             .query("dateFrom", rfc3339(query.date_from)?)
             .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?);
-        self.send(api).await
+        answer::json(api)
     }
 
     /// Deletes a subscription that has no charges yet (its first payment was never
     /// made). Stop one with charges with
-    /// [`cancel_subscription`](Self::cancel_subscription).
+    /// [`cancel_subscription`](Client::cancel_subscription).
     ///
     /// `POST /api/merchant/subscription/remove`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--remove).
     ///
     /// Not retried, being a `POST`.
     ///
+    /// # Unknown outcome
+    ///
+    /// After [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// the subscription may be gone: read [`subscription_status`](Client::subscription_status)
+    /// before you repeat the call.
+    ///
     /// # Errors
     ///
-    /// As [`subscription_status`](Self::subscription_status).
+    /// As [`subscription_status`](Client::subscription_status); also 400 `1001`: a
+    /// payment has already been made for this subscription.
     #[doc(alias = "/api/merchant/subscription/remove")]
-    pub async fn remove_subscription(&self, subscription: &SubscriptionId) -> Result<()> {
+    pub fn remove_subscription(&self, subscription: &SubscriptionId) -> () {
         require_id(subscription.as_str(), "the subscription id is empty")?;
         let api = ApiRequest::post(REMOVE).json(&SubscriptionIdBody {
             subscription_id: subscription,
         })?;
-        self.send_empty(api).await
+        empty(
+            api,
+            "the subscription may be gone: read it before you repeat the call",
+        )
     }
 
     /// Stops a subscription's charges and, if `refund` is given, refunds that many
@@ -707,17 +945,25 @@ impl Client {
     /// `None` refunds nothing. A refund of 0 or less is refused, not taken for "no
     /// refund". Not retried: a repeat could refund twice.
     ///
+    /// # Unknown outcome
+    ///
+    /// After [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// the subscription may be cancelled and the refund made.
+    /// [`subscription_status`](Client::subscription_status) shows only the first: a refund
+    /// that is not known is never sent again until a person has checked with the bank.
+    ///
     /// # Errors
     ///
-    /// As [`subscription_status`](Self::subscription_status); also
+    /// As [`subscription_status`](Client::subscription_status); also
     /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) for a refund of 0 or
     /// less.
     #[doc(alias = "/api/merchant/subscription/edit")]
-    pub async fn cancel_subscription(
-        &self,
+    pub fn cancel_subscription(&self,
         subscription: &SubscriptionId,
         refund: Option<i64>,
-    ) -> Result<()> {
+    ) -> () {
         require_id(subscription.as_str(), "the subscription id is empty")?;
         if let Some(amount) = refund {
             require_positive(
@@ -730,21 +976,154 @@ impl Client {
             action: "cancel",
             refund_amount: refund,
         })?;
-        self.send_empty(api).await
+        empty(
+            api,
+            "the subscription may be cancelled and the refund made: read its status, and \
+             never send the refund again without a word from the bank",
+        )
     }
 }
 
-/// What a subscription's state means for the buyer's access: a coarse reading of a
-/// charge's status and the card's, for deciding whether to keep serving.
+#[cfg(feature = "tokio")]
+impl Client {
+    /// Every subscription that matches `query`, one at a time, read page by page.
+    ///
+    /// Calls `GET /api/merchant/subscription/list?page=..` (see
+    /// [`subscriptions`](Self::subscriptions);
+    /// [official docs](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--list))
+    /// from the query's page (the first, if it has none) to the last one by
+    /// `pagination.totalPages`; an empty page before it is passed over. A subscription
+    /// that comes twice, because the list moved under the pages, is given once; one may
+    /// also be missed that way. Nothing is fetched until the stream is polled; dropping
+    /// it stops it.
+    ///
+    /// # Errors
+    ///
+    /// An error is the stream's last item: those of
+    /// [`subscriptions`](Self::subscriptions), and [`Error::Decode`](crate::Error::Decode)
+    /// when the end cannot be told: rows without a `totalPages`, three empty pages in a
+    /// row with more promised, or three times the same page.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use futures_util::TryStreamExt;
+    /// use monobank_acquiring::subscription::SubscriptionListQuery;
+    ///
+    /// # async fn run(client: monobank_acquiring::Client, since: monobank_acquiring::Timestamp)
+    /// # -> monobank_acquiring::Result<()> {
+    /// let query = SubscriptionListQuery::new(since).limit(100);
+    /// let all: Vec<_> = client.subscriptions_stream(&query).try_collect().await?;
+    /// println!("{} subscriptions", all.len());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/api/merchant/subscription/list")]
+    pub fn subscriptions_stream(
+        &self,
+        query: &SubscriptionListQuery,
+    ) -> impl futures_util::Stream<Item = Result<SubscriptionListItem>> + Send + 'static {
+        let (client, query) = (self.clone(), query.clone());
+        let walk = PageWalk::new(LIST, query.paging.first());
+        pages::stream(walk, move |page| {
+            let (client, query) = (client.clone(), query.clone().page(page));
+            async move { client.subscriptions(&query).await }
+        })
+    }
+
+    /// Every charge of a subscription that matches `query`, one at a time, read page by
+    /// page.
+    ///
+    /// Calls `GET /api/merchant/subscription/payments?page=..` (see
+    /// [`subscription_payments`](Self::subscription_payments);
+    /// [official docs](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--payments))
+    /// as [`subscriptions_stream`](Self::subscriptions_stream) does. The bank gives a
+    /// charge no id: one that comes on two pages is given once if its `chargedAt` and all
+    /// else are the same.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`subscription_payments`](Self::subscription_payments), and those of
+    /// [`subscriptions_stream`](Self::subscriptions_stream), as the last item.
+    #[doc(alias = "/api/merchant/subscription/payments")]
+    pub fn subscription_payments_stream(
+        &self,
+        query: &SubscriptionPaymentsQuery,
+    ) -> impl futures_util::Stream<Item = Result<SubscriptionPayment>> + Send + 'static {
+        let (client, query) = (self.clone(), query.clone());
+        let walk = PageWalk::new(PAYMENTS, query.paging.first());
+        pages::stream(walk, move |page| {
+            let (client, query) = (client.clone(), query.clone().page(page));
+            async move { client.subscription_payments(&query).await }
+        })
+    }
+}
+
+#[cfg(feature = "blocking")]
+impl blocking::Client {
+    /// Every subscription that matches `query`, one at a time: the blocking form of the
+    /// async client's `subscriptions_stream`. Calls
+    /// `GET /api/merchant/subscription/list?page=..` as the iterator is advanced, from the
+    /// query's page to the last one by `pagination.totalPages`; a subscription that comes
+    /// twice is given once.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--list).
+    ///
+    /// # Errors
+    ///
+    /// An error is the last item: those of [`subscriptions`](Self::subscriptions), and
+    /// [`Error::Decode`](crate::Error::Decode) when the end cannot be told: rows without
+    /// a `totalPages`, three empty pages in a row with more promised, or three times the
+    /// same page.
+    #[doc(alias = "/api/merchant/subscription/list")]
+    pub fn subscriptions_stream(
+        &self,
+        query: &SubscriptionListQuery,
+    ) -> impl Iterator<Item = Result<SubscriptionListItem>> + Send + 'static {
+        let (client, query) = (self.clone(), query.clone());
+        let walk = PageWalk::new(LIST, query.paging.first());
+        pages::iter(walk, move |page| {
+            client.subscriptions(&query.clone().page(page))
+        })
+    }
+
+    /// Every charge of a subscription that matches `query`, one at a time: the blocking
+    /// form of the async client's `subscription_payments_stream`. Calls
+    /// `GET /api/merchant/subscription/payments?page=..` as
+    /// [`subscriptions_stream`](Self::subscriptions_stream) does. A charge that comes on
+    /// two pages is given once if its `chargedAt` and all else are the same.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--payments).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`subscription_payments`](Self::subscription_payments), and those of
+    /// [`subscriptions_stream`](Self::subscriptions_stream), as the last item.
+    #[doc(alias = "/api/merchant/subscription/payments")]
+    pub fn subscription_payments_stream(
+        &self,
+        query: &SubscriptionPaymentsQuery,
+    ) -> impl Iterator<Item = Result<SubscriptionPayment>> + Send + 'static {
+        let (client, query) = (self.clone(), query.clone());
+        let walk = PageWalk::new(PAYMENTS, query.paging.first());
+        pages::iter(walk, move |page| {
+            client.subscription_payments(&query.clone().page(page))
+        })
+    }
+}
+
+/// Access after a subscription charge, as decided by [`classify_charge`], or of the
+/// subscription as it is, by [`classify_subscription`].
 ///
-/// From [`classify_charge`]. A single failed charge is not the end: the buyer may top
-/// up the card, and the bank charges again at the next interval (it does not say
-/// whether it retries a failed charge sooner). A card that could not be saved is: no
-/// endpoint binds another card to a subscription, so a new subscription is needed.
+/// Only a successful charge starts access. After a failed renewal the buyer
+/// may top up the card before the next interval. The bank does not say whether
+/// it retries sooner. If the card could not be saved, the buyer needs a new
+/// subscription because no endpoint binds another card to an existing one. Cancel the old
+/// one first: the bank does not document that its charges stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SubscriptionHealth {
-    /// The charge was paid or is still being made, and the card is fine.
+    /// No charge has succeeded yet. Wait without granting access or grace.
+    AwaitingFirstPayment,
+    /// This charge succeeded or a renewal is pending on a usable card.
     Active,
     /// The charge failed, the card is fine: give a grace period rather than cutting
     /// access at once. [`retain_access`](SubscriptionHealth::retain_access) stays
@@ -755,6 +1134,11 @@ pub enum SubscriptionHealth {
     /// cannot charge it. The docs say only that tokenizing the card failed; read
     /// [`Client::subscription_status`] before acting on it.
     WalletFailed,
+    /// The subscription is cancelled: no more charges come. The interval already paid is
+    /// still the buyer's: end the access when it ends, by the
+    /// [`next_charge_date`](Subscription::next_charge_date) you stored after the last
+    /// paid charge.
+    Cancelled,
     /// A status this version does not know: do not cut access on it alone.
     Unknown,
 }
@@ -766,18 +1150,22 @@ impl SubscriptionHealth {
         self == Self::ChargeFailed
     }
 
-    /// Whether this ends the billing: [`WalletFailed`](Self::WalletFailed).
+    /// Whether this ends the billing: [`WalletFailed`](Self::WalletFailed) or
+    /// [`Cancelled`](Self::Cancelled).
     #[must_use]
     pub fn terminal(self) -> bool {
-        self == Self::WalletFailed
+        matches!(self, Self::WalletFailed | Self::Cancelled)
     }
 
-    /// The suggested decision: keep access unless the state is
-    /// [`terminal`](Self::terminal). An unknown state keeps it, so a paying buyer is
-    /// not cut off by a value the bank added.
+    /// Keep access for a paying buyer unless the card has failed or the subscription is
+    /// cancelled (then until the paid interval ends, see [`Cancelled`](Self::Cancelled)).
+    /// A new status alone does not cut off a paying buyer.
     #[must_use]
     pub fn retain_access(self) -> bool {
-        !self.terminal()
+        !matches!(
+            self,
+            Self::AwaitingFirstPayment | Self::WalletFailed | Self::Cancelled
+        )
     }
 }
 
@@ -786,13 +1174,24 @@ impl SubscriptionHealth {
 /// (`walletData.status` of [`Client::subscription_status`], if you have it) as a
 /// [`SubscriptionHealth`].
 ///
-/// | Card | Charge | Health |
-/// |---|---|---|
-/// | any | `success` | [`Active`](SubscriptionHealth::Active): the money came |
-/// | `failed` | any other | [`WalletFailed`](SubscriptionHealth::WalletFailed) |
-/// | other or not known | `failed` | [`ChargeFailed`](SubscriptionHealth::ChargeFailed) |
-/// | other or not known | `success`, `new` | [`Active`](SubscriptionHealth::Active) |
-/// | other or not known | unknown | [`Unknown`](SubscriptionHealth::Unknown) |
+/// Pass `summary.totalPaid` from [`Client::subscription_status`] as `total_paid`.
+/// It counts successful charges. It may be missing or lag: if
+/// [`Client::subscription_payments`] shows a successful charge, pass at least 1, and 0
+/// only when it shows none.
+/// The count covers the subscription's whole life: it does not show that the current
+/// interval is paid.
+///
+/// This function does not see a [`Cancelled`](SubscriptionStatus::Cancelled)
+/// subscription: ask [`classify_subscription`] first.
+///
+/// | Card | Charge | Successful charges | Health |
+/// |---|---|---|---|
+/// | any | `success` | any | [`Active`](SubscriptionHealth::Active) |
+/// | `failed` | any other | any | [`WalletFailed`](SubscriptionHealth::WalletFailed) |
+/// | other or absent | any other | zero | [`AwaitingFirstPayment`](SubscriptionHealth::AwaitingFirstPayment) |
+/// | other or absent | `failed` | one or more | [`ChargeFailed`](SubscriptionHealth::ChargeFailed) |
+/// | other or absent | `new` | one or more | [`Active`](SubscriptionHealth::Active) |
+/// | other or absent | unknown | one or more | [`Unknown`](SubscriptionHealth::Unknown) |
 ///
 /// A pure function, for the moment the bank calls the subscription's `chargeUrl`.
 ///
@@ -800,7 +1199,7 @@ impl SubscriptionHealth {
 /// use monobank_acquiring::invoice::WalletStatus;
 /// use monobank_acquiring::subscription::{SubscriptionPaymentStatus, classify_charge};
 ///
-/// let health = classify_charge(&SubscriptionPaymentStatus::Failed, Some(&WalletStatus::Created));
+/// let health = classify_charge(&SubscriptionPaymentStatus::Failed, Some(&WalletStatus::Created), 1);
 /// assert!(health.grace_eligible());
 /// assert!(health.retain_access());
 /// ```
@@ -808,6 +1207,7 @@ impl SubscriptionHealth {
 pub fn classify_charge(
     payment: &SubscriptionPaymentStatus,
     wallet: Option<&WalletStatus>,
+    total_paid: u64,
 ) -> SubscriptionHealth {
     // A charge that went through is paid, whatever is said about the card.
     if *payment == SubscriptionPaymentStatus::Success {
@@ -815,6 +1215,9 @@ pub fn classify_charge(
     }
     if wallet == Some(&WalletStatus::Failed) {
         return SubscriptionHealth::WalletFailed;
+    }
+    if total_paid == 0 {
+        return SubscriptionHealth::AwaitingFirstPayment;
     }
     match payment {
         SubscriptionPaymentStatus::Failed => SubscriptionHealth::ChargeFailed,
@@ -825,14 +1228,137 @@ pub fn classify_charge(
     }
 }
 
+/// Reads a subscription, from [`Client::subscription_status`], as a
+/// [`SubscriptionHealth`]: the neighbour of [`classify_charge`] for when there is no
+/// charge at hand, such as a daily check or a call to the subscription's `statusUrl`.
+///
+/// | Status | Card | `summary.totalPaid` | Health |
+/// |---|---|---|---|
+/// | `cancelled` | any | any | [`Cancelled`](SubscriptionHealth::Cancelled) |
+/// | any other | `failed` | any | [`WalletFailed`](SubscriptionHealth::WalletFailed) |
+/// | `active` | other or absent | zero | [`AwaitingFirstPayment`](SubscriptionHealth::AwaitingFirstPayment) |
+/// | `active` | other or absent | one or more | [`Active`](SubscriptionHealth::Active) |
+/// | `active` | other or absent | missing | [`Unknown`](SubscriptionHealth::Unknown) |
+/// | unknown | other or absent | any | [`Unknown`](SubscriptionHealth::Unknown) |
+///
+/// [`Active`](SubscriptionHealth::Active) says that the subscription still charges, not
+/// that the last charge went through: that is [`classify_charge`]'s to say.
+///
+/// ```
+/// use monobank_acquiring::subscription::{
+///     Subscription, SubscriptionHealth, classify_subscription,
+/// };
+///
+/// let answer = r#"{"subscriptionId":"s2_x","status":"cancelled","amount":9900,"ccy":980}"#;
+/// let subscription: Subscription = serde_json::from_str(answer)?;
+/// let health = classify_subscription(&subscription);
+/// assert_eq!(health, SubscriptionHealth::Cancelled);
+/// assert!(health.terminal());
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+#[must_use]
+pub fn classify_subscription(subscription: &Subscription) -> SubscriptionHealth {
+    // Compared by value, so `Unknown("cancelled")` counts as `cancelled`.
+    let is = |status: SubscriptionStatus| subscription.status.as_str() == status.as_str();
+    if is(SubscriptionStatus::Cancelled) {
+        return SubscriptionHealth::Cancelled;
+    }
+    let card = subscription.wallet_data.as_ref().map(|data| &data.status);
+    if card == Some(&WalletStatus::Failed) {
+        return SubscriptionHealth::WalletFailed;
+    }
+    let paid = subscription.summary.as_ref().and_then(|s| s.total_paid);
+    match paid {
+        Some(0) if is(SubscriptionStatus::Active) => SubscriptionHealth::AwaitingFirstPayment,
+        Some(_) if is(SubscriptionStatus::Active) => SubscriptionHealth::Active,
+        _ => SubscriptionHealth::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The table in the docs of [`classify_subscription`].
+    #[test]
+    fn the_health_of_a_subscription() {
+        use SubscriptionHealth as H;
+        let zero = r#""summary":{"totalPaid":0}"#;
+        let paid = r#""summary":{"totalPaid":2,"totalFailed":1}"#;
+        let absent = r#""summary":null"#;
+        for (status, sums) in [
+            ("cancelled", [H::Cancelled, H::Cancelled, H::Cancelled]),
+            ("active", [H::AwaitingFirstPayment, H::Active, H::Unknown]),
+            ("paused", [H::Unknown, H::Unknown, H::Unknown]),
+        ] {
+            for (summary, expected) in [zero, paid, absent].into_iter().zip(sums) {
+                for (card, lost) in [
+                    ("null", false),
+                    (r#"{"walletId":"w","status":"new"}"#, false),
+                    (r#"{"walletId":"w","status":"created"}"#, false),
+                    (r#"{"walletId":"w","status":"failed"}"#, true),
+                ] {
+                    let subscription: Subscription = serde_json::from_str(&format!(
+                        r#"{{"subscriptionId":"s","status":"{status}","amount":1,"ccy":980,
+                            {summary},"walletData":{card}}}"#
+                    ))
+                    .unwrap();
+                    let expected = match expected {
+                        H::Cancelled => H::Cancelled,
+                        _ if lost => H::WalletFailed,
+                        other => other,
+                    };
+                    let health = classify_subscription(&subscription);
+                    assert_eq!(health, expected, "{status} {summary} {card}");
+                }
+            }
+        }
+        assert!(H::Cancelled.terminal() && !H::Cancelled.retain_access());
+        assert!(!H::Cancelled.grace_eligible());
+    }
 
     #[test]
     fn dates_are_whole_seconds_in_utc() {
         let at: Timestamp = "2024-06-26T18:12:44.987+03:00".parse().unwrap();
         assert_eq!(rfc3339(at).unwrap(), "2024-06-26T15:12:44Z");
+    }
+
+    #[test]
+    fn first_and_later_charges() {
+        use SubscriptionHealth as H;
+        use SubscriptionPaymentStatus as P;
+        use WalletStatus as W;
+        for (charge, first, later, lost) in [
+            (P::Success, H::Active, H::Active, H::Active),
+            (P::New, H::AwaitingFirstPayment, H::Active, H::WalletFailed),
+            (
+                P::Failed,
+                H::AwaitingFirstPayment,
+                H::ChargeFailed,
+                H::WalletFailed,
+            ),
+            (
+                P::Unknown("future".into()),
+                H::AwaitingFirstPayment,
+                H::Unknown,
+                H::WalletFailed,
+            ),
+        ] {
+            for (count, expected) in [(0, first), (1, later)] {
+                for card in [
+                    None,
+                    Some(W::New),
+                    Some(W::Created),
+                    Some(W::Unknown("future".into())),
+                ] {
+                    assert_eq!(classify_charge(&charge, card.as_ref(), count), expected);
+                }
+                assert_eq!(classify_charge(&charge, Some(&W::Failed), count), lost);
+            }
+        }
+        assert!(!H::AwaitingFirstPayment.retain_access());
+        assert!(!H::AwaitingFirstPayment.grace_eligible());
+        assert!(!H::AwaitingFirstPayment.terminal());
     }
 
     #[test]
@@ -855,7 +1381,7 @@ mod tests {
         ];
         for (payment, wallet, health) in cases {
             assert_eq!(
-                classify_charge(&payment, wallet),
+                classify_charge(&payment, wallet, 1),
                 health,
                 "{payment} {wallet:?}"
             );

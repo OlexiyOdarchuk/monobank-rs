@@ -37,8 +37,7 @@ There are two SDKs for the monobank API, and both are complete:
 ## What they share
 
 - **The same bank APIs.** The personal API and the public endpoints, acquiring, the
-  providers API, corp-api, Покупка частинами, Open Banking. In Rust, Open Banking is still
-  planned.
+  providers API, corp-api, Покупка частинами, Open Banking.
 - **The same rules.** Money as integer minor units, every webhook's signature checked, no
   tokens or personal data in logs, the limits of each endpoint, retries that never repeat
   a payment.
@@ -58,7 +57,7 @@ Each SDK is written the way its language expects.
 | Adding an API | One crate, `monobank`, a feature per API | A package per API |
 | Money | `Money`: minor units and a currency; arithmetic returns `Result` | `money.Money`: minor units and a currency code; `Add` returns an `error` |
 | Errors | One `enum Error`, taken apart with `match` | `error` values, checked with `errors.Is` and `errors.As` |
-| Webhooks | A `Receiver` for any framework, a ready router for axum | An `http.Handler` for `net/http` and the frameworks built on it |
+| Webhooks | A `Receiver` for any framework, ready handlers for axum and actix-web | An `http.Handler` for `net/http` and the frameworks built on it |
 
 ## How to choose
 

@@ -228,7 +228,15 @@ fn app(bank: &MockServer, runs: &Arc<Runs>) -> Application {
             });
             let acquiring = Arc::clone(&runs);
             events.listen(move |event: Event<AcquiringWebhook>| {
-                assert_eq!(event.invoice.invoice_id.as_str(), "p2_9ZgpZVsl3");
+                match &event.event {
+                    monobank::acquiring::webhook::WebhookEvent::Unparsed(unparsed) => {
+                        assert_eq!(unparsed.body(), NOT_JSON.as_bytes());
+                    }
+                    event => {
+                        let invoice = event.as_invoice().unwrap();
+                        assert_eq!(invoice.invoice_id.as_str(), "p2_9ZgpZVsl3");
+                    }
+                }
                 ready(acquiring.run())
             });
             let installment = Arc::clone(&runs);
@@ -684,8 +692,9 @@ static QUEUED_RUNS: AtomicUsize = AtomicUsize::new(0);
 /// tests runs the job at once).
 #[laravel::event::listener(queued)]
 pub async fn queued_invoice(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
-    assert_eq!(event.invoice.invoice_id.as_str(), "p2_9ZgpZVsl3");
-    assert_eq!(event.invoice.amount, 4200);
+    let invoice = event.event.as_invoice().unwrap();
+    assert_eq!(invoice.invoice_id.as_str(), "p2_9ZgpZVsl3");
+    assert_eq!(invoice.amount, 4200);
     QUEUED_RUNS.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
@@ -704,6 +713,68 @@ async fn an_acquiring_webhook_reaches_a_queued_listener() {
 
     signed_acquiring(&app).await.assert_status(200);
     assert_eq!(QUEUED_RUNS.load(Ordering::SeqCst), 1);
+}
+
+/// What the queued personal listener below received, in order (one test uses it).
+static QUEUED_PERSONAL: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Queued: the personal event goes through the queue's serialization.
+#[laravel::event::listener(queued)]
+pub async fn queued_personal(event: Event<PersonalWebhook>) -> laravel::Result<()> {
+    use monobank::personal::webhook::WebhookEvent;
+    let got = match &event.event {
+        WebhookEvent::StatementItem(item) => {
+            assert_eq!(item.account.as_str(), "kKGVoZuHWzqVoZuH");
+            assert_eq!(item.statement_item.amount, -95_000);
+            assert_eq!(item.statement_item.comment.as_deref(), Some("За каву"));
+            "statement"
+        }
+        WebhookEvent::Unparsed(unparsed) => {
+            assert_eq!(unparsed.body(), NOT_JSON.as_bytes());
+            "unparsed"
+        }
+        WebhookEvent::Unknown(unknown) => {
+            assert_eq!(unknown.event_type(), "CardBlocked");
+            assert_eq!(
+                unknown.data(),
+                &serde_json::json!({"card": "x", "n": [1, null]})
+            );
+            "unknown"
+        }
+        // The test compares the list, so another kind fails it there.
+        _ => "other",
+    };
+    QUEUED_PERSONAL.lock().unwrap().push(got);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_personal_webhook_reaches_a_queued_listener() {
+    let bank = bank().await;
+    let app = base(&bank)
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhook::personal_routes);
+        })
+        .with_events(|events, _| {
+            events.discover(env!("CARGO_CRATE_NAME"));
+        })
+        .create();
+
+    signed_personal(&app).await.assert_status(200);
+    let x_sign = personal_sign(&personal_key(), NOT_JSON);
+    post_personal(&app, Some(&x_sign), NOT_JSON)
+        .await
+        .assert_status(200);
+    // A type the SDK does not know, its data spaced as a sender might write it.
+    let unknown = r#"{"type":"CardBlocked","data":{"card": "x", "n": [1, null]}}"#;
+    let x_sign = personal_sign(&personal_key(), unknown);
+    post_personal(&app, Some(&x_sign), unknown)
+        .await
+        .assert_status(200);
+    assert_eq!(
+        *QUEUED_PERSONAL.lock().unwrap(),
+        ["statement", "unparsed", "unknown"]
+    );
 }
 
 /// Another last segment is an unknown path: 404 before the body is read, the signature
@@ -1100,7 +1171,7 @@ async fn a_signed_personal_body_that_is_not_json_reaches_the_listener() {
 }
 
 /// The acquiring receiver judges a body that is not JSON: 401 unless the bank signed it,
-/// then its own 400.
+/// then the listeners get it as `Unparsed`, once.
 #[laravel::test]
 async fn an_acquiring_body_that_is_not_json_reaches_the_receiver() {
     let bank = bank().await;
@@ -1118,11 +1189,13 @@ async fn an_acquiring_body_that_is_not_json_reaches_the_receiver() {
     post(acquiring_sign(&acquiring_key(), ACQUIRING_BODY))
         .await
         .assert_status(401);
-    post(acquiring_sign(&acquiring_key(), NOT_JSON))
-        .await
-        .assert_status(400)
-        .assert_json_path("message", "invalid body");
-    assert_eq!(runs.count(), 0);
+    assert_eq!(runs.count(), 0, "not signed by the bank");
+    for _ in 0..2 {
+        post(acquiring_sign(&acquiring_key(), NOT_JSON))
+            .await
+            .assert_status(200);
+    }
+    assert_eq!(runs.count(), 1);
 }
 
 /// As the acquiring one, for the installment callback.
@@ -1155,34 +1228,227 @@ async fn an_installment_body_that_is_not_json_reaches_the_receiver() {
     assert_eq!(runs.count(), 0);
 }
 
-/// The other routes answer a body that breaks off 400, as their receivers' axum routers
-/// do: only corp-api's retries depend on the status.
+/// What the receivers' `on_rejected` hooks saw: the API, the variant and the status.
+type Seen = Arc<std::sync::Mutex<Vec<(&'static str, &'static str, u16)>>>;
+
+/// `builder` with receivers of the app's own, each reporting to `seen`: their keys come
+/// from `bank`.
+fn with_reporting_receivers(
+    builder: ApplicationBuilder,
+    bank: &MockServer,
+    seen: &Seen,
+) -> ApplicationBuilder {
+    use monobank::webhook::WebhookError;
+
+    fn hook(seen: &Seen, api: &'static str) -> impl Fn(&WebhookError) + Send + Sync + 'static {
+        let seen = Arc::clone(seen);
+        move |error: &WebhookError| {
+            seen.lock()
+                .unwrap()
+                .push((api, error.log_name(), error.status().as_u16()));
+        }
+    }
+
+    let uri = bank.uri();
+    let seen = Arc::clone(seen);
+    builder.with_services(move |app| {
+        let (personal, on_personal) = (uri.clone(), Arc::clone(&seen));
+        app.singleton(move |_: Container| {
+            let receiver = monobank::personal::PublicClient::builder()
+                .base_url(personal.clone())
+                .retry(RetryPolicy::none())
+                .build()
+                .and_then(|client| {
+                    monobank::personal::webhook::Receiver::builder()
+                        .key_client(client)
+                        .on_rejected(hook(&on_personal, "personal"))
+                        .build()
+                });
+            ready(receiver.map_err(laravel::Error::from))
+        });
+        let (acquiring, on_acquiring) = (uri.clone(), Arc::clone(&seen));
+        app.singleton(move |_: Container| {
+            let receiver = monobank::acquiring::Client::builder("acquiring-token")
+                .base_url(acquiring.clone())
+                .retry(RetryPolicy::none())
+                .build()
+                .and_then(|client| {
+                    monobank::acquiring::webhook::Receiver::builder(client)
+                        .on_rejected(hook(&on_acquiring, "acquiring"))
+                        .build()
+                });
+            ready(receiver.map_err(laravel::Error::from))
+        });
+        let on_installment = Arc::clone(&seen);
+        app.singleton(move |_: Container| {
+            let client = monobank::installment::Client::new(STORE_ID, STORE_SECRET);
+            let receiver = monobank::installment::webhook::Receiver::builder(client)
+                .on_rejected(hook(&on_installment, "installment"))
+                .build();
+            ready(receiver.map_err(laravel::Error::from))
+        });
+    })
+}
+
+/// A body that breaks off, or that goes over the limit while it is read (with no
+/// `Content-Length` to refuse it by), is refused through the route's receiver: 408 and
+/// 413, as its `into_router` answers, and its `on_rejected` hook sees both (#334).
+/// Laravel's own answer to the first would be 400.
 #[laravel::test]
-async fn a_body_that_breaks_off_on_the_other_routes_is_400() {
+async fn refusals_while_the_body_is_read_reach_the_receivers_hooks() {
     use laravel::axum::body::Body;
     use laravel::axum::http::Request;
     use tower::ServiceExt as _;
 
     let bank = bank().await;
+    let seen = Seen::default();
+    let half: &'static str = Box::leak("x".repeat(600 * 1024).into_boxed_str());
     for path in [
         personal_path(),
         acquiring_path(),
         INSTALLMENT_PATH.to_owned(),
     ] {
-        let runs = Runs::failing_first(0);
-        let app = app(&bank, &runs);
+        let broken = vec![Ok("{"), Err(std::io::Error::other("connection reset"))];
+        for (chunks, status) in [(broken, 408), (vec![Ok(half), Ok(half)], 413)] {
+            let app = with_reporting_receivers(base(&bank), &bank, &seen)
+                .with_routing(|routing, _| {
+                    routing.routes(monobank_laravel::webhooks);
+                })
+                .with_events(|events, _| {
+                    #[cfg(feature = "business")]
+                    events.listen(async |_: Event<monobank_laravel::BusinessWebhook>| {});
+                    events.listen(async |_: Event<PersonalWebhook>| {});
+                    events.listen(async |_: Event<AcquiringWebhook>| {});
+                    events.listen(async |_: Event<InstallmentCallback>| {});
+                })
+                .create();
+            app.boot().await.unwrap();
+            let request = Request::post(&path)
+                .header("sec-fetch-site", "cross-site")
+                .header("content-type", "application/json")
+                .body(Body::from_stream(futures_util::stream::iter(chunks)))
+                .unwrap();
+            let response = app.into_router().oneshot(request).await.unwrap();
+            assert_eq!(response.status().as_u16(), status, "{status} at {path}");
+        }
+    }
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("personal", "IncompleteBody", 408),
+            ("personal", "TooLarge", 413),
+            ("acquiring", "IncompleteBody", 408),
+            ("acquiring", "TooLarge", 413),
+            ("installment", "IncompleteBody", 408),
+            ("installment", "TooLarge", 413),
+        ]
+    );
+}
+
+/// A body slower than the `server` config's `body_timeout` is 408 too, through
+/// `refuse_incomplete_body`: the receiver's hook sees `IncompleteBody`. The server
+/// enforces the timeout (a router run in process has none), so the app is served on a
+/// port, and the request sends one byte of a longer body and then nothing.
+#[laravel::test]
+async fn a_body_slower_than_the_body_timeout_is_reported_as_incomplete() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let bank = bank().await;
+    let seen = Seen::default();
+    let app = with_reporting_receivers(base(&bank), &bank, &seen)
+        .with_config(|config, _| {
+            config.server.body_timeout = std::time::Duration::from_millis(500).into();
+        })
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhooks);
+        })
+        .with_events(|events, _| {
+            #[cfg(feature = "business")]
+            events.listen(async |_: Event<monobank_laravel::BusinessWebhook>| {});
+            events.listen(async |_: Event<PersonalWebhook>| {});
+            events.listen(async |_: Event<AcquiringWebhook>| {});
+            events.listen(async |_: Event<InstallmentCallback>| {});
+        })
+        .create();
+    // `serve` takes an address, not a listener, so the port is chosen here: the one of a
+    // listener that is gone, while a connection it accepted is open. No other `bind(0)` is
+    // given it, and `serve` can still bind it.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let server = listener.accept().unwrap().0;
+    drop(listener);
+    let _held = (client, server);
+    tokio::spawn(app.serve(("127.0.0.1", port)));
+    let mut stream = loop {
+        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(stream) => break stream,
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+        }
+    };
+    let head = format!(
+        "POST {} HTTP/1.1\r\nhost: 127.0.0.1\r\nsec-fetch-site: cross-site\r\n\
+         content-type: application/json\r\ncontent-length: 100\r\n\r\n{{",
+        acquiring_path()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut status = [0; 12];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stream.read_exact(&mut status),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 408");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("acquiring", "IncompleteBody", 408)]
+    );
+}
+
+/// A `Content-Length` over the limit is refused by Laravel before the route's handler
+/// runs: 413, and nothing reaches the receiver's hook, as the module docs say.
+#[laravel::test]
+async fn a_content_length_over_the_limit_is_413_and_not_reported() {
+    use laravel::axum::body::Body;
+    use laravel::axum::http::Request;
+    use tower::ServiceExt as _;
+
+    let bank = bank().await;
+    let seen = Seen::default();
+    for path in [
+        personal_path(),
+        acquiring_path(),
+        INSTALLMENT_PATH.to_owned(),
+    ] {
+        let app = with_reporting_receivers(base(&bank), &bank, &seen)
+            .with_routing(|routing, _| {
+                routing.routes(monobank_laravel::webhooks);
+            })
+            .with_events(|events, _| {
+                #[cfg(feature = "business")]
+                events.listen(async |_: Event<monobank_laravel::BusinessWebhook>| {});
+                events.listen(async |_: Event<PersonalWebhook>| {});
+                events.listen(async |_: Event<AcquiringWebhook>| {});
+                events.listen(async |_: Event<InstallmentCallback>| {});
+            })
+            .create();
         app.boot().await.unwrap();
-        let broken =
-            futures_util::stream::iter([Ok("{"), Err(std::io::Error::other("connection reset"))]);
-        let request = Request::post(path)
+        let request = Request::post(&path)
             .header("sec-fetch-site", "cross-site")
             .header("content-type", "application/json")
-            .body(Body::from_stream(broken))
+            .header("content-length", (1024 * 1024 + 1).to_string())
+            .body(Body::from("{}"))
             .unwrap();
         let response = app.into_router().oneshot(request).await.unwrap();
-        assert_eq!(response.status().as_u16(), 400);
-        assert_eq!(runs.count(), 0);
+        assert_eq!(response.status().as_u16(), 413, "{path}");
     }
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "{:?}",
+        seen.lock().unwrap()
+    );
 }
 
 /// No bank sends a form with files; such a body stays 400.

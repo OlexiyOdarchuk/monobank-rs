@@ -1,5 +1,6 @@
 //! The bank's exchange rates (`GET /bank/currency`) and conversion between currencies.
 
+use crate::prelude::*;
 use jiff::Timestamp;
 use monobank_core::serde_helpers;
 use monobank_types::{Currency, Money};
@@ -25,18 +26,36 @@ pub struct Rate {
     /// Currency B, the one the price is in (`currencyCodeB`): `980` (UAH) in the
     /// USD/UAH row.
     pub currency_code_b: Currency,
-    /// When the bank set this rate (`date`, unix seconds).
-    #[serde(with = "serde_helpers::unix_seconds")]
-    pub date: Timestamp,
+    /// When the bank set this rate (`date`, unix seconds); `None` if the row has no
+    /// readable time.
+    #[serde(
+        default,
+        serialize_with = "serde_helpers::unix_seconds_option::serialize",
+        deserialize_with = "crate::wire::readable_seconds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub date: Option<Timestamp>,
     /// What the bank pays in B for one A, when you sell A (`rateBuy`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rate_buy: Option<f64>,
     /// What the bank asks in B for one A, when you buy A (`rateSell`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rate_sell: Option<f64>,
     /// One rate for both directions (`rateCross`), for pairs without a buy and a sell
     /// rate.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::wire::readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rate_cross: Option<f64>,
 }
 
@@ -73,7 +92,7 @@ impl Rates {
     }
 
     /// The rows, in the bank's order.
-    pub fn iter(&self) -> std::slice::Iter<'_, Rate> {
+    pub fn iter(&self) -> core::slice::Iter<'_, Rate> {
         self.0.iter()
     }
 
@@ -108,7 +127,8 @@ impl Rates {
     ///    by `rateBuy` (you sell A, the bank buys it); from B to A it is divided by
     ///    `rateSell` (you buy A, the bank sells it). Without that rate (absent or zero)
     ///    `rateCross` is used. A row with no usable rate is skipped, and the next row
-    ///    for the pair is tried.
+    ///    for the pair is tried. A negative rate is an error, not an absent one: the
+    ///    row's data is wrong.
     /// 3. No row for the pair, and neither currency is the hryvnia: through the
     ///    hryvnia, `amount` to UAH by rule 2, then UAH to `to`.
     ///
@@ -122,6 +142,7 @@ impl Rates {
     ///
     /// - [`ConvertError::NoRate`] if the table has no usable rate for the pair, neither
     ///   directly nor through the hryvnia.
+    /// - [`ConvertError::NegativeRate`] if the rate to use is below zero.
     /// - [`ConvertError::Overflow`] if the result does not fit `i64` minor units (or,
     ///   for amounts near the limits of `i64`, the exact computation outgrows `i128`).
     ///
@@ -156,11 +177,11 @@ impl Rates {
             return Ok(amount);
         }
         let no_rate = ConvertError::NoRate { from, to };
-        let (first, second) = match self.leg(from, to) {
+        let (first, second) = match self.leg(from, to)? {
             Some(leg) => (leg, None),
             None if from != Currency::UAH && to != Currency::UAH => {
-                let to_uah = self.leg(from, Currency::UAH).ok_or(no_rate)?;
-                let from_uah = self.leg(Currency::UAH, to).ok_or(no_rate)?;
+                let to_uah = self.leg(from, Currency::UAH)?.ok_or(no_rate)?;
+                let from_uah = self.leg(Currency::UAH, to)?.ok_or(no_rate)?;
                 (to_uah, Some(from_uah))
             }
             None => return Err(no_rate),
@@ -170,26 +191,32 @@ impl Rates {
     }
 
     /// The first usable rate from `from` to `to`, by rule 2 of `convert`.
-    fn leg(&self, from: Currency, to: Currency) -> Option<Leg> {
-        self.0.iter().find_map(|row| {
-            if row.currency_code_a == from && row.currency_code_b == to {
-                usable(row.rate_buy)
-                    .or_else(|| usable(row.rate_cross))
-                    .map(Leg::Times)
-            } else if row.currency_code_a == to && row.currency_code_b == from {
-                usable(row.rate_sell)
-                    .or_else(|| usable(row.rate_cross))
-                    .map(Leg::DividedBy)
-            } else {
-                None
+    fn leg(&self, from: Currency, to: Currency) -> Result<Option<Leg>, ConvertError> {
+        for row in &self.0 {
+            let (rate, leg): (_, fn(i128) -> Leg) =
+                if row.currency_code_a == from && row.currency_code_b == to {
+                    (row.rate_buy, Leg::Times)
+                } else if row.currency_code_a == to && row.currency_code_b == from {
+                    (row.rate_sell, Leg::DividedBy)
+                } else {
+                    continue;
+                };
+            for rate in [rate, row.rate_cross] {
+                if rate.is_some_and(|rate| rate < 0.0) {
+                    return Err(ConvertError::NegativeRate { from, to });
+                }
+                if let Some(rate) = usable(rate) {
+                    return Ok(Some(leg(rate)));
+                }
             }
-        })
+        }
+        Ok(None)
     }
 }
 
 impl<'a> IntoIterator for &'a Rates {
     type Item = &'a Rate;
-    type IntoIter = std::slice::Iter<'a, Rate>;
+    type IntoIter = core::slice::Iter<'a, Rate>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
@@ -198,7 +225,7 @@ impl<'a> IntoIterator for &'a Rates {
 
 impl IntoIterator for Rates {
     type Item = Rate;
-    type IntoIter = std::vec::IntoIter<Rate>;
+    type IntoIter = vec::IntoIter<Rate>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
@@ -216,6 +243,14 @@ pub enum ConvertError {
         /// The currency of the amount.
         from: Currency,
         /// The currency asked for.
+        to: Currency,
+    },
+    /// The bank's row for the pair has a rate below zero where the conversion needs it.
+    #[error("the exchange rate from {from} to {to} is negative")]
+    NegativeRate {
+        /// The currency to convert from, the hryvnia in the second step through it.
+        from: Currency,
+        /// The currency to convert to, the hryvnia in the first step through it.
         to: Currency,
     },
     /// The converted amount does not fit `i64` minor units.
@@ -249,10 +284,52 @@ const RATE_SCALE: i128 = 100_000_000;
 fn usable(rate: Option<f64>) -> Option<i128> {
     // Far above any exchange rate, and far below the range of i128.
     const MAX_SCALED: f64 = 1e30;
-    let scaled = (rate? * 1e8).round();
+    let scaled = round(rate? * 1e8);
     (1.0..=MAX_SCALED)
         .contains(&scaled)
         .then_some(scaled as i128)
+}
+
+/// `f64::round`, which `core` lacks: halves away from zero.
+#[cfg(feature = "std")]
+fn round(x: f64) -> f64 {
+    x.round()
+}
+
+/// `f64::round` without `std`, for the values [`usable`] keeps (from 1 to 1e30) and the
+/// ones it refuses (below 1, NaN). At 2^52 and above every `f64` is a whole number.
+#[cfg(any(not(feature = "std"), test))]
+#[allow(
+    clippy::float_arithmetic,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "below 2^52 the value fits an i64, and the whole part of it is exact in f64"
+)]
+fn round_without_std(x: f64) -> f64 {
+    const WHOLE: f64 = 4_503_599_627_370_496.0; // 2^52
+    if x.is_nan() || x >= WHOLE || x <= -WHOLE {
+        return x;
+    }
+    let whole = x as i64 as f64;
+    let rest = x - whole;
+    let rounded = if rest >= 0.5 {
+        whole + 1.0
+    } else if rest <= -0.5 {
+        whole - 1.0
+    } else {
+        whole
+    };
+    // `-0.4` rounds to `-0.0`, as `f64::round` gives it.
+    if rounded == 0.0 && x.is_sign_negative() {
+        -0.0
+    } else {
+        rounded
+    }
+}
+
+#[cfg(not(feature = "std"))]
+fn round(x: f64) -> f64 {
+    round_without_std(x)
 }
 
 /// `minor` of `from` through the legs, shifted to the decimals of `to`, rounded once,
@@ -271,7 +348,7 @@ fn scale(
     } else {
         (i128::from(minor), power)
     };
-    for leg in std::iter::once(first).chain(second) {
+    for leg in core::iter::once(first).chain(second) {
         let (times, over) = match leg {
             Leg::Times(rate) => (rate, RATE_SCALE),
             Leg::DividedBy(rate) => (RATE_SCALE, rate),
@@ -307,6 +384,40 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
 
 #[cfg(test)]
 mod tests {
+
+    /// The rounding of builds without `std` is `f64::round`: halves away from zero, and
+    /// exact at the edges of `usable`.
+    #[test]
+    fn rounding_without_std_is_f64_round() {
+        for x in [
+            0.0,
+            0.49999999999999994,
+            0.5,
+            1.5,
+            2.5,
+            -0.5,
+            -1.5,
+            28_249_999.999_999_996,
+            1e30,
+            4_503_599_627_370_495.5,
+            4_503_599_627_370_497.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+        ] {
+            assert_eq!(round_without_std(x).to_bits(), x.round().to_bits(), "{x}");
+        }
+        assert!(round_without_std(f64::NAN).is_nan());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn rounding_without_std_matches_any_float(x in proptest::num::f64::ANY) {
+            let (ours, std) = (round_without_std(x), x.round());
+            proptest::prop_assert!(ours.to_bits() == std.to_bits() || (ours.is_nan() && std.is_nan()), "{x}");
+        }
+    }
     use super::*;
 
     const UAH: Currency = Currency::UAH;
@@ -320,7 +431,7 @@ mod tests {
         Rate {
             currency_code_a: Currency::new(a),
             currency_code_b: Currency::new(b),
-            date: Timestamp::from_second(1_552_392_228).unwrap(),
+            date: Timestamp::from_second(1_552_392_228).ok(),
             rate_buy: buy,
             rate_sell: sell,
             rate_cross: cross,
@@ -422,13 +533,41 @@ mod tests {
         let rates = Rates(vec![
             row(840, 980, Some(0.0), Some(0.0), Some(0.0)),
             row(840, 980, None, None, None),
-            row(840, 980, Some(-1.0), Some(-1.0), None),
             row(840, 980, Some(40.0), Some(42.0), None),
         ]);
         assert_eq!(convert(&rates, 4200, UAH, USD).minor(), 100);
         assert_eq!(convert(&rates, 100, USD, UAH).minor(), 4000);
         let only_zero = Rates(vec![row(840, 980, Some(0.0), Some(0.0), Some(0.0))]);
         assert!(only_zero.convert(Money::new(1, USD), UAH).is_err());
+    }
+
+    #[test]
+    fn a_negative_rate_is_an_error_not_an_absent_one() {
+        let error = |from, to| Err(ConvertError::NegativeRate { from, to });
+        // Buy, sell and cross, each where the direction needs it; the rest is unread.
+        let rates = Rates(vec![
+            row(840, 980, Some(-40.0), Some(42.0), Some(30.0)),
+            row(978, 980, Some(45.0), Some(-46.0), Some(30.0)),
+            row(826, 980, None, Some(0.0), Some(-0.001)),
+        ]);
+        let one = |currency| Money::new(100, currency);
+        assert_eq!(rates.convert(one(USD), UAH), error(USD, UAH));
+        assert_eq!(rates.convert(one(UAH), EUR), error(UAH, EUR));
+        assert_eq!(rates.convert(one(GBP), UAH), error(GBP, UAH));
+        assert_eq!(rates.convert(one(UAH), GBP), error(UAH, GBP));
+        assert_eq!(convert(&rates, 42_00, UAH, USD), Money::new(1_00, USD));
+        assert_eq!(convert(&rates, 1_00, EUR, UAH), Money::new(45_00, UAH));
+        // Through the hryvnia, in either step.
+        assert_eq!(rates.convert(one(USD), GBP), error(USD, UAH));
+        assert_eq!(rates.convert(one(EUR), GBP), error(UAH, GBP));
+        // A direct row that is wrong is not passed over for the hryvnia, nor for a later
+        // row; a usable row before it is taken.
+        let good = row(840, 980, Some(40.0), Some(42.0), None);
+        let bad = row(840, 980, Some(-1.0), None, None);
+        let first_bad = Rates(vec![bad.clone(), good.clone()]);
+        assert_eq!(first_bad.convert(one(USD), UAH), error(USD, UAH));
+        let first_good = Rates(vec![good, bad]);
+        assert_eq!(convert(&first_good, 1_00, USD, UAH), Money::new(40_00, UAH));
     }
 
     #[test]
@@ -534,7 +673,7 @@ mod tests {
         let rates: Rates = serde_json::from_str(json).unwrap();
         assert_eq!(rates.len(), 2);
         let usd = rates.pair(USD, UAH).unwrap();
-        assert_eq!(usd.date.as_second(), 1_552_392_228);
+        assert_eq!(usd.date.unwrap().as_second(), 1_552_392_228);
         assert_eq!(
             (usd.rate_buy, usd.rate_sell, usd.rate_cross),
             (Some(27.2), Some(27.0), Some(27.1))

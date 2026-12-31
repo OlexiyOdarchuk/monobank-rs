@@ -1,13 +1,16 @@
 //! What an order is made of: the order data of a payment (`merchantPaymInfo`), its
 //! basket, discounts, and the goods of a refund or a hold capture for a fiscal receipt.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use alloc::collections::BTreeMap;
+use core::fmt;
 
+use monobank_core::{InvalidRequest, Result};
 use serde::Serialize;
 
+use crate::basket;
 use crate::common::{Decimal, Email, SplitReceiverId};
-use crate::redact::{KeysOnly, redact_opt};
+use crate::prelude::*;
+use crate::redact::{KeysOnly, Redacted, redact_opt};
 
 /// The order behind a payment (`merchantPaymInfo`): your reference, the purpose, the
 /// basket. Required when the merchant has a software cash register (ПРРО: Checkbox or
@@ -36,10 +39,11 @@ pub struct MerchantPaymInfo {
     /// Your number of the order or receipt (`reference`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
-    /// The purpose of the payment (`destination`), shown to the buyer.
+    /// The purpose of the payment (`destination`), shown to the buyer; at most 280
+    /// characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destination: Option<String>,
-    /// A note for yourself (`comment`).
+    /// A note for yourself (`comment`); at most 280 characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
     /// Where Checkbox sends the fiscal receipt (`customerEmails`), if it is connected.
@@ -54,9 +58,8 @@ pub struct MerchantPaymInfo {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub basket_order: Vec<BasketItem>,
     /// Your own data about the order (`metadata`), returned in the statement
-    /// ([`StatementItem::metadata`](crate::merchant::StatementItem::metadata)).
-    /// Not documented by the portal or the `ReDoc` spec `v2410`; go-monobank-sdk sends
-    /// it. The bank may ignore it.
+    /// ([`StatementItem::metadata`](crate::merchant::StatementItem::metadata)); at most
+    /// 10 entries (the spec `v2412`; the request is refused before sending otherwise).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
 }
@@ -92,14 +95,16 @@ impl MerchantPaymInfo {
         self
     }
 
-    /// Sets the purpose of the payment (`destination`).
+    /// Sets the purpose of the payment (`destination`). The spec `v2412` allows 280
+    /// characters; a longer one is refused before sending.
     #[must_use]
     pub fn destination(mut self, destination: impl Into<String>) -> Self {
         self.destination = Some(destination.into());
         self
     }
 
-    /// Sets a note for yourself (`comment`).
+    /// Sets a note for yourself (`comment`). The spec `v2412` allows 280 characters; a
+    /// longer one is refused before sending.
     #[must_use]
     pub fn comment(mut self, comment: impl Into<String>) -> Self {
         self.comment = Some(comment.into());
@@ -121,14 +126,19 @@ impl MerchantPaymInfo {
     }
 
     /// Adds a line to the basket (`basketOrder`).
+    ///
+    /// The calls that send it refuse a line that cannot be right: no name, a quantity of
+    /// 0, a negative price, a `total` that is not quantity times price. They do not check
+    /// that the lines add up to the amount, or that a line has a `code`: the bank does not
+    /// say that it refuses either. [`Basket`](crate::basket::Basket) checks both.
     #[must_use]
     pub fn basket_item(mut self, item: BasketItem) -> Self {
         self.basket_order.push(item);
         self
     }
 
-    /// Adds a key and value of your own data (`metadata`; not documented by the
-    /// portal, see [`metadata`](Self::metadata)).
+    /// Adds a key and value of your own data (`metadata`; at most 10, see the
+    /// [`metadata`](Self#structfield.metadata) field).
     #[must_use]
     pub fn metadata(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.metadata.insert(key.into(), value.into());
@@ -136,13 +146,44 @@ impl MerchantPaymInfo {
     }
 }
 
+/// The longest `destination` and `comment` (`maxLength: 280`, in characters).
+const MAX_TEXT_CHARS: usize = 280;
+/// The most `metadata` entries (the spec v2412 says `maxItems: 10` of the object).
+const MAX_METADATA: usize = 10;
+
+impl MerchantPaymInfo {
+    /// The rules of the spec v2412 that shape the order data: the length of
+    /// `destination` and `comment`, the number of `metadata` entries, and each
+    /// discount's value (see [`Discount::check`]); then the lines of the basket (see
+    /// [`basket::check`]).
+    pub(crate) fn check(&self) -> Result<()> {
+        let too_long =
+            |text: Option<&String>| text.is_some_and(|text| text.chars().count() > MAX_TEXT_CHARS);
+        if too_long(self.destination.as_ref()) {
+            return Err(InvalidRequest::new("destination is longer than 280 characters").into());
+        }
+        if too_long(self.comment.as_ref()) {
+            return Err(InvalidRequest::new("comment is longer than 280 characters").into());
+        }
+        if self.metadata.len() > MAX_METADATA {
+            return Err(InvalidRequest::new("metadata has more than 10 entries").into());
+        }
+        self.discounts
+            .iter()
+            .chain(self.basket_order.iter().flat_map(|line| &line.discounts))
+            .try_for_each(Discount::check)?;
+        Ok(basket::check(self)?)
+    }
+}
+
 /// A line of the basket (`basketOrder[]`).
 ///
-/// `sum` is the price of one unit in minor units of the invoice's currency; the SDK
-/// does not compute `total` or check it against the invoice: give it with
-/// [`total`](Self::total) if you know it.
+/// `sum` is the price of one unit in minor units of the invoice's currency. In lines given
+/// without [`Basket`](crate::basket::Basket) the SDK does not compute `total` or compare
+/// it with the invoice's amount: give it with [`total`](Self::total) if you know it.
 ///
-/// `Debug` hides the free text of `header` and `footer`.
+/// `Debug` hides the name (a name of goods can be a buyer's: an engraving, a ticket) and
+/// the free text of `header` and `footer`, and shows only whether there is an icon.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -195,11 +236,11 @@ pub struct BasketItem {
 impl fmt::Debug for BasketItem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BasketItem")
-            .field("name", &self.name)
+            .field("name", &Redacted)
             .field("qty", &self.qty)
             .field("sum", &self.sum)
             .field("total", &self.total)
-            .field("icon", &self.icon)
+            .field("icon", &redact_opt(self.icon.as_ref()))
             .field("unit", &self.unit)
             .field("code", &self.code)
             .field("barcode", &self.barcode)
@@ -319,9 +360,11 @@ monobank_core::string_enum! {
 monobank_core::string_enum! {
     /// How the value of a discount counts (`discounts[].mode`).
     pub enum DiscountMode {
-        /// Percent of `sum × qty`.
+        /// Percent of `sum × qty`, with at most 2 decimals (the spec says the bank cuts
+        /// off further digits; the SDK refuses them, so no discount changes silently).
+        /// The bank rounds the resulting sum to a whole kopiyka.
         Percent = "PERCENT",
-        /// A value as is. The docs do not say in what unit (hryvnias or kopiyky).
+        /// A sum in kopiyky, a whole number (`300` is 3 UAH).
         Value = "VALUE",
     }
 }
@@ -335,7 +378,10 @@ pub struct Discount {
     pub kind: DiscountType,
     /// Percent or value (`mode`).
     pub mode: DiscountMode,
-    /// The number (`value`).
+    /// The number (`value`): at least 0.01 with at most two decimals, and a whole
+    /// number of kopiykas for [`DiscountMode::Value`] (the spec `v2412`; the request is
+    /// refused before sending otherwise). For [`DiscountMode::Percent`] the bank rounds
+    /// the discount it works out to whole kopiykas.
     pub value: Decimal,
     /// Tax rates of the fiscal receipt (`tax`): optional with Checkbox, required with
     /// Вчасно.Каса; the bank checks this, the SDK does not. The spec `v2412` gives no
@@ -364,11 +410,33 @@ impl Discount {
     }
 }
 
+impl Discount {
+    /// `value`: `minimum: 0.01` and `multipleOf: 0.01`, and for `VALUE` a whole number
+    /// of kopiykas. The spec says the bank drops digits past the second for a percent;
+    /// refusing keeps the bank from changing a discount silently. A mode the SDK does
+    /// not know gets the first two rules only.
+    pub(crate) fn check(&self) -> Result<()> {
+        let thousandths = self.value.thousandths();
+        if thousandths < 10 || !thousandths.is_multiple_of(10) {
+            return Err(InvalidRequest::new(
+                "a discount's value must be at least 0.01, with at most two decimals",
+            )
+            .into());
+        }
+        if self.mode.as_str() == DiscountMode::Value.as_str() && !thousandths.is_multiple_of(1000) {
+            return Err(
+                InvalidRequest::new("a VALUE discount is a whole number of kopiykas").into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 /// Goods on the fiscal receipt of a refund or of a hold captured for less
 /// (`items[]` of [`CancelRequest`](crate::invoice::CancelRequest) and
 /// [`FinalizeRequest`](crate::invoice::FinalizeRequest)).
 ///
-/// `Debug` hides the free text of `header` and `footer`.
+/// `Debug` hides the name and the free text of `header` and `footer`.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -409,7 +477,7 @@ pub struct FiscalItem {
 impl fmt::Debug for FiscalItem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FiscalItem")
-            .field("name", &self.name)
+            .field("name", &Redacted)
             .field("qty", &self.qty)
             .field("sum", &self.sum)
             .field("code", &self.code)

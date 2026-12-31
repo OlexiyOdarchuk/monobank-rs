@@ -2,6 +2,7 @@
 //! answers are the examples of the portal's pages (monobank.ua/api-docs/acquiring)
 //! unless a test says otherwise.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -13,15 +14,22 @@ use jiff::Timestamp;
 // Deprecated, and tested while it exists.
 #[allow(deprecated)]
 use monobank_acquiring::EmployeeId;
-use monobank_acquiring::merchant::{MerchantId, PaymentScheme, StatementQuery};
-use monobank_acquiring::qr::{QrAmountType, QrId, ShortQrId};
-use monobank_acquiring::wallet::{WalletPaymentRequest, WalletPaymentSource};
+#[allow(deprecated)]
+use monobank_acquiring::merchant::Employee;
+use monobank_acquiring::merchant::{
+    MerchantDetails, MerchantId, PaymentScheme, StatementQuery, Submerchant,
+};
+use monobank_acquiring::qr::{QrAmountType, QrDetails, QrId, ShortQrId};
+use monobank_acquiring::wallet::{WalletCard, WalletPaymentRequest, WalletPaymentSource};
 use monobank_acquiring::{
     CardToken, Currency, Error, InitiationKind, InvoiceId, Money, PaymentType, RetryPolicy, Secret,
     SplitReceiverId, SubmerchantCode, WalletId,
 };
 use serde_json::json;
-use support::{assert_call, body, mount, nothing_sent, only_request, query, setup, setup_with};
+use support::{
+    assert_call, assert_reads_all, assert_reads_all_in, body, mount, nothing_sent, only_request,
+    query, setup, setup_with,
+};
 
 fn at(second: i64) -> Timestamp {
     Timestamp::from_second(second).unwrap()
@@ -30,14 +38,9 @@ fn at(second: i64) -> Timestamp {
 #[tokio::test]
 async fn merchant_details_decodes_the_example() {
     let (server, client) = setup().await;
-    mount(
-        &server,
-        "GET",
-        "/api/merchant/details",
-        200,
-        r#"{"merchantId":"12o4Vv7EWy","merchantName":"Your Favourite Company","edrpou":"4242424242"}"#,
-    )
-    .await;
+    let answer = r#"{"merchantId":"12o4Vv7EWy","merchantName":"Your Favourite Company","edrpou":"4242424242"}"#;
+    mount(&server, "GET", "/api/merchant/details", 200, answer).await;
+    assert_reads_all::<MerchantDetails>(answer);
 
     let me = client.merchant_details().await.unwrap();
 
@@ -45,8 +48,8 @@ async fn merchant_details_decodes_the_example() {
     assert_call(&sent, "GET", "/api/merchant/details");
     assert_eq!(sent.url.query(), None);
     assert_eq!(me.merchant_id, MerchantId::new("12o4Vv7EWy"));
-    assert_eq!(me.merchant_name, "Your Favourite Company");
-    assert_eq!(me.edrpou, "4242424242");
+    assert_eq!(me.merchant_name.as_deref(), Some("Your Favourite Company"));
+    assert_eq!(me.edrpou.as_deref(), Some("4242424242"));
 }
 
 #[tokio::test]
@@ -160,23 +163,29 @@ async fn statement_sends_whole_seconds_and_refuses_a_bad_period() {
 #[allow(deprecated)] // the deprecated employee list is tested while it exists
 async fn submerchants_and_employees_hide_personal_data_in_debug() {
     let (server, client) = setup().await;
+    let submerchant_list = r#"{"list":[{"code":"0a8637b3bccb42aa93fdeb791b8b58e9","iban":"UA213996220000026007233566001",
+            "edrpou":"4242424242","owner":"ТОВ Ворона"}]}"#;
     mount(
         &server,
         "GET",
         "/api/merchant/submerchant/list",
         200,
-        r#"{"list":[{"code":"0a8637b3bccb42aa93fdeb791b8b58e9","iban":"UA213996220000026007233566001",
-            "edrpou":"4242424242","owner":"ТОВ Ворона"}]}"#,
+        submerchant_list,
     )
     .await;
+    assert_reads_all_in::<Submerchant>(submerchant_list, "list");
+    // The ReDoc spec v2410's example; the portal no longer has the call.
+    let employee_list =
+        r#"{"list":[{"id":"3QFX7e7mZfo3R","name":"Артур Дент","extRef":"abra_kadabra"}]}"#;
     mount(
         &server,
         "GET",
         "/api/merchant/employee/list",
         200,
-        r#"{"list":[{"id":"3QFX7e7mZfo3R","name":"Артур Дент","extRef":"abra_kadabra"}]}"#,
+        employee_list,
     )
     .await;
+    assert_reads_all_in::<Employee>(employee_list, "list");
 
     let submerchants = client.submerchants().await.unwrap();
     let employees = client.employees().await.unwrap();
@@ -209,14 +218,9 @@ async fn qr_list_details_and_reset() {
             "pageUrl":"https://pay.mbnk.biz/XJ_DiM4rTd5V"}]}"#,
     )
     .await;
-    mount(
-        &server,
-        "GET",
-        "/api/merchant/qr/details",
-        200,
-        r#"{"shortQrId":"OBJE","amount":4200,"ccy":980,"invoiceId":"4EwIUTA12JIZ"}"#,
-    )
-    .await;
+    let qr_details = r#"{"shortQrId":"OBJE","amount":4200,"ccy":980,"invoiceId":"4EwIUTA12JIZ"}"#;
+    mount(&server, "GET", "/api/merchant/qr/details", 200, qr_details).await;
+    assert_reads_all::<QrDetails>(qr_details);
     mount(&server, "POST", "/api/merchant/qr/reset-amount", 200, "").await;
 
     let desks = client.qr_list().await.unwrap();
@@ -243,14 +247,9 @@ async fn qr_list_details_and_reset() {
 #[tokio::test]
 async fn wallet_lists_and_deletes_cards() {
     let (server, client) = setup().await;
-    mount(
-        &server,
-        "GET",
-        "/api/merchant/wallet",
-        200,
-        r#"{"wallet":[{"cardToken":"67XZtXdR4NpKU3","maskedPan":"424242******4242","country":"804"}]}"#,
-    )
-    .await;
+    let wallet = r#"{"wallet":[{"cardToken":"67XZtXdR4NpKU3","maskedPan":"424242******4242","country":"804"}]}"#;
+    mount(&server, "GET", "/api/merchant/wallet", 200, wallet).await;
+    assert_reads_all_in::<WalletCard>(wallet, "wallet");
     mount(&server, "DELETE", "/api/merchant/wallet/card", 200, "").await;
 
     let cards = client.wallet(&WalletId::new("w-1")).await.unwrap();
@@ -410,6 +409,22 @@ async fn statement_reads_any_metadata_without_failing() {
     assert_eq!(items[0].metadata.get("nested"), Some(&json!({"k": [1, 2]})));
     assert!(items[1].metadata.is_empty());
     assert!(items[2].metadata.is_empty());
+}
+
+#[test]
+fn a_statement_item_with_an_inexact_number_in_its_metadata_round_trips() {
+    // A number that is not exactly an `f64` (here an integer past `u64`) must read to
+    // the same `f64` from the bank's text and from the text the SDK writes, so a cached
+    // statement is equal to the one read (found for personal's events by the fuzzer).
+    let sent = r#"{"invoiceId":"a","status":"success","date":"2023-01-01T12:00:00Z","amount":1,"ccy":980,
+        "metadata":{"n":[22222222222222222222222222222222222222222222222222222222222222225,0.1,5e-324]}}"#;
+    let item: monobank_acquiring::merchant::StatementItem = serde_json::from_str(sent).unwrap();
+    let text = serde_json::to_string(&item).unwrap();
+    let back: monobank_acquiring::merchant::StatementItem = serde_json::from_str(&text).unwrap();
+    assert!(back == item, "the metadata changed: {text}");
+    let back: monobank_acquiring::merchant::StatementItem =
+        serde_json::from_value(serde_json::to_value(&item).unwrap()).unwrap();
+    assert!(back == item, "the metadata changed through a value");
 }
 
 #[tokio::test]

@@ -90,8 +90,9 @@ jobs:
           test -f site/dist/llms-full.txt
           # The bank's own documentation is named only to say these pages are not it.
           grep -q "not monobank's documentation" site/dist/llms.txt
-          # Cyrillic appears only in a few bank terms; a Ukrainian page would add thousands.
-          node -e "const n = require('fs').readFileSync('site/dist/llms-full.txt', 'utf8').split('\n').filter((l) => /[\u0400-\u04ff]/.test(l)).length; console.log(n + ' lines with Cyrillic'); if (n >= 20) process.exit(1)"
+          # English pages carry only a few bank terms in Cyrillic; a run of them on one
+          # page means Ukrainian text leaked into an `en/` page.
+          node site/scripts/check-llms-cyrillic.mjs site/dist/llms-full.txt
       - name: The zip of the Agent Skill holds the skill
         run: |
           unzip -l site/dist/monobank-skill.zip | grep -q 'monobank/SKILL.md'

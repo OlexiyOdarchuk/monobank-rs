@@ -9,6 +9,32 @@ updates:
       interval: weekly
     # A new release waits a week before it is proposed: time for a yanked or hijacked one to
     # be noticed. Security updates are not delayed.
+    # Not for ureq: core takes `~3.6`, as any minor may break what it uses, so programs that
+    # need the next minor wait for our release. Its pull request comes in the next weekly
+    # run, alone, so that nothing else holds it up.
+    cooldown:
+      default-days: 7
+      exclude: [ureq]
+    # tokio 1.55 takes parking_lot 0.13, which needs Rust 1.95, when its `parking_lot`
+    # feature is on; actix-rt turns it on, and the msrv job builds with 1.89. Delete this
+    # when the minimum is 1.95 or actix-rt stops. The rule does not block security updates.
+    ignore:
+      - dependency-name: tokio
+        update-types: ["version-update:semver-minor"]
+    commit-message:
+      prefix: deps
+    groups:
+      ureq:
+        patterns: [ureq]
+        update-types: [minor, patch]
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  # The fuzz targets' own lock file (fuzz/ is a workspace of its own).
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
     cooldown:
       default-days: 7
     commit-message:

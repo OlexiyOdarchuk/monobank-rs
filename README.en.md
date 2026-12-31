@@ -26,7 +26,11 @@ Go SDK has a site too: <https://monobank.ishawyha.dev/go/en/>.
 Async calls need a Tokio runtime. Building the default `rustls` TLS backend requires
 a C compiler for `aws-lc-sys`.
 
-## Coverage (planned for 0.1.0)
+Without Tokio, the blocking client makes the calls, feature `blocking`
+([guide](https://monobank.ishawyha.dev/rust/en/solutions/blocking/)):
+`cargo add monobank --no-default-features --features personal,blocking,rustls`.
+
+## Coverage
 
 | API | Crate | Feature of `monobank` |
 |---|---|---|
@@ -39,7 +43,7 @@ a C compiler for `aws-lc-sys`.
 | Open Banking (PSD2, mTLS) | `monobank-openbanking` | `openbanking` |
 
 Beyond the endpoints: webhook signature verification with key rotation and
-deduplication (framework-agnostic, ready `axum` handlers behind a feature), retries that
+deduplication (framework-agnostic, ready `axum` and `actix-web` handlers behind features), retries that
 never repeat a non-idempotent payment, rate limiting, statement streams over long
 periods, typed `Money`, ISO 4217 currencies and MCC categories.
 
@@ -47,6 +51,127 @@ For apps on [Laravel for Rust](https://laravel.com/rust/docs) there is the
 [`monobank-laravel`](crates/monobank-laravel) package: one service provider gives the clients
 from `.env`, the bank's webhooks as events, and startup checks. Read the
 [guide](https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/).
+
+## Quick start
+
+```toml
+[dependencies]
+monobank = "1"   # personal; e.g. features = ["acquiring"] for more
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+Each API below is a feature of `monobank` (the table above). The snippets go inside an
+`async fn` that returns `Result<(), Box<dyn std::error::Error>>`, like the first one. The full
+programs are in [`crates/monobank/examples`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples): credentials from environment variables, and
+read-only unless the file says otherwise.
+
+### Exchange rates, no token (`personal`)
+
+```rust
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rates = monobank::personal::PublicClient::new().rates().await?;
+    println!("{} currency pairs", rates.len());
+    Ok(())
+}
+```
+
+### Your accounts (`personal`)
+
+With a personal token from <https://api.monobank.ua>. The bank allows one `client_info` call a
+minute.
+
+```rust
+let client = monobank::personal::Client::new(std::env::var("MONO_TOKEN")?);
+let info = client.client_info().await?;
+println!("{} accounts", info.accounts.len());
+```
+
+### Card payments (`acquiring`)
+
+With a merchant token. A test token takes no real money: see
+[testing acquiring](https://monobank.ishawyha.dev/rust/en/guides/acquiring/testing/).
+
+```rust
+use monobank::acquiring::invoice::InvoiceRequest;
+use monobank::{Currency, Money};
+
+let client = monobank::acquiring::Client::new(std::env::var("MONO_ACQUIRING_TOKEN")?);
+let invoice = client
+    .create_invoice(&InvoiceRequest::new(Money::new(42_00, Currency::UAH)))
+    .await?;
+println!("pay at {}", invoice.page_url);
+```
+
+### A client's data with their consent (`corporate`)
+
+With the company's key, registered with monobank. Full program:
+[`corporate_access`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/corporate_access.rs).
+
+```rust
+use monobank::corporate::{AccessRequest, Client, CorporateKey, Permission};
+
+let client = Client::new(CorporateKey::from_pem_file("private.pem")?);
+let access = client
+    .request_access(&AccessRequest::new().permissions([Permission::PersonalAccounts]))
+    .await?;
+println!("ask the client to open {}", access.accept_url);
+```
+
+### A company's accounts (`business`)
+
+With a corp-api token. Full program: [`business_statement`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_statement.rs).
+
+```rust
+let client = monobank::business::Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
+for account in client.accounts().await? {
+    println!("{} {}", account.balance, account.currency);
+}
+```
+
+### Покупка частинами (`installment`)
+
+An order in the bank's sandbox, which needs no credentials; the date comes from the `jiff`
+crate (`cargo add jiff`). Full program:
+[`installment_order`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_order.rs).
+
+```rust
+use jiff::civil::date;
+use monobank::installment::order::{CreateOrderRequest, OrderInvoice, Product, SalesChannel};
+use monobank::installment::{Client, Currency, Environment, Money, Phone, StoreOrderId};
+
+// The sandbox's public test store; a phone ending in 4 waits for the store to confirm.
+let client = Client::builder("test_store_with_confirm", "secret_98765432--123-123")
+    .environment(Environment::Sandbox)
+    .build()?;
+let price = Money::parse_major("2499.99", Currency::UAH)?;
+let order = CreateOrderRequest::new(
+    StoreOrderId::new("ORD-1042"),
+    Phone::new("+380501234564"),
+    price,
+    OrderInvoice::new("INV-1042", date(2024, 1, 15), SalesChannel::Internet),
+    [3, 6, 10],
+    [Product::new("Телевізор", 1, price)],
+);
+let created = client.create_order(&order).await?;
+let state = client.order_state(&created.order_id).await?;
+println!("{}", state.state);
+```
+
+### Open Banking (`openbanking`)
+
+With a qualified certificate (QWAC); the stage has a desk that issues test ones. Full program:
+[`openbanking_accounts`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/openbanking_accounts.rs).
+
+```rust
+use monobank::openbanking::{Client, ConsentId, Environment};
+
+let client = Client::builder(Environment::Stage)
+    .identity(std::fs::read_to_string("qwac.pem")?, std::fs::read_to_string("qwac.key")?)
+    .build()?;
+let status = client.consent_status(&ConsentId::new("consent id")).await?;
+println!("{status}");
+```
 
 ## Why another SDK
 
@@ -87,7 +212,8 @@ Turn it on in the final application only, not in a library: Cargo unifies featur
 one crate that turns it on turns it on for the whole build.
 
 A report holds names and JSON types only, never a value: no token, amount, IBAN, name,
-id or body. An unknown enum value is sent as its character class and length. Each
+id or body. An unknown enum value is sent as its character class and length. The fields
+`gender` and `documentType` are hidden: a hidden field always shows as a string. Each
 behaviour is sent once per process, at most 20 reports an hour, in the background with a
 5 s timeout, through the same proxy as the client's (`.proxy(..)`); a failure is never
 your error. Nothing is sent, and the warn says why, from:

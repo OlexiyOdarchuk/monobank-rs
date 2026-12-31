@@ -5,8 +5,8 @@
 monobank Open Banking (PSD2, on the Berlin Group model) for licensed third parties:
 the customer's consent, their accounts, balances and statements, and payments they
 confirm in the bank. Calls go over mutual TLS with your qualified certificate (QWAC);
-the bank's desk issues test certificates for the stage. Nothing that creates or deletes
-is repeated, IBANs and names are masked in `Debug`, and the private key is never
+the bank's desk issues test certificates for the stage. Nothing that creates is
+repeated, IBANs and names are masked in `Debug`, and the private key is never
 printed.
 
 ```rust

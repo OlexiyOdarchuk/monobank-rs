@@ -1,0 +1,1 @@
+- CI: the site job checks the English `llms-full.txt` for Ukrainian text page by page (10 or more Cyrillic lines on one page fails) instead of 20 lines for the whole file, so the limit neither tightens nor loosens as guides are added.

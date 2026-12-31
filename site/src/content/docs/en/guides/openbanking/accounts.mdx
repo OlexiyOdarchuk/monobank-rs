@@ -1,0 +1,126 @@
+---
+title: "monobank Open Banking: a customer's consent and account balances"
+description: "Read a customer's monobank account balances over Open Banking (PSD2, mutual TLS) in Rust: a QWAC certificate, a consent, the SCA link and the daily call budget."
+sidebar:
+  order: 1
+  label: "Consent and balances"
+counterpart: guides/openbanking/accounts
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** a licensed third party (TPP) under PSD2 that reads a customer's account with
+their consent. This is Open Banking (feature `openbanking`), on the Berlin Group
+NextGenPSD2 model.
+
+The program of this guide asks a customer for consent to read one account, and once they
+agree it prints its balances. It is in the repository as
+[`examples/openbanking_accounts.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/openbanking_accounts.rs).
+It only reads; it initiates no payment.
+
+```sh
+MONO_OPENBANKING_CERT_FILE=qwac.pem MONO_OPENBANKING_KEY_FILE=qwac.key \
+MONO_OPENBANKING_IBAN=UA... MONO_OPENBANKING_PSU_IP=203.0.113.7 \
+  cargo run -p monobank --example openbanking_accounts --features openbanking
+# after the customer agreed:
+MONO_OPENBANKING_CONSENT_ID=<id> ...the same variables... \
+  cargo run -p monobank --example openbanking_accounts --features openbanking
+```
+
+The stage is used unless `MONO_OPENBANKING_ENVIRONMENT=production`. Dates come from
+[`jiff`](https://docs.rs/jiff): add it next to `monobank`.
+
+## A client certificate instead of a token
+
+The bank knows you by the qualified certificate for website authentication (QWAC) that your
+client presents in the TLS handshake (mutual TLS).
+
+- **Production:** the certificate comes from a qualified trust service provider.
+- **Stage:** the bank's test-certificate desk issues one. Make an ECDSA key and a CSR, apply
+  with `CertificateDesk::request_certificate`, then poll
+  `CertificateDesk::certificate_status` with the same CSR until an operator approves it. The
+  stage's test account is `UA973220010000026204373247216` (UAH).
+
+<Example example="monobank/openbanking_accounts#client" />
+
+`identity` takes PEM: the certificate chain and the private key. Each environment needs its
+own certificate. A missing, expired or refused certificate usually ends the handshake, so
+the call fails with `Error::Transport`, not with an HTTP status.
+
+## Ask for consent
+
+<Example example="monobank/openbanking_accounts#consent" />
+
+- `Psu` is the customer: their own IP address (the spec requires it for a request they
+  started) and their account. Pass the customer's real IPv4 address, never your
+  server's. The spec types the header as IPv4, so the SDK refuses an IPv6 address
+  before sending (an IPv4-mapped one, such as `::ffff:203.0.113.7`, is sent as IPv4).
+  A customer seen only over IPv6 (common on mobile networks) cannot create a consent or
+  a payment until the bank answers whether it takes IPv6.
+- The consent asks for `Balances` and `Transactions` of one account, recurring, for 90
+  days counted from today in Kyiv. The account's currency comes from `MONO_OPENBANKING_CURRENCY` (`UAH` when
+  unset): the bank answers `CURRENCY_MISMATCH` to another.
+- The last argument, `4`, is `frequencyPerDay`: your budget of account calls a day under
+  this consent. The spec does not say how the bank enforces it. The account calls pass the
+  consent id to the client's rate limiter as its key, so
+  `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` keeps each consent within 4
+  calls a day. Turn the client's repeats off beside it with `.retry(RetryPolicy::none())`: a
+  repeat waits for the limiter too, so one failed read could hold the call for 12 hours.
+  The spec does not say which calls the bank counts: repeated reads may count too.
+- `start_consent_authorisation` returns the SCA link: send the customer there to confirm in
+  the bank. With `.redirect_uri(url)` on the request, the bank sends them back to you.
+  The address is sent as given, so the SDK checks the text itself: ASCII only
+  (percent-encode the path and use punycode for the host); none of the characters RFC
+  3986 forbids (`"` `<` `>` `\` `^` `` ` `` `{` `|` `}`, and `[` `]` only around an IP
+  literal host such as `[::1]`); every `%` starts an escape of two hex digits. `http`
+  and `https` need `//` and a host without `%`, and at most one `@` before the path.
+- Store `consent_id`: the account calls take it.
+
+## Read the balances
+
+<Example example="monobank/openbanking_accounts#accounts" />
+
+Read only when `consent_status` is `Valid`. `accounts_with_balances` returns each account
+with its balances; `balances` reads one account's.
+
+## Read the transactions
+
+<Example example="monobank/openbanking_accounts#transactions" />
+
+`Client::transactions` (`GET /v2/accounts/{accountId}/transactions`) returns one page of
+an account's statement: booked rows, pending ones or both (`BookingStatus`), for the
+bank's default period or the days of `date_from` and `date_to`. The consent must grant
+`Transactions` on the account. `transactions_stream` follows the pages
+(`TransactionsPage::next_page`) and ends with `Error::Decode` instead of looping if the
+bank gives a cursor it already gave. Each page is one more account call; the spec does
+not say which calls count against `frequencyPerDay`. The example reuses the list of
+accounts it read with the balances.
+A row's other party (`creditor`, `debtor`) and its purpose are personal data: the example
+prints only amounts.
+
+## Revoke the consent
+
+<Example example="monobank/openbanking_accounts#revoke" />
+
+Call `Client::revoke_consent` (`DELETE /v2/consents/account-access/{consentId}`) when
+the customer leaves your service. The spec does not name the state it leaves
+(`ConsentStatus::TerminatedByTpp` is the likely one). It is repeated after a lost connection,
+429 and 5xx, and a 404 on a repeat means it is done; after any error, read `consent_status`. `Client::consent`
+reads the whole consent: its accounts and rights, `valid_to`, `frequency_per_day` and its
+state. The example revokes only with `MONO_ALLOW_OPENBANKING_REVOKE=yes-revoke-the-consent`.
+
+## Repeats and payments
+
+Reads (`GET`) are repeated after a temporary failure, and so are revoking a consent and
+cancelling a payment. Nothing that creates is:
+the API has no idempotency key, so repeating a payment after a lost answer could make a
+second one. After `Error::Transport`, a 408 or 5xx, or `Error::Decode` (such as a `201` without an id) on a create, do not send it again
+without finding out. There is no id to look it up by (after `Error::Decode`, such as a blank
+status, `DecodeError::body()` may still hold it), and the API lists neither payments nor
+consents: for a payment what is left is the payer's statement, if you hold a consent of
+theirs; a new consent request may make a second consent.
+
+Payments the customer confirms in the bank are on
+[A payment](/rust/en/guides/openbanking/payment/).
+The full list of calls is in the [crate docs](https://docs.rs/monobank-openbanking) and
+the bank's [official documentation](https://ob.mono.bank/).

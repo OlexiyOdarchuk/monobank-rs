@@ -2,11 +2,11 @@
 //! in the monobank app.
 //!
 //! 1. Hash each document with ДСТУ 7564 Купина-256 (the [`HashType`] a [`Document`]
-//!    sends unless you pick another) and make a [`SignatureRequest`]; [`Client::create_signature`](crate::Client::create_signature)
+//!    sends unless you pick another) and make a [`SignatureRequest`]; [`Client::create_signature`](crate::LinkClient::create_signature)
 //!    (`POST /personal/signature/create`) returns a deeplink for the client.
 //! 2. The client opens it and signs in the app, by hand (there is no signing without
 //!    them). The request lives 3 days.
-//! 3. [`Client::signature_status`](crate::Client::signature_status)
+//! 3. [`Client::signature_status`](crate::LinkClient::signature_status)
 //!    (`GET /personal/signature/status`) gives each document's state and, once signed,
 //!    the signers with their signatures (base64; they can be checked at
 //!    <https://czo.gov.ua/verify>).
@@ -26,10 +26,10 @@
 //! `X-Sign` for this callback. Monobank staff confirmed on 2026-12-14 that the
 //! signatures are in the body. Anyone who learns the URL can post a made-up
 //! status. Take a callback as a hint: ask
-//! [`Client::signature_status`](crate::Client::signature_status) before acting on it,
+//! [`Client::signature_status`](crate::LinkClient::signature_status) before acting on it,
 //! and check the signers' signatures themselves if they matter.
 
-use std::fmt;
+use core::fmt;
 
 use jiff::Timestamp;
 use monobank_core::Result;
@@ -39,12 +39,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::lenient_time;
 use crate::check::{self, invalid};
-use crate::redact::{Initial, Redacted, UrlOrigin};
+use crate::prelude::*;
+use crate::redact::{Initial, Redacted, UrlOrigin, redact_opt};
+use crate::wire::{not_blank, null_as_default, tin};
 
 monobank_core::id_type! {
+    #[no_debug]
     /// The id of a signing request (`requestId`).
+    ///
+    /// It names one person's documents, so `Debug` shows only its last 4 characters,
+    /// as [`RequestId`](crate::RequestId) does.
     #[doc(alias = "requestId")]
     pub struct SignatureRequestId;
+}
+
+impl fmt::Debug for SignatureRequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.as_str().chars().count();
+        if count <= 8 {
+            return f.write_str("SignatureRequestId(***)");
+        }
+        let tail: String = self.as_str().chars().skip(count - 4).collect();
+        write!(f, "SignatureRequestId(***{tail})")
+    }
 }
 
 monobank_core::string_enum! {
@@ -94,7 +111,7 @@ monobank_core::string_enum! {
         /// Signed.
         Signed = "signed",
         /// Cancelled (by the client, or with
-        /// [`Client::cancel_signature`](crate::Client::cancel_signature)).
+        /// [`Client::cancel_signature`](crate::LinkClient::cancel_signature)).
         Canceled = "canceled",
         /// The request's 3 days ran out.
         Expired = "expired",
@@ -103,8 +120,9 @@ monobank_core::string_enum! {
 
 /// A document to sign (`KepSignDocument`).
 ///
-/// The hash is hex of 32 bytes (64 digits), as ГОСТ 34.311-95 and Купина-256 give;
-/// it is checked before sending. `Debug` shows only the origin of the link.
+/// The hash is hex, checked before sending: 32 bytes (64 digits) for
+/// [`HashType::Dstu256`] and [`HashType::Gost`], which give that many; for another
+/// type ([`HashType::Unknown`]) any length but none. `Debug` shows only the origin of the link.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
@@ -122,7 +140,7 @@ pub struct Document {
 impl fmt::Debug for Document {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Document")
-            .field("name", &self.name)
+            .field("name", &Initial(&self.name))
             .field("hash", &self.hash)
             .field("doc_type", &self.doc_type)
             .field("hash_type", &self.hash_type)
@@ -160,8 +178,22 @@ impl Document {
 
     fn check(&self) -> Result<()> {
         check::text(&self.name, "the document name", usize::MAX, true)?;
-        if self.hash.len() != 64 || !self.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let hex = !self.hash.is_empty() && self.hash.bytes().all(|b| b.is_ascii_hexdigit());
+        let kind = self.hash_type.as_str();
+        // The bank takes a request without a type for the obsolete Gost.
+        if kind.is_empty() || kind.trim() != kind {
+            return Err(invalid(
+                "a document hash type is empty or has spaces at its ends",
+            ));
+        }
+        let known = ["Dstu256", "Gost"]
+            .iter()
+            .any(|name| kind.eq_ignore_ascii_case(name));
+        if known && !(hex && self.hash.len() == 64) {
             return Err(invalid("a document hash must be 64 hex digits (32 bytes)"));
+        }
+        if !hex {
+            return Err(invalid("a document hash must be hex"));
         }
         if let Some(link) = &self.link {
             check::url(link, "the document link")?;
@@ -171,7 +203,7 @@ impl Document {
 }
 
 /// A request to sign 1 to 10 documents (`KepSignRequest`), for
-/// [`Client::create_signature`](crate::Client::create_signature).
+/// [`Client::create_signature`](crate::LinkClient::create_signature).
 ///
 /// ```
 /// use monobank_corporate::signature::{Document, DocumentType, SignatureRequest};
@@ -220,14 +252,26 @@ impl SignatureRequest {
     }
 
     /// Where the bank POSTs the status when it changes (`callbackUrl`): `https`, with
-    /// a host. Not authenticated: see the [module docs](self).
+    /// a host, sent as written (no spaces, line breaks, backslashes or `https:host`).
+    /// Not authenticated: see the [module docs](self).
     #[doc(alias = "callbackUrl")]
     pub fn callback_url(mut self, url: impl Into<String>) -> Self {
         self.callback_url = Some(url.into());
         self
     }
 
-    /// Where the client is sent after signing (`redirectUrl`).
+    /// Where the client is sent after signing (`redirectUrl`): `https`, with a host,
+    /// without a user name, password or fragment, or an application's own scheme
+    /// (`myapp://auth/done`, `com.example.app:/done`) to come back to the app. `http`,
+    /// `javascript`, `data`, `file`, `blob`, `vbscript`, `about`, `filesystem`,
+    /// `view-source`, `jar`, `feed`, `content` and `intent` are refused, also right
+    /// after an application's own scheme (`myapp:javascript:`), as are spaces, control
+    /// and invisible characters and backslashes.
+    ///
+    /// Any application on the phone can register the same scheme and receive the
+    /// redirect, or open it without any signing. Do not take the redirect for a
+    /// signature: ask the bank with
+    /// [`Client::signature_status`](crate::LinkClient::signature_status).
     #[doc(alias = "redirectUrl")]
     pub fn redirect_url(mut self, url: impl Into<String>) -> Self {
         self.redirect_url = Some(url.into());
@@ -245,7 +289,7 @@ impl SignatureRequest {
             check::url(url, "the callback URL")?;
         }
         if let Some(url) = &self.redirect_url {
-            check::url(url, "the redirect URL")?;
+            check::redirect_url(url, "the redirect URL")?;
         }
         Ok(())
     }
@@ -259,8 +303,10 @@ impl SignatureRequest {
 #[doc(alias = "KepSignResponse")]
 pub struct SignatureCreated {
     /// The request's id (`requestId`), for its status and cancellation.
+    #[serde(deserialize_with = "not_blank")]
     pub request_id: SignatureRequestId,
     /// The link the client opens in the monobank app to sign (`deeplink`).
+    #[serde(deserialize_with = "not_blank")]
     pub deeplink: String,
 }
 
@@ -274,7 +320,7 @@ impl fmt::Debug for SignatureCreated {
 }
 
 /// A signing request's documents and their state (`KepSignStatus`): the answer of
-/// [`Client::signature_status`](crate::Client::signature_status). The callback's body
+/// [`Client::signature_status`](crate::LinkClient::signature_status). The callback's body
 /// has the same shape, but comes as a [`SignatureCallback`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -284,7 +330,7 @@ pub struct SignatureStatus {
     /// The request's id (`requestId`).
     pub request_id: SignatureRequestId,
     /// The documents (`documents`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub documents: Vec<SignedDocument>,
 }
 
@@ -299,16 +345,31 @@ impl SignatureStatus {
                 .all(|d| d.status == DocumentStatus::Signed)
     }
 
-    /// Whether no document waits for a signature any more (signed, cancelled or
-    /// expired): stop polling then. False when there are no documents.
+    /// Whether every document is signed, cancelled or expired: stop polling then. False
+    /// when there are no documents, and while a status is one the SDK does not know
+    /// ([`DocumentStatus::Unknown`]), which may still change.
     #[must_use]
     pub fn is_finished(&self) -> bool {
         !self.documents.is_empty()
-            && self
-                .documents
-                .iter()
-                .all(|d| d.status != DocumentStatus::Pending)
+            && self.documents.iter().all(|d| {
+                matches!(
+                    d.status,
+                    DocumentStatus::Signed | DocumentStatus::Canceled | DocumentStatus::Expired
+                )
+            })
     }
+}
+
+/// The status of a document the bank gave none for.
+fn no_status() -> DocumentStatus {
+    DocumentStatus::Unknown(String::new())
+}
+
+/// `null` is no status, as a missing field is.
+fn status_or_none<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> core::result::Result<DocumentStatus, D::Error> {
+    Ok(Option::<DocumentStatus>::deserialize(deserializer)?.unwrap_or_else(no_status))
 }
 
 /// A document of a signing request with its state (`KepSignedDocument`). `Debug` shows
@@ -331,17 +392,24 @@ pub struct SignedDocument {
     /// Where it can be read (`link`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
-    /// Its state (`status`).
+    /// Its state (`status`). A document the bank gave without one has
+    /// [`DocumentStatus::Unknown`] with no text: it is not signed or finished, and the
+    /// other documents are read all the same.
+    #[serde(default = "no_status", deserialize_with = "status_or_none")]
     pub status: DocumentStatus,
     /// Who signed it (`signers`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub signers: Vec<Signer>,
 }
 
 impl fmt::Debug for SignedDocument {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignedDocument")
-            .field("name", &self.name)
+            .field("name", &Initial(&self.name))
             .field("hash", &self.hash)
             .field("hash_type", &self.hash_type)
             .field("doc_type", &self.doc_type)
@@ -362,7 +430,9 @@ impl fmt::Debug for SignedDocument {
 pub struct Signer {
     /// The signer's name (`name`).
     pub name: String,
-    /// The signer's taxpayer number (`tin`, РНОКПП).
+    /// The signer's taxpayer number (`tin`, РНОКПП). The spec types it as a string; a
+    /// number is read too.
+    #[serde(deserialize_with = "tin")]
     pub tin: Tin,
     /// The certificate's serial number (`certSerial`).
     pub cert_serial: String,
@@ -394,9 +464,10 @@ impl fmt::Debug for Signer {
             .field("cert_serial", &Redacted)
             .field("signature", &Redacted)
             .field("date", &self.date)
-            .field("company", &self.company)
-            .field("edrpou", &self.edrpou)
-            .field("post", &self.post)
+            // A signer's company can be their own sole proprietorship.
+            .field("company", &self.company.as_deref().map(Initial))
+            .field("edrpou", &redact_opt(self.edrpou.as_ref()))
+            .field("post", &redact_opt(self.post.as_ref()))
             .finish()
     }
 }
@@ -404,7 +475,7 @@ impl fmt::Debug for Signer {
 /// A monoКЕП callback as it came: anyone who knows the URL can send one.
 ///
 /// It gives the [`request_id`](Self::request_id) to ask
-/// [`Client::signature_status`](crate::Client::signature_status) with; act on that
+/// [`Client::signature_status`](crate::LinkClient::signature_status) with; act on that
 /// answer. What the callback says about the documents is behind
 /// [`unverified_status`](Self::unverified_status), for logging or a quick hint. `Debug`
 /// masks it as [`SignatureStatus`] does.
@@ -422,7 +493,7 @@ impl SignatureCallback {
     }
 
     /// The body as sent, not checked: it may be made up. Do not act on it; ask
-    /// [`Client::signature_status`](crate::Client::signature_status).
+    /// [`Client::signature_status`](crate::LinkClient::signature_status).
     #[must_use]
     pub fn unverified_status(&self) -> &SignatureStatus {
         &self.status
@@ -434,7 +505,8 @@ impl SignatureCallback {
 /// The callback is not authenticated (see the [module docs](self)): take its request
 /// id and ask the bank.
 ///
-/// ```no_run
+#[cfg_attr(feature = "tokio", doc = "```no_run")]
+#[cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 /// use monobank_corporate::Client;
 /// use monobank_corporate::signature::parse_callback;
 ///
@@ -452,7 +524,7 @@ impl SignatureCallback {
 ///
 /// [`InvalidBody`] (answer 400) if the body is not that JSON; it never quotes the
 /// body.
-pub fn parse_callback(body: &[u8]) -> std::result::Result<SignatureCallback, InvalidBody> {
+pub fn parse_callback(body: &[u8]) -> core::result::Result<SignatureCallback, InvalidBody> {
     let status = serde_json::from_slice(body).map_err(InvalidBody::json)?;
     Ok(SignatureCallback { status })
 }
@@ -510,6 +582,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "std")]
     fn links_show_only_their_origin() {
         let created: SignatureCreated = serde_json::from_str(
             r#"{"deeplink":"https://mbnk.app/sign/sGtN4FnxYORZQU5Me1HbYhQ","requestId":"r"}"#,
@@ -530,7 +603,7 @@ pub(crate) mod tests {
         assert!(SignatureRequest::new([doc()]).check().is_ok());
         assert!(SignatureRequest::new([]).check().is_err());
         assert!(
-            SignatureRequest::new(std::iter::repeat_n(doc(), 11))
+            SignatureRequest::new(core::iter::repeat_n(doc(), 11))
                 .check()
                 .is_err()
         );

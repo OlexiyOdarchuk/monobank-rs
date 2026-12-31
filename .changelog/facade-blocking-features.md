@@ -1,0 +1,1 @@
+- The `monobank` facade has the features `blocking` (the blocking clients, with neither tokio nor reqwest), `tokio` (the async clients; on by default) and `std`. With `default-features = false`, name `tokio` to keep the async clients: an API or TLS feature alone now gives only the models and `calls`.

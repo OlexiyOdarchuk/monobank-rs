@@ -1,11 +1,18 @@
 //! Refunds of payments taken on a physical POS terminal. A POS sale has no invoice, so
 //! [`Client::cancel_invoice`] cannot refund it; these calls find it by its RRN.
 
-use http::header::{ACCEPT_LANGUAGE, HeaderValue};
-use monobank_core::{ApiRequest, Result, id_type};
+use jiff::Timestamp;
+use monobank_core::{ApiRequest, Call, HeaderValue, StatusCode, id_type};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id, require_positive};
+use crate::answer::{self, Object};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::instant;
+use crate::common::{require_id, require_positive};
+use crate::prelude::*;
 
 const CANCEL: &str = "/api/merchant/pos-transaction-cancel";
 const CANCEL_STATUS: &str = "/api/merchant/pos-transaction-cancel/status";
@@ -69,19 +76,40 @@ impl PosCancelRequest {
     }
 }
 
-/// What [`Client::pos_cancel`] returns: the refund was started, not done. The portal
-/// shows no example of this answer; an empty one reads as empty fields.
+/// What [`Client::pos_cancel`] returns: the refund was started, not done. An empty
+/// answer reads as empty fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PosCancelResult {
-    /// The status of starting it (`status`; the sample sends `ok`).
-    #[serde(default)]
-    pub status: String,
+    /// The status of starting it (`status`; the portal's example is `ok`).
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status: Option<String>,
     /// The refund's transaction (`tranId`). The docs do not say whether it is the
     /// `cancelRef` of [`Client::pos_cancel_status`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tran_id: Option<String>,
+}
+
+/// A [`PosCancelResult`] that has its status: an answer with a body must say it.
+struct Started(PosCancelResult);
+
+impl<'de> Deserialize<'de> for Started {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let Object(result) = Object::<PosCancelResult>::deserialize(deserializer)?;
+        match &result.status {
+            Some(status) if !monobank_core::is_blank(status) => Ok(Self(result)),
+            _ => Err(serde::de::Error::missing_field("status")),
+        }
+    }
 }
 
 monobank_core::string_enum! {
@@ -101,7 +129,10 @@ monobank_core::string_enum! {
 }
 
 /// A POS refund, from [`Client::pos_cancel_status`]. Every field is optional in the
-/// docs; the times stay text, as the docs give no sample of them.
+/// docs. The times are kept as the text the bank sends: the spec `v2412` calls them
+/// `date-time` and its examples are RFC 3339 (`2026-10-01T10:30:00Z`), but nobody has
+/// seen the bank's real values. [`create_time_timestamp`](Self::create_time_timestamp)
+/// and [`modify_time_timestamp`](Self::modify_time_timestamp) read them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -110,26 +141,72 @@ pub struct PosRefund {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<i64>,
     /// The refund's id (`cancelRef`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cancel_ref: Option<CancelRef>,
     /// When it was created (`createTime`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub create_time: Option<String>,
     /// When it last changed (`modifyTime`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub modify_time: Option<String>,
     /// The transaction being refunded (`originalTranId`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub original_tran_id: Option<String>,
     /// The RRN of the original payment (`rrn`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rrn: Option<Rrn>,
     /// Where it is (`status`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub status: Option<PosRefundStatus>,
 }
 
-impl Client {
+impl PosRefund {
+    /// [`create_time`](Self::create_time) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn create_time_timestamp(&self) -> Option<Timestamp> {
+        instant(self.create_time.as_deref())
+    }
+
+    /// [`modify_time`](Self::modify_time) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn modify_time_timestamp(&self) -> Option<Timestamp> {
+        instant(self.modify_time.as_deref())
+    }
+}
+
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// Starts a refund of a payment taken on a POS terminal, found by its RRN.
     ///
     /// `POST /api/merchant/pos-transaction-cancel`.
@@ -137,8 +214,17 @@ impl Client {
     ///
     /// Sends `Accept-Language`, which the bank requires. Its outcome comes in a
     /// `pos_refund` webhook (no schema published) or from
-    /// [`pos_cancel_status`](Self::pos_cancel_status). Not retried: the bank documents
+    /// [`pos_cancel_status`](Client::pos_cancel_status). Not retried: the bank documents
     /// no idempotency key, and a repeat could refund twice.
+    ///
+    /// # Unknown outcome
+    ///
+    /// After [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::Decode`](crate::Error::Decode),
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// the refund may have started. The bank gives no way to find it by the RRN: send no other
+    /// refund of this payment until its `pos_refund` webhook came or a person has checked.
     ///
     /// # Errors
     ///
@@ -151,20 +237,24 @@ impl Client {
     ///   started.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
-    ///   with a success status, so it accepted the request and the money may have
-    ///   moved; do not repeat, read the status.
+    ///   with a success status, but not with a `status` (no body at
+    ///   all is a started refund: the portal documents none); the
+    ///   money may have moved.
     #[doc(alias = "/api/merchant/pos-transaction-cancel")]
-    pub async fn pos_cancel(&self, request: &PosCancelRequest) -> Result<PosCancelResult> {
+    pub fn pos_cancel(&self, request: &PosCancelRequest) -> PosCancelResult {
         require_id(request.rrn.as_str(), "the RRN is empty")?;
         require_positive(request.amount, "the refund must be positive")?;
         let api = ApiRequest::post(CANCEL)
             .json(request)?
-            .header(ACCEPT_LANGUAGE, request.language.header());
-        // A 200 with no body is a started refund too: the portal documents no body.
-        Ok(self
-            .send::<Option<PosCancelResult>>(api)
-            .await?
-            .unwrap_or_default())
+            .header("accept-language", request.language.header())
+            .expect(&[StatusCode::OK, StatusCode::NO_CONTENT])
+            .changes_state(
+                "the refund may have started: no call finds it by the RRN, so send no other \
+                 until a person has checked",
+            );
+        // A 200 or 204 with no body is a started refund too: the portal documents no body.
+        Call::json(api)
+            .map(|body: Option<Started>| body.map(|Started(result)| result).unwrap_or_default())
     }
 
     /// A POS refund of this merchant, by its id, over the last days the bank keeps.
@@ -185,9 +275,8 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/pos-transaction-cancel/status")]
-    pub async fn pos_cancel_status(&self, cancel: &CancelRef) -> Result<PosRefund> {
+    pub fn pos_cancel_status(&self, cancel: &CancelRef) -> PosRefund {
         require_id(cancel.as_str(), "the refund id is empty")?;
-        let api = ApiRequest::get(CANCEL_STATUS).query("cancelRef", cancel.as_str());
-        self.send(api).await
+        answer::json(ApiRequest::get(CANCEL_STATUS).query("cancelRef", cancel.as_str()))
     }
 }

@@ -29,6 +29,7 @@
 //!     --test live -- --ignored live_receipt
 //! ```
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -192,7 +193,7 @@ async fn pay_and_read_receipt(
         .receipt(id)
         .await
         .map_err(|err| format!("the receipt call failed: {err}"))?;
-    if receipt.file.is_empty() {
+    if receipt.file.is_none() {
         return Err("the receipt came back empty".to_owned());
     }
     Ok(())
