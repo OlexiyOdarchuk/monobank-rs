@@ -4051,14 +4051,11 @@ async fn adopting_is_unknown_exactly_when_the_bank_may_have_the_webhook() {
     }
 }
 
-/// The bank is gone after it told its webhook: the call to set it finds no connection.
-#[tokio::test]
-async fn adopting_without_a_connection_is_not_sent() {
+/// A client of a bank that is gone after it told its webhook: the call to set it finds no
+/// connection.
+async fn bank_that_goes_away() -> (Client, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    let mut api = admin_api();
-    fake_targets(&mut api, Sent::Delivered);
-    let relay = relay_with(api);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let bank = tokio::spawn(async move {
@@ -4080,6 +4077,15 @@ async fn adopting_without_a_connection_is_not_sent() {
         .retry(monobank_core::RetryPolicy::none())
         .build()
         .unwrap();
+    (client, bank)
+}
+
+#[tokio::test]
+async fn adopting_without_a_connection_is_not_sent() {
+    let mut api = admin_api();
+    fake_targets(&mut api, Sent::Delivered);
+    let relay = relay_with(api);
+    let (client, bank) = bank_that_goes_away().await;
     let error = relay.adopt_existing(&client).await.unwrap_err();
     bank.await.unwrap();
     assert!(
@@ -4087,6 +4093,43 @@ async fn adopting_without_a_connection_is_not_sent() {
         "{error:?}"
     );
     assert!(relay.targets().is_empty(), "removed again");
+}
+
+/// The first call may have reached the bank, so its target holds the only copy of the old
+/// URL: a second call that did nothing at the bank must not take it away.
+#[tokio::test]
+async fn a_second_adoption_that_fails_keeps_the_target_of_an_unknown_one() {
+    for connected in [true, false] {
+        let mut api = admin_api();
+        fake_targets(&mut api, Sent::Delivered);
+        let relay = relay_with(api);
+        let bank = adoption_bank("https://tickets.example/hook", 500).await;
+        let first = relay
+            .adopt_existing(&bank_client(&bank, OWNER_TOKEN))
+            .await
+            .unwrap_err();
+        assert!(first.is_unknown(), "{first:?}");
+        let kept = format!("{:?}", relay.targets());
+        assert_eq!(relay.targets().len(), 1);
+
+        let second = if connected {
+            let bank = adoption_bank("https://tickets.example/hook", 429).await;
+            let client = bank_client(&bank, OWNER_TOKEN);
+            relay.adopt_existing(&client).await.unwrap_err()
+        } else {
+            let (client, bank) = bank_that_goes_away().await;
+            let error = relay.adopt_existing(&client).await.unwrap_err();
+            bank.await.unwrap();
+            error
+        };
+        let undone = match &second {
+            super::AdoptError::Refused { undo, .. } => connected && undo.is_none(),
+            super::AdoptError::NotSent { undo, .. } => !connected && undo.is_none(),
+            _ => false,
+        };
+        assert!(undone, "{second:?}");
+        assert_eq!(format!("{:?}", relay.targets()), kept, "{second:?}");
+    }
 }
 
 fn webhook_posts(requests: &[wiremock::Request]) -> Vec<Value> {
