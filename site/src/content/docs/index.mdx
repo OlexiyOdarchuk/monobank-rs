@@ -5,10 +5,11 @@ template: splash
 hero:
   title: monobank-rs
   tagline: "Неофіційний Rust SDK, асинхронний або блокувальний, для всіх публічних API monobank: персонального, еквайрингу, corp-api, провайдерів, Покупки частинами й Open Banking. Гроші цілими числами, ліміти банку враховано, токени не потрапляють у логи."
-  # The animation of assets/animations (site/animations/build.mjs): a loop without end. The
-  # button that stops it is HeroStop below; it does not move under prefers-reduced-motion.
+  # The animation of assets/animations (site/animations/build.mjs), a loop without end. The
+  # page has the still (`#still`); HeroStop below starts it and shows the button that stops
+  # it. Lazy, so that only the picture of the current theme is loaded.
   image:
-    html: '<img class="mono-light-only" src="/rust/animations/hero-light.svg" alt="Краб Ферріс і гофер Go перекидають одне одному платіжну картку" width="2050" height="900" loading="eager" fetchpriority="high"><img class="mono-dark-only" src="/rust/animations/hero-dark.svg" alt="Краб Ферріс і гофер Go перекидають одне одному платіжну картку" width="2050" height="900" loading="eager" fetchpriority="high">'
+    html: '<img class="mono-light-only" src="/rust/animations/hero-light.svg#still" alt="Краб Ферріс і гофер Go перекидають одне одному платіжну картку" width="2050" height="900" loading="lazy" fetchpriority="high"><img class="mono-dark-only" src="/rust/animations/hero-dark.svg#still" alt="Краб Ферріс і гофер Go перекидають одне одному платіжну картку" width="2050" height="900" loading="lazy" fetchpriority="high"><button type="button" class="mono-animation-button" hidden data-stop="Зупинити" data-play="Відтворити">Відтворити</button>'
   actions:
     - text: Перший запит за 5 хвилин
       link: /rust/start/quick-start/

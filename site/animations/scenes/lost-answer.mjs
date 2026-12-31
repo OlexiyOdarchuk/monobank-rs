@@ -1,10 +1,12 @@
 // A payment whose answer is lost (solutions/errors-and-retries, "Payments and calls that
 // must not be repeated"). The gopher asks to pay; the bank does it, and its answer breaks
 // off on the way: a timeout. Nobody on this side knows whether the money has moved. The
-// gopher would send it again, and the payee would be paid twice, so Ferris holds him back
-// and asks the bank first: it was done, so nothing is sent again.
+// gopher would send it again, and the payee would be paid twice, so the bank is asked
+// first: it was done, so nothing is sent again. Ferris carries both here, but the SDK does
+// not do this by itself (it sends a second call): the caller's code has to ask. The caption
+// says so.
 // Gold is "not known", beside green and red. The still is the outcome: one payment.
-import { HOLD, Scene, at, bare, bolt, coin, floor, glass, lines, ln, no, ok, slip, solid, unknown } from '../lib.mjs';
+import { HOLD, Scene, at, bare, bolt, coin, floor, glass, lines, ln, no, ok, slip, unknown } from '../lib.mjs';
 
 const FLOOR = 444;
 const BANK = 708;

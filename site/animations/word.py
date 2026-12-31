@@ -1,5 +1,5 @@
 # Prints the word "mono" of the card as one SVG path, in the card's own coordinates, for
-# MONO_WORD in lib.mjs. It is a path and not <text> so that it looks the same wherever the
+# MONO_WORD in word.mjs. It is a path and not <text> so that it looks the same wherever the
 # SVG is shown (GitHub, crates.io, any system), with no font to load. Run once by hand:
 #
 #     woff2_decompress assets/fonts/geologica/Geologica-wght400-600.woff2   # writes the .ttf next to it

@@ -316,6 +316,12 @@ site-search button[data-open-modal] {
   outline-offset: 2px;
 }
 
+@media print {
+  .mono-animation-button {
+    display: none !important;
+  }
+}
+
 /* A link card is one target: its title reads as a title, not as an underlined link. */
 .sl-markdown-content .sl-link-card .stack > a {
   color: var(--mono-text-strong);
@@ -373,10 +379,16 @@ site-search button[data-open-modal] {
   height: auto;
 }
 
-/* Under the picture, not beside it. */
-[data-has-hero] .hero > .hero-html:has(.mono-animation-button) {
+/* The button is under the picture. Its place is kept while it is hidden (before the script,
+   without one, or under reduced motion), so the page does not move when it appears. */
+[data-has-hero] .hero > .hero-html {
   flex-direction: column;
   align-items: center;
+}
+
+[data-has-hero] .hero-html .mono-animation-button[hidden] {
+  display: block;
+  visibility: hidden;
 }
 
 .sl-link-button {
@@ -415,15 +427,6 @@ site-search button[data-open-modal] {
 
 .card .title {
   color: var(--mono-text-strong);
-}
-
-/* The two SDKs passing a card, small, on the "Rust and Go" card of the home page. */
-.card .pair-picture {
-  display: block;
-  width: 11rem;
-  max-width: 100%;
-  height: auto;
-  margin-top: 0.75rem;
 }
 
 /* --- Focus ----------------------------------------------------------------------- */

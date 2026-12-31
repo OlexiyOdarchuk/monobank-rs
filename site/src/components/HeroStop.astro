@@ -1,24 +1,20 @@
 ---
-// The button that stops the animation of the home page: it loops without end, and a move
-// longer than 5 s must have one (WCAG 2.2.2). Starlight builds the hero from the page's
-// frontmatter, so the button is put there by the script; without scripts, and under
-// `prefers-reduced-motion`, there is none (the file itself stands still there).
-// `#still` and a new `#play-N` work as in Animation.astro; both start from the same picture.
-const labels = Astro.currentLocale === 'en' ? { stop: 'Stop', play: 'Play' } : { stop: 'Зупинити', play: 'Відтворити' };
+// Starts the animation of the home page and works its button: the loop has no end, and a
+// move longer than 5 s must have a way to stop it (WCAG 2.2.2). The pictures and the button
+// are in the page's frontmatter, from which Starlight builds the hero: the page has the
+// still and a hidden button, so without scripts nothing moves that cannot be stopped.
+// Under `prefers-reduced-motion` it stays that way.
+// `#still` and a new `#play-N` work as in Animation.astro. The loop starts on the still, and
+// the browser keeps the old picture until the new one is there, so nothing jumps.
 ---
-
-<template data-hero-stop>
-  <button type="button" class="mono-animation-button" data-stop={labels.stop} data-play={labels.play}>{labels.stop}</button>
-</template>
 
 <script>
   const hero = document.querySelector<HTMLElement>('.hero-html');
-  const template = document.querySelector<HTMLTemplateElement>('template[data-hero-stop]');
-  const button = template?.content.querySelector('button');
+  const button = hero?.querySelector<HTMLButtonElement>('.mono-animation-button');
   if (hero && button) {
     const reduce = matchMedia('(prefers-reduced-motion: reduce)');
     let run = 0;
-    let playing = true;
+    let playing = false;
     const show = (play: boolean) => {
       playing = play;
       run += 1;
@@ -32,6 +28,6 @@ const labels = Astro.currentLocale === 'en' ? { stop: 'Stop', play: 'Play' } : {
     };
     reduce.addEventListener('change', follow);
     follow();
-    hero.append(button);
+    if (!reduce.matches) show(true);
   }
 </script>

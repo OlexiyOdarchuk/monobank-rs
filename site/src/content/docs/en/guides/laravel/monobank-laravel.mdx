@@ -167,10 +167,10 @@ size and repeats, and a new event goes to your listeners.
   name="laravel"
   alt="Animation: the app is a house with one door in its wall. A letter without a seal or a key hits the wall and falls, with a cross. The bank's sealed envelope has a key: the door opens, Ferris the crab catches the envelope, and a tick shows that the seal is good. He puts it on a conveyor belt, and a tick flies back to the bank at once. A clock on the wall turns, then the belt takes the envelope into a machine, its gears turn, and a tick appears."
 >
-  The path of the route ends in a secret segment: a request to any other address gets
-  404. The route checks the signature of the bank's event and gives it to a
-  `#[listener(queued)]`: its job goes on the queue, and the bank gets its 200 at once. A
-  worker runs the listener later.
+  This is how the personal and acquiring routes work. Their path ends in a secret
+  segment: a request to any other address gets 404. The route checks the signature of
+  the bank's event and gives it to a `#[listener(queued)]`: its job goes on the queue,
+  and the bank gets its 200 at once. A worker runs the listener later.
 </Animation>
 
 ### The corp-api webhook

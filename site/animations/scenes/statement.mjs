@@ -7,7 +7,7 @@
 // Only the newest rows of it are there; the frame closes in on the rest and asks again.
 // Ferris takes the pages from the bank, the gopher gets one pile. The still is the outcome:
 // the whole band read, five calls for four windows.
-import { Scene, at, bare, dial, floor, hand, ln, solid } from '../lib.mjs';
+import { Scene, at, bare, dial, floor, hand, ln } from '../lib.mjs';
 
 const FLOOR = 510;
 const LEFT = 76;
