@@ -71,10 +71,13 @@ pub struct Via {
     pub(crate) proxy: Option<reqwest::Proxy>,
     /// Why reports of this client are never sent, if they are not.
     pub(crate) held: Option<&'static str>,
+    /// The client may talk to a webhook relay in the bank's place: it is the personal
+    /// API's, and the application set the base URL.
+    pub(crate) relay: bool,
 }
 
 /// Whether the application set the base URL: the answers may not be the bank's.
-pub(crate) fn own_base_url(options: &[&'static str]) -> bool {
+fn own_base_url(options: &[&'static str]) -> bool {
     options
         .iter()
         .any(|o| *o == "base-url" || *o == "insecure-base-url")
@@ -85,6 +88,7 @@ impl Via {
     pub const DIRECT: Self = Self {
         proxy: None,
         held: None,
+        relay: false,
     };
 
     /// This way, held back because the key or secret that the receiver checks with came
@@ -99,8 +103,13 @@ impl Via {
         self
     }
 
-    /// The way for a client set up with `options` and `proxy`.
-    pub(crate) fn of(options: &[&'static str], proxy: Option<reqwest::Proxy>) -> Self {
+    /// The way for a client set up with `options` and `proxy`; `personal` for the personal
+    /// API's, the only one a relay answers.
+    pub(crate) fn of(
+        options: &[&'static str],
+        proxy: Option<reqwest::Proxy>,
+        personal: bool,
+    ) -> Self {
         let held = if own_base_url(options) {
             Some("the client's base URL is overridden")
         } else if options.contains(&"http-client") {
@@ -108,7 +117,11 @@ impl Via {
         } else {
             None
         };
-        Self { proxy, held }
+        Self {
+            proxy,
+            held,
+            relay: personal && own_base_url(options),
+        }
     }
 }
 

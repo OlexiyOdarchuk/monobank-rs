@@ -55,7 +55,7 @@ pub use names::{
 };
 #[doc(hidden)]
 pub use payload::Via;
-use payload::{Behaviour, Env, What, own_base_url};
+use payload::{Behaviour, Env, What};
 pub(crate) use payload::{Place, Seen};
 pub(crate) use shape::Shape as BodyShape;
 #[doc(hidden)]
@@ -717,7 +717,7 @@ pub const RELAY_CODES: [&str; 17] = [
 /// body is in no format the SDK knows (`known_format` false). Not reported: 401, 403,
 /// 404 on a path with an id, 429, every 5xx, a body that is not JSON, routes the spec
 /// does not cover, a 400 in a known format on a route whose spec lists no 4xx, and a
-/// refusal of a relay ([`RELAY_CODES`]) when the application set the base URL.
+/// refusal of a relay ([`RELAY_CODES`]) to a personal client with a base URL of its own.
 pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
     state::guard(|| {
         let Place::Request { route, .. } = seen.place else {
@@ -742,7 +742,7 @@ pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
         let Some(tree) = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten() else {
             return;
         };
-        if own_base_url(seen.options) && tree.is_relay_refusal() {
+        if seen.via.relay && tree.is_relay_refusal() {
             return;
         }
         let what = What::UnexpectedStatus(tree.json_type());

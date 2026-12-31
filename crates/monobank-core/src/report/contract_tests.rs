@@ -672,7 +672,7 @@ fn reports_are_held_back_from_tests_and_builds_that_are_no_release() {
                 "the client's HTTP client is adjusted by the app",
             ),
         ] {
-            report.via = Via::of(options, None);
+            report.via = Via::of(options, None, false);
             assert_eq!(held(&report, shipped), Some(why), "{kind} {options:?}");
         }
         // A receiver whose secret the application gives: held for that, unless its
@@ -681,13 +681,13 @@ fn reports_are_held_back_from_tests_and_builds_that_are_no_release() {
                    be the bank's";
         report.via = Via::DIRECT.with_key_of_the_app();
         assert_eq!(held(&report, shipped), Some(app), "{kind}");
-        report.via = Via::of(&["base-url"], None).with_key_of_the_app();
+        report.via = Via::of(&["base-url"], None, false).with_key_of_the_app();
         assert_eq!(
             held(&report, shipped),
             Some("the client's base URL is overridden"),
             "{kind}"
         );
-        report.via = Via::of(&["proxy", "retry", "timeout"], None);
+        report.via = Via::of(&["proxy", "retry", "timeout"], None, false);
         assert_eq!(held(&report, shipped), None, "{kind}");
         for version in ["monobank-rs 0.0.0", "monobank-rs 1.0.0-rc.1"] {
             report.env.sdk = version.to_owned();

@@ -611,7 +611,7 @@ mod with_tokio {
         /// ```
         pub fn builder(token: impl Into<Secret>) -> ClientBuilder {
             ClientBuilder {
-                transport: Transport::builder(API_BASE_URL),
+                transport: Transport::builder(API_BASE_URL).personal_api(),
                 token: token.into(),
                 statement_pacing: DEFAULT_STATEMENT_PACING,
             }

@@ -149,3 +149,33 @@ async fn an_unknown_field_of_a_jar_by_its_long_id_is_reported() {
         assert!(!seen[0].contains(private), "{private} in {seen:?}");
     }
 }
+
+/// The answer of a relay in the bank's place to `set_webhook`; the reports it made.
+async fn refused_webhook(status: u16, body: &str) -> Vec<String> {
+    let reports = Reports::default();
+    let _guard = tracing::subscriber::set_default(reports.clone());
+    let relay = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/personal/webhook"))
+        .respond_with(ResponseTemplate::new(status).set_body_string(body))
+        .mount(&relay)
+        .await;
+    let client = Client::builder("token")
+        .base_url(relay.uri())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let error = client.set_webhook("https://example.com/hook").await;
+    assert!(matches!(error, Err(Error::Api(_))), "{error:?}");
+    reports.0.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn a_relays_refusal_is_not_reported_unless_its_code_is_repeated() {
+    let refusal = r#"{"errCode":"TARGET_ADDRESS_FORBIDDEN","errText":"no"}"#;
+    assert_eq!(refused_webhook(422, refusal).await, Vec::<String>::new());
+    // The relay never repeats a field.
+    let repeated = r#"{"errCode":"TARGET_ADDRESS_FORBIDDEN","errCode":"KEY_FULL"}"#;
+    let reports = refused_webhook(422, repeated).await;
+    assert_eq!(reports.len(), 1, "{reports:?}");
+}

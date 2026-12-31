@@ -40,9 +40,11 @@ a non-JSON error body. A route with no documented statuses (jars, routes not in 
 has no `unexpected-status`.
 Nor a 400 with a known error format on a route whose list has no 4xx at all (2026-12-30,
 #457, the same in Go).
-Nor, when the application set the base URL itself, an answer whose `errCode` is one of
-relay/1 (`plans/webhook-relay.md`, "Errors"): a relay in the bank's place refuses on its
-own, with statuses the bank's spec does not list (the same in Go).
+Nor, in the personal API's client when the application set the base URL itself, an answer
+whose only `errCode` is one of relay/1 (`plans/webhook-relay.md`, "Errors"): a relay in the
+bank's place refuses on its own, with statuses the bank's spec does not list (the same in
+Go). The other clients, sandboxes included, and an answer with a repeated `errCode` are
+reported.
 
 Rules of `unknown-value` shared with Go (2026-12-30):
 

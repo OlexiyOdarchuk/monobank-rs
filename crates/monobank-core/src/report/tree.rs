@@ -60,15 +60,17 @@ impl Node {
         })
     }
 
-    /// Whether the body is a refusal of a relay that speaks relay/1.
+    /// Whether the body is a refusal of a relay that speaks relay/1. The relay gives
+    /// `errCode` once: a repeated one is not its answer.
     pub(crate) fn is_relay_refusal(&self) -> bool {
         let Self::Object(entries) = self else {
             return false;
         };
-        entries.iter().any(|(key, value)| {
-            key == "errCode"
-                && matches!(value, Self::Str(code) if super::RELAY_CODES.contains(&code.as_str()))
-        })
+        let mut codes = entries.iter().filter(|(key, _)| key == "errCode");
+        matches!(
+            (codes.next(), codes.next()),
+            (Some((_, Self::Str(code))), None) if super::RELAY_CODES.contains(&code.as_str())
+        )
     }
 
     /// The tree of `body`, or `None` when it is not JSON. An empty body is `null`, as

@@ -1401,7 +1401,9 @@ a known error format) and `new-field` (a key the model does not have).
   spec says nothing there about mistakes in a request, and that is the ordinary answer
   to one.
   Nor is a refusal of a webhook relay (an `errCode` of relay/1, `report::RELAY_CODES`) reported
-  when the application set the base URL: it says nothing of the bank.
+  when the personal API's client has a base URL of the application's: it says nothing of the
+  bank. The other clients, sandboxes included, do not talk to a relay, and an answer that
+  repeats `errCode` is not a relay's: both are reported.
   An empty or blank string (white space only) in an enum field (or in a statement event's
   `type`) is not reported: the bank documents empty fields. In a field the call can't do
   without (an id, a status, a link), a blank one did not come: the warn says it was

@@ -1209,7 +1209,12 @@ async fn a_refusal_of_a_relay_is_not_reported() {
         let request = ApiRequest::post(route)
             .json(&serde_json::json!({"webHookUrl": "https://example.com"}))
             .unwrap();
-        let error = transport(&server)
+        let error = Transport::builder("https://api.monobank.ua")
+            .personal_api()
+            .base_url(server.uri())
+            .retry(crate::RetryPolicy::none())
+            .build()
+            .unwrap()
             .execute::<Value>(request, &NoAuth)
             .await
             .unwrap_err();
@@ -1224,6 +1229,22 @@ async fn a_refusal_of_a_relay_is_not_reported() {
     }
     answer(422, "TARGET_ADDRESS").await;
     assert_eq!(noticed(place, "unexpected-status").len(), 1);
+}
+
+/// Only the personal API's client talks to a relay: a sandbox of Open Banking, whose
+/// address the SDK sets itself, and a corporate client with a test server do not.
+#[tokio::test]
+async fn a_relays_code_to_another_client_is_reported() {
+    for route in ["/v2/accounts", "/personal/client-info"] {
+        let body = refusal("TOO_MANY_KEYS");
+        let server = server(route, 409, &body, "application/json").await;
+        transport(&server)
+            .execute::<Value>(ApiRequest::get(route), &NoAuth)
+            .await
+            .unwrap_err();
+        let reports = noticed(&format!("GET {route}"), "unexpected-status");
+        assert_eq!(reports.len(), 1, "{route}");
+    }
 }
 
 /// From the bank's own address the same codes are news about the bank. A place is noticed
@@ -1260,7 +1281,7 @@ fn a_relays_code_from_the_bank_is_reported() {
             status,
             headers: &headers,
             answer: 0,
-            via: &Via::DIRECT,
+            via: &Via::of(&["retry"], None, true),
         };
         super::check_status(&seen, refusal(code).as_bytes(), true);
         let reports = noticed(&format!("POST {route}"), "unexpected-status");

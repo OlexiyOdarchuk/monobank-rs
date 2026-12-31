@@ -581,6 +581,8 @@ pub struct TransportBuilder {
     max_response_size: usize,
     /// The settings changed, by their report names.
     options: Vec<&'static str>,
+    /// See [`personal_api`](Self::personal_api).
+    personal: bool,
     /// The application's part of the `User-Agent`; checked by `build`.
     user_agent: Option<String>,
 }
@@ -632,8 +634,17 @@ impl TransportBuilder {
             limiter: None,
             max_response_size: DEFAULT_MAX_BODY,
             options: Vec::new(),
+            personal: false,
             user_agent: None,
         }
+    }
+
+    /// This is the personal API's client. With a base URL of the application's it may talk
+    /// to a webhook relay, whose refusals say nothing of the bank and are not reported.
+    #[doc(hidden)]
+    pub fn personal_api(mut self) -> Self {
+        self.personal = true;
+        self
     }
 
     /// Another default address, for a client's second host: the other settings stay, the
@@ -853,9 +864,10 @@ impl TransportBuilder {
             self = with_root(self, &pem, only)?;
         }
         let eager = self.custom.is_some();
+        let personal = self.personal;
         let mut transport = self.into_transport(user_agent);
         if let Some(inner) = Arc::get_mut(&mut transport.inner) {
-            inner.via = report::Via::of(&inner.options, report_proxy);
+            inner.via = report::Via::of(&inner.options, report_proxy, personal);
         }
         if let Err(deferred) = &transport.inner.base_url {
             return Err(deferred.to_error());
@@ -892,7 +904,7 @@ impl TransportBuilder {
                 retry: self.retry,
                 limiter: self.limiter,
                 max_response_size: self.max_response_size,
-                via: report::Via::of(&self.options, None),
+                via: report::Via::of(&self.options, None, self.personal),
                 options: self.options,
                 user_agent,
             }),
