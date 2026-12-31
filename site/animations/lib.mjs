@@ -177,8 +177,8 @@ export const glass = (r = 21) => `<path d="M${r1(r * 0.72)} ${r1(r * 0.72)}l${r1
 
 // ---- The scene ------------------------------------------------------------------------
 
-// At a quarter of its size or less, whole numbers draw the same shape.
-const whole = (markup, k) => (k > 0.25 ? markup : markup.replace(/-?\d*\.\d+/g, (n) => String(Math.round(Number(n)))));
+// At less than half of its size, whole numbers draw the same shape.
+const whole = (markup, k) => (k > 0.45 ? markup : markup.replace(/-?\d*\.\d+/g, (n) => String(Math.round(Number(n)))));
 
 /** How far Ferris turns his claws up to hold an envelope, as the courier holds the card. */
 export const HOLD = 58;
@@ -231,9 +231,9 @@ export class Scene {
 
   /** What every character does: `root` moves both halves (they share its class), so a
    *  thing can be held between them. */
-  #character(x, y, k, cx, feet, back, front) {
+  #character(x, y, k, cx, feet, back, front, rest = {}) {
     const place = (markup) => `<g transform="scale(${Math.round(k * 1000) / 1000}) translate(${-cx} ${-feet})" style="${STYLE}">${whole(markup, k)}</g>`;
-    const root = this.part({}, place(back));
+    const root = this.part(rest, place(back));
     const half = root.svg.replace(place(back), place(front));
     /** A thing lands on him: down fast, up with a little too much. */
     root.catch = (t) => root.to(t, t + 0.1, { sy: 0.9, sx: 1.05 }, 'out').to(t + 0.1, t + 0.42, { sy: 1, sx: 1 }, 'back');
@@ -300,15 +300,15 @@ export class Scene {
     });
   }
 
-  /** The gopher standing on (x, y), `w` wide. */
-  gopher(x, y, w) {
+  /** The gopher on (x, y), `w` wide; `rest` is his still, such as over the floor in a jump. */
+  gopher(x, y, w, rest) {
     const k = w / 600;
     const armL = this.#joint(200, 280, GOPHER.armL);
     const armR = this.#joint(404, 284, GOPHER.armR);
     const look = this.part({}, GOPHER.pupils);
     const shadow = this.part({}, `<ellipse rx="${r1(67 * k)}" ry="${r1(8 * k)}" fill="var(--shadow)" fill-opacity="var(--shadow-opacity)"/>`);
     // The pupils go over the eyes, under nothing else: the end of the body will do.
-    const g = this.#character(x, y, k, 300, 470, armL.svg + GOPHER.body + look.svg, armR.svg);
+    const g = this.#character(x, y, k, 300, 470, armL.svg + GOPHER.body + look.svg, armR.svg, rest);
     return Object.assign(g, {
       armL, armR, look, shadow,
       /** A jump that is over the floor from `t` to `t` + 0.5. */
