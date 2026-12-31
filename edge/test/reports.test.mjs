@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import worker from '../src/worker.js';
-import { DAILY_CAP, LABELS, PER_IP_HOURLY, check, forget, hourly, reason, signature, title } from '../src/report.js';
+import { DAILY_CAP, LABELS, MAX_STORING, MAX_WAITING, PER_IP_HOURLY, check, forget, hourly, reason, signature, title } from '../src/report.js';
 import { Cloud } from '../doubles/cloud.mjs';
 
 const HOST = 'https://monobank.ishawyha.dev';
@@ -44,7 +44,7 @@ async function cron(env, now) {
   await hourly(env, { clock: () => cloud.now, sleep: async (ms) => { cloud.now += ms; } });
 }
 
-async function post(env, body, { now = NOW, ip = IP, type = 'application/json' } = {}) {
+async function post(env, body, { now = NOW, ip = IP, type = 'application/json', ctx } = {}) {
   const text = typeof body === 'string' ? body : JSON.stringify(body);
   Date.now = () => now;
   cloud.now = now;
@@ -53,7 +53,7 @@ async function post(env, body, { now = NOW, ip = IP, type = 'application/json' }
       method: 'POST',
       headers: { 'content-type': type, 'cf-connecting-ip': ip },
       body: text,
-    }), env);
+    }), env, ctx);
   } finally {
     Date.now = realNow;
   }
@@ -213,6 +213,107 @@ describe('the closed vocabulary', () => {
     const { env } = setup();
     assert.equal((await post({ REPORTS: env.REPORTS }, payload())).status, 503);
     assert.equal((await post({ GITHUB_TOKEN: env.GITHUB_TOKEN }, payload())).status, 503);
+  });
+});
+
+describe('a report that is being stored', () => {
+  // The KV writes wait until the test lets them succeed or fail; `reached(n)` resolves once
+  // n of them wait. The fake ctx keeps what the Worker hands to waitUntil.
+  function held() {
+    const { env, writes } = setup();
+    const put = env.REPORTS.put;
+    const waiting = [];
+    let wake = () => {};
+    env.REPORTS.put = (...args) => new Promise((resolve, reject) => {
+      waiting.push({ succeed: () => resolve(put(...args)), fail: () => reject(new Error('KV failed')) });
+      wake();
+    });
+    const reached = async (n) => {
+      while (waiting.length < n) await new Promise((resolve) => { wake = resolve; });
+    };
+    const waited = [];
+    const ctx = { waitUntil: (promise) => waited.push(promise) };
+    return { env, writes, waiting, reached, ctx, waited, restore: () => { env.REPORTS.put = put; } };
+  }
+  const told = async (res) => [res.status, await res.text()];
+  const BEING_STORED = [503, 'The report is being stored\n'];
+
+  test('a slow store: an equal report is told so at once, and 202 only once it is stored', async () => {
+    const { env, writes, waiting, reached, ctx, waited } = held();
+    const first = post(env, payload(), { ctx });
+    await reached(1);
+    const second = await post(env, payload(), { ctx });
+    assert.equal(second.headers.get('retry-after'), '60');
+    assert.deepEqual(await told(second), BEING_STORED);
+    assert.equal(waited.length, 1);
+    waiting[0].succeed();
+    assert.equal((await first).status, 202);
+    assert.equal((await post(env, payload(), { ctx })).status, 202);
+    assert.equal(writes.length, 1);
+  });
+
+  test('a failing store: 503, and a later equal report is stored', async () => {
+    const { env, writes, waiting, reached, ctx, waited, restore } = held();
+    const first = post(env, payload(), { ctx });
+    await reached(1);
+    assert.deepEqual(await told(await post(env, payload(), { ctx })), BEING_STORED);
+    waiting[0].fail();
+    assert.equal((await first).status, 503);
+    // What waitUntil got does not reject.
+    await Promise.all(waited);
+    assert.equal(writes.length, 0);
+    restore();
+    assert.equal((await post(env, payload(), { ctx })).status, 202);
+    assert.equal(writes.length, 1);
+  });
+
+  test('a cancelled request: waitUntil holds the store, which ends without it', async () => {
+    const { env, writes, waiting, reached, ctx, waited } = held();
+    post(env, payload(), { ctx });
+    await reached(1);
+    assert.equal(waited.length, 1);
+    waiting[0].succeed();
+    await waited[0];
+    assert.equal(writes.length, 1);
+    assert.equal((await post(env, payload(), { ctx })).status, 202);
+    assert.equal(writes.length, 1);
+  });
+
+  test('an entry older than a minute no longer counts', async () => {
+    const { env, writes, reached, ctx, restore } = held();
+    post(env, payload(), { ctx });
+    await reached(1);
+    restore();
+    assert.deepEqual(await told(await post(env, payload(), { now: NOW + 59999, ctx })), BEING_STORED);
+    assert.equal((await post(env, payload(), { now: NOW + 60000, ctx })).status, 202);
+    assert.equal(writes.length, 1);
+  });
+
+  test('the map of stores is bounded: the oldest goes first', async () => {
+    const { env, reached, ctx, restore } = held();
+    const nth = (n) => payload('unknown-value', (p) => { p.sdk = `monobank-rs 1.0.${n}`; });
+    const from = (n) => ({ ctx, ip: `198.51.${Math.floor(n / 250)}.${n % 250}` });
+    // One more store than the map holds, none of which ends.
+    for (let n = 0; n <= MAX_STORING; n++) {
+      post(env, nth(n), from(n));
+      await reached(n + 1);
+    }
+    restore();
+    assert.deepEqual(await told(await post(env, nth(1), from(1))), BEING_STORED);
+    assert.equal((await post(env, nth(0), from(0))).status, 202);
+  });
+
+  test('a report that found no place is not taken for stored', async () => {
+    const { env, writes } = setup();
+    for (let n = 0; n < MAX_WAITING; n++) {
+      await env.REPORTS.put(`pending|${String(n).padStart(2, '0')}`, '{}', { metadata: { key: 'other', first: '2026-12-18' } });
+    }
+    const full = writes.length;
+    assert.deepEqual(await told(await post(env, payload())), [503, 'Too many reports are waiting\n']);
+    for (let n = 0; n < MAX_WAITING; n++) await env.REPORTS.delete(`pending|${String(n).padStart(2, '0')}`);
+    // KV takes one write a second for a key.
+    assert.equal((await post(env, payload(), { now: NOW + 2000 })).status, 202);
+    assert.equal(writes.length, full + 1);
   });
 });
 

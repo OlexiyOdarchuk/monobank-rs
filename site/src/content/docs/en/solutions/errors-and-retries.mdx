@@ -174,13 +174,15 @@ does not describe yet. The SDK logs it once per process at `warn` (target
 `monobank::report`), with one sentence on what happened and a link that opens a prefilled
 issue. Both hold the endpoint, field names and JSON types; an unknown enum value shows only
 when it is a short plain word (letters, digits and `_`, at most 32 bytes, fewer than 5
-digits), otherwise `?`. Nothing is sent until you submit the issue. Statuses that are expected anyway (401, 403, 404 for an id, 429,
+digits), otherwise `?`; for the hidden fields `gender` and `documentType` and a time the SDK
+cannot read, no value is shown at all. Nothing is sent until you submit the issue. Statuses that are expected anyway (401, 403, 404 for an id, 429,
 5xx, a 400 in a known format from an endpoint whose spec lists no 4xx) and non-JSON error pages are not reported.
 
 With the `autoreport` feature the SDK sends the report by itself, in the background, through
 the client's proxy: the shape only, never a value (an unknown enum value as its class and
 length; a hidden field, such as `gender` or `documentType`, is always shown as a
 string), once per behaviour, at most 20 an hour. Nothing is sent from a debug build, a
-process cargo started, a pre-release or `0.0.0`, or a client with an overridden base URL or an adjusted HTTP client.
+process cargo started, a pre-release or `0.0.0`, or a client with an overridden base URL or an adjusted HTTP client, nor from business webhooks or installment callbacks, whose secret comes from
+your application.
 Turn the feature on in the final application only: Cargo unifies features across the build. What exactly goes
 out is in the README ([Undocumented behaviour reports](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/README.en.md#undocumented-behaviour-reports)).
