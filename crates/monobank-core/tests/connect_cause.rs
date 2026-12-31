@@ -127,23 +127,27 @@ async fn the_cause_names_what_is_wrong_with_the_certificate() {
     for answer in both(&good, &bank.pem).await {
         answer.unwrap();
     }
-    // Words of rustls and of OpenSSL; the system's TLS elsewhere has its own, in the
-    // user's language.
+    // Words of rustls (the shorter ones from the system's verifier) and of OpenSSL; the
+    // system's TLS elsewhere has its own, in the user's language.
     let cases = [
         (
             server(&bank, "localhost", true),
             &bank.pem,
-            ["certificate expired", "certificate has expired"],
+            ["certificate expired", "Expired", "certificate has expired"],
         ),
         (
             server(&bank, "other.example", false),
             &bank.pem,
-            ["not valid for name", "hostname mismatch"],
+            ["not valid for name", "NotValidForName", "hostname mismatch"],
         ),
         (
             good,
             &other.pem,
-            ["UnknownIssuer", "unable to get local issuer certificate"],
+            [
+                "UnknownIssuer",
+                "unknown issuer",
+                "unable to get local issuer certificate",
+            ],
         ),
     ];
     for (url, root, words) in cases {
