@@ -104,7 +104,7 @@
 //! one.
 //!
 //! When the outcome of a create, a revoke or a cancel is left open (no answer, a lost
-//! or unreadable one, 408, 429, 5xx), the error's text says what to check. A timeout
+//! or unreadable one, 408, 5xx), the error's text says what to check. A timeout
 //! there can still be [`is_timeout`](TransportError::is_timeout): a general retry of
 //! timeouts must not send a create again. A lost or unreadable answer to a new consent
 //! or payment leaves no id to look it up by (an unreadable one, such as a `201` with a

@@ -24,7 +24,6 @@ use core::fmt;
 use jiff::civil::Date;
 use monobank_core::RetryClass;
 use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 #[allow(
@@ -1019,7 +1018,7 @@ monobank_core::endpoints! {
             .retry(RetryClass::Safe)
             .changes_state("the consent may have been revoked: read its status")
             .gone_if_repeated();
-        Call::<IgnoredAny>::json(call).map(drop)
+        Call::empty(call)
     }
 }
 

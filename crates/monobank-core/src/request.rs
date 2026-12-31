@@ -67,6 +67,14 @@ pub(crate) enum Repeat404 {
     Unknown(&'static str),
 }
 
+/// Whether an attempt answered with `status` may have made its change: a success (one the
+/// call cannot read or does not expect), 408 or 5xx. A 429 is a refusal, as any other
+/// 4xx: the bank did not carry the request out. The one place that says so, for the text
+/// of an error and for what a repeat may assume of the attempt before it.
+pub(crate) fn may_have_been_done(status: StatusCode) -> bool {
+    status.is_success() || status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT
+}
+
 /// One request to an API: what to send, which statuses mean success, whether it may be
 /// repeated. The request half of a [`Call`](crate::Call).
 ///
@@ -327,8 +335,9 @@ impl ApiRequest {
     }
 
     /// Raises (or lowers) the most a successful answer may have, in bytes. Without it
-    /// the limit is 8 MiB, far above the JSON answers known today; an endpoint that
-    /// returns a document (installment PDFs) sets what it needs.
+    /// the limit is the client's `max_response_size`, by default 8 MiB, far above the JSON
+    /// answers known today; an endpoint that returns a document (installment PDFs) sets
+    /// what it needs.
     ///
     /// Past the limit the call fails with [`Error::ResponseTooLarge`], without the
     /// rest of the body being read (HTTP/1.1 closes the connection, HTTP/2 resets the
@@ -338,10 +347,17 @@ impl ApiRequest {
         self
     }
 
+    /// The limit of a request that has none of its own: the client's.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn set_default_max_body(&mut self, bytes: usize) {
+        self.max_body.get_or_insert(bytes);
+    }
+
     /// Marks a call that changes something, and gives it its own words for an outcome
     /// left unknown (`note`; `None` keeps the general sentence). The error's text then
     /// ends with them when the answer breaks off, times out, is past the size limit or
-    /// cannot be read, and on 408, 429, 5xx or a success the request does not expect.
+    /// cannot be read, on 408, 5xx or a success the request does not expect, and on any 4xx
+    /// (429 too) after an earlier attempt that may have reached the bank.
     ///
     /// A request whose class is not [`RetryClass::Safe`] counts as such a call without
     /// this. Mark a change whose class is `Safe` (a repeated `DELETE`), and one with
@@ -353,9 +369,15 @@ impl ApiRequest {
         self
     }
 
+    /// Whether the call may change something: marked so, or of any class but `Safe`. One
+    /// with a key counts too: a loop around the SDK may make a new key.
+    pub(crate) fn is_write(&self) -> bool {
+        self.changes || self.retry != RetryClass::Safe
+    }
+
     /// The words of the call for an outcome left unknown: `None` for a read.
     pub(crate) fn unknown_note(&self) -> Option<&'static str> {
-        if !self.changes && self.retry == RetryClass::Safe {
+        if !self.is_write() {
             return None;
         }
         Some(self.change_note.unwrap_or(match self.retry {
@@ -382,14 +404,10 @@ impl ApiRequest {
     }
 
     /// [`unknown_note`](Self::unknown_note), if an answer with `status` leaves open
-    /// whether a change was made: a success whose body is not read or not expected, 408,
-    /// 429 or 5xx. Every other status is a refusal.
+    /// whether a change was made: a success whose body is not read or not expected, 408
+    /// or 5xx. Every other status is a refusal.
     pub(crate) fn note_for(&self, status: StatusCode) -> Option<&'static str> {
-        let open = status.is_success()
-            || status.is_server_error()
-            || status == StatusCode::REQUEST_TIMEOUT
-            || status == StatusCode::TOO_MANY_REQUESTS;
-        open.then(|| self.unknown_note()).flatten()
+        self.unknown_note().filter(|_| may_have_been_done(status))
     }
 
     /// What the client's rate limiter counts this request under.
@@ -542,8 +560,7 @@ impl ApiRequest {
     ) -> ApiError {
         let path = self.path().unwrap_or_else(|_| String::from(self.route));
         let error = ApiError::from_answer(self.method, self.route, &path, answer, now);
-        let status = answer.status();
-        match self.note_for(status) {
+        match self.note_for(answer.status()) {
             Some(note) => error.with_note(note),
             None => error,
         }

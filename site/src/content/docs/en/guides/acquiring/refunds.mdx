@@ -58,7 +58,7 @@ refund and an `ext_ref` that is new for each attempt. Add its answer after. Then
   that this refund is done: never send it again.
 - Send nothing, not even another partial refund, while the outcome of any attempt recorded
   for the invoice is unknown or `processing`: you do not know what is left. An attempt
-  failed if its own answer was a 4xx other than 408 and 429 or had the status `failure`, or
+  failed if its own answer was a 4xx other than 408 or had the status `failure`, or
   if `cancel_list` has it as `failure`.
 - A new `ext_ref` does not make a repeat safe: the bank documents no protection from
   duplicates by it. The danger is to send the same debt again as a new refund of your own.

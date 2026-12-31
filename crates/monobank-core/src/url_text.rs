@@ -3,6 +3,7 @@
 use alloc::format;
 #[cfg(feature = "__url-check")]
 use alloc::string::String;
+use core::net::IpAddr;
 #[cfg(feature = "__url-check")]
 use core::net::Ipv4Addr;
 
@@ -240,6 +241,28 @@ fn is_format(c: char) -> bool {
             | '\u{e0001}'
             | '\u{e0020}'..='\u{e007f}'
     )
+}
+
+/// Whether `host`, as a URL writes it (`[::1]` with or without the brackets), names this
+/// machine: `localhost`, a name under it (RFC 6761), `127.0.0.0/8` written as four decimal
+/// numbers, `::1`, and such an IPv4 address mapped into IPv6. A dot may end a name.
+#[doc(hidden)]
+#[must_use]
+pub fn is_this_machine(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host);
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => return ip.is_loopback(),
+        Ok(IpAddr::V6(ip)) => {
+            return ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback());
+        }
+        Err(_) => {}
+    }
+    let name = bare.strip_suffix('.').unwrap_or(bare);
+    let last = name.rsplit('.').next().unwrap_or_default();
+    last.eq_ignore_ascii_case("localhost")
 }
 
 /// The scheme ends at the first `:`, as the parser reads it. The parser takes `\` for

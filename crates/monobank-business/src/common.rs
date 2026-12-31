@@ -643,7 +643,7 @@ pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
 /// as empty or as `{}`.
 pub(crate) fn empty(request: ApiRequest) -> Call<()> {
     // Nothing is read from the answer, so a 204 says as much as a 200.
-    Call::bytes(request.expect(&[StatusCode::OK, StatusCode::NO_CONTENT])).map(|_| ())
+    Call::empty(request.expect(&[StatusCode::OK, StatusCode::NO_CONTENT]))
 }
 
 /// Refuses an idempotency key that is not a UUID, for the endpoints whose spec types

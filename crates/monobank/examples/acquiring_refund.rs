@@ -148,13 +148,13 @@ enum Outcome {
 }
 
 /// What the attempt's own answer says. An answer without an error is only an acceptance,
-/// unless its status is `failure`; 408, 429 and 5xx say nothing about the refund.
+/// unless its status is `failure`; 408 and 5xx say nothing about the refund.
 fn outcome_of(answer: &monobank::Result<CancelResult>) -> Outcome {
     let failed = match answer {
         Ok(result) => result.status == CancelStatus::Failure,
         Err(monobank::Error::Api(api)) => {
             let status = api.status().as_u16();
-            (400..500).contains(&status) && ![408, 429].contains(&status)
+            (400..500).contains(&status) && status != 408
         }
         // Refused by the SDK: nothing was sent.
         Err(monobank::Error::InvalidRequest(_)) => true,
@@ -474,10 +474,10 @@ mod tests {
                 ),
             )))
         };
-        for refusal in [400, 401, 403, 404, 405, 422] {
+        for refusal in [400, 401, 403, 404, 405, 422, 429] {
             assert_eq!(api(refusal), Failed, "{refusal}");
         }
-        for open in [302, 408, 429, 500, 502, 504] {
+        for open in [302, 408, 500, 502, 504] {
             assert_eq!(api(open), Unknown, "{open}");
         }
     }

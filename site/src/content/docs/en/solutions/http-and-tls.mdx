@@ -27,6 +27,7 @@ cargo test -p monobank --example http_client
 |---|---|---|
 | `timeout` | 60 s | One attempt, from connecting to the last byte of the answer. A retry gets the time again |
 | `connect_timeout` | 10 s | Connecting, the TLS handshake included |
+| `max_response_size` | 8 MiB | The largest successful answer, in bytes; a larger one gives `Error::ResponseTooLarge`. Documents (PDF) have a limit of their own. `build` refuses 0 |
 | `proxy(url)` | The environment's proxy | `http://` or `https://`, with `user:password@` if needed. HTTPS to the bank is tunnelled, so the proxy does not see the requests |
 | `root_certificate(pem)` | None | An extra CA for a test host or a TLS-inspecting proxy. The bank needs none |
 | `user_agent(app)` | The SDK's name only | Your application before it: `myshop/2.1 monobank-rs/<version>`. Visible ASCII and spaces; it goes to the bank, so no secrets or personal data |
@@ -37,7 +38,14 @@ Without `proxy` the rules of reqwest apply: `HTTPS_PROXY` for an `https` URL,
 `HTTP_PROXY` for `http`, `ALL_PROXY` when that value is not set, and no proxy for a host
 in `NO_PROXY`. The upper case name is read first. In a CGI script (`REQUEST_METHOD` is
 set) none of them is read. `build` checks the URLs and the certificates and refuses with
-`Error::InvalidRequest` without quoting the proxy URL: it may hold a password.
+`Error::InvalidRequest` without quoting the proxy URL: it may hold a password. A base URL
+on this machine (`localhost`, `127.0.0.0/8`, `::1`) is called directly, past the
+environment's proxies.
+
+The blocking client cannot use a SOCKS proxy. If the environment names one for the bank's
+address, `build` returns `Error::InvalidRequest`, and a client made with `new` returns it
+from every call. Set another proxy with `proxy`, add the host to `NO_PROXY` to connect
+directly, or use the async client.
 
 ## Connection failures
 
@@ -49,9 +57,11 @@ library's error is its `source()`, for logs.
 - `is_connect()`: no connection (the name did not resolve, the host refused, the TLS
   handshake failed). The request was not sent, so the SDK may try again for any method,
   but not after a connect timeout: then only a request that is safe to repeat is repeated.
-- `is_timeout()`: the time ran out, while connecting or later.
-- `is_body()`: the answer began and broke off. The bank has the request; the SDK does not
-  repeat it.
+- `is_timeout()`: the time ran out, while connecting or later. False for a call that
+  changes something once the bank has answered success.
+- `is_body()`: the bank answered success, but the body broke off or did not come in time.
+  The SDK repeats a read (`GET`) first, and never a call that changes something, which may
+  have done it: read the state before you repeat it.
 
 ## TLS: rustls or native-tls
 

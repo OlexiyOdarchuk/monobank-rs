@@ -109,4 +109,4 @@ is not the account's or the card's.
 The personal API writes only text (`errorDescription`), so branch on the status and the
 helpers of `ApiError`. A limit gives 429 or the code `TMR`, a VPN block 400 with
 `VPN_BLOCKED`. Installment writes `{"message": "..."}` and a `Trace-Id` header; `trace_id()`
-gives it, so the bank's support can find the request.
+gives it, so the bank's support can find the request. The error's text has it too.
