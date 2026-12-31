@@ -111,13 +111,13 @@ export default function dedup(cast = CASTS.rust) {
   let t = deliver(0, READY);
   // Only a claim so far.
   line.set(t - 0.01, { o: 0.4 }).to(t, t + 0.45, { sx: 1 });
-  // Over the basket, so that nobody takes it for the place where it goes.
-  const held = Math.min(you.pawL[1] + 2, 314);
-  events[0].to(t + 0.45, t + 0.55, { y: BOOK[1] - 72 }).toss(t + 0.6, t + 1.15, { x: you.pawL[0] - 26, y: held, r: 4 }, 70);
+  // Over the basket and beside it, so that nobody takes it for the place where it goes.
+  const held = [Math.max(you.pawL[0] - 26, 730), Math.min(you.pawL[1] + 2, 314)];
+  events[0].to(t + 0.45, t + 0.55, { y: BOOK[1] - 72 }).toss(t + 0.6, t + 1.15, { x: held[0], y: held[1], r: 4 }, 70);
   you.look.to(t - 0.2, t + 0.1, { x: -7, y: -2 });
   you.armL.to(t + 0.7, t + 1.0, { r: 24 });
   you.hop(t + 1.45, 20);
-  events[0].to(t + 1.2, t + 1.45, { y: held + 12 }).toss(t + 1.5, t + 1.95, { x: APP[0], y: APP[1] + 13, r: 0, s: 0.9 }, 70);
+  events[0].to(t + 1.2, t + 1.45, { y: held[1] + 12 }).toss(t + 1.5, t + 1.95, { x: APP[0], y: APP[1] + 13, r: 0, s: 0.9 }, 70);
   you.look.to(t + 1.4, t + 1.7, { x: 6, y: 0 });
   you.armL.to(t + 1.5, t + 1.8, { r: 0 });
   app.to(t + 1.95, t + 2.05, { y: 6 }, 'out').to(t + 2.05, t + 2.35, { y: 0 }, 'back');
@@ -146,6 +146,6 @@ export default function dedup(cast = CASTS.rust) {
   }
   sdk.blink(t - 0.3);
   you.look.to(t - 0.3, t, { x: 0, y: 0 });
-  s.cast = { you, sdk, line, handled, answered, loss, events };
+  s.cast = { you, sdk, held, line, handled, answered, loss, events };
   return s;
 }
