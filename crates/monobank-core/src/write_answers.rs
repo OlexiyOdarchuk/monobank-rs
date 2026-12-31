@@ -225,7 +225,7 @@ impl Write {
             });
         };
 
-        case("whole", &[right.clone()], (Done, PLAIN, 1));
+        case("whole", std::slice::from_ref(&right), (Done, PLAIN, 1));
         // A 204 has no body that could say anything else.
         if self.status != 204 {
             let refusal = r#"{"errCode":"X","errText":"no"}"#;

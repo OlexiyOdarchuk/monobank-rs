@@ -3,7 +3,6 @@
 
 #![cfg(all(feature = "tokio", feature = "blocking"))]
 
-#[allow(dead_code, reason = "only the key is used here")]
 mod support;
 
 use std::path::Path;

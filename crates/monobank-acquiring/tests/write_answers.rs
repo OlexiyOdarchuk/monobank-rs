@@ -56,7 +56,7 @@ async fn every_write_says_whether_it_may_have_been_done() {
         sync_payment(&sync) =>
             Never, 200, r#"{"invoiceId":"i","status":"success","amount":4200,"ccy":980}"#;
         // A GET, but the bank sends a letter each time.
-        send_receipt(&id, &Email::new("buyer@example.com")) => Never, 200, r#"{}"#;
+        send_receipt(&id, &Email::new("buyer@example.com")) => Never, 200, r"{}";
         monopay_import_key(&MonopayKeyImport::new("LS0t").name("shop")) =>
             Never, 200, r#"{"result":{"keyId":"k"}}"#;
         monopay_delete_key(&MonopayKeyId::new("k")) => Never, 200;
