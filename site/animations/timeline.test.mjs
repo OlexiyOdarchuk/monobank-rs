@@ -3,7 +3,7 @@
 // from the code's output.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Track, EASES, percent } from './timeline.mjs';
+import { Track, EASES, curve, percent } from './timeline.mjs';
 
 test('percent: share of the loop, at most two decimals, no trailing zeros', () => {
   assert.equal(percent(0, 10), '0%');
@@ -116,4 +116,59 @@ test('a part that is hidden at rest may end anywhere, as long as it is hidden', 
   const seen = new Track('k', 10, { x: 0, o: 0 });
   seen.set(1, { o: 1 });
   assert.throws(() => seen.keyframes(), /does not end at rest/);
+});
+
+const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} is not ${b}`);
+
+test('curve(): goes through its keys, and around the loop', () => {
+  const c = curve(4, [[1, 10], [2, 30], [3, -5]]);
+  for (const [t, v] of [[1, 10], [2, 30], [3, -5]]) for (const turn of [-4, 0, 4]) near(c(t + turn), v);
+});
+
+test('curve(): turns at its highest and lowest key and does not go past them', () => {
+  const c = curve(4, [[1, 10], [2, 30], [3, -5]]);
+  for (let t = 0; t < 4; t += 0.01) assert.ok(c(t) <= 30 + 1e-9 && c(t) >= -5 - 1e-9, `${c(t)} at ${t}`);
+});
+
+test('curve(): the same place and speed on both sides of the seam', () => {
+  const c = curve(4, [[0, 0], [1, 10], [3, -10]]);
+  const h = 1e-5;
+  near(c(4 - h), c(h), 1e-3);
+  near((c(4) - c(4 - h)) / h, (c(h) - c(0)) / h, 1e-2);
+  assert.ok(Math.abs((c(h) - c(0)) / h) > 1, 'it passes the seam in motion');
+});
+
+test('curve(): with the speeds at its ends a move is the parabola of a throw', () => {
+  // y = 100 - 200t + 200t^2 between 0 and 1 s: speed -200 at 0, +200 at 1, 50 at the top
+  const c = curve(3, [[0, 100, 0, -200], [1, 100, 200, 0]]);
+  for (const t of [0.25, 0.5, 0.75]) near(c(t), 100 - 200 * t + 200 * t * t);
+  // the second speed of a key is the one it leaves with: here it stays on the floor
+  near(c(2), 100);
+});
+
+test('curve(): its keys go forward and stay inside the loop', () => {
+  assert.throws(() => curve(4, [[2, 1], [1, 0]]), /forward/);
+  assert.throws(() => curve(4, [[0, 1], [4, 0]]), /inside/);
+});
+
+test('follow(): the frames stay on the motion, and the loop closes', () => {
+  const motion = (t) => ({ x: 100 * Math.sin((2 * Math.PI * t) / 4), r: 20 * Math.sin((4 * Math.PI * t) / 4) });
+  const t = new Track('k', 4, {});
+  t.follow(motion);
+  const f = t.frames;
+  assert.equal(f[0].t, 0);
+  near(f.at(-1).t, 4);
+  near(f.at(-1).x, 0);
+  assert.ok(f.length < 240 / 2, `${f.length} frames`);
+  for (let i = 1; i < f.length; i++) {
+    const mid = motion((f[i - 1].t + f[i].t) / 2);
+    near((f[i - 1].x + f[i].x) / 2, mid.x, 0.6);
+    near((f[i - 1].r + f[i].r) / 2, mid.r, 0.3);
+  }
+  assert.doesNotThrow(() => t.keyframes());
+});
+
+test('follow(): the motion starts at the still and comes back to it', () => {
+  assert.throws(() => new Track('k', 4, { x: 5 }).follow(() => ({ x: 0 })), /still/);
+  assert.throws(() => new Track('k', 4, {}).follow((t) => ({ x: t })), /still/);
 });

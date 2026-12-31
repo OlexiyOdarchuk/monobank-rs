@@ -373,6 +373,12 @@ site-search button[data-open-modal] {
   height: auto;
 }
 
+/* Under the picture, not beside it. */
+[data-has-hero] .hero > .hero-html:has(.mono-animation-button) {
+  flex-direction: column;
+  align-items: center;
+}
+
 .sl-link-button {
   border-radius: 0.5rem;
   border-width: 1px;

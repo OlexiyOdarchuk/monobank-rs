@@ -1,0 +1,37 @@
+---
+// The button that stops the animation of the home page: it loops without end, and a move
+// longer than 5 s must have one (WCAG 2.2.2). Starlight builds the hero from the page's
+// frontmatter, so the button is put there by the script; without scripts, and under
+// `prefers-reduced-motion`, there is none (the file itself stands still there).
+// `#still` and a new `#play-N` work as in Animation.astro; both start from the same picture.
+const labels = Astro.currentLocale === 'en' ? { stop: 'Stop', play: 'Play' } : { stop: 'Зупинити', play: 'Відтворити' };
+---
+
+<template data-hero-stop>
+  <button type="button" class="mono-animation-button" data-stop={labels.stop} data-play={labels.play}>{labels.stop}</button>
+</template>
+
+<script>
+  const hero = document.querySelector<HTMLElement>('.hero-html');
+  const template = document.querySelector<HTMLTemplateElement>('template[data-hero-stop]');
+  const button = template?.content.querySelector('button');
+  if (hero && button) {
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+    let run = 0;
+    let playing = true;
+    const show = (play: boolean) => {
+      playing = play;
+      run += 1;
+      for (const image of hero.querySelectorAll('img')) image.src = `${image.src.split('#')[0]}#${play ? `play-${run}` : 'still'}`;
+      button.textContent = play ? button.dataset.stop! : button.dataset.play!;
+    };
+    button.addEventListener('click', () => show(!playing));
+    const follow = () => {
+      button.hidden = reduce.matches;
+      if (reduce.matches && playing) show(false);
+    };
+    reduce.addEventListener('change', follow);
+    follow();
+    hero.append(button);
+  }
+</script>

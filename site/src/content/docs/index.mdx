@@ -5,8 +5,8 @@ template: splash
 hero:
   title: monobank-rs
   tagline: "Неофіційний Rust SDK, асинхронний або блокувальний, для всіх публічних API monobank: персонального, еквайрингу, corp-api, провайдерів, Покупки частинами й Open Banking. Гроші цілими числами, ліміти банку враховано, токени не потрапляють у логи."
-  # The animation of assets/animations (site/animations/build.mjs): it plays once, in 5 s,
-  # and does not move under prefers-reduced-motion.
+  # The animation of assets/animations (site/animations/build.mjs): a loop without end. The
+  # button that stops it is HeroStop below; it does not move under prefers-reduced-motion.
   image:
     html: '<img class="mono-light-only" src="/rust/animations/hero-light.svg" alt="Краб Ферріс і гофер Go перекидають одне одному платіжну картку" width="2050" height="900" loading="eager" fetchpriority="high"><img class="mono-dark-only" src="/rust/animations/hero-dark.svg" alt="Краб Ферріс і гофер Go перекидають одне одному платіжну картку" width="2050" height="900" loading="eager" fetchpriority="high">'
   actions:
@@ -20,6 +20,9 @@ hero:
 
 import { CardGrid, Card, LinkCard } from '@astrojs/starlight/components';
 import { here, there, sitePath } from '~theme/here.mjs';
+import HeroStop from '~/components/HeroStop.astro';
+
+<HeroStop />
 
 ## Встановлення
 

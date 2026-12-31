@@ -189,7 +189,7 @@ export class Scene {
    * @param {string} o.name the file name
    * @param {[number, number, number, number]} o.viewBox
    * @param {number} o.duration one loop, in seconds
-   * @param {number} [o.loops] how many times it plays before it rests on the still
+   * @param {number | 'infinite'} [o.loops] how many times it plays before it rests on the still
    */
   constructor({ name, viewBox, duration, loops = 2 }) {
     Object.assign(this, { name, viewBox, duration, loops });
