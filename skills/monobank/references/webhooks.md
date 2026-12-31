@@ -257,9 +257,10 @@ impl Deduper for TableDeduper {
   <https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/>. By hand, the receivers'
   module docs show the handler: it returns a `laravel::Result` (Laravel's own `IntoResponse` does
   not take `WebhookError`) and runs the receiver in `laravel::task::spawn`, not `tokio::spawn`.
-- Payments into a jar are for fundraising: a ticket for a donation to a charity event fits.
-  Selling goods or services through payments to a jar is not an official use, is regulated by
-  the NBU, and should not be done; use acquiring for sales.
+- Payments into a jar are for fundraising: tickets to a charity event, a fair or an auction whose
+  proceeds go to the fundraiser fit. Selling goods or services for yourself through payments to
+  a jar is not an official use, is regulated by the NBU, and should not be done; use acquiring
+  for that.
 - A receiver must read the bank's public key (and refresh it when `X-Key-Id` changes, at most once
   per 30 s, so forged requests cannot make you call the bank), check the signature over the exact
   body bytes, limit the body size, and record handled events. In-memory records are lost on
