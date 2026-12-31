@@ -13,7 +13,7 @@ updates:
       default-days: 7
     # tokio 1.55 takes parking_lot 0.13, which needs Rust 1.95, when its `parking_lot`
     # feature is on; actix-rt turns it on, and the msrv job builds with 1.89. Delete this
-    # when the minimum is 1.95 or actix-rt stops. Security updates still come.
+    # when the minimum is 1.95 or actix-rt stops. The rule does not block security updates.
     ignore:
       - dependency-name: tokio
         update-types: ["version-update:semver-minor"]
