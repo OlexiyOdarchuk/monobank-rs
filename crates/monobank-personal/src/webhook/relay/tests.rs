@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicUsize;
 use std::task::{Context, Poll, Waker};
 
 use http::StatusCode;
-use monobank_core::webhook::MemoryDeduper;
+use monobank_core::webhook::{ClaimToken, MemoryDeduper};
 use monobank_types::{Category, Currency, Mcc};
 use proptest::prelude::*;
 use tokio::sync::Semaphore;
@@ -437,7 +437,7 @@ async fn a_look_of_another_delivery_changes_nothing() {
             &event,
             LEASE,
             Instant::now(),
-            &StoreTime::new(),
+            &StoreTime::new(Instant::now()),
         )
         .await
         .unwrap();

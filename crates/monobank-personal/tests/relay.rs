@@ -669,7 +669,7 @@ impl Flaky {
 
     /// The store that answers, after the time of call `n`.
     async fn after(&self, n: usize) -> &dyn Deduper {
-        let takes = self.takes.lock().unwrap()[n];
+        let takes = self.takes.lock().unwrap().get(n).copied().unwrap();
         if !takes.is_zero() {
             tokio::time::sleep(takes).await;
         }
@@ -783,10 +783,11 @@ async fn an_event_waiting_elsewhere_is_taken_as_done_while_the_record_is_down() 
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
-/// What the stores do before the handler has 2 s together; the record's confirm after the
-/// event was queued has what is left of them, 1 s at least.
+/// A store call before the handler lasts 2 s at most, until 4 s after the arrival or until
+/// those calls have used 2 s, whichever is later (the key is at hand here, so 4 s); the
+/// record's confirm after the event was queued has 1 s at least.
 #[tokio::test]
-async fn the_stores_have_two_seconds_together_before_the_handler() {
+async fn a_slow_store_lets_the_handler_run_and_a_hung_one_does_not() {
     let bank = bank().await;
     let target = target(200).await;
     let (deduper, record) = (Arc::new(Flaky::default()), Arc::new(Flaky::default()));
@@ -832,36 +833,56 @@ async fn the_stores_have_two_seconds_together_before_the_handler() {
         record.set_slow(claim, confirm, release);
     };
 
-    // A repeat of an event this process knows nothing of: one look, cut at 2 s.
+    // A repeat of an event this process knows nothing of: the claim, and the look.
     slow(1_900, 1_900, 1_900);
     let (status, reached, took) = deliver(&known_elsewhere, "0").await;
     assert_eq!((status, reached), (200, None));
-    assert!(near(took, 2_000), "{took:?}");
+    assert!(near(took, 4_000), "{took:?}");
+    // A new event: two claims, and the confirm has 1 s though 0.2 s are left.
+    let (status, reached, _) = deliver(&body("slowest", -100), "0").await;
+    assert_eq!(status, 200);
+    assert!(near(reached.unwrap(), 4_800), "{reached:?}");
+    // One more call than fits before the handler: refused, never 200.
+    let (status, reached, took) = deliver(&body("slowest-noted", -100), "4").await;
+    assert_eq!((status, reached), (503, None));
+    assert!(near(took, 4_000), "{took:?}");
 
-    // New events: refused at 2 s, with few hops and with too many, never 200.
-    for (id, hops) in [("late-1", "0"), ("late-2", "4")] {
-        let (status, reached, took) = deliver(&body(id, -100), hops).await;
-        assert_eq!((status, reached), (503, None), "{id}");
-        assert!(near(took, 2_000), "{id}: {took:?}");
+    // A store that always needs 1.1 s does not keep the handler from running.
+    slow(1_100, 1_100, 1_100);
+    for (id, hops) in [("slow", "0"), ("slow-noted", "4")] {
+        let (status, reached, _) = deliver(&body(id, -100), hops).await;
+        assert_eq!(status, 200, "{id}");
+        assert!(near(reached.unwrap(), 3_300), "{id}: {reached:?}");
+    }
+    let lease = Duration::from_secs(30);
+    for entry in [
+        format!("relay|{ACCOUNT}|slow"),
+        format!("relay-hops|{ACCOUNT}|slow-noted"),
+    ] {
+        let kept = record.store.claim(&entry, lease).await.unwrap();
+        assert_eq!(kept, Claim::Done, "{entry}");
     }
 
-    // The claims leave 0.2 s, and the confirm has 1 s all the same.
-    slow(900, 950, 0);
-    let (status, reached, _) = deliver(&body("in-time", -100), "0").await;
-    assert_eq!(status, 200);
-    assert!(near(reached.unwrap(), 2_750), "{reached:?}");
-    let lease = Duration::from_secs(30);
-    let recorded = format!("relay|{ACCOUNT}|in-time");
-    assert_eq!(
-        record.store.claim(&recorded, lease).await.unwrap(),
-        Claim::Done
-    );
-    // One that hangs there is given up; the event is queued, so its handler runs.
-    record.set_slow(900, 3_600_000, 0);
+    // A store that hangs, from the first call or from the second.
+    const HANGS: u64 = 3_600_000;
+    slow(HANGS, HANGS, HANGS);
+    let (status, reached, took) = deliver(&body("hung", -100), "0").await;
+    assert_eq!((status, reached), (503, None));
+    assert!(near(took, 2_000), "{took:?}");
+    deduper.set_slow(0, 0, HANGS);
+    for (id, hops) in [("hung-second", "0"), ("hung-note", "4")] {
+        let (status, reached, took) = deliver(&body(id, -100), hops).await;
+        assert_eq!((status, reached), (503, None), "{id}");
+        // The record 2 s, and as long for the deduper to free the event.
+        assert!(near(took, 4_000), "{id}: {took:?}");
+    }
+    // One that hangs once the event is queued is given up, and the handler runs.
+    deduper.set_slow(900, 0, 0);
+    record.set_slow(900, HANGS, 0);
     let (status, reached, _) = deliver(&body("hangs", -100), "0").await;
     assert_eq!(status, 200);
-    assert!(near(reached.unwrap(), 2_800), "{reached:?}");
-    // With quick claims it has all that is left of the 2 s.
+    assert!(near(reached.unwrap(), 3_800), "{reached:?}");
+    // With quick claims it has 2 s.
     deduper.set_slow(0, 0, 0);
     record.set_slow(0, 1_900, 0);
     let (status, reached, _) = deliver(&body("quick", -100), "0").await;
@@ -871,7 +892,7 @@ async fn the_stores_have_two_seconds_together_before_the_handler() {
     let (status, reached, _) = deliver(&body("noted", -100), "4").await;
     assert_eq!(status, 200);
     assert!(near(reached.unwrap(), 1_900), "{reached:?}");
-    record.set_slow(0, 3_600_000, 0);
+    record.set_slow(0, HANGS, 0);
     let (status, reached, took) = deliver(&body("unkept", -100), "4").await;
     assert_eq!((status, reached), (503, None));
     assert!(near(took, 2_000), "{took:?}");

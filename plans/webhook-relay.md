@@ -628,8 +628,9 @@ on once and a loop still ends. A repeat of an event that is done, passed on by t
 or found in the record as passed on by another, is `200` even while the record cannot be
 reached; one that is known to wait is `503`. A repeat of an event that another instance held
 back is `200` too when a shared record cannot be reached at that moment, with a `warn`, and it
-is passed on only if it comes once more. Before the handler the deduper and the record have
-2 s together, and the record's confirm of a queued event what is left, at least 1 s. Rust: the key is `relay-hops|` and the dedup key. After a
+is passed on only if it comes once more. A call to the deduper or the record before
+the handler may last until 4 s after the arrival or until those calls have used 2 s together,
+whichever is later, and 2 s at most; the record's confirm of a queued event has at least 1 s. Rust: the key is `relay-hops|` and the dedup key. After a
 restart, or when another instance gets the second delivery, this works if the deduper and
 the record are both in a store that outlives the process or is shared. With both in memory
 a restart makes the event new, and the handler runs again. With only the deduper persistent

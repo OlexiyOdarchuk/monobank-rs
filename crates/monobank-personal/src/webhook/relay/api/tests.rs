@@ -4907,7 +4907,7 @@ async fn a_pull_gets_an_event_that_comes_again_with_fewer_hops() {
                 &event,
                 lease,
                 Instant::now(),
-                &monobank_core::webhook::StoreTime::new(),
+                &monobank_core::webhook::StoreTime::new(Instant::now()),
             )
             .await
             .unwrap();

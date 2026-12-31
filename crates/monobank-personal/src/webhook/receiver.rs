@@ -1509,7 +1509,8 @@ impl ReceiverBuilder {
     ///   before the bank's redelivery 60 s after the first delivery.
     ///   The bound does not count what else comes before the claim's end: the wait for
     ///   another delivery of this process (3 s in a direct call, longer in a ready route)
-    ///   and up to 2 s of the store. Leave room for them if you raise either.
+    ///   and what the stores take before the handler (2 s, with relaying up to 5 s). Leave
+    ///   room for them if you raise either.
     /// - a relay target's URL is not valid (see [`relay_to`](Self::relay_to)), or its
     ///   filter breaks the protocol's rules (a value out of range, a list with no values,
     ///   `minAmount` above `maxAmount`);

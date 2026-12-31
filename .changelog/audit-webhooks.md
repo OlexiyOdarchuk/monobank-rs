@@ -7,6 +7,10 @@
 - The `business` receiver checks that its headers are there and well formed before it calls
   `active_tokens`.
 
+- Relay: a store call before your handler may last until 4 s after the delivery arrived, or
+  until those calls have used 2 s together if that is later, and 2 s at most. Before, each
+  call had 2 s, so the answer could come after the 5 s the bank waits.
+
 ### Fixed
 
 - Relay: an event that was not passed on because of its hop count is passed on when it comes

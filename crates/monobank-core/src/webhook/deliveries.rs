@@ -134,7 +134,7 @@ impl Deliveries {
             running: Some(self.start(false)),
             wait: Wait::Until(Instant::now() + DIRECT_WAIT),
             seen: None,
-            store_time: StoreTime::new(),
+            store_time: StoreTime::new(Instant::now()),
         }
     }
 
@@ -147,7 +147,7 @@ impl Deliveries {
             running: None,
             wait: Wait::WhileRequested(gone),
             seen: None,
-            store_time: StoreTime::new(),
+            store_time: StoreTime::new(Instant::now()),
         };
         (request, origin, Detached(self.start(true)))
     }

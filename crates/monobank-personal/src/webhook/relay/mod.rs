@@ -191,7 +191,8 @@
 //!   with a `warn`, and the event is passed on only if it comes once more. The process that
 //!   knows the event is waiting answers 503.
 //! - Before your handler runs, the [`deduper`](super::ReceiverBuilder::deduper) and the
-//!   record have 2 s for their answers together. Past them a new event is answered 503 and
+//!   record have until 4 s after the delivery arrived, or 2 s together if the bank's key took
+//!   longer to come, and 2 s for one answer. Past that a new event is answered 503 and
 //!   is not handled (the ready routes log it at `warn`, `handle` returns the error); a
 //!   repeat is 200. Once an event is queued, the record has
 //!   what is left, and at least 1 s, to confirm it; if it does not, a `warn` says so and your
@@ -1289,7 +1290,7 @@ impl Relay {
         lease: Duration,
         arrived: Instant,
     ) -> std::result::Result<(), WebhookError> {
-        let store_time = StoreTime::new();
+        let store_time = StoreTime::new(arrived);
         self.relay_within(headers, body, event, lease, arrived, &store_time)
             .await
     }
@@ -1512,15 +1513,18 @@ impl Relay {
             None => true,
             Some(key) => {
                 let entry = format!("{SKIPPED_PREFIX}{key}");
-                let kept = async {
-                    let found = self.record.claim(&entry, lease).await?;
-                    // Also when another delivery is at it: that one may only be looking.
-                    if found != Claim::Done {
-                        self.record.confirm(&entry).await?;
-                    }
-                    Ok(found != Claim::Done)
-                };
-                let new = store_time.run(kept).await.map_err(WebhookError::Deduper)?;
+                let found = store_time
+                    .run(self.record.claim(&entry, lease))
+                    .await
+                    .map_err(WebhookError::Deduper)?;
+                let new = found != Claim::Done;
+                // Also when another delivery is at it: that one may only be looking.
+                if new {
+                    store_time
+                        .run(self.record.confirm(&entry))
+                        .await
+                        .map_err(WebhookError::Deduper)?;
+                }
                 self.known.set(key, State::Waiting, now) && new
             }
         };

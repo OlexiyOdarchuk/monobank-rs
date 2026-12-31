@@ -965,9 +965,11 @@ bank's key (`key_timeout`, 3 s) runs inside the same 3 s, so the waits do not ad
 2 s the claim in the store may take, a delivery reaches its handler or its 503 within the 5 s
 the personal API waits, the shortest of the APIs. Two things come on top: a longer
 `key_timeout` set by the app, and, once an event is queued for relay targets, 1 s at least for
-the relay's record to confirm it. The calls to the record before that share the 2 s with the
-claim (`StoreTime`, 2026-12-31): a look or a note that does not fit makes a new event 503, not
-handled, with a `warn`, and a repeat 200. The confirm or release after the handler has 2 s of
+the relay's record to confirm it. The calls to the stores before the handler
+share a limit (`StoreTime`, 2026-12-31): one may last until 4 s after the arrival or until they
+have used 2 s together, whichever is later, and 2 s at most. So a slow store has 4 s when the
+key is at hand, and 2 s after a 3 s wait for the key. A record that does not answer in it makes
+a new event 503, not handled, with a `warn`, and a repeat 200. The confirm or release after the handler has 2 s of
 its own. While a `Pending` from `receive` is held longer, the bank's few attempts at the
 next state may all get that 503. A `Pending` holds its event and object for its lease at most,
 since nothing tells one that is slow from one that was lost, and the claim in the store ends
