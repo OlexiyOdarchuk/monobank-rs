@@ -200,6 +200,16 @@ pub enum Error {
     /// from the body. A repeat gives the same answer.
     #[error("the answer has no data for this call: {0}")]
     MissingData(&'static str),
+
+    /// The state file of a personal webhook relay (`RelayApi::state_file`) is used by
+    /// another relay, in another process or in this one, and still was after the wait, if
+    /// there was one (`ReceiverBuilder::build_async` waits). Stop that one first: each
+    /// saves its own copy of the file. The path is not in the error.
+    #[error(
+        "relay_api: the state file is used by another process, or by another receiver of \
+         this one: stop it first"
+    )]
+    StateFileInUse,
 }
 
 impl Error {

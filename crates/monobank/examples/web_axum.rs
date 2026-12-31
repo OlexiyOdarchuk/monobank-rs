@@ -203,6 +203,7 @@ impl Site {
         let receiver = Receiver::builder()
             .relay_any_account()
             .relay_api(RelayApi::new(ingress).admin_secret(admin_secret.into()))
+            // With a `state_file`, `build_async`: it waits for the process before this one.
             .build()
             // The error says which of the two is wrong, and never shows a value.
             .map_err(|error| {
