@@ -1131,12 +1131,12 @@ mod tests {
     // A test binary links std even when the crate is `no_std`.
     extern crate std;
 
-    #[cfg(feature = "tokio")]
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
     use super::*;
     use crate::common::PaymentId;
+    use crate::statement::OperationStatus;
 
     /// The rows of an answer that have no error among them.
     fn good<T>(rows: Vec<Result<T>>) -> Vec<T> {
@@ -1596,6 +1596,84 @@ mod tests {
         let mut settled = row(1, 20);
         settled.description = "settled".into();
         assert!(w.take(vec![settled]).is_empty());
+    }
+
+    /// corp-api gives a reversal as an operation of its own, with `reverse: true` and the id
+    /// of the first one plus `-R`, and an operation may be done between two pages. Each comes
+    /// once, as it was in the first answer that was used. A page of 3 or fewer can't hold more than the second
+    /// of the three: they are at most once then, and the walk says that some may be missing.
+    #[test]
+    fn a_reversal_with_an_id_of_its_own_and_a_status_that_changes() {
+        let operation = |id: &str, time, amount: i64| {
+            let mut row = row(0, time);
+            row.id = PaymentId::new(id);
+            row.amount = amount;
+            row.reverse = id.ends_with("-R");
+            row
+        };
+        let bank = [
+            operation("first", 18, -1),
+            operation("before", 19, -1),
+            operation("op1", 20, -5),
+            operation("op1-R", 20, 5),
+            operation("op2", 20, -5),
+            operation("after", 21, -1),
+            operation("last", 22, -1),
+        ];
+        for limit in 1..=6 {
+            for oldest_first in [true, false] {
+                // Before which call `op1` is done, and how far the second's rows move by call.
+                for (done_at, shift) in (0..6).flat_map(|at| (0..3).map(move |by| (at, by))) {
+                    let how = format!("{limit} {oldest_first} {done_at} {shift}");
+                    let mut walk = walk(10, Some(50), limit, MAX_CALL_SECONDS);
+                    let (mut got, mut error, mut first_read) = (Vec::new(), None, None);
+                    let mut call = 0;
+                    while let Some(next) = walk.next_call() {
+                        let (from, to) = match next {
+                            Ok(bounds) => bounds,
+                            Err(e) => {
+                                error = Some(e);
+                                break;
+                            }
+                        };
+                        let mut rows = bank.to_vec();
+                        rows[2..5].rotate_left(shift * call % 3);
+                        for row in rows.iter_mut().filter(|row| row.id.as_str() == "op1") {
+                            row.status = Some(if call < done_at {
+                                OperationStatus::Pending
+                            } else {
+                                OperationStatus::Done
+                            });
+                        }
+                        rows.retain(|row| (from..=to).contains(&row.time.as_second()));
+                        if !oldest_first {
+                            rows.reverse();
+                        }
+                        rows.truncate(limit);
+                        let read = rows.iter().find(|row| row.id.as_str() == "op1").cloned();
+                        let given = good(walk.take(rows));
+                        // An answer that only shows which bounds the bank includes is asked
+                        // again, and gives nothing.
+                        if !given.is_empty() && first_read.is_none() {
+                            first_read = read.map(|row| row.status);
+                        }
+                        got.extend(given);
+                        call += 1;
+                        assert!(call < 100, "{how}");
+                    }
+                    let came = |id: &str| got.iter().filter(|row| row.id.as_str() == id).count();
+                    for row in &bank {
+                        let count = came(row.id.as_str());
+                        assert!(count == 1 || (count == 0 && limit < 3), "{how}: {}", row.id);
+                    }
+                    let overflow = matches!(error, Some(Error::PageOverflow(_)));
+                    assert_eq!(overflow, limit <= 3, "{how}: {error:?}");
+                    assert!(overflow || error.is_none(), "{how}: {error:?}");
+                    let op1 = got.iter().find(|row| row.id.as_str() == "op1");
+                    assert_eq!(op1.map(|row| row.status.clone()), first_read, "{how}");
+                }
+            }
+        }
     }
 
     #[test]

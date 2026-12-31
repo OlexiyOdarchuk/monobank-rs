@@ -947,6 +947,7 @@ pub fn statement(
 
 /// One call for `[from, to]` in Unix seconds, `from < to`, within the bank's limit: a
 /// window of the statement stream, its rows read one by one.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 pub(crate) fn statement_window(
     request_id: &RequestId,
     account: &AccountId,
