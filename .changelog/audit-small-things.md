@@ -24,6 +24,8 @@
   a time past the calendar) in the same words everywhere: `ccy: an integer out of range`.
 - `personal`: a webhook or callback URL is checked with the same check for an address on this
   machine as in the other crates.
+- Relay: the texts for a key name over 256 bytes and for a `.` or `..` segment in a target's path
+  are those of go-monobank-sdk's relay.
 - Examples: `personal_webhook` and `jar_payments webhook` run only with
   `MONO_ALLOW_WEBHOOK=yes-replace-my-webhook`, and the commands of `corporate_provider` that change
   the company only with `MONO_ALLOW_CORPORATE=yes-change-my-company`.

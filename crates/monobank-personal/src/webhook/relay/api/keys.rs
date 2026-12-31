@@ -497,7 +497,7 @@ impl KeyFields {
     pub(super) fn check(&self, now: i64) -> Result<(), KeyError> {
         if self.name.as_ref().is_some_and(|n| n.len() > MAX_KEY_NAME) {
             return Err(KeyError::Invalid(Cow::Borrowed(
-                "name must be at most 256 bytes of UTF-8",
+                "name must be at most 256 bytes of valid UTF-8",
             )));
         }
         if self
