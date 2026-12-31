@@ -103,7 +103,7 @@ async fn settings(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(request) = &settings.permission_request {
         println!(
-            "Asked for {}, given {} ({:?}).",
+            "Asked for {:?}, given {:?} ({:?}).",
             request.requested, request.granted, request.status
         );
     }

@@ -11,7 +11,7 @@ use crate::check::{self, invalid};
 use crate::permission::{Permission, Permissions};
 use crate::prelude::*;
 use crate::redact::UrlOrigin;
-use crate::wire::not_blank;
+use crate::wire::{not_blank, readable};
 
 monobank_core::id_type! {
     #[no_debug]
@@ -256,8 +256,13 @@ pub struct Grant {
     /// missing `expiresAt` is unknown instead.
     #[serde(default, skip_serializing_if = "AccessEnd::is_never")]
     pub valid_until: AccessEnd,
-    /// Whether the bank has offered the client to prolong it (`prolongStatus`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Whether the bank has offered the client to prolong it (`prolongStatus`); `None` if it
+    /// did not say so.
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub prolong_status: Option<ProlongStatus>,
 }
 

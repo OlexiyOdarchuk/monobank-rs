@@ -16,11 +16,11 @@ use monobank_personal::{
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-/// The examples of `UserInfo` in the spec (`v250818`), put together: the spec gives one
+/// The examples of `UserInfo` in the spec (`v261218`), put together: the spec gives one
 /// per field, with `tin` as a number.
 const CLIENT_INFO_EXAMPLE: &str = r#"{"clientId":"3MSaMMtczs","name":"Мазепа Іван","webHookUrl":"https://example.com/some_random_data_for_security","permissions":"psfj","accounts":[{"id":"kKGVoZuHWzqVoZuH","sendId":"uHWzqVoZuH","balance":10000000,"creditLimit":10000000,"type":"black","currencyCode":980,"cashbackType":"UAH","maskedPan":["537541******1234"],"iban":"UA733220010000026201234567890"}],"jars":[{"id":"kKGVoZuHWzqVoZuH","sendId":"uHWzqVoZuH","title":"На тепловізор","description":"На тепловізор","currencyCode":980,"balance":1000000,"goal":10000000}],"managedClients":[{"clientId":"kKGVoZuHWzqVoZuH","tin":1234567890,"name":"Шевченко Роман Петрович","accounts":[{"id":"kKGVoZuHWzqVoZuH","balance":10000000,"creditLimit":10000000,"type":"fop","currencyCode":980,"iban":"UA733220010000026201234567890"}]}]}"#;
 
-/// The examples of `StatementItems` in the spec (`v250818`), as one row.
+/// The examples of `StatementItems` in the spec (`v261218`), as one row.
 const STATEMENT_EXAMPLE: &str = r#"[{"id":"ZuHWzqkKGVo=","time":1554466347,"description":"Покупка щастя","mcc":7997,"originalMcc":7997,"hold":false,"amount":-95000,"operationAmount":-95000,"currencyCode":980,"commissionRate":0,"cashbackAmount":19000,"balance":10050000,"comment":"За каву","receiptId":"XXXX-XXXX-XXXX-XXXX","invoiceId":"2103.в.27","counterEdrpou":"3096889974","counterIban":"UA898999980000355639201001404","counterName":"ТОВАРИСТВО З ОБМЕЖЕНОЮ ВІДПОВІДАЛЬНІСТЮ «ВОРОНА»"}]"#;
 
 const TOKEN: &str = "u3AulkpZFI1lIuGsik6vuPsVWqN7GoWs6o_MO2sdf301";
@@ -268,7 +268,7 @@ async fn set_webhook_is_not_retried() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
-/// The spec (`SetWebHook`, `v250818`): "порожній рядок вимикає вебхук".
+/// The spec (`SetWebHook`, `v261218`): "порожній рядок вимикає вебхук".
 #[tokio::test]
 async fn delete_webhook_posts_an_empty_url() {
     let server = MockServer::start().await;
@@ -570,7 +570,7 @@ async fn statement_stream_ends_with_the_error() {
         .mount(&server)
         .await;
     let rows: Vec<_> = client(&server)
-        .statement_stream(&AccountId::new("acc"), at(0), Some(at(10)))
+        .statement_stream(&AccountId::new("acc"), at(1), Some(at(10)))
         .collect()
         .await;
     let [Err(Error::Api(err))] = rows.as_slice() else {
@@ -729,10 +729,10 @@ async fn with_per_key_two_streams_of_one_client_share_the_interval() {
     let (first, second) = (AccountId::new("acc1"), AccountId::new("acc2"));
     futures_util::future::join(
         client
-            .statement_stream(&first, at(0), Some(at(10)))
+            .statement_stream(&first, at(1), Some(at(10)))
             .collect::<Vec<_>>(),
         client
-            .statement_stream(&second, at(0), Some(at(10)))
+            .statement_stream(&second, at(1), Some(at(10)))
             .collect::<Vec<_>>(),
     )
     .await;

@@ -1,6 +1,8 @@
 //! How the models read what the bank may send in another form than the spec's.
 
 use monobank_personal::Tin;
+// An optional field of another form than the spec's reads as missing.
+pub(crate) use monobank_personal::__private::{readable, readable_items, readable_or_default};
 use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer};
 
@@ -16,18 +18,8 @@ where
     Ok(Option::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// A list of texts: `null` in place of the list or of an item is left out.
-pub(crate) fn without_nulls<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    let items = Option::<Vec<Option<T>>>::deserialize(deserializer)?;
-    Ok(items.unwrap_or_default().into_iter().flatten().collect())
-}
-
 /// A taxpayer number as text: the spec types it as a string, and a number is read too.
-pub(crate) fn tin_from_string_or_number<'de, D: Deserializer<'de>>(
+fn tin_from_string_or_number<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Tin>, D::Error> {
     #[derive(Deserialize)]
@@ -47,6 +39,26 @@ pub(crate) fn tin_from_string_or_number<'de, D: Deserializer<'de>>(
 /// [`tin_from_string_or_number`] for a field that must have one.
 pub(crate) fn tin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Tin, D::Error> {
     tin_from_string_or_number(deserializer)?.ok_or_else(|| de::Error::custom("tin is null"))
+}
+
+/// [`tin_from_string_or_number`] for a field that may be missing: `None` for a value of
+/// another form too.
+pub(crate) fn optional_tin<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Tin>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| tin_from_string_or_number(value).ok().flatten()))
+}
+
+/// A text of which an empty one says the same as none; `None` for a value of another form
+/// too.
+pub(crate) fn filled<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    let text: Option<String> = readable(deserializer)?;
+    Ok(text.filter(|text| !text.is_empty()).map(T::from))
 }
 
 /// An id, a link or a status that must say something: blank is as wrong as missing.

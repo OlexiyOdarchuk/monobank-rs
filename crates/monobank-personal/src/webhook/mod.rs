@@ -30,7 +30,7 @@
 //! callback URL of its own
 //! ([`PaymentRequest::callback_url`](crate::payment::PaymentRequest::callback_url)).
 //!
-//! Signatures: the personal spec (`v250818`) documents none (the corporate spec
+//! Signatures: the personal spec (`v261218`) documents none (the corporate spec
 //! v261113 describes the same scheme for its webhooks), but a live check on 2026-12-16
 //! (issue #7) showed every event signed: `X-Key-Id` is the `serverKeyId` of
 //! `GET /bank/sync`, and `X-Sign` is base64 of a raw 64-byte `r||s` ECDSA signature

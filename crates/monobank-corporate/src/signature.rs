@@ -41,7 +41,7 @@ use crate::access::lenient_time;
 use crate::check::{self, invalid};
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, UrlOrigin, redact_opt};
-use crate::wire::{not_blank, null_as_default, tin};
+use crate::wire::{not_blank, null_as_default, readable, readable_or_default, tin};
 
 monobank_core::id_type! {
     #[no_debug]
@@ -178,6 +178,9 @@ impl Document {
 
     fn check(&self) -> Result<()> {
         check::text(&self.name, "the document name", usize::MAX, true)?;
+        if monobank_core::is_blank(self.doc_type.as_str()) {
+            return Err(invalid("a document type is empty or blank"));
+        }
         let hex = !self.hash.is_empty() && self.hash.bytes().all(|b| b.is_ascii_hexdigit());
         let kind = self.hash_type.as_str();
         // The bank takes a request without a type for the obsolete Gost.
@@ -328,6 +331,7 @@ impl fmt::Debug for SignatureCreated {
 #[doc(alias = "KepSignStatus")]
 pub struct SignatureStatus {
     /// The request's id (`requestId`).
+    #[serde(deserialize_with = "not_blank")]
     pub request_id: SignatureRequestId,
     /// The documents (`documents`).
     #[serde(default, deserialize_with = "null_as_default")]
@@ -335,7 +339,12 @@ pub struct SignatureStatus {
 }
 
 impl SignatureStatus {
-    /// Whether every document is signed.
+    /// Whether the bank says that every document is signed.
+    ///
+    /// The SDK verifies no signature, and does not know what you asked for. Before you rely
+    /// on the documents, compare with your request that they are all here, each with its
+    /// [`hash`](SignedDocument::hash) (in any letter case) and signed by whom you expect
+    /// ([`Signer::tin`]), and check each [`Signer::signature`] over the document yourself.
     #[must_use]
     pub fn is_signed(&self) -> bool {
         !self.documents.is_empty()
@@ -372,25 +381,46 @@ fn status_or_none<'de, D: serde::Deserializer<'de>>(
     Ok(Option::<DocumentStatus>::deserialize(deserializer)?.unwrap_or_else(no_status))
 }
 
-/// A document of a signing request with its state (`KepSignedDocument`). `Debug` shows
-/// only the origin of the link.
+/// A document of a signing request with its state (`KepSignedDocument`). A field that the
+/// answer leaves out, or that cannot be read, is `None` (an empty name). `Debug` shows only
+/// the origin of the link.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "KepSignedDocument")]
 pub struct SignedDocument {
-    /// The document's name (`name`).
+    /// The document's name (`name`); empty if the answer has none.
+    #[serde(default, deserialize_with = "readable_or_default")]
     pub name: String,
-    /// Its hash, hex (`hash`).
-    pub hash: String,
+    /// Its hash, hex (`hash`). `None` if the answer has none: then nothing shows which
+    /// document it is.
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hash: Option<String>,
     /// The hash algorithm (`hashType`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub hash_type: Option<HashType>,
     /// The kind of document (`type`).
-    #[serde(rename = "type")]
-    pub doc_type: DocumentType,
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub doc_type: Option<DocumentType>,
     /// Where it can be read (`link`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub link: Option<String>,
     /// Its state (`status`). A document the bank gave without one has
     /// [`DocumentStatus::Unknown`] with no text: it is not signed or finished, and the
@@ -423,19 +453,28 @@ impl fmt::Debug for SignedDocument {
 /// Someone who signed a document (`KepDocumentSigner`). `Debug` shows the first letter
 /// of the name and hides the taxpayer number, the certificate's serial number and the
 /// signature.
+///
+/// The taxpayer number and the signature are always there; another field that the answer
+/// leaves out, or that cannot be read, is `None` (an empty name).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "KepDocumentSigner")]
 pub struct Signer {
-    /// The signer's name (`name`).
+    /// The signer's name (`name`); empty if the answer has none.
+    #[serde(default, deserialize_with = "readable_or_default")]
     pub name: String,
     /// The signer's taxpayer number (`tin`, РНОКПП). The spec types it as a string; a
     /// number is read too.
     #[serde(deserialize_with = "tin")]
     pub tin: Tin,
     /// The certificate's serial number (`certSerial`).
-    pub cert_serial: String,
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cert_serial: Option<String>,
     /// The signature, base64 (`signature`).
     pub signature: String,
     /// When it was signed (`date`, RFC 3339); `None` if the SDK could not read it.
@@ -446,13 +485,25 @@ pub struct Signer {
     )]
     pub date: Option<Timestamp>,
     /// The company the signer signed for (`company`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub company: Option<String>,
     /// The company's EDRPOU code (`edrpou`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub edrpou: Option<String>,
     /// The signer's position (`post`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub post: Option<String>,
 }
 
@@ -461,7 +512,7 @@ impl fmt::Debug for Signer {
         f.debug_struct("Signer")
             .field("name", &Initial(&self.name))
             .field("tin", &self.tin)
-            .field("cert_serial", &Redacted)
+            .field("cert_serial", &redact_opt(self.cert_serial.as_ref()))
             .field("signature", &Redacted)
             .field("date", &self.date)
             // A signer's company can be their own sole proprietorship.
@@ -514,7 +565,8 @@ impl SignatureCallback {
 /// let callback = parse_callback(body)?; // answer 400 if this fails
 /// let status = client.signature_status(callback.request_id()).await?;
 /// if status.is_signed() {
-///     // Every document is signed: the bank says so, not the callback.
+///     // The bank says so, not the callback. Compare the hashes and the signers with
+///     // what you asked for.
 /// }
 /// # Ok(())
 /// # }

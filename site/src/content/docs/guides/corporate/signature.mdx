@@ -56,7 +56,9 @@ cargo run -p monobank --example corporate_signature --features corporate -- wait
 `Client::signature_status` (`GET /personal/signature/status`) дає стан кожного
 документа: `pending`, `signed`, `canceled` чи `expired`. `SignatureStatus::is_finished`
 стає істинним, коли кожен документ підписано, скасовано чи прострочено (невідомий SDK
-стан не є кінцевим), а `is_signed` — коли підписано всі.
+стан не є кінцевим), а `is_signed` — коли банк каже, що підписано всі. SDK не
+перевіряє жодного підпису: звірте підписантів і геші документів із тим, що ви просили, і
+перевірте підписи самі.
 Підписаний документ перелічує підписантів: ім'я, податковий номер, серійний номер
 сертифіката, дату й сам підпис у base64, який можна перевірити на
 [https://czo.gov.ua/verify](https://czo.gov.ua/verify). Імена й податкові номери є

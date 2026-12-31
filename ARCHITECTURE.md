@@ -740,7 +740,7 @@ behind. With `to = None` no second yet to come is asked for. A row may still com
 last second of a walk, and more rows before a `to` that was still ahead, so a later walk
 goes on from `to`, or from the time of the first poll if that is earlier, and not from the
 second after it: the docs of every stream say so, and `StatementPager::resume_from` gives
-the time in all three crates. If your clock may be ahead of the bank's, start a little earlier: you skip the rows you already have anyway. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
+the time in all three crates. If your clock may be ahead of the bank's, start a little earlier: you skip the rows you already have anyway. In the personal and corporate walks a `from` at or before the Unix epoch is `InvalidRequest` before any call, and a 400 `Value field 'to' out of bounds` after the rows means that the walk reached the time before the account was opened. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
 `statement_walk_end` since #276, shared with `monobank-business`). At most one answer
 and what tells apart the rows of one second are held. A property test against a fake bank
 (any answer order, another one in each answer, bursts of rows at window edges, ids shared
@@ -1633,7 +1633,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `Debug` of payments hides card masks and the amounts of `legs`. Creation, status
   and cancellation are POSTs; creation and cancellation are not replayed once sent,
   status is retried as a read (#262). An empty `PaymentId` is refused before
-  sending, as go-monobank-sdk's `ErrEmptyID`. The callback
+  sending, as go-monobank-sdk's `ErrEmptyID`, and an answer about another payment is
+  `Error::Decode`. `Payee` and its variants are `#[non_exhaustive]`, made with
+  `Payee::iban`, `card` and `phone`, so a new kind of receiver breaks nobody. The callback
   URL follows webhook URL rules. Its payload is a payment status, distinct from
   statement events. Confirm it with `payment_status` before acting.
   `create_payment` checks the receiver formats of `ClientPaymentReceiver` before
@@ -1641,7 +1643,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   card 13 to 19 digits with Luhn, phone `0XXXXXXXXX` or `380XXXXXXXXX`, ASCII digits
   only, the value as given. The spec's own example card (`4441111111111111`) fails
   its Luhn rule.
-  Webhook signatures: the personal spec (`v250818`) documents no signature on webhook
+  Webhook signatures: the personal spec (`v261218`) documents no signature on webhook
   events, but a live check (2026-12-16, issue #7) showed every event signed: `X-Key-Id`
   equals `/bank/sync`'s `serverKeyId`, and `X-Sign` is base64 of a raw 64-byte `r||s`
   ECDSA signature (secp256k1, SHA-256 of the exact body). The receiver does not check a
@@ -1979,8 +1981,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   may be missing reads as missing (not ids, statuses or amounts, and not a document of a
   signing status); a numeric signer `tin` is text; the two pending texts are matched
   whole but whatever their case and outer or repeated spaces, every other 401 text
-  exactly; an access status must be an object (`[]` would read as an access without an
-  end); a blank id, link or status in the answer to a create is a decode error;
+  exactly; an access status is an empty object or one with a documented field that reads as
+  the spec has it, and an access status with none of the documented fields is an error; a
+  blank id, link or status in the answer to a create is a decode error;
   `client_info` on a monoID answer (identity fields and no `permissions`, name, accounts
   or jars) is `Error::MissingData`. `SignatureStatus::is_finished` counts only signed,
   canceled and expired; a document without a status has `DocumentStatus::Unknown("")`,
@@ -1989,8 +1992,21 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   spec. A document's hash is hex, of 64 digits for `Dstu256` and `Gost`, of any length
   but none for another type; a blank type or one with spaces at its ends is refused (the
   bank takes a missing one for Gost), and the two known ones are matched in any case. A
-  signing request id is checked as an access id. `client_info`, a page of grants and an
-  access status must be JSON objects.
+  signing request id is checked as an access id. `client_info`, a page of grants, a signing
+  status and an access status must be JSON objects.
+  An optional field that is missing or of another form is `None` (a text such as a name or
+  the logo is empty), as in the personal crate and with its decoders: `canRename`, an
+  account's balance, type and cashback, `requested` and `granted` of a permission request, a
+  signer's `certSerial`, a document's `hash`. Ids, an account's currency, `permission` of
+  the settings, a document's status that is not a text, a signer's `tin` and signature stay
+  errors.
+  The writes succeed only if the answer shows it (`endpoints.rs`): `revoke_grant` needs the
+  `requestId` it asked about, `update` a field of `ProviderInfo`, `cancel_rename` a
+  `renameRequest` that is `canceled`, `rename` one with a status. The spec says that `rename`
+  answers with an open request, so a declined, unsigned, cancelled, expired or failed one is
+  `Error::Decode` whose text names that state; any other of these errors says that the action
+  may have been done. `signature_status` needs the `requestId` asked for. No request id goes
+  into an error's text.
   A grant needs only `requestIdMask` (another odd field reads as missing, an end as
   `Unknown`). A row without it, `null` or unreadable is never dropped: one page fails
   with `Error::Decode` naming the row's number (`DecodeError::with_item`), the walk

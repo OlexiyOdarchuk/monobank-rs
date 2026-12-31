@@ -40,9 +40,9 @@ MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-mone
 - Щоб вибрати гривневий рахунок списання, передайте в `request.account(id)` ідентифікатор
   з `client_info`. Без нього картку вибере банк за пріоритетом:
   iron, platinum, black. З рахунку ФОП банк дозволяє переказ
-  лише на власну картку black, white, platinum або iron через `Payee::Card`.
+  лише на власну картку black, white, platinum або iron через `Payee::card`.
   Призначення такого платежу має містити щонайменше 6 символів.
-- Отримувач: `Payee::Iban`, `Payee::Card` або `Payee::Phone`.
+- Отримувач: `Payee::iban`, `Payee::card` або `Payee::phone`.
 - Виклик **не повторюється сам**. Після тайм-ауту, 5xx чи відповіді, з якої не вдалося
   прочитати `paymentId`, платіж може існувати. Повторити з тим самим `externalId` безпечно: банк
   відхиляє його повторно 24 години (400, дублікат). Але `paymentId` першого платежу тоді

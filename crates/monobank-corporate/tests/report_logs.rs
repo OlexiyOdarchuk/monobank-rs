@@ -115,7 +115,7 @@ async fn an_unreadable_access_end_is_reported_without_its_text() {
         "GET",
         "/personal/auth/request",
         200,
-        r#"{"validUntil":"soonish"}"#,
+        r#"{"validUntil":"soonish","prolongStatus":"waitDecision"}"#,
     )
     .await;
 
@@ -196,7 +196,10 @@ const NUMBER: &str = "%22got%22%3A%20%7B%22type%22%3A%22integer%22";
 #[tokio::test]
 async fn a_number_for_a_time_is_reported_as_a_number() {
     for (path, body) in [
-        ("/personal/auth/request", r#"{"validUntil":1801389600}"#),
+        (
+            "/personal/auth/request",
+            r#"{"validUntil":1801389600,"prolongStatus":"waitDecision"}"#,
+        ),
         (
             "/personal/corp/grants",
             r#"{"grants":[{"requestIdMask":"a","grantedAt":1801389601}]}"#,

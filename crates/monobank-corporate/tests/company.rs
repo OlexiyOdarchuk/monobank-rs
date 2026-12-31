@@ -347,7 +347,7 @@ async fn rename_and_its_cancellation() {
         "POST",
         "/personal/corp/rename/cancel",
         200,
-        PROVIDER_INFO_EXAMPLE,
+        r#"{"renameRequest":{"id":"r","status":"canceled"}}"#,
     )
     .await;
 
@@ -394,7 +394,7 @@ async fn revoke_grant_sends_the_request_id() {
     .await;
     let id = RequestId::new("uLkwh3NzFAfEkj7urj5C7AU_");
     let revoked = client.revoke_grant(&id).await.unwrap();
-    assert_eq!(revoked.request_id, Some(id));
+    assert_eq!(revoked.request_id, id);
 
     let body = assert_call(
         &only_request(&server).await,

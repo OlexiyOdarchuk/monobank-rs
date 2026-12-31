@@ -1,4 +1,5 @@
-//! How the models read values that are not as the spec draws them.
+//! How the models read values that are not as the spec draws them. What is `pub` here is
+//! for `monobank-corporate`, through the hidden `__private`.
 
 use monobank_core::__private;
 use monobank_core::serde_helpers::{unix_millis_option, unix_seconds_option};
@@ -21,7 +22,11 @@ where
 
 /// A value of any shape: `None` when it does not read as a `T`, for a field that must not
 /// fail the answer it is in.
-pub(crate) fn readable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+///
+/// # Errors
+///
+/// Only for a body that is not JSON.
+pub fn readable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: DeserializeOwned,
@@ -37,7 +42,11 @@ where
 
 /// A list of which each item is read by itself: one that does not read as a `T` is left
 /// out, and another form than a list is empty. Only for a list that nobody counts.
-pub(crate) fn readable_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+///
+/// # Errors
+///
+/// Only for a body that is not JSON.
+pub fn readable_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: DeserializeOwned,
@@ -60,7 +69,11 @@ where
 
 /// [`readable`], with the default value for `None`: a text or a list of texts, where empty
 /// says the same as missing.
-pub(crate) fn readable_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+///
+/// # Errors
+///
+/// Only for a body that is not JSON.
+pub fn readable_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Default + DeserializeOwned,

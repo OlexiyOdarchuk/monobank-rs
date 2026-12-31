@@ -4,7 +4,8 @@
 use core::time::Duration;
 
 use monobank_core::{
-    ApiRequest, Call, Error, InvalidRequest, Result, RetryClass, Secret, is_blank,
+    Answer, ApiRequest, Call, DecodeError, Error, InvalidRequest, Method, Result, RetryClass,
+    Secret, StatusCode, decode_json, is_blank,
 };
 use serde::Serialize;
 
@@ -98,7 +99,7 @@ monobank_core::endpoints! {
     ///
     /// Without [`callback_url`](PaymentRequest::callback_url) the bank sends the final
     /// status to the token's webhook, if one is set, where [`webhook::Receiver`](crate::webhook::Receiver)
-    /// hands it over as [`WebhookEvent::Unparsed`](crate::webhook::WebhookEvent::Unparsed)
+    /// hands it over as [`WebhookEvent::Payment`](crate::webhook::WebhookEvent::Payment)
     /// (or answers 401 if it comes unsigned). How the bank signs these callbacks is
     /// unknown until a live check, so give a callback URL of its own.
     ///
@@ -130,12 +131,12 @@ monobank_core::endpoints! {
     ///
     /// ```
     /// use monobank_personal::payment::{ExternalId, Payee, PaymentRequest};
-    /// use monobank_personal::{Currency, Money, Secret, calls};
+    /// use monobank_personal::{Currency, Money, calls};
     ///
     /// # fn main() -> monobank_personal::Result<()> {
     /// let request = PaymentRequest::new(
     ///     ExternalId::new("order-2026-000123"),
-    ///     Payee::Phone { phone: Secret::new("380501234567") },
+    ///     Payee::phone("380501234567"),
     ///     Money::new(15_000, Currency::UAH),
     ///     "Оплата за послуги",
     /// ).callback_url("https://example.com/payment-callback");
@@ -174,7 +175,8 @@ monobank_core::endpoints! {
     /// [`Error::InvalidRequest`] for an empty or blank `id` (nothing is sent) or an invalid token
     /// header.
     /// [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`] if the
-    /// reply is unavailable, malformed or over the limit.
+    /// reply is unavailable, malformed (also one with another `paymentId` than `id`) or
+    /// over the limit.
     ///
     /// ```
     /// use monobank_personal::calls;
@@ -190,7 +192,7 @@ monobank_core::endpoints! {
     #[doc(alias = "/personal/payment/status")]
     pub fn payment_status(&self, id: &PaymentId) -> PaymentStatus {
         // A read: asking twice changes nothing.
-        payment_by_id("/personal/payment/status", id, RetryClass::Safe)?
+        payment_status_call("/personal/payment/status", id, RetryClass::Safe)?
     }
 
     /// Cancels a payment awaiting confirmation. The push remains in the app but
@@ -210,7 +212,8 @@ monobank_core::endpoints! {
     /// unsupported (405), or the bank reports throttling (429) or an internal error (500).
     /// [`Error::InvalidRequest`] for an empty or blank `id` (nothing is sent) or an invalid token
     /// header. After [`Error::Transport`],
-    /// [`Error::Decode`] or [`Error::ResponseTooLarge`], check [`Self::payment_status`].
+    /// [`Error::Decode`] (also for an answer with another `paymentId` than `id`) or
+    /// [`Error::ResponseTooLarge`], check [`Self::payment_status`].
     ///
     /// ```
     /// use monobank_personal::calls;
@@ -225,7 +228,7 @@ monobank_core::endpoints! {
     /// ```
     #[doc(alias = "/personal/payment/cancel")]
     pub fn cancel_payment(&self, id: &PaymentId) -> PaymentStatus {
-        payment_by_id("/personal/payment/cancel", id, RetryClass::Never)?
+        payment_status_call("/personal/payment/cancel", id, RetryClass::Never)?
     }
 
     /// Sets the URL where the bank sends an event for every new transaction of the
@@ -343,6 +346,26 @@ monobank_core::endpoints! {
     pub fn delete_webhook(&self) -> () {
         post_webhook_call::<()>("", None)?
     }
+}
+
+/// `payment/status` and `payment/cancel`: one request and one answer on two routes. The
+/// answer must be of the payment asked for.
+fn payment_status_call(
+    route: &'static str,
+    id: &PaymentId,
+    retry: RetryClass,
+) -> Result<Call<PaymentStatus>> {
+    let request = payment_by_id(route, id, retry)?;
+    let id = id.clone();
+    let read = move |answer: &Answer<'_>| {
+        let status: PaymentStatus = decode_json(Method::POST, route, answer)?;
+        if status.payment_id.as_str() == id.as_str().trim() {
+            return Ok(status);
+        }
+        let why = serde::de::Error::custom("the answer is of another payment");
+        Err(DecodeError::new(Method::POST, route, answer.status(), why, answer.body()).into())
+    };
+    Ok(Call::new(request, read).with_model_on::<PaymentStatus>(StatusCode::OK))
 }
 
 /// The request of `payment/status` and `payment/cancel`: the same body on two routes.
@@ -730,9 +753,13 @@ mod with_tokio {
         /// An error is the stream's last item; the rows before it are correct, so a new
         /// stream can go on from the time of the last row.
         ///
-        /// - [`Error::InvalidRequest`]: `to` is before `from`, or `from` is after the end
-        ///   of the walk (`to`, now with `to = None`, at most an hour after now); nothing
-        ///   is sent. Or the token is not valid.
+        /// - [`Error::InvalidRequest`]: `from` is at or before 1970-01-01T00:00:00Z, `to`
+        ///   is before `from`, or `from` is after the end of the walk (`to`, now with
+        ///   `to = None`, at most an hour after now); nothing is sent. Or the token is not
+        ///   valid.
+        /// - [`Error::Api`] with 400 `Value field 'to' out of bounds` after the rows: the walk
+        ///   reached the time before the account was opened, so all its rows were given. To
+        ///   avoid it, start `from` no earlier than the opening.
         /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
         ///   that second may be missing. Older rows can be fetched with a stream that ends
         ///   a second before [`at`](crate::PageOverflow::at).

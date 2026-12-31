@@ -29,6 +29,10 @@ const REQUEST_ID: &str = "uLkwh3NzFAfEkj7urj5C7AU_";
 const SIGNING_ID: &str = "sGtN4FnxYORZQU5Me1HbYhQ";
 const HASH: &str = "DE50349D679C55142B182DF0145D0B6EF6EF9879FB79B23D5D598CEB2E50643A";
 const COMPANY: &str = r#"{"canRename":false,"contactPerson":"","description":"","email":"","permissionsPending":"","permissionsWhitelist":"","phone":"","status":"Approved"}"#;
+const RENAMED: &str =
+    r#"{"status":"Approved","renameRequest":{"id":"r","status":"waitSign","name":"Нова назва"}}"#;
+const RENAME_CANCELLED: &str =
+    r#"{"status":"Approved","renameRequest":{"id":"r","status":"canceled","name":"Нова назва"}}"#;
 
 fn blocking_on(server: &MockServer) -> blocking::Client {
     blocking::Client::builder(key())
@@ -135,9 +139,9 @@ same_on_both!(delete_webhook: "POST" "/personal/corp/webhook" => "",
     Signed::Plain, |c| c.delete_webhook());
 same_on_both!(update: "POST" "/personal/corp/update" => COMPANY,
     Signed::Plain, |c| c.update(&CompanyUpdate::new().email("etc@example.com").phone("380671234567")));
-same_on_both!(rename: "POST" "/personal/corp/rename" => COMPANY,
+same_on_both!(rename: "POST" "/personal/corp/rename" => RENAMED,
     Signed::Plain, |c| c.rename("Нова назва"));
-same_on_both!(cancel_rename: "POST" "/personal/corp/rename/cancel" => COMPANY,
+same_on_both!(cancel_rename: "POST" "/personal/corp/rename/cancel" => RENAME_CANCELLED,
     Signed::Plain, |c| c.cancel_rename());
 same_on_both!(revoke_grant: "POST" "/personal/corp/grants/revoke" => r#"{"expiresAt":"","requestId":"uLkwh3NzFAfEkj7urj5C7AU_"}"#,
     Signed::Plain, |c| c.revoke_grant(&RequestId::new(REQUEST_ID)));

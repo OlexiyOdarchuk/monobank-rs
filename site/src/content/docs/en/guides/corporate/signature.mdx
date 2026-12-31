@@ -56,7 +56,9 @@ the SDK sends it only when you pick it.
 `Client::signature_status` (`GET /personal/signature/status`) gives each document's
 state: `pending`, `signed`, `canceled` or `expired`. `SignatureStatus::is_finished` is
 true once every document is signed, canceled or expired (a state the SDK does not know is
-not final), and `is_signed` once every document is signed. A signed
+not final), and `is_signed` once the bank says that every document is signed. The SDK
+verifies no signature: compare the signers and the document hashes with what you asked for,
+and check the signatures yourself. A signed
 document lists its signers: name, taxpayer number, certificate serial, date, and the
 signature as base64, which can be checked at
 [https://czo.gov.ua/verify](https://czo.gov.ua/verify). Names and taxpayer numbers are

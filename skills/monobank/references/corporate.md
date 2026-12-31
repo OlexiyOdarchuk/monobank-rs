@@ -57,6 +57,10 @@ Rules that are easy to get wrong:
 - `SignatureRequest::redirect_url` takes `https` or an app's own scheme (`myapp://done`). Any
   application can register that scheme: check the signature with `signature_status`, never by
   the redirect. Webhook and callback URLs are `https` only.
+- `SignatureStatus::is_signed` is what the bank says; the SDK verifies no signature. Compare each
+  document's `hash` and each signer's `tin` with what you asked for, and check the signatures.
+- `rename` succeeds only with an open rename request in the answer; a declined, unsigned, cancelled,
+  expired or failed one is `Error::Decode` whose text says so.
 - `client_info` on a monoID-only access returns `Error::MissingData`: use `mono_id`.
 - The monoКЕП callback is not authenticated: take only its `request_id()` and ask
   `signature_status`; `unverified_status()` is a hint.
