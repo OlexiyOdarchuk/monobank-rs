@@ -175,7 +175,7 @@ pub(crate) fn openbanking_client(
         builder = builder.user_agent(name);
     }
     if let Some(root) = &root {
-        builder = builder.root_certificate(String::clone(root));
+        builder = builder.trust_only_root_certificate(String::clone(root));
     }
     builder
         .build()

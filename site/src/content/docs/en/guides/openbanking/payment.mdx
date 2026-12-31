@@ -47,8 +47,11 @@ production a confirmed payment moves real money**, so the example's `create` als
   `Unkn`, `Tran`, `Na`.
 - A currency other than the accounts' gets `CURRENCY_MISMATCH` from the bank.
 - **Sent once.** The API has no idempotency key, so a repeat would register a second
-  payment. After `Error::Transport` the payment may exist: do not send it again without
-  finding out.
+  payment. After `Error::Transport`, a 408, 429 or 5xx, or `Error::Decode` (such as a `201` without an id), the payment may exist: do
+  not send it again without finding out. There is no id to look it up by (after
+  `Error::Decode`, `DecodeError::body()` may still hold it) and the API lists no
+  payments; without the id you cannot start its confirmation, and what is left to check is the
+  payer's statement, if you hold a consent of theirs.
 
 ## Let the customer confirm
 
@@ -85,7 +88,9 @@ state, the amount and both sides.
 
 `Client::cancel_payment` (`DELETE /v2/payments/{paymentProduct}/{paymentId}`) cancels a
 payment while the bank still can; the spec states no condition, and the bank answers 400
-when it is too late. Sent once: after a transport error or a 5xx, read the state.
+when it is too late. It is repeated after a lost connection, 429 and 5xx, and a 404 on a
+repeat means it is done. After any error, read the state: a 400 does not prove that it was
+too late.
 
 The full list of calls and types is in the
 [`openbanking::payment` docs](https://docs.rs/monobank-openbanking/latest/monobank_openbanking/payment/)

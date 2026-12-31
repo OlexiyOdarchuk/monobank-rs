@@ -138,7 +138,9 @@ event type from `X-Bank-Event-Type` and the body's SHA-256. History lives in mem
 configure a shared `Deduper` per company. Guard final states against late `PENDING`
 events.
 
-Acknowledge with 2xx after durable storage, within 15 seconds. Concurrent retries
-get 503 and queue failures get 500. [Spec 1.0.2](https://corp-api.monobank.ua/docs/#tag/webhooks)
+Acknowledge with 2xx after durable storage, within 15 seconds. A retry
+that comes during the handling waits for its result; if another process handles the event,
+it gets 503. Queue failures get 500. The states of one payment are handled one after the
+other, which does not put them in order. [Spec 1.0.2](https://corp-api.monobank.ua/docs/#tag/webhooks)
 describes retries roughly every five minutes for those responses. Tests cover the published signature vector.
 Actual headers, time window and retry timing still need a live check with the bank.

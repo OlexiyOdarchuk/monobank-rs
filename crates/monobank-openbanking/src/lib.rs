@@ -98,15 +98,27 @@
 //! # Repeats and limits
 //!
 //! Reads (`GET`, and the desk's status) are repeated after a temporary failure, per the
-//! client's [`RetryPolicy`]. Nothing that creates or deletes is: the API has no
+//! client's [`RetryPolicy`]. So are revoking a consent and cancelling a payment, which
+//! end the same way when sent twice. Nothing that creates is: the API has no
 //! idempotency key, so a repeat of a payment after a lost answer could make a second
-//! one. After [`Error::Transport`] on such a call, read the status before sending again.
+//! one.
+//!
+//! When the outcome of a create, a revoke or a cancel is left open (no answer, a lost
+//! or unreadable one, 408, 429, 5xx), the error's text says what to check. A timeout
+//! there can still be [`is_timeout`](TransportError::is_timeout): a general retry of
+//! timeouts must not send a create again. A lost or unreadable answer to a new consent
+//! or payment leaves no id to look it up by (an unreadable one, such as a `201` with a
+//! blank status, may still hold it in [`DecodeError::body`]), and the API lists
+//! neither: for a payment what is left is the payer's statement, if you hold a consent
+//! of theirs.
+//!
 //! A consent's `frequencyPerDay` is your budget of account calls a day; the spec does
 //! not say how the bank enforces it, and the account calls give the consent id to the
 //! client's rate limiter as its key, so
 //! `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` paces each consent of 4
 //! calls a day. Use [`RetryPolicy::none`] beside it: the client's repeats wait for the
-//! limiter too, so with retries one failed read could hold the call for 12 hours.
+//! limiter too, so with retries one failed read could hold the call for 12 hours. The
+//! spec does not say which calls the bank counts: repeated reads may count too.
 //!
 //! # Errors
 //!

@@ -563,7 +563,7 @@ mod router {
         .expect("disconnect, confirmation and redelivery");
     }
 
-    async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate(
+    async fn a_delivery_while_the_handler_runs_gets_its_result_and_the_next_is_a_duplicate(
         framework: Framework,
     ) {
         let gate = Arc::new(Gate::default());
@@ -580,10 +580,10 @@ mod router {
         tokio::time::timeout(Duration::from_secs(20), async {
             let first = tokio::spawn(deliver());
             gate.entered.notified().await;
-            let during = deliver().await.unwrap();
-            assert_eq!(during.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let during = tokio::spawn(deliver());
             gate.resume.notify_one();
             assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            assert_eq!(during.await.unwrap().unwrap().status(), StatusCode::OK);
             let after = deliver().await.unwrap();
             assert_eq!(after.status(), StatusCode::OK);
             assert_eq!(
@@ -827,7 +827,7 @@ mod router {
     on_each_framework!(
         the_router_answers_the_bank,
         a_bank_that_hangs_up_does_not_lose_the_state,
-        a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate,
+        a_delivery_while_the_handler_runs_gets_its_result_and_the_next_is_a_duplicate,
         a_panicking_handler_answers_500_and_the_redelivery_runs_it_again,
         a_panicking_hook_keeps_the_answer_and_runs_once,
         a_panic_outside_the_handler_answers_500_and_is_reported_once,
