@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,9 +20,9 @@ use base64::engine::general_purpose::STANDARD;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use k256::ecdsa::signature::Signer as _;
 use k256::ecdsa::{Signature, SigningKey};
-use monobank_personal::webhook::relay::{Filter, KeyRequest, RelayApi};
+use monobank_personal::webhook::relay::{KeyRequest, RelayApi};
 use monobank_personal::webhook::{Receiver, WebhookEvent, parse};
-use monobank_personal::{PublicClient, RetryPolicy, Secret, Timestamp};
+use monobank_personal::{PublicClient, RetryPolicy};
 use serde::{Deserialize, Serialize};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -231,125 +231,135 @@ async fn deliveries_of_either_sdk_are_taken_only_with_the_banks_signature() {
     }
 }
 
-/// The name as Go's `net/http` writes it: `X-Mono-Relay-Hops`.
-fn canonical(name: &str) -> String {
-    let part = |part: &str| part[..1].to_uppercase() + &part[1..];
-    name.split('-').map(part).collect::<Vec<_>>().join("-")
-}
-
-/// What the file keeps of the headers: not the host and the date, which are of the run.
-fn kept(headers: &HeaderMap) -> BTreeMap<String, String> {
-    headers
-        .iter()
-        .filter(|(name, _)| !matches!(name.as_str(), "host" | "date"))
-        .map(|(name, value)| (canonical(name.as_str()), value.to_str().unwrap().to_owned()))
-        .collect()
-}
-
-/// Writes `deliveries.json` into the directory in `RELAY_INTEROP_OUT`: what a target got
-/// over HTTP from two relays, one behind the other, and what a key pulled. The signing
-/// key is made for the run and kept nowhere.
+/// The writer needs a relay served over HTTP, so it is built with `axum` only.
 #[cfg(feature = "axum")]
-#[tokio::test]
-#[ignore = "writes a sample for go-monobank-sdk; needs RELAY_INTEROP_OUT"]
-async fn write_interop_deliveries() {
-    let out = PathBuf::from(std::env::var_os("RELAY_INTEROP_OUT").expect("RELAY_INTEROP_OUT"));
-    let bank_key = random_key();
-    let public_key = STANDARD.encode(bank_key.verifying_key().to_sec1_point(false).as_bytes());
-    let (_bank, client) = key_client(&public_key).await;
-    let target = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&target)
-        .await;
-    let relay_to = |url: String| {
-        Receiver::builder()
-            .key_client(client.clone())
-            .relay_any_account()
-            .allow_insecure_relay_targets(true)
-            .relay_to(url, Filter::default())
-            .relay_api(
-                RelayApi::new("https://relay.example.com/mono/hook")
-                    .admin_secret(Secret::new("synthetic-admin-secret-0123456789abcdef")),
-            )
-            .build()
-            .unwrap()
-    };
-    let serve = async |app: axum::Router| {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        format!("http://{address}")
-    };
-    let last = relay_to(format!("{}/hook", target.uri()));
-    let hook = last.clone();
-    let hook = hook.into_router(|_: WebhookEvent| async { Ok::<_, Infallible>(()) });
-    let first = relay_to(serve(hook).await);
-    let api = serve(last.relay_api_router()).await;
-    let key = last.relay().issue_key(KeyRequest::new("phone"));
-    let key = key.await.unwrap().key.expose_secret().to_owned();
-    let http = reqwest::Client::new();
-    let pull = async || {
-        let request = http.get(format!("{api}{NEXT}")).header("x-token", &key);
-        request.send().await.unwrap()
-    };
-    assert_eq!(
-        pull().await.status(),
-        204,
-        "the first request opens the mailbox"
-    );
+mod writer {
+    use std::path::PathBuf;
 
-    let mut deliveries = Vec::new();
-    for (name, amount, via, parses) in [
-        ("one relay", "20000", &last, true),
-        ("two relays", "20000", &first, true),
-        ("an event the SDKs cannot parse", "20000.5", &last, false),
-    ] {
-        // Spaces, an escaped slash and letters outside ASCII: bytes a relay that writes
-        // the JSON anew would change.
-        let body = format!(
-            r#"{{"type":"StatementItem", "data":{{"account":"account-1","statementItem":{{"id":"interop-{name}","time":{},"description":"Поповнення «Донатики🥰» \/ test","mcc":4829,"originalMcc":4829,"hold":false,"amount":{amount},"operationAmount":20000,"currencyCode":980,"commissionRate":0,"cashbackAmount":0,"balance":100000}}}}}}"#,
-            Timestamp::now().as_second()
-        );
-        let mut headers = HeaderMap::new();
-        let sign = signature(&bank_key, body.as_bytes());
-        headers.insert("x-sign", sign.parse().unwrap());
-        headers.insert("x-key-id", HeaderValue::from_static(KEY_ID));
-        headers.insert("content-type", HeaderValue::from_static("application/json"));
-        let given = give(via, &headers, body.as_bytes()).await;
-        assert_eq!(given, (StatusCode::OK, vec![parses]), "{name}");
-        let mut got = Vec::new();
-        for _ in 0..500 {
-            got = target.received_requests().await.unwrap();
-            if got.len() > deliveries.len() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(got.len(), deliveries.len() + 1, "{name}");
-        let got = got.last().unwrap();
-        assert_eq!(got.body, body.as_bytes(), "{name}");
-        deliveries.push(Recorded {
-            name: name.to_owned(),
-            parses,
-            method: got.method.to_string(),
-            headers: kept(&got.headers),
-            body: STANDARD.encode(&got.body),
-        });
+    use monobank_personal::webhook::relay::Filter;
+    use monobank_personal::{Secret, Timestamp};
+
+    use super::*;
+
+    /// The name as Go's `net/http` writes it: `X-Mono-Relay-Hops`.
+    fn canonical(name: &str) -> String {
+        let part = |part: &str| part[..1].to_uppercase() + &part[1..];
+        name.split('-').map(part).collect::<Vec<_>>().join("-")
     }
-    let answer = pull().await;
-    let pulled = Pulled {
-        status: answer.status().as_u16(),
-        headers: kept(answer.headers()),
-        body: STANDARD.encode(answer.bytes().await.unwrap()),
-    };
-    let samples = Samples {
-        key_id: KEY_ID.to_owned(),
-        public_key,
-        deliveries,
-        pulled,
-    };
-    let mut text = serde_json::to_string_pretty(&samples).unwrap();
-    text.push('\n');
-    std::fs::write(out.join("deliveries.json"), text).unwrap();
+
+    /// What the file keeps of the headers: not the host and the date, which are of the run.
+    fn kept(headers: &HeaderMap) -> BTreeMap<String, String> {
+        headers
+            .iter()
+            .filter(|(name, _)| !matches!(name.as_str(), "host" | "date"))
+            .map(|(name, value)| (canonical(name.as_str()), value.to_str().unwrap().to_owned()))
+            .collect()
+    }
+
+    /// Writes `deliveries.json` into the directory in `RELAY_INTEROP_OUT`: what a target got
+    /// over HTTP from two relays, one behind the other, and what a key pulled. The signing
+    /// key is made for the run and kept nowhere.
+    #[tokio::test]
+    #[ignore = "writes a sample for go-monobank-sdk; needs RELAY_INTEROP_OUT"]
+    async fn write_interop_deliveries() {
+        let out = PathBuf::from(std::env::var_os("RELAY_INTEROP_OUT").expect("RELAY_INTEROP_OUT"));
+        let bank_key = random_key();
+        let public_key = STANDARD.encode(bank_key.verifying_key().to_sec1_point(false).as_bytes());
+        let (_bank, client) = key_client(&public_key).await;
+        let target = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&target)
+            .await;
+        let relay_to = |url: String| {
+            Receiver::builder()
+                .key_client(client.clone())
+                .relay_any_account()
+                .allow_insecure_relay_targets(true)
+                .relay_to(url, Filter::default())
+                .relay_api(
+                    RelayApi::new("https://relay.example.com/mono/hook")
+                        .admin_secret(Secret::new("synthetic-admin-secret-0123456789abcdef")),
+                )
+                .build()
+                .unwrap()
+        };
+        let serve = async |app: axum::Router| {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            format!("http://{address}")
+        };
+        let last = relay_to(format!("{}/hook", target.uri()));
+        let hook = last.clone();
+        let hook = hook.into_router(|_: WebhookEvent| async { Ok::<_, Infallible>(()) });
+        let first = relay_to(serve(hook).await);
+        let api = serve(last.relay_api_router()).await;
+        let key = last.relay().issue_key(KeyRequest::new("phone"));
+        let key = key.await.unwrap().key.expose_secret().to_owned();
+        let http = reqwest::Client::new();
+        let pull = async || {
+            let request = http.get(format!("{api}{NEXT}")).header("x-token", &key);
+            request.send().await.unwrap()
+        };
+        assert_eq!(
+            pull().await.status(),
+            204,
+            "the first request opens the mailbox"
+        );
+
+        let mut deliveries = Vec::new();
+        for (name, amount, via, parses) in [
+            ("one relay", "20000", &last, true),
+            ("two relays", "20000", &first, true),
+            ("an event the SDKs cannot parse", "20000.5", &last, false),
+        ] {
+            // Spaces, an escaped slash and letters outside ASCII: bytes a relay that writes
+            // the JSON anew would change.
+            let body = format!(
+                r#"{{"type":"StatementItem", "data":{{"account":"account-1","statementItem":{{"id":"interop-{name}","time":{},"description":"Поповнення «Донатики🥰» \/ test","mcc":4829,"originalMcc":4829,"hold":false,"amount":{amount},"operationAmount":20000,"currencyCode":980,"commissionRate":0,"cashbackAmount":0,"balance":100000}}}}}}"#,
+                Timestamp::now().as_second()
+            );
+            let mut headers = HeaderMap::new();
+            let sign = signature(&bank_key, body.as_bytes());
+            headers.insert("x-sign", sign.parse().unwrap());
+            headers.insert("x-key-id", HeaderValue::from_static(KEY_ID));
+            headers.insert("content-type", HeaderValue::from_static("application/json"));
+            let given = give(via, &headers, body.as_bytes()).await;
+            assert_eq!(given, (StatusCode::OK, vec![parses]), "{name}");
+            let mut got = Vec::new();
+            for _ in 0..500 {
+                got = target.received_requests().await.unwrap();
+                if got.len() > deliveries.len() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(got.len(), deliveries.len() + 1, "{name}");
+            let got = got.last().unwrap();
+            assert_eq!(got.body, body.as_bytes(), "{name}");
+            deliveries.push(Recorded {
+                name: name.to_owned(),
+                parses,
+                method: got.method.to_string(),
+                headers: kept(&got.headers),
+                body: STANDARD.encode(&got.body),
+            });
+        }
+        let answer = pull().await;
+        let pulled = Pulled {
+            status: answer.status().as_u16(),
+            headers: kept(answer.headers()),
+            body: STANDARD.encode(answer.bytes().await.unwrap()),
+        };
+        let samples = Samples {
+            key_id: KEY_ID.to_owned(),
+            public_key,
+            deliveries,
+            pulled,
+        };
+        let mut text = serde_json::to_string_pretty(&samples).unwrap();
+        text.push('\n');
+        std::fs::write(out.join("deliveries.json"), text).unwrap();
+    }
 }
