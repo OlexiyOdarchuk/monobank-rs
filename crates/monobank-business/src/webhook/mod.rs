@@ -45,7 +45,7 @@ pub use monobank_core::webhook::{
     InvalidBody, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError, WebhookNotice,
 };
 use monobank_core::webhook::{
-    Deliveries, NoticeHook, Origin, check_body_size, check_lease, within_limit,
+    Deliveries, NoticeHook, Origin, check_body_size, check_lease, has_repeated_key, within_limit,
 };
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
@@ -197,21 +197,12 @@ pub struct PaymentEvent {
     pub payment: Payment,
 }
 
-// `version` is not read: the spec asks receivers to ignore unknown fields so later
-// compatible versions keep working, and a refused event would be lost.
+/// The body. `version` is not checked: the spec asks receivers to ignore unknown fields so
+/// later compatible versions keep working, and a refused event would be lost. It is named
+/// so a report does not call it new.
 #[derive(Deserialize)]
 pub(crate) struct Payload {
     payment: Payment,
-}
-
-/// The payload as a report of undocumented behaviour reads it: `version` named, though
-/// not read, so the documented field is not called new. Not the model the receiver
-/// decodes with: serde refuses a named key that comes twice, and a body Go's fixtures
-/// read (`version` twice) must not become `Unparsed`.
-#[derive(Deserialize)]
-pub(crate) struct Reported {
-    #[serde(rename = "payment")]
-    _payment: Payment,
     #[serde(default, rename = "version")]
     _version: Option<de::IgnoredAny>,
 }
@@ -1137,7 +1128,8 @@ impl Receiver {
                 drop(watch);
                 let payment = parsed
                     .ok()
-                    .map(|Payload { payment }| payment)
+                    .filter(|_| !has_repeated_key(body))
+                    .map(|body| body.payment)
                     .filter(|payment| {
                         !payment.id.as_str().trim().is_empty()
                             && !payment.status.as_str().trim().is_empty()
@@ -1145,9 +1137,9 @@ impl Receiver {
                 const WHERE: &str = "webhook:business";
                 let via = &report_via();
                 let seen = if payment.is_some() {
-                    Sighting::read::<Reported>(WHERE, via, headers, body, unknown)
+                    Sighting::read::<Payload>(WHERE, via, headers, body, unknown)
                 } else {
-                    Some(Sighting::unread::<Reported>(WHERE, via, headers, body))
+                    Some(Sighting::unread::<Payload>(WHERE, via, headers, body))
                 };
                 (payment, seen)
             }

@@ -533,6 +533,9 @@ pub(super) fn reason_of(body: &[u8]) -> String {
             None => "payment.amount: missing".to_owned(),
         };
     }
+    if monobank_core::webhook::has_repeated_key(body) {
+        return monobank_core::webhook::REPEATED_KEY.to_owned();
+    }
     "the body could not be read".to_owned()
 }
 
