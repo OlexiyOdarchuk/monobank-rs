@@ -59,7 +59,7 @@ library's error is its `source()`, for logs.
 facade's default features (`default-features = false`):
 
 ```sh
-cargo add monobank --no-default-features --features personal,native-tls
+cargo add monobank --no-default-features --features personal,tokio,native-tls
 ```
 
 Then rustls is really left out of the build: every crate of the SDK has the same `rustls`

@@ -11,7 +11,8 @@ import Example from '~/components/Example.astro';
 
 monobank's limits are tight and mostly per token. The SDK does not hide them: it gives you
 a limiter that makes calls wait their turn, and it documents for each call what is known
-about its limit. This is a client that makes one statement call a minute:
+about its limit. For programs without Tokio see [Blocking calls](/rust/en/solutions/blocking/).
+This is a client that makes one statement call a minute:
 
 <Example example="monobank/statements#client" />
 

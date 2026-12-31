@@ -32,6 +32,9 @@ cargo add monobank --features acquiring   # те саме й еквайринг
 | `acquiring` | `monobank::acquiring` | Еквайринг: рахунки на оплату, холди, повернення, квитанції, збережені картки, підписки тощо. |
 | `corporate`, `business`, `installment` | `monobank::corporate`, `monobank::business`, `monobank::installment` | API для провайдерів, corp-api для юросіб, «Покупка частинами». |
 | `openbanking` | `monobank::openbanking` | Open Banking (PSD2, взаємний TLS). |
+| `tokio` (типово) | | Асинхронні клієнти на Tokio й reqwest та приймачі вебхуків. |
+| `blocking` | `blocking` у модулі кожного API | [Синхронні клієнти](/rust/solutions/blocking/) без Tokio. |
+| `std` | | Приходить із будь-яким клієнтом. Без клієнтів і без неї лишаються моделі й `calls` (запити й розбір відповідей без мережі) для `no_std` + `alloc`. |
 | `rustls` (типово), `native-tls` | | TLS-бібліотека HTTP-клієнта. |
 | `axum` | | Готовий обробник вебхуків для axum. |
 | `actix-web` | | Готовий обробник вебхуків для actix-web 4. |

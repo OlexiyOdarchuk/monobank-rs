@@ -1,0 +1,57 @@
+---
+title: "Blocking calls without Tokio"
+description: "Call the monobank APIs from Rust without Tokio: turn on the blocking feature, share a rate limiter and check a webhook in a synchronous handler."
+sidebar:
+  order: 9
+  label: "Blocking calls"
+counterpart: solutions/blocking
+---
+
+import Example from '~/components/Example.astro';
+
+A command-line tool or a synchronous handler needs no async runtime. Turn on the API you
+use, the `blocking` feature and TLS (`rustls` or `native-tls`), with the default features
+off:
+
+```sh
+cargo add monobank --no-default-features --features personal,blocking,rustls
+```
+
+Then neither Tokio nor reqwest is built: the blocking client runs on ureq and makes each
+call on the thread that asked for it. The clients are in the `blocking` module of each API
+(`monobank::personal::blocking::Client`, `monobank::acquiring::blocking::Client` and so
+on), with the same calls, retries and errors as the async ones. A statement stream is an
+iterator here (`statement_iter`).
+
+## Fetch exchange rates
+
+<Example example="monobank/blocking#client" />
+
+The bank updates the rates at most once in 5 minutes, so build the client once and reuse
+it. Clients that make the same call should share a limiter: give each a clone of the same
+`Arc`. A new limiter for every call holds nothing back. The limiter lives in the memory of
+one process: if several processes use a token, you have to pace them together yourself.
+[Rate limits](/rust/en/solutions/rate-limits/).
+
+## Check a personal webhook
+
+The ready webhook receivers come with the async client only. In a synchronous handler,
+check the signature and read the event with two functions:
+
+<Example example="monobank/blocking#handler" />
+
+The rest is your code's job:
+
+- limit the size of the body and the time it takes to read it;
+- pass the body as the bytes that came, and the `X-Sign` header;
+- keep the bank's key and fetch it again when `X-Key-Id` names another one, but no more
+  than once in half a minute, or anyone sending made-up ids makes you call the bank;
+- change nothing until the check has passed;
+- the bank waits 5 s for a `200` and sends the event again: drop the repeats and keep slow
+  work out of the handler. [Webhooks in production](/rust/en/solutions/webhooks-in-production/).
+
+## Both clients at once
+
+`blocking` can be on next to the default `tokio` feature. Inside an async server use the
+async client: a blocking call holds its thread until the answer comes, so it needs a thread
+of its own. Only the async client sends reports of undocumented API behaviour.
