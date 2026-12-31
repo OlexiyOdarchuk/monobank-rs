@@ -154,15 +154,31 @@ fn build_refuses_a_short_admin_secret_or_one_shaped_like_a_key() {
     }
 }
 
+/// A directory removed when the test ends, also by a failed assertion.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
 #[tokio::test]
 async fn the_state_file_survives_a_restart() {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = TempDir::new(&format!(
         "monobank-relay-api-{}-{}",
         std::process::id(),
         monobank_personal::Timestamp::now().as_nanosecond()
     ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("relay.json");
+    let path = dir.0.join("relay.json");
     let config = || RelayApi::new(INGRESS).state_file(&path);
     let r = build(config());
     let issued = r.relay().issue_key(KeyRequest::new("bot")).await.unwrap();
@@ -180,7 +196,6 @@ async fn the_state_file_survives_a_restart() {
     let (status, whoami) = call(&r, Method::GET, "/relay/v1/whoami", &key, "").await;
     assert_eq!(status, 200);
     assert_eq!(whoami["id"], issued.info.id.as_str());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The framework a router test serves the API with: each runs on both (the list at
@@ -327,13 +342,12 @@ async fn ask_counting(
 /// may do, and only then the body. What is refused before leaves nothing behind.
 #[cfg(any(feature = "axum", feature = "actix-web"))]
 async fn the_credential_and_the_route_are_checked_before_the_body(framework: Framework) {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = TempDir::new(&format!(
         "monobank-relay-order-{framework:?}-{}-{}",
         std::process::id(),
         monobank_personal::Timestamp::now().as_nanosecond()
     ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("relay.json");
+    let file = dir.0.join("relay.json");
     let config = || RelayApi::new(INGRESS).admin_secret(Secret::new(ADMIN));
     let r = build(config().state_file(&file));
     let request = || KeyRequest::new("bot").max_targets(2);
@@ -439,7 +453,6 @@ async fn the_credential_and_the_route_are_checked_before_the_body(framework: Fra
         let (status, _, polled) = ask_counting(framework, &r, route, "wrong", "{}").await;
         assert_eq!((status, polled), (if n < 10 { 403 } else { 429 }, 0));
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(any(feature = "axum", feature = "actix-web"))]

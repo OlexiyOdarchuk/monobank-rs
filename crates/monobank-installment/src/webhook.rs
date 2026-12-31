@@ -219,9 +219,9 @@
 //!
 //! A signed body the receiver cannot read (answered 400), or reads with an enum value
 //! the SDK does not know, is logged once at `warn` with a link to a prefilled issue
-//! ([`monobank_core::report`]). With the `autoreport` feature, turned on in the final
-//! application, the receiver sends that report too: names and JSON types only, never a
-//! value.
+//! ([`monobank_core::report`]). The receiver never sends that report by itself, not even
+//! with the `autoreport` feature: the store's secret comes from the application, so the
+//! callback may not be the bank's.
 
 use std::fmt;
 use std::sync::Arc;
