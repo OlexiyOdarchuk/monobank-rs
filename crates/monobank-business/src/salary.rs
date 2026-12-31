@@ -1461,6 +1461,10 @@ endpoints! {
     /// lost: [`state`](SalaryRegistryBatchAccepted::state) is `None`. Read
     /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) before you go on.
     ///
+    /// A reference with a control character is refused here, though a lookup or
+    /// [`finalize_salary_registry`](crate::LinkClient::finalize_salary_registry) takes it:
+    /// the first batch makes the registry under it.
+    ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,

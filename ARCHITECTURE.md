@@ -2160,7 +2160,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   makes something may have a control character (a payment's purpose and the lines of a payslip
   may have line breaks and tabs; `additionalInfo` goes by its pattern). A lookup, a finalize
   or a delete takes any id that is not blank, encoded: what exists may have been made under an
-  odd one. A blank `payCode`, contact's name or card number is left to the bank. The spec gives the receiver's code and name no form, so only the
+  odd one. A batch upload does not, as its first call makes the registry. A blank `payCode` (if its
+  length fits), contact's name or card number is left to the bank. The spec gives the receiver's code and name no form, so only the
   two swapped are refused: a name of 8 to 10 digits, or a code without a digit that is not all
   Latin letters (a passport number may be).
   `statement_stream` has no cursor to follow: it narrows the period past each full

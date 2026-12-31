@@ -438,6 +438,13 @@ fn a_lookup_takes_an_id_with_control_characters() {
             blank,
         );
         refused(
+            calls::search_salary_registry_recipients(&RecipientSearch::new(
+                RegistryReference::new(blank).into(),
+                Inn::new("3096889974").into(),
+            )),
+            blank,
+        );
+        refused(
             calls::delete_payslips(january(), &[Identification::new(blank)]),
             blank,
         );
@@ -489,6 +496,7 @@ fn control_characters_are_refused() {
             NewSalaryContact::new(odd, "Петро", person()),
             NewSalaryContact::new("Петренко", odd, person()),
             NewSalaryContact::new("Петренко", "Петро", person()).middle_name(odd),
+            NewSalaryContact::new("Петренко", "Петро", person()).pan(CardNumber::new(odd)),
             NewSalaryContact::new("Петренко", "Петро", document().series(odd).into()),
             NewSalaryContact::new(
                 "Петренко",

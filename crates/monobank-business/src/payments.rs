@@ -385,7 +385,7 @@ endpoints! {
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not in
     ///   hryvnias or not 1 to 10 000 000 000 kopiyky, an account is not an IBAN, a given
-    ///   text is empty or blank (`payCode` and `additionalInfo` are left to the bank then) or
+    ///   text is empty or blank (a blank `payCode` or `additionalInfo` is left to the bank if its length fits) or
     ///   has a control character (the purpose may have line breaks and tabs, `additionalInfo`
     ///   any but a line break), the receiver's code and name are swapped (see
     ///   [`PaymentReceiver::new`]), or a text is outside its length (purpose 6 to 420
