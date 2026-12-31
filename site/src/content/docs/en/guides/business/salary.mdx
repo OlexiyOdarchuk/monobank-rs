@@ -88,7 +88,7 @@ goes into a registry as its type (`salaryRegistryType`). When
   error, since one of the ids may never have existed and nothing was deleted; after an
   earlier attempt the error's text says the outcome is unknown: read the contacts before you
   try again. A 404 on the first attempt is always an error, and so is one after a 429: the bank
-  did nothing then. A repeated 404 with a gateway's page instead of JSON says the outcome is
+  did nothing then. A repeated 404 with anything but an empty body or a JSON object says the outcome is
   unknown, and another 4xx says the earlier attempt may have worked.
 
 ## A registry in batches

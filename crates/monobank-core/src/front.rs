@@ -9,7 +9,7 @@ use url::{Host, Url};
 
 use crate::call::Answer;
 use crate::error::{ApiError, Error, Result};
-use crate::request::{ApiRequest, Repeat404};
+use crate::request::{ApiRequest, Repeat404, RetryClass};
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
 use crate::url_text::{ensure_explicit_host, has_explicit_host};
@@ -171,18 +171,25 @@ pub(crate) fn may_have_arrived(status: StatusCode) -> bool {
     status == StatusCode::REQUEST_TIMEOUT || status.is_server_error()
 }
 
+/// Whether the bank deduplicates `request` by a key.
+fn is_keyed(request: &ApiRequest) -> bool {
+    matches!(request.retry, RetryClass::Idempotent(_))
+}
+
 /// Whether a `status` on a repeated attempt has a meaning of its own for `request`
 /// ([`after_repeat`]), even when its body is lost.
 pub(crate) fn repeat_says(request: &ApiRequest, status: StatusCode) -> bool {
-    status.is_client_error() && request.repeat_404.is_some()
+    status.is_client_error() && (request.repeat_404.is_some() || is_keyed(request))
 }
 
 /// The verdict on an answer with `status` to an attempt of `request`, given that an
 /// earlier one may have reached the bank. For a request whose crate said what that means
 /// ([`ApiRequest::gone_if_repeated`], [`ApiRequest::unknown_if_repeated`]): a 404 with an
-/// empty or JSON body says the object of a single delete is gone; any other 404 may come
+/// empty body or a JSON object says the object of a single delete is gone; any other 404 may come
 /// from a gateway, and any other 4xx may only mean that the earlier attempt worked, so
-/// the error says so. `whole` is `false` for a body cut or lost.
+/// the error says so. A 4xx to a call with an idempotency key says so too: a caller who
+/// reads it as a clean refusal could pay again with a new key. `whole` is `false` for a
+/// body cut or lost.
 pub(crate) fn after_repeat(
     request: &ApiRequest,
     status: StatusCode,
@@ -190,13 +197,15 @@ pub(crate) fn after_repeat(
     whole: bool,
     verdict: Verdict,
 ) -> Verdict {
-    let Some(meaning) = request.repeat_404 else {
-        return verdict;
-    };
-    let note = if status == StatusCode::NOT_FOUND {
+    let note = if status == StatusCode::NOT_FOUND
+        && let Some(meaning) = request.repeat_404
+    {
+        // A gateway may answer `null` or `"Not Found"`, so only an object is the bank's.
+        let body = body.trim_ascii();
         let banks = whole
-            && (body.trim_ascii().is_empty()
-                || serde_json::from_slice::<serde::de::IgnoredAny>(body).is_ok());
+            && (body.is_empty()
+                || body.starts_with(b"{")
+                    && serde_json::from_slice::<serde::de::IgnoredAny>(body).is_ok());
         match meaning {
             Repeat404::Gone if banks => return Verdict::Expected,
             Repeat404::Gone => {
@@ -205,7 +214,10 @@ pub(crate) fn after_repeat(
             }
             Repeat404::Unknown(note) => note,
         }
-    } else if status.is_client_error() {
+    } else if status.is_client_error() && is_keyed(request) {
+        "an earlier attempt may have been carried out: repeat it only with the same \
+         idempotency key"
+    } else if status.is_client_error() && request.repeat_404.is_some() {
         "an earlier attempt may have been carried out: read the state before you try again"
     } else {
         return verdict;
@@ -391,6 +403,10 @@ pub(crate) fn answer<'a>(status: StatusCode, headers: &'a Headers, body: &'a [u8
 /// instead of the system's (ureq cannot add one to the platform's verifier), and there
 /// is no `configure_reqwest_0_13`.
 ///
+/// With `only_roots` before the field (`only_roots transport`,
+/// `blocking only_roots transport`), `trust_only_root_certificate` is there instead of
+/// `root_certificate`: the given roots replace the system's in both clients.
+///
 /// ```
 /// use std::time::Duration;
 ///
@@ -441,20 +457,26 @@ pub(crate) fn answer<'a>(status: StatusCode, headers: &'a Headers, body: &'a [u8
 #[doc(hidden)]
 #[macro_export]
 macro_rules! transport_builder_methods {
+    (blocking only_roots $field:ident) => {
+        $crate::__transport_builder_methods!($field, $crate::BlockingRateLimiter);
+        $crate::__only_root_certificate_method!($field);
+    };
     (blocking $field:ident) => {
-        $crate::__transport_builder_methods!(
+        $crate::__transport_builder_methods!($field, $crate::BlockingRateLimiter);
+        $crate::__root_certificate_method!(
             $field,
-            $crate::BlockingRateLimiter,
             "instead of the system's roots (the blocking client cannot add a root to the \
              platform's verifier, so with one set only the roots given here are trusted)"
         );
     };
+    (only_roots $field:ident) => {
+        $crate::__transport_builder_methods!($field, $crate::RateLimiter);
+        $crate::__only_root_certificate_method!($field);
+        $crate::__reqwest_0_13_builder_method!($field);
+    };
     ($field:ident) => {
-        $crate::__transport_builder_methods!(
-            $field,
-            $crate::RateLimiter,
-            "besides the system's roots"
-        );
+        $crate::__transport_builder_methods!($field, $crate::RateLimiter);
+        $crate::__root_certificate_method!($field, "besides the system's roots");
         $crate::__reqwest_0_13_builder_method!($field);
     };
 }
@@ -463,7 +485,7 @@ macro_rules! transport_builder_methods {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __transport_builder_methods {
-    ($field:ident, $limiter:path, $roots:literal) => {
+    ($field:ident, $limiter:path) => {
         /// Names your application in the `User-Agent` of every request:
         /// `myshop/2.1` makes it `myshop/2.1 monobank-rs/<version>` (by default it is
         /// `monobank-rs/<version>` alone). Give a name and a version, as RFC 9110 writes
@@ -564,7 +586,14 @@ macro_rules! __transport_builder_methods {
             self.$field = self.$field.proxy(url);
             self
         }
+    };
+}
 
+/// `root_certificate` of [`transport_builder_methods!`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __root_certificate_method {
+    ($field:ident, $roots:literal) => {
         #[doc = concat!(
                     "Trusts the CA certificates of `pem` (one or more ",
                     "`-----BEGIN CERTIFICATE-----` blocks) for the server's certificate, ",
@@ -578,9 +607,40 @@ macro_rules! __transport_builder_methods {
         /// your credentials.
         ///
         /// `build` refuses a certificate that does not parse, and any root when no TLS
-        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`. With
+        /// `native-tls` alone the blocking client cannot try a root first: one that is
+        /// framed as PEM but is no certificate then fails the connections instead.
         pub fn root_certificate(mut self, pem: impl ::std::convert::AsRef<[u8]>) -> Self {
             self.$field = self.$field.root_certificate(pem);
+            self
+        }
+    };
+}
+
+/// `trust_only_root_certificate` of [`transport_builder_methods!`] with `only_roots`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __only_root_certificate_method {
+    ($field:ident) => {
+        /// Trusts for the server's certificate only the CA certificates of `pem` (one or
+        /// more `-----BEGIN CERTIFICATE-----` blocks): they replace the system's roots,
+        /// so a host signed by one of those is refused. For a test host or a
+        /// TLS-inspecting proxy with a private CA. The bank's hosts need none. Several
+        /// calls add several roots.
+        ///
+        /// A TLS-inspecting proxy decrypts the traffic: it sees the token, every request
+        /// and every answer. Trust its CA only for a proxy you control and trust with
+        /// your credentials.
+        ///
+        /// `build` refuses a certificate that does not parse, and any root when no TLS
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`. With
+        /// `native-tls` alone the blocking client cannot try a root first: one that is
+        /// framed as PEM but is no certificate then fails the connections instead.
+        pub fn trust_only_root_certificate(
+            mut self,
+            pem: impl ::std::convert::AsRef<[u8]>,
+        ) -> Self {
+            self.$field = self.$field.trust_only_root_certificate(pem);
             self
         }
     };
