@@ -28,7 +28,7 @@ Rules, whichever framework you use:
    carry it are final. `Debug` of the SDK's types shows only the origin. Never log the URL.
 7. A new event field or status must not crash the handler: unknown values are `Unknown(..)`.
    A signed personal, corporate, acquiring or corp-api event the SDK cannot read (no id,
-   status, amount or currency, another type, a field twice) reaches the handler as
+   status, amount or currency, another type, any key twice) reaches the handler as
    `WebhookEvent::Unparsed`, never as a payment: store `body()` and alert, and show the developer `report()` (a message
    with a prefilled issue link, no personal data in it). Never drop it in a `_ => Ok(())` arm.
 8. **A signed event is not necessarily about your account.** One key signs every customer's

@@ -3,12 +3,12 @@
 use alloc::borrow::Cow;
 use core::fmt;
 
-use monobank_core::webhook::{DedupKey, InvalidBody};
+use monobank_core::webhook::{DedupKey, InvalidBody, refuse_repeated_keys};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 
-use super::payment::{PaymentEvent, Unique, is_payment};
+use super::payment::{PaymentEvent, is_payment};
 use super::unparsed::UnparsedEvent;
 use crate::client_info::AccountId;
 use crate::prelude::*;
@@ -298,8 +298,15 @@ impl fmt::Debug for UnknownEvent {
 /// # Errors
 ///
 /// [`InvalidBody`] if the body is not JSON, has neither a `type` nor a `paymentId`, names
-/// a key twice, or is a transaction or a payment of another shape or without its id. Its `Display` and `Debug` never quote the body.
+/// a key twice in one object at any depth (one the SDK does not read too), or is a transaction or a payment of another shape or without its id. Its `Display` and `Debug` never quote the body.
 pub fn parse(body: &[u8]) -> Result<WebhookEvent, InvalidBody> {
+    let event = read(body)?;
+    // Whether the models read the key or not; those that keep raw JSON do not look.
+    refuse_repeated_keys(body)?;
+    Ok(event)
+}
+
+fn read(body: &[u8]) -> Result<WebhookEvent, InvalidBody> {
     #[derive(Deserialize)]
     struct Head<'a> {
         #[serde(rename = "type", borrow)]
@@ -334,7 +341,6 @@ pub fn parse(body: &[u8]) -> Result<WebhookEvent, InvalidBody> {
         let (data, dedup_key) = match raw.data {
             None => (serde_json::Value::Null, None),
             Some(raw) => {
-                serde_json::from_str::<Unique>(raw.get()).map_err(InvalidBody::json)?;
                 let data = serde_json::from_str(raw.get()).map_err(InvalidBody::json)?;
                 // The bytes as sent, not the parsed value: the key must not depend on
                 // how this version of the SDK would write the JSON.
@@ -556,6 +562,19 @@ mod tests {
             (
                 r#"{"type":"Other","data":1,"data":2}"#.to_owned(),
                 "data: repeated",
+            ),
+            // Keys the SDK does not read, in an event it does.
+            (
+                SPEC_EVENT.replacen('{', r#"{"x":1,"x":2,"#, 1),
+                "?: repeated",
+            ),
+            (
+                SPEC_EVENT.replacen(r#""data":{"#, r#""data":{"x":{"y":1,"y":2},"#, 1),
+                "data: repeated",
+            ),
+            (
+                PAYMENT.replacen('{', r#"{"x":[{"y":1,"\u0079":2}],"#, 1),
+                "body: repeated",
             ),
         ] {
             assert!(parse(body.as_bytes()).is_err(), "{body}");

@@ -78,17 +78,32 @@
 //! [`relay_any_account`](super::ReceiverBuilder::relay_any_account) relays all of them.
 //! A receiver with targets and none of the three does not build.
 //!
-//! When the list cannot be read, the event is not relayed, and it is still answered 200
+//! An event of an account the relay knows already is relayed however late it came in,
+//! as long as the relay is not stopping, and the event is neither at the hop limit nor
+//! older than `max_event_age` (see "Events relayed once"). For any other, the list is
+//! read or a read in progress waited for, until 3 s after the delivery arrived; with no
+//! time left, no read is started. When it cannot be told in time whose the account is
+//! (the time was over, the read failed or listed no accounts, or the last read was under
+//! a minute ago), the event is not relayed, and a `warn` event says so: one for each
+//! event, with the reason and without the account. It is still answered 200
 //! (an error answer could make the bank switch the webhook off), so the bank never
-//! delivers it again. Reads share the token's limit of one client-info call a minute:
-//! if your app read client-info less than a minute ago, the relay's read gets 429, the
-//! list stays empty, and for up to a minute **no** event is relayed, the owner's
-//! included. Later, a read under a minute after the last one is skipped, so the first
-//! events of a brand-new account or jar can be missed the same way. When no event may
-//! be missed, list the owner's ids with `relay_accounts` too: listed ids need no read.
+//! delivers it again. Only while the relay is stopping is the answer 503, with no
+//! warning: a redelivery may reach the next process.
+//!
+//! An account a read has listed stays known until the process ends, also when a later
+//! answer leaves it out.
+//!
+//! A read is one request, never repeated, whatever the client's retry policy. Reads
+//! share the token's limit of one client-info call a minute:
+//! if your app read client-info less than a minute ago, the relay's first read gets 429,
+//! the list stays empty, and for up to a minute **no** event is relayed, the owner's
+//! included. Later, the first events of a brand-new account or jar can be missed the
+//! same way. When no event may be missed, list the owner's ids with `relay_accounts`
+//! too: listed ids need no read.
 //! Give the source a [`Client`] of its own, not a clone that shares a
-//! rate limiter with your app: a read the relay stops waiting for (3 s after the
-//! delivery arrived) still holds the limiter's slot and delays your app's next call.
+//! rate limiter with your app: a read holds the limiter's slot and delays your app's
+//! next call. A read goes on, for at most 5 s, when its event stops waiting, so its
+//! answer counts for the events after it.
 //!
 //! An id a read did not list is remembered as someone else's (up to 1024 of them), so
 //! events of a shared card or a followed jar do not cause a read a minute. Several
@@ -127,7 +142,8 @@
 //!
 //! The rest of the SDK starts no tasks. A relay does: each target has one task that
 //! sends its deliveries, started on the tokio runtime the receiver is called from by
-//! the first event for it (and again if that runtime has gone away). Stop them with
+//! the first event for it (and again if that runtime has gone away). A read of
+//! client-info runs in a short task too (at most 5 s). Stop the targets' tasks with
 //! [`Relay::shutdown`]: the receiver then answers every delivery 503
 //! ([`WebhookError::ShuttingDown`]) and the queued deliveries get until the timeout.
 //! The spec does not say whether the bank delivers again after a 503.
@@ -212,8 +228,10 @@
 //! `xn--` form), and nothing in the URL may be read otherwise than it is written: a space,
 //! a backslash or a `..` segment is `400 BAD_REQUEST`.
 //! [`allow_private_targets`](RelayApi::allow_private_targets) lifts the address rule
-//! for the account and the admin. A target failing longer than
-//! [`failure_ttl`](RelayApi::failure_ttl) (24 h) is removed; the relay holds at most
+//! for the account and the admin. A target is removed once it has been failing for
+//! longer than [`failure_ttl`](RelayApi::failure_ttl) (24 h), counted from the first
+//! failure after its last success, and at least three different events were given up in
+//! that time; the relay holds at most
 //! [`max_targets`](RelayApi::max_targets) (256, static targets included). Static
 //! targets are listed too and can be paused or deleted until the process restarts.
 //! With a [`state_file`](RelayApi::state_file) the targets are saved with the keys; a
@@ -382,6 +400,7 @@ pub use api::{
 pub use filter::{Direction, Filter, FilterError};
 pub use registry::{TargetId, TargetOwner};
 
+use self::accounts::Whose;
 pub(crate) use self::deliver::Sender;
 use self::mailbox::Mailboxes;
 use self::notice::{Notice, Notices, RefusedBy};
@@ -417,6 +436,10 @@ pub const MAX_IN_FLIGHT: usize = 4;
 /// Deliveries waiting for one target (new ones and retries); past it the oldest is
 /// dropped.
 pub const MAX_QUEUED: usize = 1024;
+
+/// How many different events must have failed before a target that keeps failing is
+/// removed: one or two say little about a target that gets few.
+const MIN_FAILED_EVENTS: usize = 3;
 
 /// The `User-Agent` of deliveries: `monobank-relay/<version>`.
 const RELAY_USER_AGENT: &str = concat!("monobank-relay/", env!("CARGO_PKG_VERSION"));
@@ -649,6 +672,30 @@ struct TargetState {
     /// seconds; `None` for never.
     last_success: Option<i64>,
     failing_since: Option<i64>,
+    /// The SHA-256 of the bodies of different events given up since then, at most
+    /// [`MIN_FAILED_EVENTS`]. Not in the state file: a restart counts anew.
+    given_up: Vec<[u8; 32]>,
+}
+
+impl TargetState {
+    /// Failures count anew.
+    fn recover(&mut self) {
+        self.failing_since = None;
+        self.given_up.clear();
+    }
+
+    /// Counts an event whose delivery failed for good; a repeat of one counted already
+    /// is not counted again. Nothing is counted while the target is not failing (static
+    /// targets, or another delivery just succeeded).
+    fn give_up(&mut self, body: &[u8]) {
+        if self.failing_since.is_none() || self.given_up.len() >= MIN_FAILED_EVENTS {
+            return;
+        }
+        let event = Sha256::digest(body).into();
+        if !self.given_up.contains(&event) {
+            self.given_up.push(event);
+        }
+    }
 }
 
 /// A target with its queue.
@@ -804,9 +851,9 @@ impl Target {
         })
     }
 
-    /// Forgets since when it has failed.
+    /// Forgets since when it has failed, and how many events.
     pub(crate) fn forgive(&self) {
-        self.lock().failing_since = None;
+        self.lock().recover();
     }
 
     /// Starts paused: a target of the state file that is paused or held back.
@@ -827,25 +874,31 @@ impl Target {
     }
 
     /// Records what an attempt says about it at `now` (unix seconds): whether it began
-    /// to fail or stopped failing.
+    /// to fail or stopped failing. A failure that ends after it was paused says nothing:
+    /// failures count anew after the pause.
     pub(crate) fn note_health(&self, ok: bool, now: i64) -> bool {
         let mut state = self.lock();
         let was_ok = state.failing_since.is_none();
         if ok {
             state.last_success = Some(now);
-            state.failing_since = None;
-        } else if was_ok {
+            state.recover();
+        } else if was_ok && !state.paused && !state.removed {
             state.failing_since = Some(now);
         }
         state.failing_since.is_none() != was_ok
     }
 
-    /// Whether every attempt of the last `ttl` failed, at `now` (unix seconds).
-    pub(crate) fn failing_longer_than(&self, ttl: Duration, now: i64) -> bool {
+    /// Whether it is to be removed at `now` (unix seconds): no attempt succeeded for
+    /// more than `ttl` since one failed, and at least [`MIN_FAILED_EVENTS`] different
+    /// events were given up since. Not while it is paused: failures count anew after that.
+    pub(crate) fn failed_for_good(&self, ttl: Duration, now: i64) -> bool {
         let ttl = i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX);
-        self.lock()
-            .failing_since
-            .is_some_and(|since| now.saturating_sub(since) > ttl)
+        let state = self.lock();
+        !state.paused
+            && state.given_up.len() >= MIN_FAILED_EVENTS
+            && state
+                .failing_since
+                .is_some_and(|since| now.saturating_sub(since) > ttl)
     }
 
     /// Its queue and counters, for answers and [`TargetStatus`].
@@ -1227,12 +1280,24 @@ impl Relay {
         let Some(x_sign) = headers.get("x-sign").cloned() else {
             return Ok(());
         };
-        if !self.accounts.allow(raw.account.as_deref(), arrived).await {
-            tracing::debug!(
-                "monobank relay: an event of an account outside the relayed accounts was \
-                 processed but not relayed"
-            );
-            return Ok(());
+        match self.accounts.whose(raw.account.as_deref(), arrived).await {
+            Whose::Relayed => {}
+            Whose::Other => {
+                tracing::debug!(
+                    "monobank relay: an event of an account outside the relayed accounts was \
+                     processed but not relayed"
+                );
+                return Ok(());
+            }
+            // Not lost yet: a redelivery may go to the next process.
+            Whose::Untold(_) if self.is_shutting_down() => {
+                return Err(WebhookError::ShuttingDown);
+            }
+            // One for each event, as for one that a full queue drops.
+            Whose::Untold(why) => {
+                Notice::Untold(why).write();
+                return Ok(());
+            }
         }
         let runtime = Handle::try_current().map_err(|_| WebhookError::handler(NoRuntime))?;
         if self.is_shutting_down() {

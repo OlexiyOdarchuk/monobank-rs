@@ -180,6 +180,8 @@ use deliveries::Held;
 
 use crate::error::{Error, SignatureError};
 pub use crate::webhook_body::{DedupKey, InvalidBody};
+#[doc(hidden)]
+pub use crate::webhook_body::{REPEATED_KEY, has_repeated_key, refuse_repeated_keys};
 
 /// Time to read a whole request body in the ready routers and resources.
 /// Webhooks are small JSON messages sent at once. The personal API even gives

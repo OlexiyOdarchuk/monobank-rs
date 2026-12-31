@@ -691,11 +691,17 @@ of others the owner follows; those never appear in client-info.
 - The default set is the account and jar ids from `/personal/client-info` (not
   `managedClients`, which are other people's accounts), read with the bank source's
   client when an event names an account not in the set and the bank's 60 s limit allows
-  a call. When the set cannot be read (an error, or the last read was under 60 s ago),
-  the event is not relayed.
+  a call. An account known already is looked up first, whatever the time and without
+  waiting for a read. When it cannot be told within 3 s of the event's arrival whose the
+  account is (the time is over, the read failed or listed no accounts, or the last one was
+  under 60 s ago), the
+  event is not relayed and one warning, without the id, says so; when the relay is
+  stopping by then, the answer is `503` and there is no warning. No read starts once that
+  time is over. A read only adds ids: an account that a later answer leaves out stays in
+  the set while the process runs. A read is one request, not repeated.
 - Ids added explicitly (Rust: `relay_accounts`) are relayed too; an explicit opt-out
   (Rust: `relay_any_account`) relays every account and event types without an account.
-- An event outside the set is answered 200 and processed by the local handler as
+- An event of an account a read showed to be someone else's is answered 200 and processed by the local handler as
   before, but not relayed; logged at `debug` with no ids.
 - The account is `data.account` read as filters read it ("Filters"): an event with no
   readable account (missing, repeated, not a string, empty) is relayed only with the
@@ -712,8 +718,14 @@ relayed again.
 ### Targets that keep failing
 
 `failingSince` is the time of the first failed attempt after the last success. At each
-attempt: if `failingSince` is more than 24 hours ago (configurable), the target is
-removed with a warn event. No timer; a target that gets no events is not failing.
+attempt: if `failingSince` is more than 24 hours ago (configurable) and at least three
+different events were given up for the target since then, it is removed with a warn
+event. An event is given up when its attempts are used up or the answer is one that is not
+retried; repeats of one event count once, and what a pause, a full queue or the stop
+dropped does not count. A success, the end of a pause and a new check of the URL reset the
+time and the count; an attempt that ends after a pause began adds to neither. The count is
+only in memory, not in the state file: a restart starts it again and keeps
+`failingSince`. No timer; a target that gets no events is not failing.
 Applies to targets registered over HTTP and adopted ones; static targets are never
 removed.
 
@@ -839,7 +851,7 @@ bodies, tokens, keys, key names or client addresses.
 | What | Result |
 |---|---|
 | A target is down | Each event retried at +60 s and +600 s, then dropped for that target |
-| A target fails for 24 h | Removed (registered and adopted targets) |
+| A target fails for 24 h, and three different events were given up | Removed (registered and adopted targets) |
 | The process restarts | Keys and targets kept (file store); queued deliveries lost |
 | The bank's key rotates | Nothing to do: targets refresh their own copy from the bank |
 | Credential of another account | `403 FORBIDDEN` |
