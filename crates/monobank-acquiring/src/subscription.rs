@@ -523,6 +523,10 @@ impl SubscriptionPaymentsQuery {
     }
 
     /// Which page, from 1 (`page`).
+    ///
+    /// For a walk over all pages that starts later than the first: if the bank answers with
+    /// the number of the last page, the walk cannot tell a bank that counts from 0 from a list
+    /// that got shorter.
     pub fn page(mut self, page: u32) -> Self {
         self.paging.page = Some(page);
         self
@@ -639,6 +643,10 @@ impl SubscriptionListQuery {
     }
 
     /// Which page, from 1 (`page`).
+    ///
+    /// For a walk over all pages that starts later than the first: if the bank answers with
+    /// the number of the last page, the walk cannot tell a bank that counts from 0 from a list
+    /// that got shorter.
     pub fn page(mut self, page: u32) -> Self {
         self.paging.page = Some(page);
         self
@@ -995,15 +1003,18 @@ impl Client {
     /// from the query's page (the first, if it has none) to the last one by
     /// `pagination.totalPages`; an empty page before it is passed over. A subscription
     /// that comes twice, because the list moved under the pages, is given once; one may
-    /// also be missed that way. Nothing is fetched until the stream is polled; dropping
+    /// also be missed that way. A list that got shorter ends the stream at its last page.
+    /// Nothing is fetched until the stream is polled; dropping
     /// it stops it.
     ///
     /// # Errors
     ///
     /// An error is the stream's last item: those of
     /// [`subscriptions`](Self::subscriptions), and [`Error::Decode`](crate::Error::Decode)
-    /// when the end cannot be told: rows without a `totalPages`, three empty pages in a
-    /// row with more promised, or three times the same page.
+    /// when the pages cannot be followed: rows without a `totalPages`, a `currentPage` that
+    /// is not the page asked for, rows past the last page, or, while more pages are
+    /// promised, three empty pages in a row, three times the same page without a
+    /// `currentPage`, or ten pages in a row without a row not given before.
     ///
     /// # Examples
     ///
@@ -1068,15 +1079,17 @@ impl blocking::Client {
     /// async client's `subscriptions_stream`. Calls
     /// `GET /api/merchant/subscription/list?page=..` as the iterator is advanced, from the
     /// query's page to the last one by `pagination.totalPages`; a subscription that comes
-    /// twice is given once.
+    /// twice is given once. A list that got shorter ends the walk at its last page.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--list).
     ///
     /// # Errors
     ///
     /// An error is the last item: those of [`subscriptions`](Self::subscriptions), and
-    /// [`Error::Decode`](crate::Error::Decode) when the end cannot be told: rows without
-    /// a `totalPages`, three empty pages in a row with more promised, or three times the
-    /// same page.
+    /// [`Error::Decode`](crate::Error::Decode) when the pages cannot be followed: rows
+    /// without a `totalPages`, a `currentPage` that is not the page asked for, rows past the
+    /// last page, or, while more pages are promised, three empty pages in a row, three
+    /// times the same page without a `currentPage`, or ten pages in a row without a row not
+    /// given before.
     #[doc(alias = "/api/merchant/subscription/list")]
     pub fn subscriptions_stream(
         &self,
