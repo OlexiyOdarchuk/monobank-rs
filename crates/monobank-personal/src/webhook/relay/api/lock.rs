@@ -104,7 +104,8 @@ fn look(path: &Path, try_lock: TryLock) -> Result<Option<StateLock>, LockError> 
         Ok(file) => file,
         Err(error) if is_not_shared(&error) => return Ok(None),
         // Going on without the lock would last after somebody made the directory.
-        Err(error) if error.kind() == ErrorKind::NotFound => {
+        // `NotADirectory`: a file stands in its place, which Windows calls `NotFound`.
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             return Err(LockError::Failed(LoadError(
                 "its directory does not exist".to_owned(),
             )));

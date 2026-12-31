@@ -524,6 +524,45 @@ async fn a_missing_directory_is_an_error() {
     builder(&path).build().unwrap();
 }
 
+/// A file where a directory should be is the same error, however the path is written
+/// (Windows takes `/` too), and the SDK makes no directory.
+#[tokio::test]
+async fn a_file_in_the_place_of_the_directory_is_the_same_error() {
+    let beside = temp_file("lock-not-a-directory");
+    let dir = beside.parent().unwrap();
+    std::fs::write(dir.join("file"), "kept").unwrap();
+    let (lines, _logs) = log_lines();
+    let text = dir.to_str().unwrap();
+    let mut paths: Vec<PathBuf> = [
+        "file/state.json",
+        "file/",
+        "file/sub/state.json",
+        "new/state.json",
+        "new/",
+    ]
+    .iter()
+    .map(|end| format!("{text}/{end}").into())
+    .collect();
+    paths.push(dir.join("file").join("state.json"));
+    for path in paths {
+        for error in [
+            builder(&path).build().unwrap_err(),
+            builder(&path).build_within(LONG).await.unwrap_err(),
+        ] {
+            assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+            let error = error.to_string();
+            assert!(
+                error.contains("directory does not exist"),
+                "{path:?}: {error}"
+            );
+            assert!(!error.contains(text), "{error}");
+        }
+    }
+    assert!(lines.0.lock().unwrap().is_empty());
+    assert!(!dir.join("new").exists());
+    assert_eq!(std::fs::read(dir.join("file")).unwrap(), b"kept");
+}
+
 #[test]
 fn the_future_of_build_async_is_send() {
     fn send(_: impl Send) {}
