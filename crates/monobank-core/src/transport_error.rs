@@ -1,8 +1,10 @@
 //! What went wrong below HTTP: no answer, or no complete one.
 
 use alloc::boxed::Box;
+use alloc::string::{String, ToString as _};
 use core::fmt;
 
+use crate::error::write_found;
 use crate::wire::StatusCode;
 
 /// The error of the HTTP library, kept for the `source()` chain only.
@@ -53,7 +55,13 @@ pub struct TransportError {
     source: Option<Source>,
 }
 
-struct Note(&'static str);
+struct Note {
+    /// That the action may have been done.
+    text: &'static str,
+    /// The bank's code and the id of what was made, from the part of the answer that came.
+    code: Option<(&'static str, String)>,
+    id: Option<(&'static str, String)>,
+}
 
 /// What failed. Flags rather than one value: a connect that timed out is both.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -135,11 +143,42 @@ impl TransportError {
         self.kind.body
     }
 
-    /// Marks a call that changes something and whose outcome is unknown: `note` ends the
-    /// text.
+    /// The bank's id of what the call made or changed (an invoice, a payment), when the answer
+    /// broke off but the part that came has it: read its state by this id before you repeat the
+    /// call. Only calls whose answer names it fill it in, and only when the id is no secret.
+    /// `Display` ends with it.
+    #[must_use]
+    pub fn id(&self) -> Option<&str> {
+        let (_, id) = self.note.as_ref()?.id.as_ref()?;
+        Some(id)
+    }
+
+    /// Says that the action may have been done, in the words of `note`.
     #[cfg(any(feature = "tokio", feature = "blocking"))]
-    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
-        self.note = Some(Box::new(Note(note)));
+    pub(crate) fn left_open(mut self, note: &'static str) -> Self {
+        self.note = Some(Box::new(Note {
+            text: note,
+            code: None,
+            id: None,
+        }));
+        self
+    }
+
+    /// Whether the text says that the action may have been done.
+    pub(crate) fn is_left_open(&self) -> bool {
+        self.note.is_some()
+    }
+
+    /// Adds what the part of the answer that came says, after [`left_open`](Self::left_open).
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn with_found(
+        mut self,
+        code: Option<(&'static str, String)>,
+        id: Option<(&'static str, String)>,
+    ) -> Self {
+        if let Some(note) = &mut self.note {
+            (note.code, note.id) = (code, id);
+        }
         self
     }
 
@@ -182,7 +221,7 @@ impl TransportError {
             kind,
             status: None,
             note: None,
-            source: Some(Box::new(error.without_url())),
+            source: Some(bounded(Box::new(error.without_url()))),
         }
     }
 
@@ -206,7 +245,7 @@ impl TransportError {
             },
             status: None,
             note: None,
-            source: Some(Box::new(error.without_url())),
+            source: Some(bounded(Box::new(error.without_url()))),
         }
     }
 
@@ -295,7 +334,7 @@ impl TransportError {
                 true,
             ),
         };
-        let source: Option<Source> = if keep { Some(Box::new(error)) } else { None };
+        let source = keep.then(|| bounded(Box::new(error)));
         Self {
             kind,
             status: None,
@@ -335,7 +374,7 @@ impl TransportError {
             },
             status: None,
             note: None,
-            source: Some(Box::new(error)),
+            source: Some(bounded(Box::new(error))),
         }
     }
 
@@ -412,7 +451,8 @@ impl fmt::Display for TransportError {
             None => f.write_str(self.message())?,
         }
         if let Some(note) = &self.note {
-            write!(f, "; {}", note.0)?;
+            write!(f, "; {}", note.text)?;
+            write_found(f, note.code.as_ref(), note.id.as_ref())?;
         }
         Ok(())
     }
@@ -429,6 +469,7 @@ impl fmt::Debug for TransportError {
             .field("status", &self.status)
             .field("setup", &k.setup)
             .field("redirected", &k.redirected)
+            .field("id", &self.id())
             // The library's error without its URL (see `from_reqwest`).
             .field("source", &self.source)
             .finish()
@@ -441,6 +482,53 @@ impl core::error::Error for TransportError {
         Some(source)
     }
 }
+
+/// The most bytes the texts of a cause may have, its own causes included.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+const MAX_CAUSE: usize = 1024;
+
+/// `source` as it is, unless what it prints is too long for a log or quotes a `Location`: a
+/// library's error may hold what the host sent. Then its text alone, cut.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+fn bounded(source: Source) -> Source {
+    let mut text = String::new();
+    let mut next: Option<&(dyn core::error::Error + 'static)> = Some(&*source);
+    while let Some(error) = next {
+        if !text.is_empty() {
+            text.push_str(": ");
+        }
+        text.push_str(&error.to_string());
+        next = error.source();
+    }
+    if text.to_ascii_lowercase().contains("location header") {
+        return Box::new(Cause("the Location header cannot be read".to_string()));
+    }
+    if text.len() <= MAX_CAUSE {
+        return source;
+    }
+    let end = (0..=MAX_CAUSE)
+        .rev()
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or_default();
+    text.truncate(end);
+    text.push('…');
+    Box::new(Cause(text))
+}
+
+/// The text of a library's error in its place.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+#[derive(Debug)]
+struct Cause(String);
+
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+impl core::error::Error for Cause {}
 
 /// The error of looking up a host name or of connecting, inside the `io::Error` ureq
 /// carries it in, so [`TransportError::from_ureq`] knows that nothing was sent.
@@ -594,6 +682,40 @@ mod tests {
         };
         assert!(!error.is_retryable(false));
         assert!(error.is_retryable(true));
+    }
+
+    // What a host or a proxy sent may be quoted in the library's error, at any length.
+    #[cfg(feature = "blocking")]
+    #[test]
+    fn the_text_of_the_cause_is_bounded_and_quotes_no_location() {
+        let all = |error: &TransportError| {
+            let mut text = format!("{error} {error:?}");
+            let mut cause = error.source();
+            while let Some(error) = cause {
+                fmt::Write::write_fmt(&mut text, format_args!(" {error} {error:?}")).unwrap();
+                cause = error.source();
+            }
+            text
+        };
+        let long = "я".repeat(100_000);
+        let nested = std::io::Error::other(std::io::Error::other(long.clone()));
+        for error in [
+            TransportError::from_ureq(ureq::Error::Io(std::io::Error::other(long))),
+            TransportError::from_ureq_body(nested),
+        ] {
+            let text = all(&error);
+            assert!(text.len() < 10_000, "{}", text.len());
+            assert!(text.contains("яяя") && text.contains('…'), "{text}");
+        }
+        // A short one stays as it is.
+        let short = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        let error = TransportError::from_ureq_body(short);
+        assert!(error.source().unwrap().is::<std::io::Error>());
+
+        let location = std::io::Error::other("location header is malformed: /SECRET");
+        let error = TransportError::from_ureq(ureq::Error::Io(location));
+        assert!(!all(&error).contains("SECRET"), "{}", all(&error));
+        assert!(all(&error).contains("Location"), "{}", all(&error));
     }
 
     #[test]

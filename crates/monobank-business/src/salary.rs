@@ -1169,12 +1169,9 @@ endpoints! {
     ///
     /// `key` must be a UUID ([`IdempotencyKey::new`]; the spec types it `format:
     /// uuid`). A repeat with the same key does not create a second registry, so the
-    /// SDK repeats the call itself after a network error or a 5xx. After
-    /// [`Error::Transport`](crate::Error::Transport),
-    /// [`Error::Api`](crate::Error::Api) with a 5xx status that outlived the retries,
-    /// [`Error::Decode`](crate::Error::Decode) or
-    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge) the bank may have the
-    /// registry: call again **with the same key**. A new key makes a second registry.
+    /// SDK repeats the call itself after a network error or a 5xx. If
+    /// [`Error::may_have_been_done`](crate::Error::may_have_been_done) is true for the error
+    /// that remains, the bank may have the registry: call again **with the same key**. A new key makes a second registry.
     ///
     /// The spec states no limit on the recipients of this call. A large registry can
     /// be uploaded in parts with
@@ -1336,11 +1333,9 @@ endpoints! {
     ///
     /// `key` must be a UUID, one per batch: a repeat of the batch with the same key
     /// does not add it twice, so the SDK repeats the call itself after a network
-    /// error or a 5xx. After [`Error::Transport`](crate::Error::Transport),
-    /// [`Error::Api`](crate::Error::Api) with a 5xx status that outlived the retries,
-    /// [`Error::Decode`](crate::Error::Decode) or
-    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge) the bank may have the
-    /// batch: send it again **with the same key**. A new key may add it twice.
+    /// error or a 5xx. If
+    /// [`Error::may_have_been_done`](crate::Error::may_have_been_done) is true for the error
+    /// that remains, the bank may have the batch: send it again **with the same key**. A new key may add it twice.
     ///
     /// # Errors
     ///

@@ -341,13 +341,10 @@ endpoints! {
     /// ([`IdempotencyKey::new`]) and keep it until you know the outcome. With the key
     /// the SDK repeats the call itself after a network error or a 5xx.
     ///
-    /// When the call returns an error after the request was sent
-    /// ([`Error::Transport`](crate::Error::Transport),
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx status that outlived the retries, a
-    /// 200 with an `errCode`, or a 4xx to a repeat after an attempt that may have arrived,
-    /// [`Error::Decode`](crate::Error::Decode),
-    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge)), the bank may have
-    /// the payment: call again **with the same key**, or look it up with
+    /// When [`Error::may_have_been_done`](crate::Error::may_have_been_done) is true for the
+    /// call's error (no answer, a 5xx that outlived the retries, a 200 that is a refusal or
+    /// cannot be read, a 4xx to a repeat after an attempt that may have arrived), the bank may
+    /// have the payment: call again **with the same key**, or look it up with
     /// [`payment_state_by_reference`](crate::LinkClient::payment_state_by_reference). Never retry
     /// with a new key: that is a second payment.
     ///

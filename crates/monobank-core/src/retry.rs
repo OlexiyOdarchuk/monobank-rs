@@ -213,6 +213,8 @@ const SHORTEST_HINT: Duration = Duration::from_millis(50);
 pub(crate) enum Attempt<T> {
     /// Final: success, or a failure that repeating would not fix.
     Done(Result<T>),
+    /// Nothing was sent: the request could not be signed or built.
+    NotSent(Error),
     /// A temporary failure; `hint` is the wait the server asked for.
     Retry {
         error: Error,
@@ -236,6 +238,8 @@ pub(crate) struct Retries<'a> {
 pub(crate) enum Next<T> {
     /// Return this.
     Done(Result<T>),
+    /// Return the failure before this attempt, or this one if it was the first.
+    NotSent(Error),
     /// Wait this long, then ask the rate limiter and make the next attempt. `failed` is
     /// what the attempt came to: the call's error if the limiter cannot decide.
     Wait { wait: Duration, failed: Error },
@@ -265,6 +269,21 @@ fn refused(limiter: Error, failed: Option<Error>) -> Error {
     failed
 }
 
+/// The call's error when an attempt could not be signed or built: that of the attempt before,
+/// if there was one, as in [`refused`]. An authorizer may be the user's, so its error is not
+/// logged.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+fn not_sent(error: Error, failed: Option<Error>) -> Error {
+    let Some(failed) = failed else {
+        return error;
+    };
+    tracing::warn!(
+        "the repeat could not be signed or built: the request is not repeated, and the call \
+         returns the failure before it"
+    );
+    failed
+}
+
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 impl<'a> Retries<'a> {
     pub(crate) fn new(policy: &'a RetryPolicy) -> Self {
@@ -281,6 +300,7 @@ impl<'a> Retries<'a> {
     pub(crate) fn after<T>(&mut self, attempt: Attempt<T>, random: u64) -> Next<T> {
         let (error, status, hint) = match attempt {
             Attempt::Done(result) => return Next::Done(result),
+            Attempt::NotSent(error) => return Next::NotSent(error),
             Attempt::Retry {
                 error,
                 status,
@@ -359,6 +379,7 @@ where
         }
         match retries.after(attempt(retries.number()).await, random()) {
             Next::Done(result) => return result,
+            Next::NotSent(error) => return Err(not_sent(error, before)),
             Next::Wait { wait, failed } => {
                 sleep(wait).await;
                 before = Some(failed);
@@ -396,6 +417,7 @@ fn run_blocking_using<T>(
         }
         match retries.after(attempt(retries.number()), random()) {
             Next::Done(result) => return result,
+            Next::NotSent(error) => return Err(not_sent(error, before)),
             Next::Wait { wait, failed } => {
                 sleep(wait);
                 before = Some(failed);
@@ -445,17 +467,27 @@ pub fn is_retryable_status(status: StatusCode) -> bool {
 
 /// A server-supplied wait: `Retry-After` (seconds or an HTTP date), else corp-api's
 /// `X-Rate-Limit-Retry-After-Seconds` (seconds).
+///
+/// A date is measured from the `Date` of the same answer, so this machine's clock does not
+/// matter; from `now` only if the answer has no `Date` that can be read.
 #[doc(hidden)]
 #[must_use]
 pub fn retry_after(headers: &Headers, now: Option<jiff::Timestamp>) -> Option<Duration> {
     let header = |name| headers.get_str(name).map(str::trim);
     header("retry-after")
         .and_then(|value| {
-            delay_seconds(value).or_else(|| now.and_then(|now| until_http_date(value, now)))
+            delay_seconds(value).or_else(|| {
+                let sent = header("date").and_then(|date| http_date(date, A_KNOWN_YEAR));
+                until_http_date(value, sent.or(now)?)
+            })
         })
         .or_else(|| header("x-rate-limit-retry-after-seconds").and_then(delay_seconds))
         .map(|wait| wait.min(LONGEST_HINT))
 }
+
+/// 2026-01-01T00:00:00Z: tells the century of a `Date` with a year of two digits, which this
+/// machine's clock must not decide.
+const A_KNOWN_YEAR: jiff::Timestamp = jiff::Timestamp::constant(1_767_225_600, 0);
 
 /// The longest wait [`retry_after`] tells. A longer one means the same to a caller, and
 /// this one can be added to a clock or stored without an overflow.
@@ -689,6 +721,45 @@ mod tests {
         assert_eq!(RetryPolicy::none().attempts(), 1);
         assert_eq!(RetryPolicy::default().max_attempts(0).attempts(), 1);
         assert_eq!(RetryPolicy::default().attempts(), 3);
+    }
+
+    // The bank's clock against itself: this machine's may be anywhere.
+    #[test]
+    fn a_date_is_measured_from_the_date_of_the_same_answer() {
+        let at = |seconds| jiff::Timestamp::from_second(seconds).unwrap();
+        // 1970-01-01, 2100-01-01, none.
+        for clock in [Some(at(0)), Some(at(4_102_444_800)), None] {
+            let wait = |date: &str, until: &str| {
+                let mut headers = headers("retry-after", until);
+                headers.insert("date", String::from(date));
+                super::retry_after(&headers, clock)
+            };
+            let seconds = |s| Some(Duration::from_secs(s));
+            let date = "Thu, 01 Jan 2026 00:00:00 GMT";
+            for (until, expected) in [
+                ("Thu, 01 Jan 2026 00:01:40 GMT", seconds(100)),
+                ("Thursday, 01-Jan-26 00:01:40 GMT", seconds(100)),
+                ("Thu Jan  1 00:01:40 2026", seconds(100)),
+                ("Wed, 31 Dec 2025 23:59:59 GMT", seconds(0)),
+                (date, seconds(0)),
+                // The same cap as for a number.
+                ("Fri, 01 Jan 2027 00:00:00 GMT", seconds(86_400)),
+                ("7", seconds(7)),
+                ("soon", None),
+            ] {
+                assert_eq!(wait(date, until), expected, "{clock:?} {until}");
+            }
+            let old = wait(
+                "Thursday, 01-Jan-26 00:00:00 GMT",
+                "Thu, 01 Jan 2026 00:01:40 GMT",
+            );
+            assert_eq!(old, seconds(100), "{clock:?}");
+        }
+        // Without a date that can be read only the clock is left.
+        let mut unread = headers("retry-after", "Thu, 01 Jan 2026 00:01:40 GMT");
+        unread.insert("date", String::from("today"));
+        assert_eq!(retry_after(&unread), Some(Duration::from_secs(100)));
+        assert_eq!(super::retry_after(&unread, None), None);
     }
 
     #[test]

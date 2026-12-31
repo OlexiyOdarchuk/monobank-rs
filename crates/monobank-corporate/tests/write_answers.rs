@@ -7,7 +7,7 @@ mod support;
 
 use std::path::Path;
 
-use monobank_core::write_answers::{Bank, Repeat::Never, Reply, Table, hides_what_was_made};
+use monobank_core::write_answers::{Bank, Repeat::Never, Table};
 use monobank_corporate::signature::{Document, DocumentType, SignatureRequest, SignatureRequestId};
 use monobank_corporate::{
     AccessRequest, Client, CompanyUpdate, Registration, RequestId, SendId, blocking,
@@ -67,34 +67,10 @@ async fn every_write_says_whether_it_may_have_been_done() {
         &["registration_status"],
     );
 
-    // The bank refuses, but sends the id of what it made. It opens a person's data or names
-    // their signature, so it is in the body alone, whatever else is wrong with the answer.
-    let answers = |field: &str| {
-        let refusal = format!(r#"{{"errCode":"X","errText":"no","{field}":"made-1"}}"#);
-        let broken = format!(r#"{{"{field}":"made-1","acceptUrl":7,"deeplink":7}}"#);
-        [
-            Reply::new(200, refusal.as_str()),
-            Reply::new(200, refusal.as_str()).cut(),
-            Reply::new(202, broken.as_str()),
-            Reply::new(400, broken.as_str()),
-            Reply::new(500, refusal),
-            Reply::new(200, broken),
-        ]
-    };
-    macro_rules! hidden {
-        ($($call:ident($arg:expr), $field:literal;)*) => {$(
-            for reply in answers($field) {
-                for (_, result, _) in monobank_core::__with_both!(bank,
-                    std::slice::from_ref(&reply), client, blocking; $call($arg))
-                {
-                    hides_what_was_made(&result);
-                }
-            }
-        )*};
-    }
-    hidden!(
-        request_access(&access), "tokenRequestId";
-        request_access(&jars), "tokenRequestId";
-        create_signature(&signature), "requestId";
+    // It opens a person's data or names their signature.
+    monobank_core::__hides_what_was_made!(bank, client, blocking, 200;
+        request_access(&access) => "tokenRequestId";
+        request_access(&jars) => "tokenRequestId";
+        create_signature(&signature) => "requestId";
     );
 }

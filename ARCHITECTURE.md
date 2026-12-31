@@ -499,7 +499,8 @@ pub enum Error {
 
 `ApiError` has status, method, route (the path template, shown by `Display`/`Debug`),
 path (filled in, no query; only through `path()`, as ids can identify a person), `description`
-(`errorDescription` / `errText` / `message`), `code` (`errorCode` / `errCode`),
+(`errorDescription` / `errText` / `message`), `code` (the first of `errorCode` and `errCode`
+that is not empty; a value that is neither text nor a number is told by its field's name only),
 `trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, `id` (the bank's id
 of what a call made, from a success that is a refusal or has a status the call does not
 expect; only for the calls that name its field with `Call::with_answer_id`, by the rules and
@@ -527,6 +528,12 @@ body and the query string, so logging an error is safe; the body is reachable th
 method, route template, status, serde's category, line and column; serde's own message
 quotes the offending value (an IBAN, a name), so it is only behind
 `DecodeError::serde_error()` and not in the `source()` chain.
+
+`Error::may_have_been_done()` (agreed with go-monobank-sdk, `MayHaveBeenDone`, 2026-12-31) tells
+a program what the text tells a person: a call that changes something may have done it. One
+place sets both (`ApiRequest`'s note and `left_open` of the errors), so they cannot differ, and
+the tables of `tests/write_answers.rs` check it. Always false for a read and when nothing was
+sent.
 
 Values the bank may extend (statuses, types) are enums with an `Unknown(String)` variant
 from a small `string_enum!` macro, so a new value from the bank is not a decode error.
@@ -573,21 +580,25 @@ size, and the limit also counts what a user's HTTP client decompresses.
   that the model reads, the call succeeds: the data is whole and only the end of the
   transfer is missing (agreed with go-monobank-sdk, 2026-12-30). A bare number, `true` or
   `null` does not count, as it does not show its end. The same holds for a
-  write that reads no answer (`Call::empty`). Without a complete
+  write that reads no answer (`Call::empty`). Otherwise the whole values in the part that came
+  (`read_start`: at the top and one object deep; a number at the very end may be cut and does not
+  count) still give the error the bank's code and the id of what was made (`TransportError::id`),
+  never the result. Without a complete
   value, also when nothing of an announced body came, it is the error: what is lost could
   have been an `errCode`. A body that is really empty (`Content-Length: 0`, a finished chunked
   one, 204) is a success. An answer past the size limit is not asked again; to a write its
   error says that the operation may have been done.
 - A refusal the bank sends with a success status (`ApiError::is_refusal`; one rule for reads
   and writes, whole bodies and ones that broke off after it, #453, 2026-12-31): an object
-  with an `errCode` that is not empty is an `ApiError` with that status, whatever stands
-  beside it. The rule is the default, so no new call can forget it: a model whose fields may
+  with an `errCode`, `errorCode` or `errorDescription` that is not empty is an `ApiError` with
+  that status, whatever stands beside it. Empty is `null`, a blank text, `false`, and a list or
+  an object with nothing but these in it; a number never is, 0 included. The rule is the default, so no new call can forget it: a model whose fields may
   all be missing would read `{"errCode":"X","message":"no"}` as an empty answer, such as an
   access without an end. Only a call whose answer has an `errCode` of its own opts out with
   `Call::with_code_in_data`: acquiring's `invoice_status`, `sync_payment`, `payment_direct`
   and `wallet_payment`, whose answers explain a payment by the code (agreed with
   go-monobank-sdk, 2026-12-31; before that every write that makes something did, and the code
-  beside a readable answer was lost). The other writes keep the id of what was made in the
+  beside a readable answer was lost); that is for `errCode` only. The other writes keep the id of what was made in the
   error, `ApiError::id`. An `errCode` in a success to a write leaves open whether it was done, and the
   text says so, unless the answer itself says that nothing was done
   (`Call::with_nothing_done`): a company registration with the status `FAILED`. For the four it is a refusal if no other
@@ -645,7 +656,7 @@ size, and the limit also counts what a user's HTTP client decompresses.
   crate's note for a list; a 404 with any other body (a gateway's page, one that breaks
   off) is `Error::Api` 404 saying the outcome is unknown; another 4xx keeps its status and
   says the earlier attempt may have been carried out. A first answer is never changed.
-- An outcome left unknown is said in the error's text: for a request whose class is not
+- An outcome left unknown is said in the error's text and by `Error::may_have_been_done`: for a request whose class is not
   `Safe`, or marked with `ApiRequest::changes_state`, when the answer breaks off, times
   out, is past the size limit or cannot be read, and on 408, 5xx or a success the
   request does not expect. A 429 is a refusal, as any other 4xx: the bank did not carry
@@ -656,7 +667,9 @@ size, and the limit also counts what a user's HTTP client decompresses.
   corp-api's `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default
   3 attempts. A wait the bank names is at least 50 ms (`0`, or a date in the past, would
   spend the attempts at once), and one is read in seconds, with any number of digits, or
-  as a date in any of the three forms of RFC 9110. `retry_after` tells at most 24 hours.
+  as a date in any of the three forms of RFC 9110. A date is measured from the `Date` of the
+  same answer, so a wrong clock here does not matter; from our clock only without a readable
+  `Date`. `retry_after` tells at most 24 hours.
   If the bank asks for a longer wait than the cap, the SDK does not wait a
   shorter time (it would only get another 429): it returns the `ApiError` with
   `retry_after`. `RetryPolicy::none()` turns retries off.
@@ -1434,9 +1447,11 @@ a known error format) and `new-field` (a key the model does not have).
   webhooks DER only.
 - No `unsafe` (`#![forbid(unsafe_code)]` in every crate).
 - Logs: no tokens, no bodies, no query strings, no personal data. One span per call,
-  `monobank.request`, with the method, the route template (no ids), status and attempt;
-  a `debug` event per retry. The HTTP library's error inside `TransportError` has its
-  URL removed; `Display` and `Debug` of `TransportError` never show a URL.
+  `monobank.request`, with the method, the route template (no ids), status, attempt, outcome
+  (`ok` or the kind of the error) and `otel.status_code`; a new attempt sets the status to 0,
+  as `tracing` cannot empty a field. A `debug` event per retry. The HTTP library's error inside `TransportError` has its
+  URL removed, and is replaced by its text, cut, when that is past 1 KiB, or by a fixed text
+  when it quotes a `Location`; `Display` and `Debug` of `TransportError` never show a URL.
 
 ### Money and time
 
@@ -2528,12 +2543,13 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
 | A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (next row). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
-| A 2xx whose body is a refusal: a non-empty `errCode`, whatever stands beside it; for an acquiring invoice and the three calls that charge a card (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read and that has no id | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
+| A 2xx whose body is a refusal: a non-empty `errCode`, `errorCode` or `errorDescription`, whatever stands beside it; an `errCode` for an acquiring invoice and the three calls that charge a card (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read and that has no id | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) an empty body and any other whole JSON value are a success: `{}`, an `errCode` that is `null` or empty. Anything else (a page, plain text) is `Error::Decode` that says that the action may have been done. |
 | The connection is reset, or TLS closed without `close_notify`, in a body | As a body that breaks off, in both clients, also when the body has no length. Except on Windows with `native-tls`: there both take TLS closed without `close_notify` for the end of a body without a length. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |
 | 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. A refusal: the bank did not carry the request out, so a write's error does not say that it may have been done, unless an earlier attempt may have reached the bank. |
 | Own rate limiter's store down | Before the first attempt `Error::RateLimiter`, nothing sent; before a repeat the failure that caused the repeat, and a `warn` event. |
+| A repeat cannot be signed or built | The failure that caused the repeat, with what it says of the outcome, and a `warn` event; before the first attempt the error itself, nothing sent. |
 | 403 with HTML, or a body neither blank nor JSON | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
 | 400 `VPN_BLOCKED` | `is_vpn_blocked()`, never retried. Try another network. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
@@ -2565,7 +2581,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   signatures round-trip).
 - Every call that changes something: `tests/write_answers.rs` of its crate runs it through
   both clients against each kind of answer and checks the kind of the error, whether it says
-  that the action may have been done, the number of requests and the idempotency key. The
+  that the action may have been done (in its text and by `may_have_been_done`), the number of requests and the idempotency key. The
   rules are written once, in core's hidden `write_answers` (feature `__report-names`); a call
   of the source that is not in the table or among the reads fails the test.
 - Every endpoint: a `wiremock` test that checks method, path, query, headers, body JSON

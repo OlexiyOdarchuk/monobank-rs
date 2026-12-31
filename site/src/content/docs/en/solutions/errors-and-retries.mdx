@@ -75,12 +75,17 @@ that changes something: the bank has handled it.
 If a complete JSON answer came before the break, a call that changes something succeeds:
 only the end of the transfer is missing.
 
+If the part of such an answer that came has the id of what was made, or the bank's code, the
+error's text has them, and `TransportError::id()` returns the id.
+
 An error status is `Error::Api` even when its body broke off. A call that returns nothing
-succeeds with an empty body, but not when the body broke off before a complete JSON answer:
+succeeds with an empty body or any JSON that is no refusal; a page or plain text instead is
+`Error::Decode`. An empty body is no success when the body broke off before a complete JSON answer:
 what is lost may be a refusal, so the error is `Transport` with `is_body()`.
 
-The bank can also refuse with a success status and an `errCode`. That is `Error::Api` with
-that status, whatever else the answer has. Only acquiring's `invoice_status`,
+The bank can also refuse with a success status: an `errCode`, `errorCode` or
+`errorDescription` that is not empty makes the answer `Error::Api` with that status, whatever
+else it has. Only acquiring's `invoice_status`,
 `sync_payment`, `payment_direct` and `wallet_payment` read an `errCode` beside their data,
 into `err_code`: a failed payment says so why it failed.
 
@@ -144,15 +149,19 @@ does, and the retries then wait for it too.
 
 For a payment or another call that changes something at the bank:
 
-- If a mutating call returns `Transport`, a 408 or a `5xx`, **the bank may have done the
-  work.** Look the object up (the invoice, the payment) before you send it again. A 429 is
-  a refusal, as any other `4xx`: the bank did not carry the request out. If an earlier
-  attempt of the same call may have reached the bank, the error's text says so.
+- If `Error::may_have_been_done()` is `true`, **the bank may have done the work.** Look the
+  object up (the invoice, the payment) before you send it again. It is so after an answer
+  that was lost or cannot be read, a 408, a `5xx` and a refusal with a success status, and
+  after any error if an earlier attempt of the same call may have reached the bank. The
+  error's text says the same.
+- `false` means that the bank did not carry the request out: it refused (a 429 or another
+  `4xx`), or nothing was sent. For a read it is always `false`.
 - Calls that take an `IdempotencyKey` make a repeat safe: the bank remembers the key with
   the result, and a second request with the same key returns the first result. Make one key
   per operation, **store it with the operation**, and send the same key when you repeat
   it after a restart. With a key, the SDK also retries by itself.
-- A `Decode` error on a mutating call means the call succeeded. Do not repeat it.
+- A `Decode` error on a mutating call means a success status with an answer that cannot be
+  read: the work is most likely done. Do not repeat it until you have looked.
 
 ## Where errors come from, in order
 

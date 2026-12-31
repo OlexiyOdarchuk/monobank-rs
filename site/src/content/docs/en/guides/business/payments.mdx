@@ -78,9 +78,9 @@ Make one `IdempotencyKey` per payment and store it with the `externalReference` 
 sending. A key of your own is any text of 3 to 256 characters (spaces and Cyrillic
 included) with no whitespace at its ends and no control characters; it is sent as its
 UTF-8 bytes. The bank takes a repeat with the same key as the same payment, so the SDK
-repeats the call itself after a network error or a 5xx. If the call still returns
-`Error::Transport`, a 5xx, `Error::Decode` or `Error::ResponseTooLarge`, the bank may
-have the payment. Then either call again **with the same key**, or find the payment by
+repeats the call itself after a network error or a 5xx. If the call still returns an
+error, ask `Error::may_have_been_done`: `true` means that the bank may have the payment.
+Then either call again **with the same key**, or find the payment by
 its `externalReference` (step 4). A new key makes a second payment. So the example
 prints the reference and the key before sending, and `prepare <reference> <key>` sends
 the same payment again.
@@ -125,7 +125,7 @@ bank left it out. `amount()` gives `Money` when the row's currency is known.
 | `Error::Api` 403 | A wrong token, or a token without the right to pay |
 | `Error::Api` 404 | Not the company's account; for `statement_payment`, not in the statement yet |
 | `Error::Api` 429 | The company's request limit is spent; the client's retries wait for `X-Rate-Limit-Retry-After-Seconds` |
-| A 5xx, `Error::Transport`, `Error::Decode` after `prepare_payment` | The bank may have the payment: the same key, or a lookup by `externalReference` |
+| `Error::may_have_been_done()` is true after `prepare_payment` (a 5xx, `Error::Transport`, `Error::Decode`...) | The bank may have the payment: the same key, or a lookup by `externalReference` |
 
 `Debug` of a payment hides the purpose and the receiver's code, shows the first letter of
 the name and only the country and the last 4 characters of an IBAN. So logging it with

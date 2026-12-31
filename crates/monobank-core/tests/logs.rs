@@ -251,6 +251,21 @@ async fn nothing_private_in_logs() {
 
     let lines = capture.lines.lock().unwrap().clone();
     let all = lines.join("\n");
+    // How each call ended: a good one, 503 three times, 400, no connection.
+    let recorded = |field: &str| -> Vec<&str> {
+        let start = format!("record: {field}=");
+        lines
+            .iter()
+            .filter_map(|line| line.strip_prefix(&start))
+            .collect()
+    };
+    let kinds = [r#""ok""#, r#""api""#, r#""api""#, r#""transport""#];
+    assert_eq!(recorded("outcome"), kinds);
+    let codes = [r#""OK""#, r#""ERROR""#, r#""ERROR""#, r#""ERROR""#];
+    assert_eq!(recorded("otel.status_code"), codes);
+    // A new attempt takes the status of the one before away: 0 until it has its own.
+    let statuses = ["200", "503", "0", "503", "0", "503", "400", "0", "0"];
+    assert_eq!(recorded("status"), statuses);
     // The span is there, with what it should have.
     assert!(
         all.contains("span monobank.request: method=POST path=\"/ok/{id}\""),

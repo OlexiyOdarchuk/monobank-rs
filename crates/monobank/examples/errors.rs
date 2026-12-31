@@ -67,13 +67,14 @@ enum RefundNext {
     Report,
 }
 
-/// The decision from the status and the bank's `errCode`, the parts worth branching on.
-fn refund_next(status: u16, code: Option<&str>) -> RefundNext {
+/// The decision from whether the refund may have been done, the status and the bank's
+/// `errCode`, the parts worth branching on.
+fn refund_next(may_be_done: bool, status: u16, code: Option<&str>) -> RefundNext {
     match code {
         // The one 5xx that says that nothing was refunded.
         Some(acquiring_code::CANCEL_NOT_AVAILABLE) if status == 500 => RefundNext::NotRefundable,
-        // These leave the refund open whatever the code says: an `errCode` in a 2xx too.
-        _ if matches!(status, 200..=299 | 408 | 500..=599) => RefundNext::ReadInvoiceFirst,
+        // Whatever the code says: an `errCode` in a 2xx leaves the refund open too.
+        _ if may_be_done => RefundNext::ReadInvoiceFirst,
         Some(acquiring_code::WRONG_CANCEL_AMOUNT) => RefundNext::CheckAmount,
         Some(acquiring_code::TOO_MANY_REQUESTS) => RefundNext::Wait,
         Some(acquiring_code::FORBIDDEN) => RefundNext::FixToken,
@@ -85,12 +86,11 @@ fn refund_next(status: u16, code: Option<&str>) -> RefundNext {
 }
 
 fn after_refund(error: &Error) -> RefundNext {
+    let may_be_done = error.may_have_been_done();
     match error {
-        Error::Api(api) => refund_next(api.status().as_u16(), api.code()),
+        Error::Api(api) => refund_next(may_be_done, api.status().as_u16(), api.code()),
         // No answer, or one that could not be read.
-        Error::Transport(_) | Error::Decode(_) | Error::ResponseTooLarge(_) => {
-            RefundNext::ReadInvoiceFirst
-        }
+        _ if may_be_done => RefundNext::ReadInvoiceFirst,
         _ => RefundNext::Report,
     }
 }
@@ -166,29 +166,35 @@ mod tests {
     #[test]
     fn refund_codes() {
         assert_eq!(
-            refund_next(400, Some("WRONG_CANCEL_AMOUNT")),
+            refund_next(false, 400, Some("WRONG_CANCEL_AMOUNT")),
             RefundNext::CheckAmount
         );
         assert_eq!(
-            refund_next(500, Some("CANCEL_NOT_AVAILABLE")),
+            refund_next(true, 500, Some("CANCEL_NOT_AVAILABLE")),
             RefundNext::NotRefundable
         );
-        assert_eq!(refund_next(429, Some("TMR")), RefundNext::Wait);
-        assert_eq!(refund_next(403, Some("FORBIDDEN")), RefundNext::FixToken);
+        assert_eq!(refund_next(false, 429, Some("TMR")), RefundNext::Wait);
+        assert_eq!(
+            refund_next(false, 403, Some("FORBIDDEN")),
+            RefundNext::FixToken
+        );
     }
 
     #[test]
     fn refund_status_without_a_known_code() {
-        assert_eq!(refund_next(429, None), RefundNext::Wait);
+        assert_eq!(refund_next(false, 429, None), RefundNext::Wait);
         assert_eq!(
-            refund_next(403, Some("SOMETHING_NEW")),
+            refund_next(false, 403, Some("SOMETHING_NEW")),
             RefundNext::FixToken
         );
-        assert_eq!(refund_next(400, Some("BAD_REQUEST")), RefundNext::Report);
+        assert_eq!(
+            refund_next(false, 400, Some("BAD_REQUEST")),
+            RefundNext::Report
+        );
     }
 
-    // A success with an `errCode`, a 408 and a 5xx leave open whether the refund was made
-    // (`cancel_invoice`'s docs): a second one could pay the buyer twice.
+    // A second refund could pay the buyer twice. A 4xx is open after an earlier attempt that
+    // may have arrived.
     #[test]
     fn an_open_refund_is_looked_up_first() {
         for (status, code) in [
@@ -202,9 +208,11 @@ mod tests {
             (500, None),
             (500, Some("INTERNAL_ERROR")),
             (503, Some("TMR")),
+            (400, Some("WRONG_CANCEL_AMOUNT")),
+            (429, None),
         ] {
             assert_eq!(
-                refund_next(status, code),
+                refund_next(true, status, code),
                 RefundNext::ReadInvoiceFirst,
                 "{status} {code:?}"
             );

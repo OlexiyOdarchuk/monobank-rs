@@ -17,7 +17,7 @@ use monobank_acquiring::wallet::{WalletPaymentRequest, WalletPaymentSource};
 use monobank_acquiring::{
     CardToken, Client, Currency, Email, InitiationKind, InvoiceId, Money, blocking,
 };
-use monobank_core::write_answers::{Bank, Repeat::Never, Reply, Table, names_what_was_made};
+use monobank_core::write_answers::{Bank, Repeat::Never, Table};
 
 #[tokio::test]
 async fn every_write_says_whether_it_may_have_been_done() {
@@ -99,24 +99,14 @@ async fn every_write_says_whether_it_may_have_been_done() {
         &[],
     );
 
-    // The bank refuses, but sends the id of what it made.
-    macro_rules! named {
-        ($($call:ident($arg:expr), $field:literal, $made:literal;)*) => {$(
-            let made = [Reply::new(200, concat!(r#"{"errCode":"X","errText":"no","#, $made, "}"))];
-            for (_, result, _) in monobank_core::__with_both!(bank, &made, client, blocking;
-                $call($arg))
-            {
-                names_what_was_made(&result, $field);
-            }
-        )*};
-    }
-    named!(
-        create_invoice(&InvoiceRequest::new(price)), "invoiceId", r#""invoiceId":"made-1""#;
-        create_subscription(&SubscriptionRequest::new(price, Interval::months(1))),
-            "subscriptionId", r#""subscriptionId":"made-1""#;
-        monopay_import_key(&MonopayKeyImport::new("LS0t").name("shop")),
-            "result.keyId", r#""result":{"keyId":"made-1"}"#;
-        pos_cancel(&PosCancelRequest::new(Rrn::new("060189181768"), 4200)),
-            "tranId", r#""status":"ok","tranId":"made-1""#;
+    // The answer has no result, but the id of what was made.
+    monobank_core::__names_what_was_made!(bank, client, blocking, 200;
+        create_invoice(&InvoiceRequest::new(price)) => "invoiceId";
+        cancel_invoice(&CancelRequest::partial(id.clone(), 2100)) => "invoiceId";
+        finalize_invoice(&FinalizeRequest::new(id.clone(), 3000)) => "invoiceId";
+        create_subscription(&SubscriptionRequest::new(price, Interval::months(1))) =>
+            "subscriptionId";
+        monopay_import_key(&MonopayKeyImport::new("LS0t").name("shop")) => "result.keyId";
+        pos_cancel(&PosCancelRequest::new(Rrn::new("060189181768"), 4200)) => "tranId";
     );
 }

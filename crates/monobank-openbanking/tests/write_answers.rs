@@ -7,7 +7,7 @@ use std::path::Path;
 
 use jiff::civil::date;
 use monobank_core::write_answers::Repeat::{DeleteOne, Never};
-use monobank_core::write_answers::{Bank, Reply, Table, hides_what_was_made, names_what_was_made};
+use monobank_core::write_answers::{Bank, Table};
 use monobank_openbanking::consent::{
     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest, Recurrence,
 };
@@ -67,26 +67,14 @@ async fn every_write_says_whether_it_may_have_been_done() {
             Never, 201, r#"{"authorisationId":"a","scaStatus":"received"}"#;
     );
 
-    // The bank refuses, but sends the id of what it made. A consent's id is in the body only.
-    let made = [Reply::new(201, r#"{"errCode":"X","paymentId":"made-1"}"#)];
-    for (_, result, _) in
-        monobank_core::__with_both!(bank, &made, client, blocking; create_payment(PRODUCT, &order))
-    {
-        names_what_was_made(&result, "paymentId");
-    }
-    for (status, body) in [
-        (201, r#"{"errCode":"X","consentId":"made-1"}"#),
-        (201, r#"{"consentId":["made-1"]}"#),
-        (202, r#"{"consentId":"made-1"}"#),
-        (400, r#"{"consentId":"made-1"}"#),
-    ] {
-        let made = [Reply::new(status, body)];
-        for (_, result, _) in
-            monobank_core::__with_both!(bank, &made, client, blocking; create_consent(&access))
-        {
-            hides_what_was_made(&result);
-        }
-    }
+    // The answer has no result, but the id of what was made.
+    monobank_core::__names_what_was_made!(bank, client, blocking, 201;
+        create_payment(PRODUCT, &order) => "paymentId";
+    );
+    // A consent's id is in the body only.
+    monobank_core::__hides_what_was_made!(bank, client, blocking, 201;
+        create_consent(&access) => "consentId";
+    );
 
     let csr = Csr::from_base64("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0KTUlJQgotLS0tLUVORCBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0K").unwrap();
     let application = CertificateRequest::new(

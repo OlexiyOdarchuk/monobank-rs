@@ -230,8 +230,11 @@ fn qr_cart() {
         r#"{"qr_id":"qr-abc-123"}"#,
     );
     assert!(!call.request().is_replay_safe());
-    // No body in the spec: whatever comes is not read as JSON.
-    finish_json(call, 200, "not json").unwrap();
+    // No body in the spec: nothing or any JSON is a success, a page is not the bank's answer.
+    let again = calls::cancel_qr_cart(&QrId::new("qr-abc-123")).unwrap();
+    finish_json(again, 200, "").unwrap();
+    let error = finish_json(call, 200, "not json").unwrap_err();
+    assert!(error.may_have_been_done(), "{error}");
     assert!(calls::cancel_qr_cart(&QrId::new(" ")).is_err());
 }
 

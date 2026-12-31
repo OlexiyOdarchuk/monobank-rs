@@ -32,7 +32,7 @@ an acquiring token. Read it from the environment (`MONO_BUSINESS_TOKEN`). Exampl
   decimal text); `balance_money()` and `balance_in(currency)` give `Money`.
 - `prepare_payment`, `create_salary_registry` and `submit_salary_registry_batch` take an
   `IdempotencyKey`: one per payment or batch, stored before sending. The SDK repeats them with
-  the key; after an error that remains, call again with the same key, never a new one (a new key
+  the key; if `error.may_have_been_done()` for the error that remains, call again with the same key, never a new one (a new key
   is a second payment). The registry calls need a UUID key: `IdempotencyKey::new()`. A payment
   takes any key of 3 to 256 characters, without whitespace at its ends or control characters.
 - The four deletes are repeated after a lost connection, 429 and a temporary 5xx. For one

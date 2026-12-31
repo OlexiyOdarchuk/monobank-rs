@@ -383,7 +383,9 @@ impl ApiRequest {
         self.changes || self.retry != RetryClass::Safe
     }
 
-    /// The words of the call for an outcome left unknown: `None` for a read.
+    /// The words of the call for an outcome left unknown: `None` for a read. An error that
+    /// has them is the one whose [`Error::may_have_been_done`] is true: nothing else sets it,
+    /// so the text and the answer of that method cannot differ.
     pub(crate) fn unknown_note(&self) -> Option<&'static str> {
         if !self.is_write() {
             return None;
@@ -404,8 +406,9 @@ impl ApiRequest {
             return read;
         };
         read.map_err(|error| match error {
-            Error::Decode(e) if self.change_note.is_some() || !e.has_note() => {
-                Error::Decode(e.with_note(note))
+            Error::Decode(e) => {
+                let words = (self.change_note.is_some() || !e.has_note()).then_some(note);
+                Error::Decode(e.left_open(words))
             }
             other => other,
         })
@@ -550,7 +553,7 @@ impl ApiRequest {
         let mut error =
             ResponseTooLarge::new(self.method, self.route, status, self.read_limit(status));
         if let Some(note) = self.note_for(status) {
-            error = error.with_note(note);
+            error = error.left_open(note);
         }
         Error::ResponseTooLarge(error)
     }
@@ -568,13 +571,11 @@ impl ApiRequest {
     ) -> ApiError {
         let path = self.path().unwrap_or_else(|_| String::from(self.route));
         let mut error = ApiError::from_answer(self.method, self.route, &path, answer, now);
-        if let Some(field) = self.answer_id
-            && answer.status().is_success()
-        {
-            error = error.with_id_from(field, answer.body());
+        if answer.status().is_success() {
+            error = error.with_found_in(self.answer_id, answer.body());
         }
         match self.note_for(answer.status()) {
-            Some(note) if !self.says_nothing_done(answer) => error.with_note(note),
+            Some(note) if !self.says_nothing_done(answer) => error.left_open(note),
             _ => error,
         }
     }

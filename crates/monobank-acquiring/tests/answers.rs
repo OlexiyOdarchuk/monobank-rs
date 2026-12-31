@@ -571,10 +571,23 @@ fn without_an_answer() -> Vec<(Result<Call<()>>, &'static str)> {
 /// Item 15: a refusal in a 200 is an error, with its code; item 20: a 204 is a success.
 #[test]
 fn a_refusal_in_a_success_status_is_an_error_for_calls_without_an_answer() {
-    for (status, body) in [(200, ""), (200, "{}"), (200, " "), (200, "ok"), (204, "")] {
+    for (status, body) in [
+        (200, ""),
+        (200, "{}"),
+        (200, " "),
+        (200, "\"ok\""),
+        (204, ""),
+    ] {
         for (call, _) in without_an_answer() {
             assert!(answered(call, status, body).is_ok(), "{status} {body}");
         }
+    }
+    // Not the bank's answer, so it does not say that the call was done.
+    for (call, note) in without_an_answer() {
+        let error = answered(call, 200, "ok").unwrap_err();
+        assert!(matches!(error, Error::Decode(_)), "{error:?}");
+        assert!(error.to_string().contains(note), "{error}");
+        assert!(error.may_have_been_done());
     }
     for body in [
         r#"{"errCode":"NOT_FOUND","errText":"no such thing"}"#,

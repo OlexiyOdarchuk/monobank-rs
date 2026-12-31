@@ -642,7 +642,6 @@ fn a_page_that_is_not_a_jar_is_refused() {
     for body in [
         "{}",
         "[]",
-        r#"{"errorDescription":"internal error"}"#,
         // A person's page: the same names as a jar's, without the jar.
         r#"{"clientType":"person","name":"Тарас Ш.","avatar":"https://example.com/a.png","ownerName":"Тарас Ш.","currency":"980"}"#,
         r#"{"name":"Т","jarAmount":null,"jarGoal":null,"jarStatus":null,"extJarId":""}"#,
@@ -651,6 +650,10 @@ fn a_page_that_is_not_a_jar_is_refused() {
         assert!(matches!(error, Error::MissingData(_)), "{body}: {error:?}");
         assert!(!error.to_string().contains("Тарас"), "{error}");
     }
+    // A refusal, as in any other success.
+    let refused = page(r#"{"errorDescription":"internal error"}"#).unwrap_err();
+    let description = refused.api_error().and_then(|e| e.description());
+    assert_eq!(description, Some("internal error"));
     // Any field of a jar is enough.
     for body in [
         r#"{"extJarId":"2S9ehWkVCcYY4SdcXQw3HDHzpsCUq81d"}"#,

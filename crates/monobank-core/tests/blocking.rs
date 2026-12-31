@@ -1227,7 +1227,6 @@ async fn a_whole_refusal_in_a_success_is_an_api_error_without_an_answer_to_read(
     for (body, code) in [
         (r#"{"errCode":"X","errText":"no"}"#, Some("X")),
         (r#"{"errCode":null}"#, None),
-        ("<html>", None),
     ] {
         let whole = format!(
             "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
@@ -1355,10 +1354,19 @@ async fn a_reset_connection_is_not_the_end_of_a_body() {
         }
     }
     // Closed as it should be: the end.
-    for body in ["", r#"{"status":"ok"}"#, r#"{"cut"#] {
+    for (body, whole) in [
+        ("", true),
+        (r#"{"status":"ok"}"#, true),
+        (r#"{"cut"#, false),
+    ] {
         let script = vec![Script::Write(format!("{no_length}{body}").into_bytes())];
         for (result, _) in on_broken(script, || Call::empty(ApiRequest::post("/x"))).await {
-            assert!(result.is_ok(), "{body}: {result:?}");
+            match result {
+                Ok(()) => assert!(whole, "{body}"),
+                // Not an answer of the bank's, though its end was seen.
+                Err(Error::Decode(_)) => assert!(!whole, "{body}"),
+                Err(e) => panic!("{body}: {e:?}"),
+            }
         }
     }
     // One JSON value came whole before the reset: as with any other break.
