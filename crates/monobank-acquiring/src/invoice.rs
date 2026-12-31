@@ -26,8 +26,7 @@ use crate::common::{
     SaveCardData, SplitReceiverId, SubmerchantCode, WalletId,
 };
 use crate::common::{
-    check_return_url, check_url, require_currency, require_id, require_no_verification,
-    require_positive,
+    check_return_url, check_url, require_id, require_no_verification, require_positive,
 };
 use crate::prelude::*;
 // Deprecated, but the SDK still sends and reads tips while the bank takes them.
@@ -515,10 +514,10 @@ pub struct CancelOperation {
     /// The refunded amount in minor units (`amount`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<i64>,
-    /// Its currency (`ccy`).
+    /// Its currency (`ccy`); `None` if missing or 0, which is no currency.
     #[serde(
         default,
-        deserialize_with = "crate::answer::optional_currency",
+        deserialize_with = "crate::answer::refund_currency",
         skip_serializing_if = "Option::is_none"
     )]
     pub ccy: Option<Currency>,
@@ -1256,7 +1255,7 @@ pub struct PaymentResult {
     /// The currency (`ccy`), `None` as [`amount`](Self::amount).
     #[serde(
         default,
-        deserialize_with = "crate::answer::lenient_currency",
+        deserialize_with = "monobank_core::serde_helpers::readable_or_noted",
         skip_serializing_if = "Option::is_none"
     )]
     pub ccy: Option<Currency>,
@@ -1912,7 +1911,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the invoice may exist. The buyer never got its page, so make a new one, with a new
     /// `reference`, unless the request had a [`qr_id`](InvoiceRequest::qr_id): the buyer at
     /// the cash desk may be paying that one, so look for its `reference` in the
@@ -1932,7 +1931,7 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount does not
     ///   fit the payment type (0 or less for `debit`, also when no type is set, and
     ///   `hold`; anything but 0 for `verification`; less than 0 for a type the SDK does
-    ///   not know); the currency 0; a verification without `saveCardData.saveCard: true`; order data
+    ///   not know); a verification without `saveCardData.saveCard: true`; order data
     ///   against the spec v2412 (a `destination` or `comment` over 280 characters, more
     ///   than 10 `metadata` entries, a discount `value` under 0.01 or with more than two
     ///   decimals, or a `VALUE` discount that is not whole kopiykas); a line of the
@@ -1970,7 +1969,6 @@ monobank_core::endpoints! {
     #[doc(alias = "create")]
     pub fn create_invoice(&self, request: &InvoiceRequest) -> CreatedInvoice {
         check_invoice_amount(request.payment_type.as_ref(), request.amount)?;
-        require_currency(request.ccy)?;
         check_verification_saves_the_card(
             request.payment_type.as_ref(),
             request.save_card_data.as_ref(),
@@ -2036,7 +2034,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the refund may have been accepted. Send no other refund of this invoice, not even a
     /// partial one, until [`cancel_list`](Invoice::cancel_list) of
     /// [`invoice_status`](Client::invoice_status) shows this one by its
@@ -2088,7 +2086,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the hold may have been captured: read [`invoice_status`](Client::invoice_status).
     /// `success` means that it was. **`hold` in a read soon after does not mean that it was
     /// not**: a capture that was accepted takes a while. Send no other one on it; wait for the
@@ -2131,7 +2129,7 @@ monobank_core::endpoints! {
     ///
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the invoice may be closed or not: read [`invoice_status`](Client::invoice_status), and
     /// take it for closed only when it says so.
     ///
@@ -2172,7 +2170,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the card may have been charged: do not call it again. Look for the attempt by its
     /// `reference` in the [`statement`](Client::statement), and charge again only when it is
     /// known to have failed. An id in the error
@@ -2186,7 +2184,7 @@ monobank_core::endpoints! {
     ///   `INVALID_MERCHANT_PAYM_INFO`; 403 `FORBIDDEN`; 429 `TMR`; 500
     ///   `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
-    ///   less, the currency is 0, a value of the [card](CardData::new) has not its shape, the
+    ///   less, a value of the [card](CardData::new) has not its shape, the
     ///   payment type is `verification` (the bank takes `debit` and `hold`
     ///   here), [`InitiationKind::Client`] without a redirect URL, order data against
     ///   the spec v2412, a wrong basket line or address (as for
@@ -2204,7 +2202,6 @@ monobank_core::endpoints! {
         // Before the amount: a verification has none, and the type is what is wrong.
         require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
-        require_currency(request.amount.currency())?;
         request.card.check()?;
         if let Some(info) = &request.merchant_paym_info {
             info.check()?;
@@ -2263,7 +2260,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the card may have been charged: do not call it again. Look for the payment in the
     /// [`statement`](Client::statement) by its [`reference`](SyncPaymentRequest::reference)
     /// (always give one: without it there are only the amount and the time to go by), and
@@ -2276,7 +2273,7 @@ monobank_core::endpoints! {
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
     ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
-    ///   less, the currency is 0, a value of the [card](SyncCardData::new) or
+    ///   less, a value of the [card](SyncCardData::new) or
     ///   [device token](DeviceTokenData::new) has not its shape, or the token cannot be sent;
     ///   nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
@@ -2288,7 +2285,6 @@ monobank_core::endpoints! {
     #[doc(alias = "/api/merchant/invoice/sync-payment")]
     pub fn sync_payment(&self, request: &SyncPaymentRequest) -> Invoice {
         require_positive(request.amount.minor(), "the amount must be positive")?;
-        require_currency(request.amount.currency())?;
         request.source.check()?;
         answer::of_payment(ApiRequest::post(SYNC_PAYMENT).json(&request.body())?, MAY_BE_CHARGED)
     }
@@ -2335,7 +2331,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the letter may have been sent: a repeat may send it twice.
     ///
     /// # Errors

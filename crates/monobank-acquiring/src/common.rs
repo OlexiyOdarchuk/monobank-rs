@@ -6,7 +6,6 @@ use core::str::FromStr;
 
 use jiff::Timestamp;
 use monobank_core::{ApiRequest, Call, InvalidRequest, Secret, StatusCode, id_type};
-use monobank_types::Currency;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::prelude::*;
@@ -497,15 +496,6 @@ pub(crate) fn require_positive(amount: i64, what: &'static str) -> monobank_core
     }
 }
 
-/// Refuses the currency 0, which is no currency (a field that was never filled in).
-pub(crate) fn require_currency(currency: Currency) -> monobank_core::Result<()> {
-    if currency.numeric() == 0 {
-        Err(InvalidRequest::new("the currency is 0, which is no currency").into())
-    } else {
-        Ok(())
-    }
-}
-
 /// Refuses `verification` where the spec's `paymentType` is `debit` or `hold` only:
 /// the calls that pay with card data or a saved card.
 pub(crate) fn require_no_verification(
@@ -519,7 +509,7 @@ pub(crate) fn require_no_verification(
 }
 
 /// A call that changes something and whose answer the spec documents as empty: a success
-/// is a 200 or 204 with any body but a refusal (`errCode`). `note` says what to check when
+/// is a 200 or 204 with an empty body or any JSON but a refusal (`errCode`). `note` says what to check when
 /// the outcome is unknown.
 pub(crate) fn empty(request: ApiRequest, note: &'static str) -> Call<()> {
     let request = request

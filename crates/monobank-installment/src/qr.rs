@@ -183,7 +183,7 @@ monobank_core::endpoints! {
     /// - [`Error::Api`](crate::Error::Api): 400 (a field is wrong, or the QR code is not
     ///   your store's); 401 (the signature is wrong); 403 (the bank switched the store
     ///   off); 409 (the code already has a cart, or the `store_order_id` was used
-    ///   before); 500. After a 408, a 5xx, or a success other than 201, the
+    ///   before); 500. After a 3xx, a 408, a 5xx, or a success other than 201, the
     ///   cart may exist (the error's text says so): cancel it with
     ///   [`cancel_qr_cart`](crate::LinkClient::cancel_qr_cart) and make a new one with
     ///   a new `store_order_id`.
@@ -248,7 +248,7 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (the QR code is not your store's); 401;
-    ///   500. After a 408, a 5xx, or a success other than 200, the cart may be cleared (the
+    ///   500. After a 3xx, a 408, a 5xx, or a success other than 200, the cart may be cleared (the
     ///   error's text says so), see below.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `qr` is blank; nothing
     ///   sent.

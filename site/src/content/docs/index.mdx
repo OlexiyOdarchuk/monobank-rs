@@ -5,10 +5,11 @@ template: splash
 hero:
   title: monobank-rs
   tagline: "Неофіційний Rust SDK, асинхронний або блокувальний, для всіх публічних API monobank: персонального, еквайрингу, corp-api, провайдерів, Покупки частинами й Open Banking. Гроші цілими числами, ліміти банку враховано, токени не потрапляють у логи."
+  # The animation of assets/animations (site/animations/build.mjs), a loop without end. The
+  # page has the still (`#still`); HeroStop below starts it and shows the button that stops
+  # it. Lazy, so that only the picture of the current theme is loaded.
   image:
-    light: ../../assets/brand/rust-courier-bare-light.svg
-    dark: ../../assets/brand/rust-courier-bare-dark.svg
-    alt: Краб Ферріс несе платіжну картку
+    html: '<img class="mono-light-only" src="/rust/animations/hero-light.svg#still" alt="Краб Ферріс і гофер Go перекидають одне одному платіжну картку" width="2050" height="900" loading="lazy" fetchpriority="high"><img class="mono-dark-only" src="/rust/animations/hero-dark.svg#still" alt="Краб Ферріс і гофер Go перекидають одне одному платіжну картку" width="2050" height="900" loading="lazy" fetchpriority="high"><button type="button" class="mono-animation-button" hidden data-stop="Зупинити" data-play="Відтворити">Відтворити</button>'
   actions:
     - text: Перший запит за 5 хвилин
       link: /rust/start/quick-start/
@@ -19,10 +20,10 @@ hero:
 ---
 
 import { CardGrid, Card, LinkCard } from '@astrojs/starlight/components';
-import Picture from '~/components/Picture.astro';
 import { here, there, sitePath } from '~theme/here.mjs';
-import passingLight from '~/assets/brand/passing-air-bare-light.svg';
-import passingDark from '~/assets/brand/passing-air-bare-dark.svg';
+import HeroStop from '~/components/HeroStop.astro';
+
+<HeroStop />
 
 ## Встановлення
 
@@ -82,7 +83,6 @@ cargo add tokio --features macros,rt-multi-thread
   <Card title={`${here.name} і ${there.name}`} icon="random">
     Такий самий SDK є для {there.name}: {there.title}, з тим самим покриттям API.
     <a href={sitePath('rust-and-go')}>Що обрати</a>.
-    <Picture class="pair-picture" light={passingLight} dark={passingDark} alt="Краб Ферріс і гофер Go передають одне одному платіжну картку" width={220} />
   </Card>
 </CardGrid>
 

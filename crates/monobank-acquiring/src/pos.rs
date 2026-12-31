@@ -235,7 +235,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the refund may have started. The bank gives no way to find it by the RRN: send no other
     /// refund of this payment until its `pos_refund` webhook came or a person has checked. An
     /// id in the error ([`DecodeError::id`](crate::DecodeError::id),

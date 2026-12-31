@@ -51,17 +51,6 @@ impl BankAnswer {
             },
         }
     }
-
-    /// Whether the bank said for sure that it did not change its webhook: a `4xx` other
-    /// than `408` and `429`. After anything else (those two, a `5xx`, no answer) it may
-    /// have.
-    fn refused(&self) -> bool {
-        self.status.is_some_and(|status| {
-            status.is_client_error()
-                && status != StatusCode::REQUEST_TIMEOUT
-                && status != StatusCode::TOO_MANY_REQUESTS
-        })
-    }
 }
 
 impl fmt::Display for BankAnswer {
@@ -110,8 +99,8 @@ pub enum AdoptError {
         /// What is wrong, never the URL.
         text: Cow<'static, str>,
     },
-    /// The bank refused the relay's ingress as its webhook (a `4xx` other than `408`
-    /// and `429`). The target added for the old webhook was removed again, or put back
+    /// The bank refused the relay's ingress as its webhook (a `4xx` other than `408`).
+    /// The target added for the old webhook was removed again, or put back
     /// as it was; `undo` is set when that could not be saved.
     #[error("the bank refused the relay's webhook: {answer}")]
     Refused {
@@ -121,8 +110,8 @@ pub enum AdoptError {
         #[source]
         undo: Option<KeyError>,
     },
-    /// The call to set the bank's webhook was not sent (an `http` ingress the client does
-    /// not send to, for example), so the bank has its old webhook: the target added for
+    /// The call to set the bank's webhook was not sent (no connection, or an `http`
+    /// ingress the client does not send to, for example), so the bank has its old webhook: the target added for
     /// it was removed again, or put back as it was; `undo` is set when that could not be
     /// saved.
     #[error("the bank's webhook was not set: {why}")]
@@ -134,7 +123,8 @@ pub enum AdoptError {
         undo: Option<KeyError>,
     },
     /// Setting the bank's webhook failed in a way that leaves it unknown whether the
-    /// bank has the new one: a timeout, `408`, `429`, a `5xx`. The target stays, so the
+    /// bank has the new one: a timeout, a `3xx`, `408`, a `5xx`
+    /// ([`Error::may_have_been_done`]). The target stays, so the
     /// old URL is not lost: call [`Relay::adopt_existing`] again.
     #[error("setting the bank's webhook: the result is unknown, call adopt_existing again: {0}")]
     Unknown(BankAnswer),
@@ -210,10 +200,10 @@ impl Relay {
     /// [`allow_private_targets`](super::RelayApi::allow_private_targets) does not apply
     /// to it. As any target, it gets only the events of accounts the relay passes on.
     ///
-    /// When the bank refuses the new webhook (a `4xx` but `408` and `429`), or the call
+    /// When the bank refuses the new webhook (a `4xx` but `408`), or the call
     /// is not sent at all ([`AdoptError::NotSent`]), the target is removed again, or put
     /// back as it was if the relay had it, also when the caller stops waiting. After any
-    /// other failure, such as a timeout or a `5xx`, the bank may have the new webhook
+    /// other failure, such as a timeout, a `3xx` or a `5xx`, the bank may have the new webhook
     /// already: the target stays, so the old URL is not lost, and the error
     /// [`is_unknown`](AdoptError::is_unknown). Then, and when the process stopped
     /// halfway, call it again: it finds out what the bank has, and does what is left. To
@@ -279,34 +269,29 @@ impl Relay {
         let Err(error) = client.set_webhook(&api.keys.rules.ingress).await else {
             return Ok(());
         };
-        // Nothing was sent: the bank has its old webhook for sure. This holds because
-        // `authorize` runs on every attempt and a static `TokenAuth` fails on the first
-        // or never, `Error::RateLimiter` comes only from the first attempt (a limiter that
-        // fails before a repeat gives the failure before it instead), and
-        // `set_webhook` (a POST) is never retried after it was sent. A custom
-        // `Authorizer` that fails only on a retry would break it.
-        if let Some(why) = not_sent(&error) {
+        let answer = BankAnswer::of(&error);
+        if error.may_have_been_done() {
+            return Err(AdoptError::Unknown(answer));
+        }
+        // The bank has its old webhook for sure: it refused the new one, or was not asked.
+        if error.api_error().is_none() {
+            let why = not_sent(&error);
             let undo = undo(api, added).await;
             return Err(AdoptError::NotSent { why, undo });
-        }
-        let answer = BankAnswer::of(&error);
-        if !answer.refused() {
-            return Err(AdoptError::Unknown(answer));
         }
         let undo = undo(api, added).await;
         Err(AdoptError::Refused { answer, undo })
     }
 }
 
-/// Why a call was not sent at all, for the errors that say so.
-fn not_sent(error: &Error) -> Option<&'static str> {
+/// Why a call that failed with `error` was not sent at all.
+fn not_sent(error: &Error) -> &'static str {
     match error {
-        Error::InvalidRequest(_) => Some("the request was refused before it was sent"),
-        Error::InsecureUrl(_) => {
-            Some("the ingress URL is plain http, which the bank does not take")
-        }
-        Error::RateLimiter(_) => Some("the client's rate limiter failed"),
-        _ => None,
+        Error::InvalidRequest(_) => "the request was refused before it was sent",
+        Error::InsecureUrl(_) => "the ingress URL is plain http, which the bank does not take",
+        Error::RateLimiter(_) => "the client's rate limiter failed",
+        Error::Transport(_) => "no connection to the bank",
+        _ => "the call failed before it was sent",
     }
 }
 
@@ -349,39 +334,10 @@ async fn undo(api: &Api, added: Option<(Registration, Option<Registration>)>) ->
 mod tests {
     use super::*;
 
-    fn answer(status: Option<u16>) -> BankAnswer {
-        BankAnswer {
-            status: status.map(|code| StatusCode::from_u16(code).unwrap_or(StatusCode::OK)),
-            code: None,
-            timed_out: false,
-        }
-    }
-
-    #[test]
-    fn only_a_4xx_but_408_and_429_says_the_bank_kept_its_webhook() {
-        for status in [400, 401, 403, 404, 409, 422, 499] {
-            assert!(answer(Some(status)).refused(), "{status}");
-        }
-        for status in [
-            Some(408),
-            Some(429),
-            Some(500),
-            Some(502),
-            Some(503),
-            Some(302),
-            None,
-        ] {
-            assert!(!answer(status).refused(), "{status:?}");
-        }
-    }
-
     #[test]
     fn errors_of_calls_never_sent_are_named() {
-        assert!(not_sent(&Error::InsecureUrl("http://relay.example".into())).is_some());
-        assert!(
-            not_sent(&Error::InsecureUrl("http://secret.example".into()))
-                .is_some_and(|why| !why.contains("secret")),
-            "no URL in the text"
-        );
+        let why = not_sent(&Error::InsecureUrl("http://secret.example".into()));
+        assert!(why.contains("plain http"), "{why}");
+        assert!(!why.contains("secret"), "no URL in the text");
     }
 }

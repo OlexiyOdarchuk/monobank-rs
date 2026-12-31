@@ -6,7 +6,7 @@ use alloc::string::{String, ToString};
 use core::fmt;
 use core::time::Duration;
 
-use crate::call::{Answer, read_json};
+use crate::call::{Answer, read_json, read_start};
 use crate::retry::retry_after;
 use crate::transport_error::TransportError;
 use crate::wire::{Headers, Method, StatusCode};
@@ -221,6 +221,44 @@ impl Error {
         }
     }
 
+    /// Whether the call may have done its work at the bank although it returned this error:
+    /// a payment made, an invoice created, a registry sent. Look the object up before you
+    /// repeat such a call, or repeat it with the same
+    /// [`IdempotencyKey`][key] if it takes one. The text of the error says the same.
+    ///
+    /// - `true` for a call that changes something after an answer that leaves it open (a 5xx,
+    ///   408, a 3xx, which the SDK does not follow, any other status that is not a 4xx, a
+    ///   success that is a refusal, cannot be read or is not expected) or none at all, and after any last error, a 4xx too, if an earlier attempt of the same call may have
+    ///   reached the bank.
+    /// - `false` for a call that only reads, for a plain refusal (400, 429), and when nothing
+    ///   was sent: no connection, an invalid request, a rate limiter that failed.
+    ///
+    /// It is about the calls of the SDK's clients. An error you made, or one of a webhook, is
+    /// `false`.
+    ///
+    /// ```
+    /// # fn handle(error: &monobank_core::Error) {
+    /// if error.may_have_been_done() {
+    ///     // Read the payment's state first: a second one could move the money twice.
+    /// } else {
+    ///     // The bank did not do it.
+    /// }
+    /// # }
+    /// ```
+    ///
+    #[cfg_attr(feature = "std", doc = "[key]: crate::IdempotencyKey")]
+    #[cfg_attr(not(feature = "std"), doc = docs_rs_link!("key", "struct.IdempotencyKey.html"))]
+    #[must_use]
+    pub fn may_have_been_done(&self) -> bool {
+        match self {
+            Self::Api(e) => e.0.note.is_some(),
+            Self::Transport(e) => e.is_left_open(),
+            Self::Decode(e) => e.0.left_open,
+            Self::ResponseTooLarge(e) => e.0.note.is_some(),
+            _ => false,
+        }
+    }
+
     /// A request rejected locally, with a message for the developer.
     pub(crate) fn invalid(message: impl Into<Cow<'static, str>>) -> Self {
         Self::InvalidRequest(InvalidRequest::new(message))
@@ -280,7 +318,7 @@ impl From<SignatureError> for Error {
 /// digits, `-`, `_` and `.`, at most 70; a whole number is taken as its digits). It goes into
 /// the texts of errors, so only for the bank's own ids, never for a credential or personal
 /// data.
-fn bank_id(field: &str, answer: &serde_json::Value) -> Option<String> {
+pub(crate) fn bank_id(field: &str, answer: &serde_json::Value) -> Option<String> {
     let id = match field.split('.').try_fold(answer, |at, key| at.get(key))? {
         serde_json::Value::String(id) => id.clone(),
         serde_json::Value::Number(id) if id.is_i64() || id.is_u64() => id.to_string(),
@@ -322,9 +360,11 @@ struct DecodeErrorInner {
     source: serde_json::Error,
     body: String,
     note: Option<&'static str>,
+    /// Whether the note says that the action may have been done.
+    left_open: bool,
     id: Option<(&'static str, String)>,
-    /// The bank's `errCode` beside that id.
-    code: Option<String>,
+    /// The bank's code beside that id, with its field.
+    code: Option<(&'static str, String)>,
     /// The list item that did not decode, counting from 1.
     item: Option<usize>,
 }
@@ -347,6 +387,7 @@ impl DecodeError {
             source,
             body: truncated_text(body),
             note: None,
+            left_open: false,
             id: None,
             code: None,
             item: None,
@@ -359,12 +400,9 @@ impl DecodeError {
     #[doc(hidden)]
     #[must_use]
     pub fn with_id_from(mut self, field: &'static str, body: &[u8]) -> Self {
-        let answer = read_json(body).unwrap_or_default();
+        let answer = read_start(body).unwrap_or_default();
         self.0.id = bank_id(field, &answer).map(|id| (field, id));
-        self.0.code = answer
-            .get("errCode")
-            .filter(|_| self.0.id.is_some())
-            .and_then(code_text);
+        self.0.code = told_code(&answer).filter(|_| self.0.id.is_some());
         self
     }
 
@@ -375,6 +413,13 @@ impl DecodeError {
     #[must_use]
     pub fn id(&self) -> Option<&str> {
         self.0.id.as_ref().map(|(_, id)| id.as_str())
+    }
+
+    /// Says that the action may have been done, in the words of `note`.
+    pub(crate) fn left_open(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
+        self.0.left_open = true;
+        self
     }
 
     /// Adds which item of the answer's list did not decode, counting from 1, to the
@@ -477,15 +522,23 @@ impl fmt::Display for DecodeError {
         if let Some(note) = e.note {
             write!(f, "; {note}")?;
         }
-        if let Some((field, id)) = &e.id {
-            f.write_str("; the answer has ")?;
-            if let Some(code) = &e.code {
-                write!(f, "errCode {} and ", Escaped(code))?;
-            }
-            write!(f, "{field} {id}")?;
-        }
-        Ok(())
+        write_found(f, e.code.as_ref(), e.id.as_ref())
     }
+}
+
+/// What a lost or unreadable answer still said: the bank's code and the id of what was made,
+/// each with its field.
+pub(crate) fn write_found(
+    f: &mut fmt::Formatter<'_>,
+    code: Option<&(&'static str, String)>,
+    id: Option<&(&'static str, String)>,
+) -> fmt::Result {
+    let mut lead = "; the answer has";
+    for (field, value) in [code, id].into_iter().flatten() {
+        write!(f, "{lead} {field} {}", Escaped(value))?;
+        lead = " and";
+    }
+    Ok(())
 }
 
 impl fmt::Debug for DecodeError {
@@ -528,12 +581,13 @@ struct ResponseTooLargeInner {
     route: &'static str,
     status: StatusCode,
     limit: usize,
+    /// That the action may have been done.
     note: Option<&'static str>,
 }
 
 impl ResponseTooLarge {
-    /// Adds `note` to the error's text, as [`DecodeError::with_note`].
-    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+    /// Says that the action may have been done, in the words of `note`.
+    pub(crate) fn left_open(mut self, note: &'static str) -> Self {
         self.0.note = Some(note);
         self
     }
@@ -661,7 +715,9 @@ struct ApiErrorInner {
     long_body: Option<String>,
     html: bool,
     edge_block: bool,
-    /// What the SDK knows beyond the answer, added to `Display`.
+    /// A field that refuses with neither a text nor a number: only its name is shown.
+    odd_field: Option<&'static str>,
+    /// That the action may have been done: this answer, or an earlier attempt, leaves it open.
     note: Option<&'static str>,
     /// The bank's id of what the call made, with the field it came in.
     id: Option<(&'static str, String)>,
@@ -669,31 +725,43 @@ struct ApiErrorInner {
 
 impl ApiError {
     /// Whether the `body` of an expected `status` is a refusal: a JSON object with an
-    /// `errCode` that is not empty, whatever stands beside it.
+    /// `errCode`, `errorCode` or `errorDescription` that is not empty ([`is_told`]), whatever
+    /// stands beside it.
     ///
     /// With `data_beside_code` ([`Call::with_code_in_data`](crate::Call::with_code_in_data))
-    /// only if nothing else holds something (see [`holds_data`]): an acquiring invoice has an
-    /// `errCode` of its own (why its payment failed). The same for an error status a call
-    /// expects: what else it says is for the call's step to read.
+    /// an `errCode` is one only if nothing else holds something (see [`holds_data`]): an
+    /// acquiring invoice has an `errCode` of its own (why its payment failed). For an error
+    /// status a call expects only that counts: what else it says is for the call's step to
+    /// read.
     ///
     /// The one rule for every call: [`Call`](crate::Call) asks it about a body that came
     /// whole, a front-end about one that broke off.
     #[doc(hidden)]
     #[must_use]
     pub fn is_refusal(status: StatusCode, body: &[u8], data_beside_code: bool) -> bool {
-        const CODE: &[u8] = b"\"errCode\"";
+        // What the three names start with.
+        const FIELD: &[u8] = b"\"err";
         // Nearly every answer ends here: a good one is not parsed twice.
         if !body.trim_ascii_start().starts_with(b"{")
-            || !body.windows(CODE.len()).any(|part| part == CODE)
+            || !body.windows(FIELD.len()).any(|part| part == FIELD)
         {
             return false;
         }
         read_json::<serde_json::Map<String, serde_json::Value>>(body).is_ok_and(|map| {
-            map.get("errCode").and_then(code_text).is_some()
-                && !((data_beside_code || !status.is_success())
-                    && map
-                        .iter()
-                        .any(|(key, value)| !describes_error(key) && holds_data(value)))
+            let told = |key: &str| map.get(key).is_some_and(is_told);
+            let holds_data = |describes: fn(&str) -> bool| {
+                map.iter()
+                    .any(|(key, value)| !describes(key) && holds_data(value))
+            };
+            // The two are empty here, so whatever they hold is no data.
+            let or_empty = |key: &str| REFUSING.contains(&key) || describes_error(key);
+            if status.is_success() {
+                told("errorCode")
+                    || told("errorDescription")
+                    || (told("errCode") && !(data_beside_code && holds_data(or_empty)))
+            } else {
+                told("errCode") && !holds_data(describes_error)
+            }
         })
     }
 
@@ -728,6 +796,7 @@ impl ApiError {
             path: path.to_owned(),
             description: parsed.description,
             code: parsed.code,
+            odd_field: parsed.odd_field,
             trace_id,
             retry_after: retry_after(headers, now),
             body: truncated_text(body),
@@ -740,8 +809,8 @@ impl ApiError {
         }))
     }
 
-    /// Adds `note` to the error's text, as [`DecodeError::with_note`].
-    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+    /// Says that the action may have been done, in the words of `note`.
+    pub(crate) fn left_open(mut self, note: &'static str) -> Self {
         self.0.note = Some(note);
         self
     }
@@ -756,10 +825,14 @@ impl ApiError {
     }
 
     /// Keeps the id of what the call made or changed, for [`id`](Self::id) and the error's
-    /// text, by the rules of [`bank_id`].
-    pub(crate) fn with_id_from(mut self, field: &'static str, body: &[u8]) -> Self {
-        let answer = read_json(body).unwrap_or_default();
-        self.0.id = bank_id(field, &answer).map(|id| (field, id));
+    /// text: the `field` of the answer, by the rules of [`bank_id`]. Also the bank's code, if
+    /// the answer broke off after it.
+    pub(crate) fn with_found_in(mut self, field: Option<&'static str>, body: &[u8]) -> Self {
+        let answer = read_start(body).unwrap_or_default();
+        self.0.id = field.and_then(|field| Some((field, bank_id(field, &answer)?)));
+        if self.0.code.is_none() {
+            self.0.code = told_code(&answer).map(|(_, code)| code);
+        }
         self
     }
 
@@ -966,6 +1039,9 @@ impl fmt::Display for ApiError {
             (None, Some(text)) => write!(f, ": {text}"),
             (None, None) => Ok(()),
         }?;
+        if let Some(field) = e.odd_field {
+            write!(f, "; {field} is neither a text nor a number")?;
+        }
         match self.trace_id().map(str::trim) {
             // Visible ASCII, spaces and tabs only, so cut anywhere.
             Some(id) if !id.is_empty() => {
@@ -977,10 +1053,7 @@ impl fmt::Display for ApiError {
         if let Some(note) = e.note {
             write!(f, "; {note}")?;
         }
-        if let Some((field, id)) = &e.id {
-            write!(f, "; the answer has {field} {id}")?;
-        }
-        Ok(())
+        write_found(f, None, e.id.as_ref())
     }
 }
 
@@ -1072,7 +1145,11 @@ impl core::error::Error for ApiError {}
 struct ParsedBody {
     description: Option<String>,
     code: Option<String>,
+    odd_field: Option<&'static str>,
 }
+
+/// The fields that refuse a success ([`ApiError::is_refusal`]).
+const REFUSING: [&str; 3] = ["errorCode", "errCode", "errorDescription"];
 
 impl ParsedBody {
     fn parse(body: &[u8]) -> Self {
@@ -1087,7 +1164,14 @@ impl ParsedBody {
             return Self::default();
         };
         let text = |key: &str| map.get(key).and_then(non_empty_str);
-        let code = |key: &str| map.get(key).and_then(code_text);
+        let odd_field = REFUSING.into_iter().find(|key| {
+            map.get(*key)
+                .is_some_and(|value| is_told(value) && code_text(value).is_none())
+        });
+        let numbered = |key: &str| map.get(key).filter(|v| v.is_number()).and_then(code_text);
+        let first_code = ["errorCode", "errCode"]
+            .into_iter()
+            .find_map(|key| map.get(key).filter(|value| is_told(value)));
         // The first entry that is an object, of the first list that has one: an entry
         // that is not an object carries no message. monobank-openbanking's
         // `client_messages` keeps the same rule, so its first message is this one.
@@ -1103,10 +1187,13 @@ impl ParsedBody {
                 .or_else(|| text("errText"))
                 .or_else(|| text("message"))
                 .or_else(|| message_field("text").and_then(non_empty_str))
-                .map(marked_cut),
-            code: code("errorCode")
-                .or_else(|| code("errCode"))
-                .or_else(|| message_field("code").and_then(code_text)),
+                .map(marked_cut)
+                .or_else(|| numbered("errorDescription")),
+            code: match first_code {
+                Some(code) => code_text(code),
+                None => message_field("code").and_then(code_text),
+            },
+            odd_field,
         }
     }
 }
@@ -1135,10 +1222,32 @@ fn holds_data(value: &serde_json::Value) -> bool {
     }
 }
 
+/// Whether a field that refuses says so: anything but `null`, a blank text, `false`, or a
+/// list or an object with nothing but these in it. A number does whatever it is, 0 too.
+fn is_told(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(told) => *told,
+        serde_json::Value::Number(_) => true,
+        serde_json::Value::String(text) => !text.trim().is_empty(),
+        serde_json::Value::Array(items) => items.iter().any(is_told),
+        serde_json::Value::Object(map) => map.values().any(is_told),
+    }
+}
+
+/// The code of an answer that was not read as a refusal, with its field: the first of the two
+/// that is not empty, if it is a text or a number.
+pub(crate) fn told_code(answer: &serde_json::Value) -> Option<(&'static str, String)> {
+    let (field, code) = ["errorCode", "errCode"]
+        .into_iter()
+        .find_map(|key| Some((key, answer.get(key).filter(|value| is_told(value))?)))?;
+    Some((field, code_text(code)?))
+}
+
 /// The string, whole: [`ParsedBody::parse`] cuts the description and the code each its
 /// own way, before copying them.
 fn non_empty_str(value: &serde_json::Value) -> Option<&str> {
-    value.as_str().filter(|s| !s.is_empty())
+    value.as_str().filter(|s| !s.trim().is_empty())
 }
 
 /// The first [`MAX_MESSAGE_CHARS`] characters of a description, and [`CUT_MARK`] when
@@ -2113,6 +2222,15 @@ mod tests {
             (r#"[{"errCode":"X"}]"#, false, false),
             // Cut: not known to be a refusal.
             (r#"{"errCode":"X""#, false, false),
+            // Empty in each way a value can be.
+            (r#"{"errCode":" \u00a0"}"#, false, false),
+            (r#"{"errCode":false}"#, false, false),
+            (r#"{"errCode":[]}"#, false, false),
+            (r#"{"errCode":[null,[],{"a":" "}]}"#, false, false),
+            // And not.
+            (r#"{"errCode":0}"#, true, true),
+            (r#"{"errCode":true}"#, true, true),
+            (r#"{"errCode":{"a":["b"]}}"#, true, true),
         ];
         for (body, with_model, without) in cases {
             assert_eq!(
@@ -2131,6 +2249,71 @@ mod tests {
                 with_model,
                 "{body}"
             );
+        }
+    }
+
+    // The two other fields that refuse are nobody's data, so they do for every call.
+    #[test]
+    fn a_code_or_a_description_refuses_whatever_the_call() {
+        let refused = |body: &str| {
+            let of = |beside| ApiError::is_refusal(StatusCode::OK, body.as_bytes(), beside);
+            assert_eq!(of(true), of(false), "{body}");
+            of(true)
+        };
+        for field in ["errorCode", "errorDescription"] {
+            for told in ["\"X\"", "0", "-1.5", "true", "[0]", r#"{"a":{"b":true}}"#] {
+                assert!(
+                    refused(&format!(r#"{{"{field}":{told},"id":"1"}}"#)),
+                    "{told}"
+                );
+            }
+            for empty in [
+                "null",
+                "\"\"",
+                "\" \\n\"",
+                "false",
+                "[]",
+                "{}",
+                r#"[{"a":[false,""]}]"#,
+            ] {
+                assert!(
+                    !refused(&format!(r#"{{"{field}":{empty},"id":"1"}}"#)),
+                    "{empty}"
+                );
+            }
+        }
+        assert!(!refused(r#"{"errText":"no","message":"no","id":"1"}"#));
+        // Below the top it is somebody else's.
+        assert!(!refused(r#"{"rows":[{"errorCode":"X"}]}"#));
+    }
+
+    #[test]
+    fn the_code_is_the_first_of_the_two_that_is_not_empty() {
+        for (body, code) in [
+            (r#"{"errorCode":"A","errCode":"B"}"#, Some("A")),
+            (r#"{"errorCode":" ","errCode":"B"}"#, Some("B")),
+            (r#"{"errorCode":false,"errCode":0}"#, Some("0")),
+            (r#"{"errorCode":[""],"errCode":" "}"#, None),
+        ] {
+            assert_eq!(api_error(200, &[], body).code(), code, "{body}");
+        }
+        let e = api_error(200, &[], r#"{"errorDescription":5}"#);
+        assert_eq!(e.description(), Some("5"));
+    }
+
+    #[test]
+    fn a_value_that_is_no_text_is_told_by_its_field_only() {
+        for (body, field) in [
+            (r#"{"errCode":{"iban":"SECRET"}}"#, "errCode"),
+            (r#"{"errorCode":["SECRET"],"errCode":"B"}"#, "errorCode"),
+            (r#"{"errorDescription":["SECRET"]}"#, "errorDescription"),
+            (r#"{"errCode":true}"#, "errCode"),
+        ] {
+            let e = api_error(200, &[], body);
+            assert_eq!(e.code(), None, "{body}");
+            let text = format!("{e} {e:?}");
+            assert!(e.to_string().contains(field), "{text}");
+            assert!(!text.contains("SECRET"), "{text}");
         }
     }
 }

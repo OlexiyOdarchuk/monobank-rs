@@ -640,7 +640,6 @@ fn a_page_that_is_not_a_jar_is_refused() {
     for body in [
         "{}",
         "[]",
-        r#"{"errorDescription":"internal error"}"#,
         // A person's page: the same names as a jar's, without the jar.
         r#"{"clientType":"person","name":"Тарас Ш.","avatar":"https://example.com/a.png","ownerName":"Тарас Ш.","currency":"980"}"#,
         r#"{"name":"Т","jarAmount":null,"jarGoal":null,"jarStatus":null,"extJarId":""}"#,
@@ -649,6 +648,10 @@ fn a_page_that_is_not_a_jar_is_refused() {
         assert!(matches!(error, Error::MissingData(_)), "{body}: {error:?}");
         assert!(!error.to_string().contains("Тарас"), "{error}");
     }
+    // A refusal, as in any other success.
+    let refused = page(r#"{"errorDescription":"internal error"}"#).unwrap_err();
+    let description = refused.api_error().and_then(|e| e.description());
+    assert_eq!(description, Some("internal error"));
     // Any field of a jar is enough.
     for body in [
         r#"{"extJarId":"2S9ehWkVCcYY4SdcXQw3HDHzpsCUq81d"}"#,
@@ -725,5 +728,58 @@ fn debug_of_payments_hides_the_card_and_the_debited_amounts() {
     // Whether there is one, and what is no personal data.
     for shown in [ID, "Personal", "masked_pan: Some(***)", "amount: None"] {
         assert!(debug.contains(shown), "{shown}: {debug}");
+    }
+}
+
+/// A code is a number from 1 to 999. What needs its currency is refused with any other,
+/// and the rest only loses it.
+#[test]
+fn a_number_that_is_no_currency_code_is_not_read_as_one() {
+    fn read<T: DeserializeOwned>(body: Value) -> serde_json::Result<T> {
+        serde_json::from_value(body)
+    }
+    for (code, want) in [
+        (json!(1), Currency::new(1)),
+        (json!(777), Currency::new(777)),
+        (json!(999), Currency::new(999)),
+        (json!("036"), Some(Currency::AUD)),
+        (json!(0), None),
+        (json!(1000), None),
+        (json!(65535), None),
+        // 980 after a wrap to 16 bits.
+        (json!(66516), None),
+        (json!(-980), None),
+        (json!(980.0), None),
+        (json!("0"), None),
+        (json!("000"), None),
+        (json!("1000"), None),
+    ] {
+        let row = json!({"id": "a", "balance": 5, "currencyCode": code});
+        let info: ClientInfo =
+            read(json!({"clientId": "c", "accounts": [row], "jars": [row]})).unwrap();
+        let (account, jar) = (&info.accounts[0], &info.jars[0]);
+        assert_eq!((account.balance, account.currency_code), (Some(5), want));
+        assert_eq!((jar.balance, jar.currency_code), (Some(5), want));
+        assert_eq!(account.balance().is_some(), want.is_some(), "{code}");
+
+        let jar: monobank_personal::jar::Jar =
+            read(json!({"jarId": "j", "amount": 5, "currency": code})).unwrap();
+        assert_eq!((jar.amount, jar.currency), (Some(5), want), "{code}");
+        let page: JarPage = read(json!({"name": "n", "jarAmount": 5, "currency": code})).unwrap();
+        assert_eq!((page.jar_amount, page.currency), (Some(5), want), "{code}");
+        let paid = json!({"paymentId": ID, "status": "success", "amount": 5, "ccy": code});
+        let paid = finish(
+            calls::payment_status(&PaymentId::new(ID)).unwrap(),
+            &paid.to_string(),
+        );
+        assert_eq!(paid.unwrap().ccy, want, "{code}");
+
+        let row = json!({"id": "t", "time": 1, "amount": 5, "currencyCode": code});
+        let row = read::<StatementItem>(row).ok().map(|row| row.currency_code);
+        assert_eq!(row, want, "{code}");
+        for (a, b) in [(&code, &json!(980)), (&json!(980), &code)] {
+            let rate = read::<Rate>(json!({"currencyCodeA": a, "currencyCodeB": b}));
+            assert_eq!(rate.is_ok(), want.is_some(), "{code}");
+        }
     }
 }

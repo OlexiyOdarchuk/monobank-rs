@@ -2,6 +2,15 @@
 
 [🇺🇦 Українська](README.md) · 🇬🇧 English
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/animations/hero-dark.svg">
+    <img src="assets/animations/hero-light.svg" alt="Ferris the crab and the Go gopher pass a payment card back and forth" width="520">
+  </picture>
+  <br>
+  <sub>Ferris: Karen Rustad Tölva (CC0); gopher: MariaLetta (CC0), after Renée French (CC BY 4.0). <a href="assets/brand/CREDITS.md">Artwork credits</a>.</sub>
+</p>
+
 Unofficial async Rust SDK for every public [monobank](https://monobank.ua) API. Not
 affiliated with or endorsed by monobank / Universal Bank.
 
@@ -116,7 +125,10 @@ With a corp-api token. Full program: [`business_statement`](https://github.com/O
 ```rust
 let client = monobank::business::Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
 for account in client.accounts().await? {
-    println!("{} {}", account.balance, account.currency);
+    match account.currency {
+        Some(currency) => println!("{} {currency}", account.balance),
+        None => println!("{} (unknown currency)", account.balance),
+    }
 }
 ```
 

@@ -17,8 +17,8 @@ use crate::error::{Error, Result};
 use crate::front::{
     BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat,
     announced_too_large, broken_answer, check_max_response_size, check_proxy_url, checked_base_url,
-    is_loopback, judge, request_headers, request_span, request_url, transport_failure, unread,
-    url_origin, user_agent_value,
+    is_loopback, judge, record_attempt, record_outcome, request_headers, request_span, request_url,
+    transport_failure, unread, url_origin, user_agent_value,
 };
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
@@ -181,18 +181,29 @@ impl Transport {
     ) -> Result<ApiResponse<T>> {
         request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
+        let result = self.execute_in(&request, auth, &span).await;
+        record_outcome(&span, &result);
+        result
+    }
+
+    async fn execute_in<T: DeserializeOwned>(
+        &self,
+        request: &ApiRequest,
+        auth: &dyn Authorizer,
+        span: &tracing::Span,
+    ) -> Result<ApiResponse<T>> {
         let (response, attempt, lost) = self
-            .send_attempts(&request, true, auth, &span)
+            .send_attempts(request, true, auth, span)
             .instrument(span.clone())
             .await?;
         let (method, route) = (*request.method(), request.route());
         let body = self.decode(
-            &request,
+            request,
             &response,
             attempt,
             |answer: &Answer<'_>, now| {
                 let parse = |answer: &Answer<'_>, _| decode_json::<T>(method, route, answer);
-                read_answer(&request, true, parse, answer, now)
+                read_answer(request, true, parse, answer, now)
             },
             Some(report::ModelCheck::of::<T>()),
             lost,
@@ -217,18 +228,17 @@ impl Transport {
         let (mut request, parse, model) = call.into_parts();
         request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
-        let (response, attempt, lost) = self
+        let sent = self
             .send_attempts(&request, data_beside_code, auth, &span)
             .instrument(span.clone())
-            .await?;
-        self.decode(
-            &request,
-            &response,
-            attempt,
-            |answer: &Answer<'_>, now| read_answer(&request, data_beside_code, parse, answer, now),
-            model,
-            lost,
-        )
+            .await;
+        let read =
+            |answer: &Answer<'_>, now| read_answer(&request, data_beside_code, parse, answer, now);
+        let result = sent.and_then(|(response, attempt, lost)| {
+            self.decode(&request, &response, attempt, read, model, lost)
+        });
+        record_outcome(&span, &result);
+        result
     }
 
     /// Reads an answer with an expected status with `read`, and reports what the
@@ -323,14 +333,17 @@ impl Transport {
     ) -> Result<ApiResponse<Bytes>> {
         request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
-        self.send_attempts(&request, true, auth, &span)
+        let result = self
+            .send_attempts(&request, true, auth, &span)
             .instrument(span.clone())
             .await
             .and_then(|(response, _, lost)| match lost {
                 // Nothing here reads the body, so nothing can say that it is whole.
                 Some(lost) => Err(lost),
                 None => Ok(response),
-            })
+            });
+        record_outcome(&span, &result);
+        result
     }
 
     /// Sends the attempts; the answer comes with the number of the attempt it answered.
@@ -368,7 +381,7 @@ impl Transport {
         // Whether an earlier attempt may have reached the bank: a later 404 then says less.
         let went_out = &AtomicBool::new(false);
         run_with_retries(&inner.retry, admit, |attempt| async move {
-            span.record("attempt", attempt);
+            record_attempt(span, attempt);
             let mut attempt_headers = headers.clone();
             if let Err(e) = auth.authorize(&mut SignableRequest::new(
                 &method,
@@ -377,11 +390,11 @@ impl Transport {
                 body.as_deref().unwrap_or_default(),
                 &mut attempt_headers,
             )) {
-                return Attempt::Done(Err(e));
+                return Attempt::NotSent(e);
             }
             let attempt_headers = match HeaderMap::try_from(&attempt_headers) {
                 Ok(headers) => headers,
-                Err(e) => return Attempt::Done(Err(e)),
+                Err(e) => return Attempt::NotSent(e),
             };
             let mut builder = http
                 .request(http_method.clone(), url.clone())

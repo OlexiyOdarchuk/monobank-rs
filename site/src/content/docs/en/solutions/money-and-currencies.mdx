@@ -51,8 +51,12 @@ person's free text. Clean the text first.
 Bahraini dinar. Never hard-code a divisor of 100.
 
 `Currency` wraps the ISO number the bank sends. Every active ISO 4217 currency is a constant
-(`Currency::UAH`). A code that is not in the table is still a valid `Currency`, because the bank
-may send one, so decoding never fails on an unfamiliar currency. Codes ISO has withdrawn
+(`Currency::UAH`). A code is a number from 1 to 999. One that is not in the table is still a
+valid `Currency`, because the bank may send it, so decoding never fails on an unfamiliar
+currency. 0 and numbers above 999 are no currency: `Currency::new` returns `None`, and reading
+text or JSON is an error. In an answer of the bank such a number gives `None` where the currency
+is optional (an account, a jar) and an error where there is no amount without it (a statement
+row, a rate); a webhook with it comes as `Unparsed`. Codes ISO has withdrawn
 since 2017 stay as `#[deprecated]` constants: using one gives a compiler warning, and decoding
 is not affected. `Currency`
 reads `"UAH"` and `"980"` alike where an API sends text (corp-api does).

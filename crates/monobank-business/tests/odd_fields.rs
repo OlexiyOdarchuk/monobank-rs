@@ -17,7 +17,7 @@ use monobank_business::salary::{
 };
 use monobank_business::statement::StatementItem;
 use monobank_business::{
-    Currency, DailyBalance, Error, Iban, IdempotencyKey, Inn, Money, Page, calls,
+    AmountError, Currency, DailyBalance, Error, Iban, IdempotencyKey, Inn, Money, Page, calls,
 };
 use monobank_core::{Answer, Call, Headers, StatusCode};
 use serde::de::DeserializeOwned;
@@ -349,5 +349,46 @@ fn a_blank_code_of_a_statement_row_is_absent() {
                 "counterEdrpou": {blank}, "externalReference": {blank}}}"#
         ));
         assert_eq!((row.counter_edrpou, row.external_reference), (None, None));
+    }
+}
+
+/// A code is a number from 1 to 999: a row with any other keeps the rest.
+#[test]
+fn a_currency_that_is_no_code_loses_only_itself() {
+    for (code, want) in [
+        ("1", Currency::new(1)),
+        ("999", Currency::new(999)),
+        (r#""036""#, Some(Currency::AUD)),
+        (r#""UAH""#, Some(Currency::UAH)),
+        ("0", None),
+        ("1000", None),
+        ("65535", None),
+        ("-980", None),
+        ("9.8e2", None),
+        ("null", None),
+        (r#""0""#, None),
+        (r#""000""#, None),
+        (r#""1000""#, None),
+    ] {
+        let account = format!(
+            r#"{{"iban":"UA293220010000026000000000001","balance":1.5,"currency":{code}}}"#
+        );
+        let sound = account.replace(&format!(r#""currency":{code}"#), r#""currency":980"#);
+        let list = format!("[{account},{sound}]");
+        let accounts = read(calls::accounts().unwrap(), list.as_bytes()).unwrap();
+        assert_eq!(accounts[0].currency, want, "{code}");
+        assert_eq!(accounts[0].balance.as_str(), "1.5");
+        if want.is_none() {
+            assert_eq!(accounts[0].balance_money(), Err(AmountError::NoCurrency));
+        }
+        assert_eq!(
+            accounts[1].balance_money(),
+            Ok(Money::new(150, Currency::UAH))
+        );
+
+        let row = format!(r#"{{"id":"p","time":1,"amount":5,"currencyCode":{code}}}"#);
+        let row: StatementItem = from(&row);
+        assert_eq!(row.currency_code, want, "{code}");
+        assert_eq!(row.amount(), want.map(|c| Money::new(5, c)), "{code}");
     }
 }

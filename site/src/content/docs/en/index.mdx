@@ -5,10 +5,11 @@ template: splash
 hero:
   title: monobank-rs
   tagline: "An unofficial Rust SDK, async or blocking, for every public monobank API: personal, acquiring, corp-api, providers, installments and Open Banking. Money as integers, the bank's limits handled, tokens kept out of logs."
+  # The animation of assets/animations (site/animations/build.mjs), a loop without end. The
+  # page has the still (`#still`); HeroStop below starts it and shows the button that stops
+  # it. Lazy, so that only the picture of the current theme is loaded.
   image:
-    light: ../../../assets/brand/rust-courier-bare-light.svg
-    dark: ../../../assets/brand/rust-courier-bare-dark.svg
-    alt: Ferris the crab carrying a payment card
+    html: '<img class="mono-light-only" src="/rust/animations/hero-light.svg#still" alt="Ferris the crab and the Go gopher pass a payment card back and forth" width="2050" height="900" loading="lazy" fetchpriority="high"><img class="mono-dark-only" src="/rust/animations/hero-dark.svg#still" alt="Ferris the crab and the Go gopher pass a payment card back and forth" width="2050" height="900" loading="lazy" fetchpriority="high"><button type="button" class="mono-animation-button" hidden data-stop="Stop" data-play="Play">Play</button>'
   actions:
     - text: First call in 5 minutes
       link: /rust/en/start/quick-start/
@@ -19,10 +20,10 @@ hero:
 ---
 
 import { CardGrid, Card, LinkCard } from '@astrojs/starlight/components';
-import Picture from '~/components/Picture.astro';
 import { here, there, sitePath } from '~theme/here.mjs';
-import passingLight from '~/assets/brand/passing-air-bare-light.svg';
-import passingDark from '~/assets/brand/passing-air-bare-dark.svg';
+import HeroStop from '~/components/HeroStop.astro';
+
+<HeroStop />
 
 ## Install
 
@@ -81,7 +82,6 @@ Exchange rates need no token, so your first call works right away. Then follow t
   <Card title={`${here.name} and ${there.name}`} icon="random">
     The same SDK exists for {there.name}: {there.title}, covering the same APIs.
     <a href={sitePath('rust-and-go', 'en')}>Which one to pick</a>.
-    <Picture class="pair-picture" light={passingLight} dark={passingDark} alt="Ferris the crab and the Go gopher passing a payment card to each other" width={220} />
   </Card>
 </CardGrid>
 

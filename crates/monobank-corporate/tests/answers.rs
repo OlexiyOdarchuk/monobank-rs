@@ -62,6 +62,7 @@ fn null_lists_and_texts_of_client_info_read_as_missing() {
         "/jars",
         "/managedClients",
         "/accounts/0/maskedPan",
+        "/accounts/0/currencyCode",
         "/managedClients/0/name",
         "/managedClients/0/accounts",
     ] {
@@ -73,12 +74,8 @@ fn null_lists_and_texts_of_client_info_read_as_missing() {
 }
 
 #[test]
-fn null_ids_and_amounts_stay_errors() {
-    for path in [
-        "/accounts/0/id",
-        "/accounts/0/currencyCode",
-        "/managedClients/0/clientId",
-    ] {
+fn null_ids_stay_errors() {
+    for path in ["/accounts/0/id", "/managedClients/0/clientId"] {
         let mut body = client_info();
         *body.pointer_mut(path).unwrap() = Value::Null;
         assert!(fails::<ClientInfo>(&body), "{path}");

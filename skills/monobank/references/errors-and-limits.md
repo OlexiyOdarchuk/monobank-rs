@@ -7,7 +7,7 @@ arm. Printing it is safe (no token, body, query string or personal data).
 |---|---|---|
 | `Api` | The bank answered with an unexpected status | Ask the `ApiError` |
 | `Transport` | No answer, or (`is_body()`) a success whose body was lost | Retry later; for a payment, read its state first: with `is_body()` it may have been made (`is_timeout()` is then false) |
-| `Decode` | Success status, body of another shape | Report it; do not repeat a payment |
+| `Decode` | Success status, body of another shape (a page to a call that returns nothing too) | Report it; do not repeat a payment |
 | `ResponseTooLarge` | Answer past the size limit (a proxy, a wrong URL) | Check the network |
 | `InvalidRequest` | Refused locally, nothing sent | Fix the input |
 | `InsecureUrl` | Plain `http` to another machine | Use `https` |
@@ -16,6 +16,12 @@ arm. Printing it is safe (no token, body, query string or personal data).
 | `PageOverflow` | 500+ statement rows in one second | See `personal.md` |
 | `MissingData` | A readable answer without the call's data (`mono_id` for an access without permission `d`) | Use the call that fits the access |
 | `StateFileInUse` | Another process or receiver uses the relay's `RelayApi::state_file` | Stop it first; `ReceiverBuilder::build_async` waits up to 30 s |
+
+`Error::may_have_been_done()` is true when a call that changes something may have done it
+although it returned the error: look the object up before a repeat, or repeat with the same
+`IdempotencyKey`. Do not work it out from the variant or the status: a last 4xx is open too when
+an earlier attempt may have arrived. `ApiError::id()`, `DecodeError::id()` and
+`TransportError::id()` have the bank's id of what was made if the answer had it.
 
 `ApiError`: branch on `status()` and `code()`, not on `description()` (the bank's text, often
 Ukrainian). Helpers: `is_unauthorized`, `is_forbidden`, `is_not_found`, `is_rate_limited` (429 or
@@ -91,13 +97,14 @@ enum RefundNext {
     Report,
 }
 
-/// The decision from the status and the bank's `errCode`, the parts worth branching on.
-fn refund_next(status: u16, code: Option<&str>) -> RefundNext {
+/// The decision from whether the refund may have been done, the status and the bank's
+/// `errCode`, the parts worth branching on.
+fn refund_next(may_be_done: bool, status: u16, code: Option<&str>) -> RefundNext {
     match code {
         // The one 5xx that says that nothing was refunded.
         Some(acquiring_code::CANCEL_NOT_AVAILABLE) if status == 500 => RefundNext::NotRefundable,
-        // These leave the refund open whatever the code says: an `errCode` in a 2xx too.
-        _ if matches!(status, 200..=299 | 408 | 500..=599) => RefundNext::ReadInvoiceFirst,
+        // Whatever the code says: an `errCode` in a 2xx leaves the refund open too.
+        _ if may_be_done => RefundNext::ReadInvoiceFirst,
         Some(acquiring_code::WRONG_CANCEL_AMOUNT) => RefundNext::CheckAmount,
         Some(acquiring_code::TOO_MANY_REQUESTS) => RefundNext::Wait,
         Some(acquiring_code::FORBIDDEN) => RefundNext::FixToken,
@@ -109,12 +116,11 @@ fn refund_next(status: u16, code: Option<&str>) -> RefundNext {
 }
 
 fn after_refund(error: &Error) -> RefundNext {
+    let may_be_done = error.may_have_been_done();
     match error {
-        Error::Api(api) => refund_next(api.status().as_u16(), api.code()),
+        Error::Api(api) => refund_next(may_be_done, api.status().as_u16(), api.code()),
         // No answer, or one that could not be read.
-        Error::Transport(_) | Error::Decode(_) | Error::ResponseTooLarge(_) => {
-            RefundNext::ReadInvoiceFirst
-        }
+        _ if may_be_done => RefundNext::ReadInvoiceFirst,
         _ => RefundNext::Report,
     }
 }
@@ -123,8 +129,8 @@ fn after_refund(error: &Error) -> RefundNext {
 ## What the SDK retries
 
 Only a request that cannot do the work twice (`GET`/`HEAD`, a call with an `IdempotencyKey`, or a
-call its crate marks idempotent) and only after a temporary failure (no answer, 429, 500, 502, 503,
-504). A `POST` that creates something is never repeated: a 502 can come after the bank did the work.
+call its crate marks idempotent) and only after a temporary failure (no answer, 429, any
+5xx but 501 and 505). A `POST` that creates something is never repeated: a 502 can come after the bank did the work.
 The acquiring crate sends its `POST` calls once, so after `Error::Transport` read the invoice's state
 before trying again. A read whose answer broke off is repeated too, a call that changes something never.
 Waits: the bank's `Retry-After` (at least 50 ms) if at most `max_delay`, else exponential backoff

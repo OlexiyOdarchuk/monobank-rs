@@ -20,8 +20,9 @@ use monobank_corporate::signature::{
     parse_callback,
 };
 use monobank_corporate::{
-    AccessEnd, AccountId, AuthStatus, ClientInfo, CompanyInfo, CompanyUpdate, Error, MonoIdInfo,
-    Permissions, ProlongStatus, RenameStatus, RequestId, Result, Settings, Timestamp,
+    AccessEnd, AccountId, AuthStatus, ClientInfo, CompanyInfo, CompanyUpdate, Currency, Error,
+    Money, MonoIdInfo, Permissions, ProlongStatus, RenameStatus, RequestId, Result, Settings,
+    Timestamp,
 };
 use serde_json::{Value, json};
 
@@ -138,6 +139,11 @@ fn a_refused_rename_is_an_error_that_says_so() {
         ("Failed", "failed"),
     ] {
         let result = finish(calls::rename("n").unwrap(), &with_rename(status));
+        // The bank says that the name stays: nothing is left open.
+        assert!(
+            !result.as_ref().unwrap_err().may_have_been_done(),
+            "{status}"
+        );
         let text = decode_error(result, status);
         assert!(
             text.contains("rename request") && text.contains(word),
@@ -378,7 +384,7 @@ fn odd_optional_fields_of_the_company_read_as_missing() {
 fn odd_optional_fields_of_a_client_read_as_missing() {
     for odd in [json!({}), json!([1]), Value::Null] {
         let account = json!({
-            "id": "a", "currencyCode": 980, "type": odd, "sendId": odd, "balance": odd,
+            "id": "a", "currencyCode": odd, "type": odd, "sendId": odd, "balance": odd,
             "creditLimit": odd, "cashbackType": odd, "iban": odd,
             "maskedPan": [odd, "537541******1234"],
         });
@@ -389,6 +395,7 @@ fn odd_optional_fields_of_a_client_read_as_missing() {
         let info: ClientInfo = read(&body);
         assert_eq!((info.is_adult, &info.permissions), (None, &None), "{odd}");
         for account in [&info.accounts[0], &info.managed_clients[0].accounts[0]] {
+            assert_eq!(account.currency_code, None, "{odd}");
             assert_eq!(account.balance(), None, "{odd}");
             assert_eq!(account.credit_limit(), None, "{odd}");
             assert_eq!(
@@ -399,11 +406,7 @@ fn odd_optional_fields_of_a_client_read_as_missing() {
             assert_eq!(account.masked_pan.len(), 1, "{odd}");
         }
         assert_eq!(info.managed_clients[0].tin, None, "{odd}");
-        for path in [
-            "/accounts/0/id",
-            "/accounts/0/currencyCode",
-            "/managedClients/0/clientId",
-        ] {
+        for path in ["/accounts/0/id", "/managedClients/0/clientId"] {
             let mut body = body.clone();
             *body.pointer_mut(path).unwrap() = odd.clone();
             let read = serde_json::from_value::<ClientInfo>(body);
@@ -507,4 +510,30 @@ fn a_walk_from_the_epoch_or_before_is_refused() {
         );
     }
     assert!(pager(1).is_ok());
+}
+
+/// A code is a number from 1 to 999: an account with any other keeps the rest, and so do
+/// the other accounts.
+#[test]
+fn an_account_whose_currency_is_no_code_has_none() {
+    let account =
+        |code: Value| json!({"id": "a", "balance": 5, "creditLimit": 7, "currencyCode": code});
+    for (code, want) in [
+        (json!(1), Currency::new(1)),
+        (json!(999), Currency::new(999)),
+        (json!(0), None),
+        (json!(1000), None),
+        (json!(65535), None),
+        (json!(-980), None),
+        (json!("000"), None),
+    ] {
+        let info: ClientInfo = read(
+            &json!({"clientId": "c", "accounts": [account(code.clone()), account(json!(980))]}),
+        );
+        let odd = &info.accounts[0];
+        assert_eq!((odd.balance, odd.currency_code), (Some(5), want), "{code}");
+        assert_eq!(odd.balance(), want.map(|c| Money::new(5, c)), "{code}");
+        assert_eq!(odd.credit_limit(), want.map(|c| Money::new(7, c)), "{code}");
+        assert_eq!(info.accounts[1].currency_code, Some(Currency::UAH));
+    }
 }

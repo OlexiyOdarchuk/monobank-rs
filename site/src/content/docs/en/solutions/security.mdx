@@ -46,7 +46,8 @@ signatures the same way. `Serialize` writes the data whole: do not log the JSON 
 
 - **No tokens, bodies, query strings or personal data.** Each call is one `tracing` span,
   `monobank.request`, with the method, the spec's path template
-  (`/personal/statement/{account}/{from}/{to}`, no ids), the status and the attempt number.
+  (`/personal/statement/{account}/{from}/{to}`, no ids), the status, the attempt number
+  and the outcome (`ok` or the kind of the error).
   Each retry adds a `debug` event.
 - **Errors are safe to print.** `Display` and `Debug` of the errors leave out the body and
   the query string. The bank's text in them is escaped (control characters, invisible

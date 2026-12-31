@@ -107,10 +107,10 @@ pub struct QrDetails {
     /// The amount in minor units, when one is set (`amount`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<i64>,
-    /// Its currency (`ccy`).
+    /// Its currency (`ccy`); `None` if missing or no code, such as 0.
     #[serde(
         default,
-        deserialize_with = "crate::answer::optional_currency",
+        deserialize_with = "monobank_core::serde_helpers::readable_or_noted",
         skip_serializing_if = "Option::is_none"
     )]
     pub ccy: Option<Currency>,
@@ -191,7 +191,7 @@ monobank_core::endpoints! {
     ///
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the amount may be off or not: read [`qr_details`](Client::qr_details).
     ///
     /// # Errors

@@ -91,7 +91,7 @@ fn accounts_calls() {
     );
     assert_eq!(
         finish(call, ACCOUNT_EXAMPLE).unwrap().currency,
-        Currency::UAH
+        Some(Currency::UAH)
     );
     assert!(invalid(&calls::account(&Iban::new(""))));
 

@@ -70,6 +70,10 @@ function toMarkdown(id, body, url, endpoints) {
     return `- ${row.api} ${bank} — Rust: ${rust.join(', ') || '—'} / Go: ${go.join(', ') || '—'}`;
   }).join('\n'));
   text = text.replace(/<figure[\s\S]*?<\/figure>\n?/g, '');
+  // An animation is its caption: the text says what the frames show.
+  text = text.replace(/<Animation\b[^>]*>\n?([\s\S]*?)<\/Animation>/g, (_, caption) =>
+    caption.split('\n').map((line) => line.trim()).join('\n').trim(),
+  );
   const helpers = { sitePath: (slug, locale) => pageUrl(sites.current, locale, slug), pageUrl };
   text = text.replace(/<a href=\{(\w+)\(([^)]*)\)\}>([^<]*)<\/a>/g, (_, name, args, label) => {
     const helper = helpers[name];

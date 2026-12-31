@@ -43,7 +43,10 @@
 //!
 //! Each call is one `tracing` span, `monobank.request`, with the method, the path
 //! template of the spec (`/personal/statement/{account}/{from}/{to}`: no ids), the
-//! status and the attempt number; retries add a `debug` event with the pause before the
+//! status, the attempt number, the `outcome` (`ok`, or the kind of the error: `api`,
+//! `transport`, `decode`...) and OpenTelemetry's `otel.status_code` (`OK`, `ERROR`). The
+//! status is that of the last attempt, 0 if it got no answer after an earlier one did.
+//! Retries add a `debug` event with the pause before the
 //! retry (`wait_ms`, without the rate limiter's wait after it). The SDK logs no tokens,
 //! ids, query strings, bodies or personal data, and `Display`/`Debug` of [`Error`] and
 //! [`Secret`] leave them out too. The HTTP libraries have logs of their own: ureq (the

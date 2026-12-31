@@ -958,7 +958,9 @@ impl AccountCheck {
     /// Calls the bank's client-info with `token` and accepts it when the answer's
     /// `clientId` is `want`.
     async fn ask(&self, token: &HeaderValue, want: &str) -> (Outcome, Duration, Option<Profile>) {
-        let request = ApiRequest::get("/personal/client-info").retry(RetryClass::Never);
+        let request = ApiRequest::get("/personal/client-info")
+            .retry(RetryClass::Never)
+            .only_reads();
         let auth = RawToken(token.clone());
         let answer =
             tokio::time::timeout(self.timeout, self.transport.execute_bytes(request, &auth)).await;

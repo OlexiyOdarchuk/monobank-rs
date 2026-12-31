@@ -224,13 +224,8 @@ impl OwnerAccounts {
 
 /// Client-info in one request, whatever the client's retry policy.
 async fn client_info(client: &Client) -> monobank_core::Result<ClientInfo> {
-    let call = crate::calls::client_info()?.map_request(|request| {
-        // A call that is never repeated counts as one that changes something: its error
-        // would say that the action may have been done.
-        request
-            .retry(RetryClass::Never)
-            .changes_state("the call only reads")
-    });
+    let call = crate::calls::client_info()?
+        .map_request(|request| request.retry(RetryClass::Never).only_reads());
     client.send(call).await
 }
 

@@ -333,7 +333,7 @@ impl Money {
 impl fmt::Display for Money {
     /// The amount in major units with the currency's decimals, then the currency:
     /// `125.50 UAH`, `-0.05 UAH`, `1250 JPY`, `1.250 BHD`. A currency that is not in the
-    /// table is printed as its number (`12.50 7777`).
+    /// table is printed as its number (`12.50 777`).
     ///
     /// [`Money::parse_major`] reads the number part back.
     ///
@@ -458,6 +458,11 @@ mod tests {
         Money::new(minor, UAH)
     }
 
+    /// The currency of a numeric code, listed in the table or not.
+    fn code(numeric: u16) -> Currency {
+        Currency::new(numeric).unwrap()
+    }
+
     #[test]
     fn accessors() {
         let m = Money::new(-42, Currency::USD);
@@ -481,10 +486,7 @@ mod tests {
         assert_eq!(Money::new(1250, Currency::BHD).to_string(), "1.250 BHD");
         assert_eq!(Money::new(7, Currency::BHD).to_string(), "0.007 BHD");
         assert_eq!(Money::new(12345, Currency::CLF).to_string(), "1.2345 CLF");
-        assert_eq!(
-            Money::new(1250, Currency::new(7777)).to_string(),
-            "12.50 7777"
-        );
+        assert_eq!(Money::new(1250, code(777)).to_string(), "12.50 777");
     }
 
     #[test]
@@ -537,7 +539,7 @@ mod tests {
             ("1.250", Currency::BHD, 1250),
             ("1.2", Currency::BHD, 1200),
             ("1.2345", Currency::CLF, 12345),
-            ("12.50", Currency::new(7777), 1250),
+            ("12.50", code(777), 1250),
             // Extra digits are fine when they are all zeros.
             ("1.500", UAH, 150),
             ("1.50000000000000000000", UAH, 150),
@@ -709,10 +711,10 @@ mod tests {
         assert_eq!(
             MoneyError::CurrencyMismatch {
                 left: Currency::UAH,
-                right: Currency::new(7777),
+                right: code(777),
             }
             .to_string(),
-            "cannot combine amounts in UAH and 7777"
+            "cannot combine amounts in UAH and 777"
         );
         assert_eq!(
             ParseMoneyError::TooManyDecimals { max: 2 }.to_string(),
@@ -738,11 +740,7 @@ mod tests {
             i64::MAX - 1,
             i64::MIN + 1,
         ];
-        let others = [
-            Currency::new(0),
-            Currency::new(7777),
-            Currency::new(u16::MAX),
-        ];
+        let others = [code(1), code(777)];
         for currency in known().chain(others) {
             for minor in minors {
                 let original = Money::new(minor, currency);
@@ -775,7 +773,7 @@ mod tests {
     fn any_currency() -> impl Strategy<Value = Currency> {
         prop_oneof![
             3 => proptest::sample::select(known().collect::<Vec<_>>()),
-            1 => any::<u16>().prop_map(Currency::new),
+            1 => (1_u16..=999).prop_map(code),
         ]
     }
 
@@ -825,16 +823,14 @@ mod tests {
         fn different_currencies_never_combine(
             a in any::<i64>(),
             b in any::<i64>(),
-            left in any::<u16>(),
-            right in any::<u16>(),
+            left in 1_u16..=999,
+            right in 1_u16..=999,
         ) {
             prop_assume!(left != right);
-            let x = Money::new(a, Currency::new(left));
-            let y = Money::new(b, Currency::new(right));
-            let mismatch = MoneyError::CurrencyMismatch {
-                left: Currency::new(left),
-                right: Currency::new(right),
-            };
+            let (left, right) = (code(left), code(right));
+            let x = Money::new(a, left);
+            let y = Money::new(b, right);
+            let mismatch = MoneyError::CurrencyMismatch { left, right };
             prop_assert_eq!(x.checked_add(y), Err(mismatch));
             prop_assert_eq!(x.checked_sub(y), Err(mismatch));
         }

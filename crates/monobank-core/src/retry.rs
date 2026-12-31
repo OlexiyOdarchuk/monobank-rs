@@ -27,8 +27,8 @@ use crate::wire::{Headers, StatusCode};
 ///    and the call would fail although it worked.
 /// 2. The failure is temporary: no answer at all (connect error, timeout, broken
 ///    connection; an answer that broke off counts for a read only, as the bank has handled
-///    the request), or HTTP 429, 500, 502, 503, 504. Other statuses are answers, not
-///    accidents, and come back as [`Error::Api`](crate::Error::Api) at once. A 403 from the
+///    the request), or HTTP 429 or any 5xx but 501 and 505, which a repeat does not change.
+///    Other statuses are answers, not accidents, and come back as [`Error::Api`](crate::Error::Api) at once. A 403 from the
 ///    bank's edge ([`ApiError::is_edge_block`](crate::ApiError::is_edge_block)) is never
 ///    repeated.
 ///
@@ -213,6 +213,8 @@ const SHORTEST_HINT: Duration = Duration::from_millis(50);
 pub(crate) enum Attempt<T> {
     /// Final: success, or a failure that repeating would not fix.
     Done(Result<T>),
+    /// Nothing was sent: the request could not be signed or built.
+    NotSent(Error),
     /// A temporary failure; `hint` is the wait the server asked for.
     Retry {
         error: Error,
@@ -236,6 +238,8 @@ pub(crate) struct Retries<'a> {
 pub(crate) enum Next<T> {
     /// Return this.
     Done(Result<T>),
+    /// Return the failure before this attempt, or this one if it was the first.
+    NotSent(Error),
     /// Wait this long, then ask the rate limiter and make the next attempt. `failed` is
     /// what the attempt came to: the call's error if the limiter cannot decide.
     Wait { wait: Duration, failed: Error },
@@ -265,6 +269,21 @@ fn refused(limiter: Error, failed: Option<Error>) -> Error {
     failed
 }
 
+/// The call's error when an attempt could not be signed or built: that of the attempt before,
+/// if there was one, as in [`refused`]. An authorizer may be the user's, so its error is not
+/// logged.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+fn not_sent(error: Error, failed: Option<Error>) -> Error {
+    let Some(failed) = failed else {
+        return error;
+    };
+    tracing::warn!(
+        "the repeat could not be signed or built: the request is not repeated, and the call \
+         returns the failure before it"
+    );
+    failed
+}
+
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 impl<'a> Retries<'a> {
     pub(crate) fn new(policy: &'a RetryPolicy) -> Self {
@@ -281,6 +300,7 @@ impl<'a> Retries<'a> {
     pub(crate) fn after<T>(&mut self, attempt: Attempt<T>, random: u64) -> Next<T> {
         let (error, status, hint) = match attempt {
             Attempt::Done(result) => return Next::Done(result),
+            Attempt::NotSent(error) => return Next::NotSent(error),
             Attempt::Retry {
                 error,
                 status,
@@ -359,6 +379,7 @@ where
         }
         match retries.after(attempt(retries.number()).await, random()) {
             Next::Done(result) => return result,
+            Next::NotSent(error) => return Err(not_sent(error, before)),
             Next::Wait { wait, failed } => {
                 sleep(wait).await;
                 before = Some(failed);
@@ -396,6 +417,7 @@ fn run_blocking_using<T>(
         }
         match retries.after(attempt(retries.number()), random()) {
             Next::Done(result) => return result,
+            Next::NotSent(error) => return Err(not_sent(error, before)),
             Next::Wait { wait, failed } => {
                 sleep(wait);
                 before = Some(failed);
@@ -433,29 +455,35 @@ fn random_u64() -> u64 {
 #[doc(hidden)]
 #[must_use]
 pub fn is_retryable_status(status: StatusCode) -> bool {
-    matches!(
-        status,
-        StatusCode::TOO_MANY_REQUESTS
-            | StatusCode::INTERNAL_SERVER_ERROR
-            | StatusCode::BAD_GATEWAY
-            | StatusCode::SERVICE_UNAVAILABLE
-            | StatusCode::GATEWAY_TIMEOUT
-    )
+    status == StatusCode::TOO_MANY_REQUESTS
+        || (status.is_server_error()
+            && status != StatusCode::NOT_IMPLEMENTED
+            && status != StatusCode::HTTP_VERSION_NOT_SUPPORTED)
 }
 
 /// A server-supplied wait: `Retry-After` (seconds or an HTTP date), else corp-api's
 /// `X-Rate-Limit-Retry-After-Seconds` (seconds).
+///
+/// A date is measured from the `Date` of the same answer, so this machine's clock does not
+/// matter; from `now` only if the answer has no `Date` that can be read.
 #[doc(hidden)]
 #[must_use]
 pub fn retry_after(headers: &Headers, now: Option<jiff::Timestamp>) -> Option<Duration> {
     let header = |name| headers.get_str(name).map(str::trim);
     header("retry-after")
         .and_then(|value| {
-            delay_seconds(value).or_else(|| now.and_then(|now| until_http_date(value, now)))
+            delay_seconds(value).or_else(|| {
+                let sent = header("date").and_then(|date| http_date(date, A_KNOWN_YEAR));
+                until_http_date(value, sent.or(now)?)
+            })
         })
         .or_else(|| header("x-rate-limit-retry-after-seconds").and_then(delay_seconds))
         .map(|wait| wait.min(LONGEST_HINT))
 }
+
+/// 2026-01-01T00:00:00Z: tells the century of a `Date` with a year of two digits, which this
+/// machine's clock must not decide.
+const A_KNOWN_YEAR: jiff::Timestamp = jiff::Timestamp::constant(1_767_225_600, 0);
 
 /// The longest wait [`retry_after`] tells. A longer one means the same to a caller, and
 /// this one can be added to a clock or stored without an overflow.
@@ -471,10 +499,29 @@ fn delay_seconds(value: &str) -> Option<Duration> {
     Some(Duration::from_secs(digits.parse().unwrap_or(u64::MAX)))
 }
 
-/// The wait until an HTTP date, zero for a date in the past.
+/// The wait until an HTTP date, zero for a date in the past. A date past the last moment
+/// that can be calculated with (9999-12-30) is a long wait, not a missing hint, as in
+/// [`delay_seconds`].
 fn until_http_date(value: &str, now: jiff::Timestamp) -> Option<Duration> {
+    if is_past_the_last_moment(value) {
+        return Some(Duration::MAX);
+    }
     let wait = http_date(value, now)?.duration_since(now);
     Some(Duration::try_from(wait).unwrap_or(Duration::ZERO))
+}
+
+/// Whether `value` is an HTTP date with a year of four digits that no [`jiff::Timestamp`] can
+/// hold. RFC 850's form has two digits, so it is never that far.
+fn is_past_the_last_moment(value: &str) -> bool {
+    let at = match value.split_once(", ") {
+        Some((_, rest)) => rest
+            .strip_suffix(" GMT")
+            .and_then(|rest| DateTime::strptime("%d %b %Y %H:%M:%S", rest).ok()),
+        None => value
+            .split_once(' ')
+            .and_then(|(_, rest)| DateTime::strptime("%b %e %H:%M:%S %Y", rest).ok()),
+    };
+    at.is_some_and(|at| at.year() > 0 && in_utc(at).is_none())
 }
 
 /// The three forms of an HTTP date that RFC 9110 (5.6.7) has a recipient read:
@@ -689,6 +736,59 @@ mod tests {
         assert_eq!(RetryPolicy::none().attempts(), 1);
         assert_eq!(RetryPolicy::default().max_attempts(0).attempts(), 1);
         assert_eq!(RetryPolicy::default().attempts(), 3);
+    }
+
+    // The bank's clock against itself: this machine's may be anywhere.
+    #[test]
+    fn a_date_is_measured_from_the_date_of_the_same_answer() {
+        let at = |seconds| jiff::Timestamp::from_second(seconds).unwrap();
+        // 1970-01-01, 2100-01-01, none.
+        for clock in [Some(at(0)), Some(at(4_102_444_800)), None] {
+            let wait = |date: &str, until: &str| {
+                let mut headers = headers("retry-after", until);
+                headers.insert("date", String::from(date));
+                super::retry_after(&headers, clock)
+            };
+            let seconds = |s| Some(Duration::from_secs(s));
+            let date = "Thu, 01 Jan 2026 00:00:00 GMT";
+            for (until, expected) in [
+                ("Thu, 01 Jan 2026 00:01:40 GMT", seconds(100)),
+                ("Thursday, 01-Jan-26 00:01:40 GMT", seconds(100)),
+                ("Thu Jan  1 00:01:40 2026", seconds(100)),
+                ("Wed, 31 Dec 2025 23:59:59 GMT", seconds(0)),
+                (date, seconds(0)),
+                // The same cap as for a number.
+                ("Fri, 01 Jan 2027 00:00:00 GMT", seconds(86_400)),
+                ("7", seconds(7)),
+                ("soon", None),
+            ] {
+                assert_eq!(wait(date, until), expected, "{clock:?} {until}");
+            }
+            let old = wait(
+                "Thursday, 01-Jan-26 00:00:00 GMT",
+                "Thu, 01 Jan 2026 00:01:40 GMT",
+            );
+            assert_eq!(old, seconds(100), "{clock:?}");
+        }
+        // Past the last moment that can be calculated with, from any clock.
+        for far in ["Fri, 31 Dec 9999 23:59:59 GMT", "Fri Dec 31 23:59:59 9999"] {
+            let mut headers = headers("retry-after", far);
+            assert_eq!(retry_after(&headers), Some(LONGEST_HINT), "{far}");
+            headers.insert("date", String::from("Thu, 01 Jan 2026 00:00:00 GMT"));
+            assert_eq!(super::retry_after(&headers, None), Some(LONGEST_HINT));
+        }
+        for no_date in ["Fri, 32 Dec 9999 23:59:59 GMT", "Fri, 31 Dec 9999 23:59:59"] {
+            assert_eq!(
+                retry_after(&headers("retry-after", no_date)),
+                None,
+                "{no_date}"
+            );
+        }
+        // Without a date that can be read only the clock is left.
+        let mut unread = headers("retry-after", "Thu, 01 Jan 2026 00:01:40 GMT");
+        unread.insert("date", String::from("today"));
+        assert_eq!(retry_after(&unread), Some(Duration::from_secs(100)));
+        assert_eq!(super::retry_after(&unread, None), None);
     }
 
     #[test]
@@ -1173,14 +1273,13 @@ mod tests {
 
     #[test]
     fn retryable_statuses() {
-        for s in [429, 500, 502, 503, 504] {
-            assert!(is_retryable_status(StatusCode::from_u16(s).unwrap()), "{s}");
+        let retryable = |s: u16| is_retryable_status(StatusCode::from_u16(s).unwrap());
+        // Every 5xx but 501 and 505, which a repeat does not change.
+        for s in 500..=599 {
+            assert_eq!(retryable(s), s != 501 && s != 505, "{s}");
         }
-        for s in [400, 401, 403, 404, 409, 501, 505] {
-            assert!(
-                !is_retryable_status(StatusCode::from_u16(s).unwrap()),
-                "{s}"
-            );
+        for s in 100..=499 {
+            assert_eq!(retryable(s), s == 429, "{s}");
         }
     }
 }

@@ -571,10 +571,23 @@ fn without_an_answer() -> Vec<(Result<Call<()>>, &'static str)> {
 /// Item 15: a refusal in a 200 is an error, with its code; item 20: a 204 is a success.
 #[test]
 fn a_refusal_in_a_success_status_is_an_error_for_calls_without_an_answer() {
-    for (status, body) in [(200, ""), (200, "{}"), (200, " "), (200, "ok"), (204, "")] {
+    for (status, body) in [
+        (200, ""),
+        (200, "{}"),
+        (200, " "),
+        (200, "\"ok\""),
+        (204, ""),
+    ] {
         for (call, _) in without_an_answer() {
             assert!(answered(call, status, body).is_ok(), "{status} {body}");
         }
+    }
+    // Not the bank's answer, so it does not say that the call was done.
+    for (call, note) in without_an_answer() {
+        let error = answered(call, 200, "ok").unwrap_err();
+        assert!(matches!(error, Error::Decode(_)), "{error:?}");
+        assert!(error.to_string().contains(note), "{error}");
+        assert!(error.may_have_been_done());
     }
     for body in [
         r#"{"errCode":"NOT_FOUND","errText":"no such thing"}"#,
@@ -858,4 +871,56 @@ fn paid_rows_dated_in_the_year_1_are_not_merged() {
         [MismatchKind::Extra { remote: uah(100) }]
     );
     assert_eq!(kinds("2026-01-01T00:00:00Z"), []);
+}
+
+/// A code is a number from 1 to 999. An amount of money is refused with any other; a cash
+/// desk and a payment that was just made lose only the currency.
+#[test]
+fn a_number_that_is_no_currency_code_is_not_read_as_one() {
+    for (code, want) in [
+        ("1", Currency::new(1)),
+        ("777", Currency::new(777)),
+        ("999", Currency::new(999)),
+        (r#""036""#, Some(Currency::AUD)),
+        ("0", None),
+        ("1000", None),
+        ("65535", None),
+        ("66516", None),
+        ("-980", None),
+        ("980.0", None),
+        (r#""000""#, None),
+        (r#""1000""#, None),
+    ] {
+        let state = |more: &str| {
+            format!(r#"{{"invoiceId":"p2_9ZgpZVsl3","status":"success","amount":1{more}}}"#)
+        };
+        let money = state(&format!(r#","ccy":{code}"#));
+        for call in [direct, by_token] {
+            let paid = read(call(), &money).unwrap();
+            assert_eq!((paid.amount, paid.ccy), (Some(1), want), "{code}");
+        }
+        let desk = format!(r#"{{"shortQrId":"q","amount":1,"ccy":{code}}}"#);
+        let desk = read(calls::qr_details(&"q".into()), &desk).unwrap();
+        assert_eq!((desk.amount, desk.ccy), (Some(1), want), "{code}");
+
+        let invoice = |body: &str| read(calls::invoice_status(&id()), body);
+        assert_eq!(invoice(&money).ok().map(|i| i.ccy), want, "{code}");
+        let list = format!(r#"{{"list":[{money}]}}"#);
+        let rows = read(calls::statement(&StatementQuery::since(since())), &list);
+        assert_eq!(rows.ok().map(|rows| rows[0].ccy), want, "{code}");
+        let charges = format!(r#"{{"payments":[{{"amount":1,"ccy":{code},"status":"success"}}]}}"#);
+        let query = SubscriptionPaymentsQuery::new(SubscriptionId::new("s"), since());
+        assert_eq!(
+            read(calls::subscription_payments(&query), &charges).is_ok(),
+            want.is_some()
+        );
+
+        // A refund may come without a currency, and 0 is none.
+        let refund =
+            format!(r#","ccy":980,"cancelList":[{{"status":"success","amount":1,"ccy":{code}}}]"#);
+        let refund = invoice(&state(&refund)).ok().map(|i| i.cancel_list[0].ccy);
+        let none = ["0", r#""000""#].contains(&code);
+        let expected = if none { Some(None) } else { want.map(Some) };
+        assert_eq!(refund, expected, "{code}");
+    }
 }

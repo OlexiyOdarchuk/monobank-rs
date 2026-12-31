@@ -8,6 +8,7 @@ counterpart: guides/personal/statements
 ---
 
 import Example from '~/components/Example.astro';
+import Animation from '~/components/Animation.astro';
 
 **The task:** every transaction of an account over a period, such as the last 30 days or a
 whole year, for a report, a budget app or a ledger. You need a personal token (see
@@ -36,6 +37,16 @@ So a year of an account with thousands of transactions is many calls, one a minu
 that by hand means cutting the period into windows, noticing a window that came back
 full (500 rows), asking it again for the part you missed, and dropping the rows you got
 twice. `statement_stream` does all of it.
+
+<Animation
+  name="statement"
+  alt="Animation: at the top, a chart of the transactions of a long period, the oldest days on the left. A frame marks the newest of its four parts. The bank throws a page with a few rows to Ferris the crab, that part of the chart turns dark, and the page lands on a pile beside the gopher. Before each next page a clock makes one turn and the frame moves to an older part. The page for the busiest part comes full to a red line, and only the newer half of that part turns dark: the frame closes in on the rest and asks for it again. In the end the whole chart is dark and five pages are on the pile."
+>
+  One call covers at most 31 days and returns at most 500 rows, the newest ones. So
+  `statement_stream` goes window by window from the newest to the oldest and waits 60 s
+  between its calls (one turn of the clock). A window that came back full may have more
+  rows, so the stream asks for its older part again.
+</Animation>
 
 ## Stream a long period
 

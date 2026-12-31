@@ -16,7 +16,7 @@ use crate::blocking;
 use crate::client::Client;
 use crate::common::empty;
 use crate::common::{CardToken, WalletId, instant};
-use crate::common::{check_return_url, check_url, require_currency, require_id, require_positive};
+use crate::common::{check_return_url, check_url, require_id, require_positive};
 use crate::invoice::WalletStatus;
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 use crate::pages::{self, PageWalk};
@@ -838,7 +838,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the subscription may exist: look for it in the list
     /// ([`subscriptions`](Client::subscriptions)) before you make another. The buyer never got
     /// its page, so it charges nobody; [remove](Client::remove_subscription) it. An id in the
@@ -850,7 +850,7 @@ monobank_core::endpoints! {
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
     ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not
-    ///   positive, the currency is 0, the interval is 0, an address is not a URL to be sent
+    ///   positive, the interval is 0, an address is not a URL to be sent
     ///   as written, or `chargeUrl` or `statusUrl` is not `https` or `http`; nothing was
     ///   sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the subscription may
@@ -864,7 +864,6 @@ monobank_core::endpoints! {
         request: &SubscriptionRequest,
     ) -> CreatedSubscription {
         require_positive(request.amount, "the subscription amount must be positive")?;
-        require_currency(request.ccy)?;
         if request.interval.count == 0 {
             return Err(InvalidRequest::new("the subscription interval is 0").into());
         }
@@ -984,7 +983,7 @@ monobank_core::endpoints! {
     ///
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the subscription may be gone: read [`subscription_status`](Client::subscription_status)
     /// before you repeat the call.
     ///
@@ -1017,7 +1016,7 @@ monobank_core::endpoints! {
     ///
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the subscription may be cancelled and the refund made.
     /// [`subscription_status`](Client::subscription_status) shows only the first: a refund
     /// that is not known is never sent again until a person has checked with the bank.

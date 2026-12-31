@@ -284,7 +284,10 @@ pub use monobank_installment as installment;
 /// # async fn run() -> monobank::Result<()> {
 /// let client = monobank::business::Client::new("company token");
 /// for account in client.accounts().await? {
-///     println!("{:?} {} {}", account.iban, account.balance, account.currency);
+///     match account.currency {
+///         Some(currency) => println!("{:?} {} {currency}", account.iban, account.balance),
+///         None => println!("{:?} {} (unknown currency)", account.iban, account.balance),
+///     }
 /// }
 /// # Ok(())
 /// # }

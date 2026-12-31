@@ -41,7 +41,7 @@ With your store a buyer who scans the code pays real money, so it needs consent:
 
 - One cart per code. A cart lives 15 minutes.
 - The cart's `id` is the order's `OrderId`. The call is never repeated. After
-  `Error::Transport`, `Error::Decode` or `Error::Api` with 408, 5xx or an unexpected 2xx the cart
+  `Error::Transport`, `Error::Decode` or `Error::Api` with a 3xx, 408, 5xx or an unexpected 2xx the cart
   may exist, and there is no id to poll with: cancel the cart and make a new one with a new
   `store_order_id`. If the buyer scanned before that, the callback brings the id.
 
