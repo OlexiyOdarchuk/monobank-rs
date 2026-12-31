@@ -19,8 +19,7 @@ use crate::client::Client;
 use crate::common::empty;
 use crate::common::{CardToken, InitiationKind, MaskedPan, PaymentType, WalletId};
 use crate::common::{
-    check_return_url, check_url, require_currency, require_id, require_no_verification,
-    require_positive,
+    check_return_url, check_url, require_id, require_no_verification, require_positive,
 };
 use crate::invoice::{MAY_BE_CHARGED, PaymentResult};
 use crate::order::MerchantPaymInfo;
@@ -306,7 +305,7 @@ monobank_core::endpoints! {
     ///   (Google Pay could not be decrypted); 403 `FORBIDDEN`; 429 `TMR`; 500
     ///   `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is blank,
-    ///   the amount is 0 or less, the currency is 0, the payment type is `verification` (the bank takes
+    ///   the amount is 0 or less, the payment type is `verification` (the bank takes
     ///   `debit` and `hold` here), order data against the spec v2412, a wrong basket line or
     ///   address (as for [`create_invoice`](Self::create_invoice)), or the client is in
     ///   test mode and the basket has a split receiver; nothing was sent.
@@ -322,7 +321,6 @@ monobank_core::endpoints! {
         // Before the amount: a verification has none, and the type is what is wrong.
         require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
-        require_currency(request.amount.currency())?;
         if let Some(info) = &request.merchant_paym_info {
             info.check()?;
         }

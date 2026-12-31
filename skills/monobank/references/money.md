@@ -10,7 +10,9 @@ has no float inside and no conversion to or from one. The bank sends `12550` for
 // integer. The currency travels next to it, as an ISO 4217 number (980).
 let balance = Money::new(12_550, Currency::UAH);
 assert_eq!(balance.to_string(), "125.50 UAH");
-assert_eq!(Currency::new(980), Currency::UAH);
+assert_eq!(Currency::new(980), Some(Currency::UAH));
+// A code is from 1 to 999; any other number is no currency.
+assert_eq!(Currency::new(0), None);
 ```
 
 An amount typed by a person is read with `Money::parse_major`, in integer arithmetic. Extra
@@ -27,7 +29,9 @@ assert!(Money::parse_major("1.505", Currency::UAH).is_err());
 ```
 
 Not every currency has two decimals (yen 0, Bahraini dinar 3): use `Currency::decimals`, never a
-fixed 100. A code that is not in the table is still a valid `Currency`; withdrawn ISO codes stay as
+fixed 100. A code is 1 to 999: `Currency::new` gives an `Option`, and 0 or 1000 is refused in text
+and JSON too (an optional currency of an answer is then `None`). A code in the range that is not in
+the table is still a valid `Currency`; withdrawn ISO codes stay as
 `#[deprecated]` constants so old statements decode.
 
 <!-- example: monobank/money#decimals -->

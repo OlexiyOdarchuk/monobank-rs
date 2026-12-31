@@ -156,6 +156,10 @@ impl<const CORPORATE: bool> Subject for Personal<CORPORATE> {
             but(r#""amount":-95000,"#, ""),
             but("-95000", r#""-95000""#),
             but(r#""currencyCode":980,"#, ""),
+            but("980", "0"),
+            but("980", "1000"),
+            r#"{"paymentId":"p","status":"success","amount":1,"ccy":0}"#.to_owned(),
+            r#"{"paymentId":"p","status":"success","amount":1,"ccy":1000}"#.to_owned(),
             but(r#""time":1554466347,"#, ""),
             but(
                 r#""type":"StatementItem""#,

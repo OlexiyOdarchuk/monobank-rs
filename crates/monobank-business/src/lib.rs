@@ -39,7 +39,7 @@
 //! let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
 //!
 //! for account in client.accounts().await? {
-//!     println!("{:?}: {} {}", account.iban, account.balance, account.currency);
+//!     println!("{:?}: {}", account.iban, account.balance_money()?);
 //!     let day = StatementQuery::since(Timestamp::now() - 24.hours()).limit(500);
 //!     for row in client.statement(&account.iban, &day).await? {
 //!         println!("  {} {:?} {:?}", row.time, row.amount(), row.status);

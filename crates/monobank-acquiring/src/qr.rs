@@ -107,10 +107,10 @@ pub struct QrDetails {
     /// The amount in minor units, when one is set (`amount`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<i64>,
-    /// Its currency (`ccy`).
+    /// Its currency (`ccy`); `None` if missing or no code, such as 0.
     #[serde(
         default,
-        deserialize_with = "crate::answer::optional_currency",
+        deserialize_with = "monobank_core::serde_helpers::readable_or_noted",
         skip_serializing_if = "Option::is_none"
     )]
     pub ccy: Option<Currency>,

@@ -1956,6 +1956,17 @@ fn go_fixtures_more_reasons() {
         ("\"UAH\"", "\"\"", "payment.currencyCode: empty"),
         ("\"UAH\"", r#"" \t\u00a0""#, "payment.currencyCode: empty"),
         ("\"PENDING\"", r#"" \t""#, "payment.status: empty"),
+        // A blank field is named before a number that is no code, and that before a time.
+        (
+            r#""UAH","reverse":false,"status":"PENDING""#,
+            r#""0","reverse":false,"status":"""#,
+            "payment.status: empty",
+        ),
+        (
+            r#""time":1789043696,"amount":9007199254740993.00,"currencyCode":"UAH""#,
+            r#""time":99999999999999,"amount":9007199254740993.00,"currencyCode":"0""#,
+            "payment.currencyCode: an integer out of range",
+        ),
         // The id is named first, then the currency, then the status.
         (
             r#""id":"pay","time":1789043696,"amount":9007199254740993.00,"currencyCode":"UAH""#,
@@ -2427,5 +2438,33 @@ mod before_the_body {
         assert_eq!(received.unwrap_err().status(), 413);
         let received = receiver.receive(&HeaderMap::new(), b"{}").await;
         assert_eq!(received.unwrap_err().status(), 401);
+    }
+}
+
+/// A number that is no code names no currency, so the event is no payment. A name that the
+/// SDK does not know may be a new one: it stays as the bank wrote it.
+#[test]
+fn a_currency_number_out_of_range_is_unparsed() {
+    let with = |code: &str| BODY.replacen("\"UAH\"", &format!("\"{code}\""), 1);
+    for code in ["UAH", "980", "1", "008", "999", "QQQ"] {
+        assert_eq!(read(&with(code)).currency_code, code);
+    }
+    for code in [
+        "0",
+        "000",
+        "1000",
+        "7777",
+        "65535",
+        "66516",
+        "99999999999999999999",
+        "-1",
+        "-980",
+        "+980",
+    ] {
+        assert_eq!(
+            refused(&with(code)).reason(),
+            "payment.currencyCode: an integer out of range",
+            "{code}"
+        );
     }
 }

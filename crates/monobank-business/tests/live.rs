@@ -35,7 +35,7 @@ async fn live_accounts_and_balances() {
         .await
         .unwrap()
     {
-        day.balance_in(first.currency).unwrap();
+        day.balance_in(first.currency.unwrap()).unwrap();
     }
 }
 

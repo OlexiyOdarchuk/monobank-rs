@@ -281,10 +281,10 @@ pub use monobank_installment as installment;
 /// ```no_run
 /// # #[cfg(feature = "tokio")]
 /// # {
-/// # async fn run() -> monobank::Result<()> {
+/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// let client = monobank::business::Client::new("company token");
 /// for account in client.accounts().await? {
-///     println!("{:?} {} {}", account.iban, account.balance, account.currency);
+///     println!("{:?} {}", account.iban, account.balance_money()?);
 /// }
 /// # Ok(())
 /// # }

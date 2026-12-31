@@ -20,10 +20,10 @@
 //! ```no_run
 //! use monobank_business::blocking::Client;
 //!
-//! # fn run() -> monobank_business::Result<()> {
+//! # fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN").unwrap_or_default());
 //! for account in client.accounts()? {
-//!     println!("{:?} {} {}", account.iban, account.balance, account.currency);
+//!     println!("{:?} {}", account.iban, account.balance_money()?);
 //! }
 //! # Ok(())
 //! # }

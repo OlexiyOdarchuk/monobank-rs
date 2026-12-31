@@ -15,7 +15,7 @@ use std::fmt::{self, Write as _};
 use std::sync::{Arc, Mutex};
 
 use monobank_personal::jar::{JarClient, LongJarId, ShortJarId};
-use monobank_personal::payment::{ExternalId, Payee, PaymentRequest};
+use monobank_personal::payment::{ExternalId, Payee, PaymentId, PaymentRequest};
 use monobank_personal::{Client, Currency, Error, Money, RetryPolicy, Secret};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -187,4 +187,40 @@ async fn an_unknown_field_of_a_jar_by_its_long_id_is_reported() {
     for private in ["Збір", "Власник", "somethingNew", id] {
         assert!(!seen[0].contains(private), "{private} in {seen:?}");
     }
+}
+
+/// A currency that is no code reads as missing; the report names the field and the JSON
+/// type. A blank one says as little as none.
+#[tokio::test]
+async fn a_currency_that_is_no_code_is_reported() {
+    let reports = Reports::default();
+    let _guard = tracing::subscriber::set_default(reports.clone());
+    for (code, reported) in [
+        ("980", false),
+        ("\"\"", false),
+        ("null", false),
+        ("0", true),
+    ] {
+        let bank = MockServer::start().await;
+        let body = format!(r#"{{"paymentId":"1","status":"success","amount":5,"ccy":{code}}}"#);
+        Mock::given(path("/personal/payment/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&bank)
+            .await;
+        let client = Client::builder("token")
+            .base_url(bank.uri())
+            .build()
+            .unwrap();
+        let paid = client.payment_status(&PaymentId::new("1")).await.unwrap();
+        assert_eq!(paid.ccy.is_some(), code == "980", "{code}");
+        let seen = reports.0.lock().unwrap().clone();
+        assert_eq!(seen.len(), usize::from(reported), "{code} {seen:?}");
+    }
+    let seen = reports.0.lock().unwrap().clone();
+    assert!(seen[0].contains("kind=\"unknown-value\""), "{seen:?}");
+    assert!(seen[0].contains("ccy"), "{seen:?}");
+    assert!(
+        seen[0].contains("%22got%22%3A%20%7B%22type%22%3A%22integer%22"),
+        "{seen:?}"
+    );
 }

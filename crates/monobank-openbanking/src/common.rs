@@ -1112,7 +1112,7 @@ mod tests {
         assert_eq!(zeros.money(), Some(Money::new(150, Currency::UAH)));
         let unknown: Amount = serde_json::from_str(r#"{"currency":"XYZ","amount":"1"}"#).unwrap();
         assert_eq!(unknown.money(), None);
-        assert!(Amount::from_money(Money::new(1, Currency::new(1))).is_err());
+        assert!(Amount::from_money(Money::new(1, Currency::new(1).unwrap())).is_err());
     }
 
     #[test]

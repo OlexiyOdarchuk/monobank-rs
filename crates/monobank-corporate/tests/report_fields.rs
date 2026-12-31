@@ -42,6 +42,12 @@ async fn an_optional_field_of_another_form_is_reported_by_name_and_type() {
             "77123",
         ),
         (
+            r#"{"clientId":"c","accounts":[{"id":"a","currencyCode":1000}]}"#.to_owned(),
+            "accounts[].currencyCode",
+            "integer",
+            "1000",
+        ),
+        (
             r#"{"clientId":"c","managedClients":[{"clientId":"m","tin":[3141592653]}]}"#.to_owned(),
             "managedClients[].tin",
             "array",

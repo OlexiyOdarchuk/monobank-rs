@@ -51,7 +51,7 @@ Rules that are easy to get wrong:
 - A per-key statement limiter groups calls by access and account. Different accesses
   can share a client even for default account `"0"`. Treat the limiter key as opaque.
 - A statement row's `amount` is in the account's currency and its `currency_code` is the
-  operation's: use `row.amount_in(account.currency_code)` or `row.operation_amount()`, never
+  operation's: use `row.amount_in(currency)` with the account's `currency_code`, or `row.operation_amount()`, never
   `amount` with `currency_code`.
 - The bank signs a document's hash, not the file: 64 hex digits of DSTU 7564:2014 Kupyna-256 by
   default (`HashType::Dstu256`; a type the SDK does not know takes any hex); the SDK does not compute it. A request holds 1 to 10 documents

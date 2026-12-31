@@ -116,7 +116,7 @@ println!("ask the client to open {}", access.accept_url);
 ```rust
 let client = monobank::business::Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
 for account in client.accounts().await? {
-    println!("{} {}", account.balance, account.currency);
+    println!("{}", account.balance_money()?);
 }
 ```
 

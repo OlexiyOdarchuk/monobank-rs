@@ -229,10 +229,10 @@ pub struct Payment {
     #[serde(deserialize_with = "amount")]
     pub amount: DecimalAmount,
     /// The currency as the bank writes it, three uppercase ISO letters in the spec
-    /// (`UAH`). Kept as sent, in any form, so a new form never loses the event. Use
-    /// [`Currency::from_alpha3`](crate::Currency::from_alpha3) to look it up. Never blank:
-    /// such an event is [`WebhookEvent::Unparsed`].
-    #[serde(deserialize_with = "crate::common::not_blank")]
+    /// (`UAH`). Kept as sent, in any form, so a new form never loses the event; parse it
+    /// as a [`Currency`](crate::Currency) to look it up. Never blank and never a number
+    /// that is no code (`"0"`, `"1000"`): such an event is [`WebhookEvent::Unparsed`].
+    #[serde(deserialize_with = "currency_code")]
     pub currency_code: String,
     /// Receipt number.
     pub receipt_id: Option<ReceiptId>,
@@ -265,6 +265,25 @@ impl fmt::Debug for Payment {
             .field("reverse", &self.reverse)
             .finish_non_exhaustive()
     }
+}
+
+/// A currency that is not blank and, when it is a number, a code.
+fn currency_code<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let text: String = crate::common::not_blank(deserializer)?;
+    if is_number_but_no_code(&text) {
+        return Err(de::Error::custom("a number that is no currency code"));
+    }
+    Ok(text)
+}
+
+/// Whether `text` is a whole number, signed or not, that no currency has: 0, one above 999
+/// or one with a sign. Letters are not looked at: the bank may send a name this version
+/// does not know.
+fn is_number_but_no_code(text: &str) -> bool {
+    let digits = text.trim_start_matches(['+', '-']);
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && text.parse::<crate::Currency>().is_err()
 }
 
 /// `payment.time`: an integer number of seconds, read from the number's text, because

@@ -90,3 +90,31 @@ async fn an_answer_of_another_shape_is_reported_once() {
         assert!(!line.contains(PRIVATE), "{line}");
     }
 }
+
+/// The account stays, and the report names the field and the JSON type it came as.
+#[tokio::test]
+async fn a_currency_that_is_no_code_is_reported() {
+    let warnings = Warnings::default();
+    let _guard = tracing::subscriber::set_default(warnings.clone());
+    let (server, client) = support::setup().await;
+    let route = format!("/ext/v1/accounts/{PRIVATE}");
+    let body = format!(r#"{{"iban":"{PRIVATE}","currency":0,"balance":1.5}}"#);
+    support::mount(&server, "GET", &route, 200, &body).await;
+
+    let account = client.account(&PRIVATE.into()).await.unwrap();
+    assert_eq!(account.currency, None);
+
+    let lines = warnings.0.lock().unwrap().clone();
+    let reports: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("monobank::report"))
+        .collect();
+    assert_eq!(reports.len(), 1, "{lines:#?}");
+    assert!(reports[0].contains("kind=\"unknown-value\""), "{reports:?}");
+    assert!(reports[0].contains("currency"), "{reports:?}");
+    assert!(
+        reports[0].contains("%22got%22%3A%20%7B%22type%22%3A%22integer%22"),
+        "{reports:?}"
+    );
+    assert!(!reports[0].contains(PRIVATE), "{reports:?}");
+}

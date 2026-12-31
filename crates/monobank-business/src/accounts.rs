@@ -28,7 +28,14 @@ pub struct Account {
     /// The account's IBAN (`iban`).
     pub iban: Iban,
     /// The account's currency (`currency`, an ISO 4217 number such as 980).
-    pub currency: Currency,
+    /// `None` if the answer has none or sends what is no code, such as 0, so that one
+    /// account does not lose the others.
+    #[serde(
+        default,
+        deserialize_with = "monobank_core::serde_helpers::readable_or_noted",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub currency: Option<Currency>,
     /// The current balance in whole currency units with a fraction (`balance`, such as
     /// `42.00`), exactly as the bank wrote it; see
     /// [`balance_money`](Self::balance_money).
@@ -40,11 +47,12 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// [`AmountError`]: the currency is not in the SDK's ISO 4217 table or has no minor
+    /// [`AmountError`]: the currency is missing, is not in the SDK's ISO 4217 table or has no minor
     /// unit there (its decimals are unknown), or the balance has more decimals than the currency or does not fit
     /// `i64` minor units.
     pub fn balance_money(&self) -> Result<Money, AmountError> {
-        self.balance.to_money(self.currency)
+        self.balance
+            .to_money(self.currency.ok_or(AmountError::NoCurrency)?)
     }
 }
 
@@ -79,7 +87,7 @@ impl DailyBalance {
     ///
     /// # Errors
     ///
-    /// As [`Account::balance_money`].
+    /// As [`DecimalAmount::to_money`].
     pub fn balance_in(&self, currency: Currency) -> Result<Money, AmountError> {
         self.balance.to_money(currency)
     }
@@ -176,7 +184,7 @@ endpoints! {
     /// # fn main() -> monobank_business::Result<()> {
     /// let iban = Iban::new("UA293220010000026002700000002");
     /// // The async client: `client.account_balances(&iban, from, to).await?`, then
-    /// // `day.balance_in(account.currency)?` for each day (`account` from `client.account`).
+    /// // `day.balance_in(currency)?` for each day (`currency` of the `client.account`).
     /// let call = calls::account_balances(&iban, date(2025, 1, 1), date(2025, 1, 31))?;
     /// assert_eq!(
     ///     call.request().query_string().as_deref(),

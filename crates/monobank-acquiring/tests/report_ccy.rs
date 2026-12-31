@@ -99,11 +99,10 @@ async fn a_ccy_that_is_no_code_is_told_as_an_integer_expected() {
         |c| c.subscription_status(&"s".into()));
     says(&got, "ccy was a boolean where the SDK expects an integer");
 
-    // An optional one.
-    let got = warned!(capture, "GET" "/api/merchant/qr/details",
-        r#"{"shortQrId":"q","ccy":98.5}"#,
-        |c| c.qr_details(&"q".into()));
-    says(&got, "ccy was a number where the SDK expects an integer");
+    let got = warned!(capture, "GET" "/api/merchant/subscription/status",
+        r#"{"subscriptionId":"s","status":"active","amount":1,"ccy":1000}"#,
+        |c| c.subscription_status(&"s".into()));
+    says(&got, "ccy");
 
     let got = warned!(capture, "GET" "/api/merchant/statement",
         r#"{"list":[{"invoiceId":"i","status":"success","amount":1,"ccy":"zz"}]}"#,
@@ -193,4 +192,24 @@ async fn an_answer_to_a_write_with_its_id_and_an_err_code_gives_only_the_error()
         r#"{"invoiceId":"i"}"#,
         |c| c.create_invoice(&request));
     says(&got, "and pageUrl was missing");
+}
+
+/// The answer is read without it, and the report names the field and the JSON type.
+#[tokio::test]
+async fn an_optional_ccy_that_is_no_code_is_an_unknown_value() {
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+
+    let got = warned!(capture, "GET" "/api/merchant/qr/details",
+        r#"{"shortQrId":"q","ccy":0}"#,
+        |c| c.qr_details(&"q".into()));
+    says(&got, "ccy was a value, which the SDK does not know");
+
+    let got = warned!(capture, "GET" "/api/merchant/invoice/status",
+        r#"{"invoiceId":"i","status":"success","amount":1,"ccy":980,"cancelList":[{"status":"success","ccy":0}]}"#,
+        |c| invoice(c));
+    says(
+        &got,
+        "cancelList[].ccy was a value, which the SDK does not know",
+    );
 }

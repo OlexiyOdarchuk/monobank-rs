@@ -1296,12 +1296,6 @@ fn a_lone_surrogate_in_a_filter_is_refused() {
 
 #[test]
 fn code_built_filters_out_of_range_are_caught() {
-    assert!(
-        Filter::default()
-            .currency_codes([Currency::new(1000)])
-            .check()
-            .is_err()
-    );
     assert!(Filter::default().mcc_codes([10_000u16]).check().is_err());
     assert!(
         Filter::default()
@@ -1459,7 +1453,7 @@ fn any_filter() -> impl Strategy<Value = Filter> {
                     f = f.max_amount(max);
                 }
                 if let Some(currencies) = currencies {
-                    f = f.currency_codes(currencies.into_iter().map(Currency::new));
+                    f = f.currency_codes(currencies.into_iter().filter_map(Currency::new));
                 }
                 if let Some(mcc) = mcc {
                     for (from, width, single) in mcc {

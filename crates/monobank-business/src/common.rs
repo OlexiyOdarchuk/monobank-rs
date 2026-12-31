@@ -537,6 +537,8 @@ pub enum AmountError {
     /// The currency is not in the SDK's ISO 4217 table or has no minor unit there, so
     /// its number of decimals is unknown. Use [`DecimalAmount::as_str`] and the bank's docs for that currency.
     UnknownCurrency(Currency),
+    /// The account came without a currency code, or with what cannot be one.
+    NoCurrency,
     /// The number does not fit the currency: too many decimals or too large.
     Parse(ParseMoneyError),
 }
@@ -548,6 +550,7 @@ impl fmt::Display for AmountError {
                 f,
                 "the number of decimals of currency {currency} is unknown: it is not in the ISO 4217 table or has no minor unit"
             ),
+            Self::NoCurrency => f.write_str("the account has no currency code"),
             Self::Parse(e) => write!(f, "{e}"),
         }
     }
@@ -557,7 +560,7 @@ impl core::error::Error for AmountError {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Parse(e) => Some(e),
-            Self::UnknownCurrency(_) => None,
+            Self::UnknownCurrency(_) | Self::NoCurrency => None,
         }
     }
 }
@@ -891,13 +894,10 @@ mod tests {
             Money::new(1505, Currency::BHD)
         );
         let d: DecimalAmount = serde_json::from_str("12.34").unwrap();
+        let unlisted = Currency::new(1).unwrap();
         assert_eq!(
-            d.to_money(Currency::new(1)),
-            Err(AmountError::UnknownCurrency(Currency::new(1)))
-        );
-        assert_eq!(
-            d.to_money(Currency::new(0)),
-            Err(AmountError::UnknownCurrency(Currency::new(0)))
+            d.to_money(unlisted),
+            Err(AmountError::UnknownCurrency(unlisted))
         );
         let d: DecimalAmount = serde_json::from_str("92233720368547758.08").unwrap();
         assert_eq!(

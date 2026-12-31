@@ -129,6 +129,8 @@ impl Subject for Business {
             but(r#""amount":1500.00,"#, ""),
             but("1500.00", "null"),
             but(r#""currencyCode":"UAH","#, ""),
+            but(r#""UAH""#, r#""000""#),
+            but(r#""UAH""#, r#""1000""#),
             but(r#","status":"PENDING""#, ""),
             but(r#""PENDING""#, "null"),
             but(r#""payment":{"#, r#""payment":{},"payment":{"#),

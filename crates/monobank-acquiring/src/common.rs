@@ -6,7 +6,6 @@ use core::str::FromStr;
 
 use jiff::Timestamp;
 use monobank_core::{ApiRequest, Call, InvalidRequest, Secret, StatusCode, id_type};
-use monobank_types::Currency;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::prelude::*;
@@ -494,15 +493,6 @@ pub(crate) fn require_positive(amount: i64, what: &'static str) -> monobank_core
         Ok(())
     } else {
         Err(InvalidRequest::new(what).into())
-    }
-}
-
-/// Refuses the currency 0, which is no currency (a field that was never filled in).
-pub(crate) fn require_currency(currency: Currency) -> monobank_core::Result<()> {
-    if currency.numeric() == 0 {
-        Err(InvalidRequest::new("the currency is 0, which is no currency").into())
-    } else {
-        Ok(())
     }
 }
 
