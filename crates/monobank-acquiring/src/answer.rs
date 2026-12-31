@@ -22,7 +22,6 @@ use crate::prelude::*;
 
 /// A model read from a JSON object only. serde's derive also reads a struct from an
 /// array, so `[]` would be a model whose every optional field is missing.
-#[derive(PartialEq)]
 pub(crate) struct Object<T>(pub(crate) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
@@ -77,27 +76,11 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for ObjectVisitor<V> {
     }
 }
 
-/// A call whose answer is a JSON object, `T`; an error of the bank in its place is
-/// [`Error::Api`](crate::Error::Api), never a `T` with nothing in it.
-pub(crate) fn json<T: DeserializeOwned + PartialEq + 'static>(request: ApiRequest) -> Call<T> {
-    json_unless(request, is_like_no_answer)
-}
-
-/// [`json`] for an answer that may say something about nothing (the paging of an empty
-/// list): `says_nothing` tells whether what was asked for is missing.
-pub(crate) fn json_unless<T: DeserializeOwned + 'static>(
-    request: ApiRequest,
-    says_nothing: fn(&T) -> bool,
-) -> Call<T> {
-    object(request).with_refusals(says_nothing)
-}
-
-/// Whether `answer` is what `{}` reads as: nothing of it was there.
-fn is_like_no_answer<T: DeserializeOwned + PartialEq>(answer: &T) -> bool {
-    serde_json::from_str::<Object<T>>("{}").is_ok_and(|Object(nothing)| nothing == *answer)
-}
-
-fn object<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<T> {
+/// A call whose answer is a JSON object, `T`. An error of the bank in its place is
+/// [`Error::Api`](crate::Error::Api) by the rule for every call
+/// ([`ApiError::is_refusal`](monobank_core::ApiError::is_refusal)), never a `T` with
+/// nothing in it.
+pub(crate) fn json<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<T> {
     Call::json(request).map(|Object(answer)| answer)
 }
 
@@ -109,15 +92,12 @@ pub(crate) fn of_write<T: DeserializeOwned + 'static>(
     note: &'static str,
     id: &'static str,
 ) -> Call<T> {
-    object(request.changes_state(note))
-        .with_decode_id(id)
-        // Its id is always there.
-        .with_refusals(|_| false)
+    json(request.changes_state(note)).with_decode_id(id)
 }
 
 /// The `{"list": [...]}` wrapper of the bank's list answers; a missing or `null` list
 /// is an empty one.
-#[derive(PartialEq, Deserialize)]
+#[derive(Deserialize)]
 #[serde(bound(deserialize = "T: Deserialize<'de>"))]
 pub(crate) struct ListBody<T> {
     #[serde(default = "Vec::new", deserialize_with = "null_as_default")]
@@ -125,7 +105,7 @@ pub(crate) struct ListBody<T> {
 }
 
 /// A call whose answer is a [`ListBody`].
-pub(crate) fn list<T: DeserializeOwned + PartialEq + 'static>(request: ApiRequest) -> Call<Vec<T>> {
+pub(crate) fn list<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<Vec<T>> {
     json(request).map(|body: ListBody<T>| body.list)
 }
 

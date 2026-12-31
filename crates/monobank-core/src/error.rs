@@ -6,7 +6,7 @@ use alloc::string::{String, ToString};
 use core::fmt;
 use core::time::Duration;
 
-use crate::call::Answer;
+use crate::call::{Answer, read_json};
 use crate::retry::retry_after;
 use crate::transport_error::TransportError;
 use crate::wire::{Headers, Method, StatusCode};
@@ -487,9 +487,9 @@ impl core::error::Error for DecodeError {}
 /// and discarded the rest (HTTP/1.1 closes the connection, HTTP/2 resets the stream).
 ///
 /// The limit is the builder's `max_response_size` (8 MiB) for a successful answer unless
-/// the call has its own (the endpoints that return documents do), and 64 KiB for an error answer, which is then still
-/// classified by its status as an [`ApiError`] and never gets here. The usual cause is
-/// not the bank: a proxy, a captive portal or a wrong base URL answering with a page
+/// the call has its own (the endpoints that return documents do), and 64 KiB for an
+/// error answer, which is then still classified by its status as an [`ApiError`] and never
+/// gets here. The usual cause is not the bank: a proxy, a captive portal or a wrong base URL answering with a page
 /// that does not end.
 ///
 /// `Display` and `Debug` have the call (method and path template), the status and the
@@ -630,6 +630,9 @@ struct ApiErrorInner {
     trace_id: Option<String>,
     retry_after: Option<Duration>,
     body: String,
+    /// The whole body, when `body` is only its start and it was short of
+    /// [`MAX_ERROR_READ`].
+    long_body: Option<String>,
     html: bool,
     edge_block: bool,
     /// What the SDK knows beyond the answer, added to `Display`.
@@ -637,22 +640,31 @@ struct ApiErrorInner {
 }
 
 impl ApiError {
-    /// Whether the `body` of a success status is a refusal: a JSON object with an `errCode`,
-    /// as `send.monobank.ua` sends. `reads_answer` for a call with a model of its answer,
-    /// which may have an `errCode` of its own (an acquiring invoice: why its payment
-    /// failed); there only one with an `errText`, or alone, is a refusal.
+    /// Whether the `body` of a success status is a refusal: a JSON object with an `errCode`
+    /// that is not empty and nothing else that holds something (see [`holds_data`]).
+    /// `reads_answer` is `false` for a call without a model of its answer, and for one whose
+    /// model could not read this body: other keys then change nothing. With a model they do:
+    /// an acquiring invoice has an `errCode` of its own (why its payment failed).
     ///
-    /// The front-ends ask it about a body that broke off, a crate's own step about a whole
-    /// one, so both are judged alike.
+    /// The one rule for every call: [`Call`](crate::Call) asks it about a body that came
+    /// whole, a front-end about one that broke off.
     #[doc(hidden)]
     #[must_use]
     pub fn is_refusal(body: &[u8], reads_answer: bool) -> bool {
-        serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body).is_ok_and(
-            |map| {
-                map.get("errCode").and_then(code_text).is_some()
-                    && (!reads_answer || map.len() == 1 || map.contains_key("errText"))
-            },
-        )
+        const CODE: &[u8] = b"\"errCode\"";
+        // Nearly every answer ends here: a good one is not parsed twice.
+        if !body.trim_ascii_start().starts_with(b"{")
+            || !body.windows(CODE.len()).any(|part| part == CODE)
+        {
+            return false;
+        }
+        read_json::<serde_json::Map<String, serde_json::Value>>(body).is_ok_and(|map| {
+            map.get("errCode").and_then(code_text).is_some()
+                && !(reads_answer
+                    && map
+                        .iter()
+                        .any(|(key, value)| !describes_error(key) && holds_data(value)))
+        })
     }
 
     /// Reads an error answer to `method route`; `path` is the route filled in, without
@@ -689,6 +701,8 @@ impl ApiError {
             trace_id,
             retry_after: retry_after(headers, now),
             body: truncated_text(body),
+            long_body: (body.len() > MAX_ERROR_BODY && body.len() < MAX_ERROR_READ)
+                .then(|| String::from_utf8_lossy(body).into_owned()),
             html,
             edge_block,
             note: None,
@@ -802,6 +816,15 @@ impl ApiError {
     #[must_use]
     pub fn body(&self) -> &str {
         &self.0.body
+    }
+
+    /// All of the body the client read, for the API crates that parse more of it than
+    /// [`body`](Self::body) keeps. A body of 64 KiB or more may have been cut and is
+    /// given as [`body`](Self::body). May hold personal data, as that does.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __whole_body(&self) -> &str {
+        self.0.long_body.as_deref().unwrap_or(&self.0.body)
     }
 
     /// 401: the token (or signature) is missing, wrong or revoked. Retrying does not
@@ -998,7 +1021,7 @@ impl ParsedBody {
         if body.len() >= MAX_ERROR_READ {
             return Self::default();
         }
-        let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(body) else {
+        let Ok(serde_json::Value::Object(map)) = read_json(body) else {
             return Self::default();
         };
         let text = |key: &str| map.get(key).and_then(non_empty_str);
@@ -1023,6 +1046,30 @@ impl ParsedBody {
                 .or_else(|| code("errCode"))
                 .or_else(|| message_field("code").and_then(code_text)),
         }
+    }
+}
+
+/// Whether a key of an error body is about the error, not data of the answer: its code, its
+/// text, or a trace id (`traceId`, `trace_id`, `Trace-Id`).
+fn describes_error(key: &str) -> bool {
+    let trace_id = || {
+        key.bytes()
+            .filter(|b| !matches!(b, b'-' | b'_'))
+            .map(|b| b.to_ascii_lowercase())
+            .eq(*b"traceid")
+    };
+    matches!(key, "errCode" | "errText") || trace_id()
+}
+
+/// Whether `value` holds something: not `null`, an empty text, or a list or an object with
+/// nothing but these in it. A number and a bool say something whatever they are.
+fn holds_data(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => true,
+        serde_json::Value::String(text) => !text.trim().is_empty(),
+        serde_json::Value::Array(items) => items.iter().any(holds_data),
+        serde_json::Value::Object(map) => map.values().any(holds_data),
     }
 }
 
@@ -1085,8 +1132,7 @@ fn is_edge_page(headers: &Headers, body: &[u8]) -> bool {
         .and_then(|v| v.split(';').next())
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/html"));
     html_type
-        || (!body.trim_ascii().is_empty()
-            && serde_json::from_slice::<serde::de::IgnoredAny>(body).is_err())
+        || (!body.trim_ascii().is_empty() && read_json::<serde::de::IgnoredAny>(body).is_err())
 }
 
 /// The start of a body as text: at most [`MAX_ERROR_BODY`] bytes, cut at a character
@@ -1259,6 +1305,21 @@ mod tests {
             long.as_str(),
         ] {
             assert_eq!(error(body).id(), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_broken_character_does_not_hide_the_message() {
+        let headers = Headers::new();
+        for body in [
+            &b"{\"errCode\":\"TMR\",\"errText\":\"no \xd0\"}"[..],
+            br#"{"errCode":"TMR","errText":"no \ud83d"}"#,
+        ] {
+            let answer = Answer::new(StatusCode::BAD_REQUEST, &headers, body);
+            let e = ApiError::from_answer(Method::GET, "/x", "/x", &answer, None);
+            assert_eq!(e.code(), Some("TMR"));
+            assert_eq!(e.description(), Some("no \u{fffd}"));
+            assert!(e.is_rate_limited());
         }
     }
 
@@ -1890,8 +1951,26 @@ mod tests {
             (r#"{"errCode":"X","errText":"no"}"#, true, true),
             (r#"{"errCode":"X"}"#, true, true),
             (r#"{"errCode":1001}"#, true, true),
-            (r#"{"errCode":"X","errText":"no","id":"1"}"#, true, true),
+            // Beside it nothing that holds something.
+            (r#"{"errCode":"X","errText":"no","id":null}"#, true, true),
+            (r#"{"errCode":"X","traceId":"t"}"#, true, true),
+            (
+                r#"{"errCode":"X","Trace-Id":"t","trace_id":"t"}"#,
+                true,
+                true,
+            ),
+            (r#"{"errCode":"X","list":[]}"#, true, true),
+            (
+                r#"{"errCode":"X","status":"","page":{"next":null}}"#,
+                true,
+                true,
+            ),
+            // Data of its own: a model's to read.
+            (r#"{"errCode":"X","errText":"no","id":"1"}"#, false, true),
             (r#"{"errCode":"59","invoiceId":"i"}"#, false, true),
+            (r#"{"errCode":"X","list":[{"id":"1"}]}"#, false, true),
+            (r#"{"errCode":"X","amount":0}"#, false, true),
+            (r#"{"errCode":"X","paid":false}"#, false, true),
             (r#"{"errCode":"","errText":""}"#, false, false),
             (r#"{"errCode":null}"#, false, false),
             (r#"{"errText":"no"}"#, false, false),

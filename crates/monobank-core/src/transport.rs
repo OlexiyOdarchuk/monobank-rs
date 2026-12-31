@@ -12,18 +12,17 @@ use tracing::Instrument;
 use url::Url;
 
 use crate::auth::{Authorizer, SignableRequest};
-use crate::call::{Answer, Call, decode_json};
+use crate::call::{Answer, Call, decode_json, read_answer};
 use crate::error::{Error, Result};
 use crate::front::{
     BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat,
     announced_too_large, broken_answer, check_max_response_size, check_proxy_url, checked_base_url,
-    is_loopback, judge, may_have_arrived, request_headers, request_span, request_url,
-    transport_failure, unread, url_origin, user_agent_value,
+    is_loopback, judge, request_headers, request_span, request_url, transport_failure, unread,
+    url_origin, user_agent_value,
 };
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
-use crate::request::ApiRequest;
-use crate::request::DEFAULT_MAX_BODY;
+use crate::request::{ApiRequest, DEFAULT_MAX_BODY, may_have_been_done};
 use crate::retry::{Attempt, RetryPolicy, run_with_retries};
 use crate::secret::Secret;
 use crate::transport_error::TransportError;
@@ -191,7 +190,10 @@ impl Transport {
             &request,
             &response,
             attempt,
-            |answer: &Answer<'_>, _| decode_json::<T>(method, route, answer),
+            |answer: &Answer<'_>, now| {
+                let parse = |answer: &Answer<'_>, _| decode_json::<T>(method, route, answer);
+                read_answer(&request, true, parse, answer, now)
+            },
             Some(report::ModelCheck::of::<T>()),
             lost,
         )?;
@@ -219,10 +221,17 @@ impl Transport {
             .send_attempts(&request, reads_answer, auth, &span)
             .instrument(span.clone())
             .await?;
-        self.decode(&request, &response, attempt, parse, model, lost)
+        self.decode(
+            &request,
+            &response,
+            attempt,
+            |answer: &Answer<'_>, now| read_answer(&request, reads_answer, parse, answer, now),
+            model,
+            lost,
+        )
     }
 
-    /// Reads an answer with an expected status with `parse`, and reports what the
+    /// Reads an answer with an expected status with `read`, and reports what the
     /// model `model` does not read (`crate::report`). `lost` is the error of an answer
     /// whose end was lost ([`Verdict::Expected`]): [`unread`] says when it is
     /// returned, and nothing is reported.
@@ -231,14 +240,14 @@ impl Transport {
         request: &ApiRequest,
         response: &ApiResponse<Bytes>,
         attempt: u32,
-        parse: impl FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T>,
+        read: impl FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T>,
         model: Option<report::ModelCheck>,
         lost: Option<Error>,
     ) -> Result<T> {
         let headers = Headers::from(&response.headers);
         let answer = Answer::new(StatusCode::from(response.status), &headers, &response.body);
         let watch = report::DecodeWatch::start();
-        let decoded = request.noted(parse(&answer, Some(jiff::Timestamp::now())));
+        let decoded = read(&answer, Some(jiff::Timestamp::now()));
         let unknown = watch.saw_unknown();
         drop(watch);
         if let Some(lost) = lost {
@@ -421,7 +430,7 @@ impl Transport {
                 end,
                 Some(jiff::Timestamp::now()),
             );
-            if went_out.fetch_or(may_have_arrived(status), Ordering::Relaxed) {
+            if went_out.fetch_or(may_have_been_done(status), Ordering::Relaxed) {
                 verdict = after_repeat(request, status, &body, whole, verdict);
             }
             match verdict {
@@ -552,6 +561,8 @@ pub struct TransportBuilder {
     proxy: Option<Secret>,
     /// PEM, as the user gave it; parsed by `build`.
     roots: Vec<Vec<u8>>,
+    /// The roots replace the system's instead of adding to them.
+    only_roots: bool,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn RateLimiter>>,
     max_response_size: usize,
@@ -603,6 +614,7 @@ impl TransportBuilder {
             timeout: None,
             proxy: None,
             roots: Vec::new(),
+            only_roots: false,
             retry: RetryPolicy::default(),
             limiter: None,
             max_response_size: DEFAULT_MAX_BODY,
@@ -673,8 +685,9 @@ impl TransportBuilder {
     /// [`Error::InvalidRequest`] if a PEM block is missing, the key is encrypted or of a
     /// kind the backend does not read, the PEM does not parse, the backend cannot
     /// present it (native-tls alone on Windows), or no TLS feature is on. The message
-    /// never quotes the key. A key that does not match the certificate is found only by
-    /// the TLS library, when the client is built on the first request.
+    /// never quotes the key. With `rustls`, a key that does not belong to the
+    /// certificate is refused here too. With `native-tls` alone it cannot be checked:
+    /// the TLS library finds it when the client is built on the first request.
     #[cfg(any(feature = "rustls", feature = "native-tls"))]
     pub fn client_identity(self, cert_pem: &[u8], key_pem: &[u8]) -> Result<Self> {
         let identity = crate::tls::identity(cert_pem, key_pem)?;
@@ -711,6 +724,13 @@ impl TransportBuilder {
     pub fn max_response_size(mut self, bytes: usize) -> Self {
         self.max_response_size = bytes;
         self.set("max-response-size")
+    }
+
+    /// [`root_certificate`](Self::root_certificate), and the system's roots are not
+    /// trusted any more: only the roots the user gave.
+    pub fn trust_only_root_certificate(mut self, pem: impl AsRef<[u8]>) -> Self {
+        self.only_roots = true;
+        self.root_certificate(pem)
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
@@ -816,7 +836,8 @@ impl TransportBuilder {
             self = self.configure_client(move |builder| builder.proxy(proxy.clone()));
         }
         for pem in std::mem::take(&mut self.roots) {
-            self = with_root(self, &pem)?;
+            let only = self.only_roots;
+            self = with_root(self, &pem, only)?;
         }
         let eager = self.custom.is_some();
         let mut transport = self.into_transport(user_agent);
@@ -873,17 +894,24 @@ fn parse_proxy(url: &Secret) -> Result<reqwest::Proxy> {
     reqwest::Proxy::all(parsed).map_err(|_| Error::invalid("the proxy URL is not valid"))
 }
 
-/// Trusts the roots of `pem` in the SDK's own client.
+/// Trusts the roots of `pem` in the SDK's own client: besides the system's, or with
+/// `only` instead of them. Either way, several calls add several roots.
 #[cfg(any(feature = "rustls", feature = "native-tls"))]
-fn with_root(builder: TransportBuilder, pem: &[u8]) -> Result<TransportBuilder> {
+fn with_root(builder: TransportBuilder, pem: &[u8], only: bool) -> Result<TransportBuilder> {
     let roots = crate::tls::root_certificates(pem)?;
-    Ok(builder.configure_client(move |b| b.tls_certs_merge(roots.iter().cloned())))
+    Ok(builder.configure_client(move |b| {
+        if only {
+            b.tls_certs_only(roots.iter().cloned())
+        } else {
+            b.tls_certs_merge(roots.iter().cloned())
+        }
+    }))
 }
 
 /// Without a TLS backend a root is of no use: the checks run, then the missing backend
 /// is the error.
 #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
-fn with_root(builder: TransportBuilder, pem: &[u8]) -> Result<TransportBuilder> {
+fn with_root(builder: TransportBuilder, pem: &[u8], _only: bool) -> Result<TransportBuilder> {
     crate::tls::check_root_without_backend(pem).map(|()| builder)
 }
 
@@ -1082,6 +1110,8 @@ mod tests {
             "http://127.0.0.1:9000",
             "http://127.1.2.3",
             "http://[::1]:9000/prefix",
+            // As in Go, whose `IsLoopback` reads a mapped address as its IPv4 one.
+            "http://[::ffff:127.0.0.1]",
         ] {
             assert!(guard(ok, false).is_ok(), "{ok}");
         }
@@ -1090,7 +1120,6 @@ mod tests {
             "http://10.0.0.1",
             "http://localhost.evil.com",
             "http://127.0.0.1.evil.com",
-            "http://[::ffff:127.0.0.1]",
             "http://0.0.0.0",
         ] {
             match guard(bad, false) {

@@ -3012,6 +3012,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tower",
+ "tracing",
 ]
 
 [[package]]
@@ -3035,6 +3036,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tower",
  "tracing",
  "url",
  "wiremock",
@@ -3141,6 +3143,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tower",
  "tracing",
  "url",
  "wiremock",
@@ -3177,6 +3180,7 @@ dependencies = [
  "jiff",
  "monobank-core",
  "monobank-types",
+ "proptest",
  "rcgen",
  "reqwest",
  "serde",

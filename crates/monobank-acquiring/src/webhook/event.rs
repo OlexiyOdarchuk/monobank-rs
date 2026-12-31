@@ -133,6 +133,11 @@ impl DedupKey for Invoice {
         }
         Some(Cow::Owned(key))
     }
+
+    /// The invoice id: the states of one invoice are handled in turn.
+    fn serial_key(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.invoice_id.as_str()))
+    }
 }
 
 #[cfg(test)]

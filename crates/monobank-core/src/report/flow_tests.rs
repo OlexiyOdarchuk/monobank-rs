@@ -362,6 +362,102 @@ async fn a_listed_status_in_an_unknown_format_is_reported() {
     );
 }
 
+/// A route whose spec names no 4xx at all answers a mistake in the request with a 400
+/// (#457): only that status in a known error format is expected there.
+#[tokio::test]
+async fn a_400_in_a_known_format_is_expected_where_no_4xx_is_listed() {
+    let known = r#"{"errCode":4149}"#;
+    let get = async |route: &'static str, filled: &str, status, body: &str| {
+        let server = server(filled, status, body, "application/json").await;
+        let request = match route.contains('{') {
+            true => ApiRequest::get(route).param("accountId", "x"),
+            false => ApiRequest::get(route),
+        };
+        let error = transport(&server).execute::<Value>(request, &NoAuth).await;
+        assert!(matches!(error, Err(Error::Api(_))), "{error:?}");
+        noticed(&format!("GET {route}"), "unexpected-status")
+    };
+    // `GET /bank/sync` documents 200 alone.
+    assert!(get("/bank/sync", "/bank/sync", 400, known).await.is_empty());
+    let another = get("/bank/sync", "/bank/sync", 409, known).await;
+    assert_eq!(another.len(), 1, "{another:?}");
+    assert_eq!(payload(&another[0])["response"]["status"], 409);
+    // In no known format, a 400 is reported as before.
+    let route = "/v2/accounts/{accountId}/transactions";
+    let filled = "/v2/accounts/x/transactions";
+    let unknown = get(route, filled, 400, r#"{"other":["x"]}"#).await;
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    assert_eq!(payload(&unknown[0])["response"]["status"], 400);
+    // `GET /bank/currency` documents a 4xx (429), but not 400: nothing changes there.
+    let listed = get("/bank/currency", "/bank/currency", 400, known).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+/// A time the decoder could not read says which JSON type it came as (#457), and
+/// nothing of its text, however short.
+#[tokio::test]
+async fn an_unreadable_value_is_reported_with_the_type_it_came_as() {
+    /// Stands for a time field of an API crate's lenient decoder.
+    #[derive(serde::Deserialize)]
+    #[serde(transparent)]
+    struct Lenient(#[serde(deserialize_with = "lenient")] ());
+    fn lenient<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        crate::__private::note_unreadable(&value);
+        Ok(())
+    }
+    #[derive(serde::Deserialize)]
+    struct Model {
+        #[serde(rename = "date")]
+        _date: Vec<Lenient>,
+    }
+
+    let route = "/api/merchant/pubkey";
+    let body = r#"{"date":[17,true,1.5,[41],{"id":"x41"}]}"#;
+    let server = server(route, 200, body, "application/json").await;
+    // Twice: one answer reports at most four new values.
+    for _ in 0..2 {
+        transport(&server)
+            .execute::<Model>(ApiRequest::get(route), &NoAuth)
+            .await
+            .unwrap();
+    }
+    let reports = noticed("GET /api/merchant/pubkey", "unknown-value");
+    let types: Vec<Value> = reports
+        .iter()
+        .map(|report| payload(report)["got"]["type"].clone())
+        .collect();
+    assert_eq!(types, ["integer", "boolean", "number", "array", "object"]);
+    for report in &reports {
+        let link = url::Url::parse(&report.issue_url()).unwrap();
+        let shape = link
+            .query_pairs()
+            .find(|(name, _)| name == "shape")
+            .unwrap()
+            .1;
+        let got = shape.lines().find(|line| line.contains("\"got\"")).unwrap();
+        assert!(got.ends_with(r#""value":"?"}"#), "{got}");
+        let warn = report.warn(Sending::Off);
+        assert!(warn.contains("date[] was a value, which the SDK"), "{warn}");
+    }
+}
+
+/// Only the docs portal documents the subscriptions; its statuses count as the spec's.
+#[tokio::test]
+async fn a_route_of_the_portal_reports_only_an_unlisted_status() {
+    let route = "/api/merchant/subscription/list";
+    let place = "GET /api/merchant/subscription/list";
+    for (status, expected) in [(405, 0), (409, 1)] {
+        let server = server(route, status, r#"{"errCode":4149}"#, "application/json").await;
+        let error = transport(&server)
+            .execute::<Value>(ApiRequest::get(route), &NoAuth)
+            .await;
+        assert!(matches!(error, Err(Error::Api(_))), "{error:?}");
+        let reports = noticed(place, "unexpected-status");
+        assert_eq!(reports.len(), expected, "{status}: {reports:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_404_on_a_path_with_an_id_is_not_reported() {
     let route = "/personal/statement/{account}/{from}/{to}";
@@ -467,6 +563,247 @@ fn an_unknown_webhook_type_stays_out_of_the_payload_and_may_show_in_the_link() {
     // (#127, 2026-12-18), for the developer to read before submitting.
     assert!(!reports[0].payload().contains("Petrenko"));
     assert!(reports[0].warn(Sending::Off).contains("PetrenkoTransfer"));
+}
+
+crate::string_enum! {
+    /// An enum with no value the tests below send.
+    pub enum Shade {
+        /// Black.
+        Black = "black",
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Shades {
+    #[serde(rename = "type")]
+    _kinds: Vec<Shade>,
+}
+
+/// The values the warns about `place` name, in the order they were reported.
+async fn shades(route: &'static str, body: &str, place: &str) -> Vec<String> {
+    let server = server(route, 200, body, "application/json").await;
+    transport(&server)
+        .execute::<Shades>(ApiRequest::get(route), &NoAuth)
+        .await
+        .unwrap();
+    noticed(place, "unknown-value")
+        .iter()
+        .map(|report| {
+            let link = url::Url::parse(&report.issue_url()).unwrap();
+            let shape = link
+                .query_pairs()
+                .find(|(name, _)| name == "shape")
+                .unwrap()
+                .1;
+            let value = shape.rsplit_once(r#""value":""#).unwrap().1;
+            value.split_once('"').unwrap().0.to_owned()
+        })
+        .collect()
+}
+
+/// The bank documents empty fields (monoID's, for one), so an empty string is no news;
+/// a blank one is.
+#[tokio::test]
+async fn an_empty_enum_value_is_not_reported() {
+    let route = "/api/merchant/submerchant/list";
+    let place = "GET /api/merchant/submerchant/list";
+    let seen = shades(route, r#"{"type":["",""]}"#, place).await;
+    assert!(seen.is_empty(), "{seen:?}");
+    let seen = shades(route, r#"{"type":[""," "]}"#, place).await;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+
+    super::webhook_unknown_type(
+        "webhook:business",
+        &super::Via::DIRECT,
+        &http::HeaderMap::new(),
+        br#"{"type":""}"#,
+        "type",
+        "",
+    );
+    let empty = noticed("webhook:business", "unknown-value")
+        .iter()
+        .filter(|report| payload(report)["got"]["length"] == 0)
+        .count();
+    assert_eq!(empty, 0);
+}
+
+/// At most four per answer, not counting those already reported: the rest of an answer
+/// that stays the same are heard of the next times.
+#[tokio::test]
+async fn at_most_four_new_unknown_values_are_reported_per_answer() {
+    let route = "/api/merchant/statement";
+    let place = "GET /api/merchant/statement";
+    let body = r#"{"type":["one","two","three","four","five","six","seven","eight","nine"]}"#;
+    let first = ["one", "two", "three", "four"];
+    assert_eq!(shades(route, body, place).await, first);
+    let second = shades(route, body, place).await;
+    assert_eq!(second[4..], ["five", "six", "seven", "eight"]);
+    let third = shades(route, body, place).await;
+    assert_eq!(third[8..], ["nine"]);
+    assert_eq!(shades(route, body, place).await.len(), 9);
+}
+
+/// A behaviour already reported costs no shape and no text again.
+#[tokio::test]
+async fn a_known_behaviour_is_not_built_again() {
+    #[derive(serde::Deserialize)]
+    struct Model {
+        #[serde(rename = "type")]
+        _kind: Shade,
+    }
+    #[derive(serde::Deserialize)]
+    struct Unfit {
+        #[serde(rename = "amount")]
+        _amount: i64,
+    }
+    let built = || (super::shape::built(), super::payload::rendered());
+    let unknown = server(
+        "/api/merchant/qr/details",
+        200,
+        r#"{"type":"blue"}"#,
+        "application/json",
+    )
+    .await;
+    let unfit = server(
+        "/api/merchant/employee/list",
+        200,
+        r#"{"amount":"x"}"#,
+        "application/json",
+    )
+    .await;
+    let unlisted = server(
+        "/api/merchant/split-receiver/list",
+        409,
+        r#"{"errCode":1}"#,
+        "application/json",
+    )
+    .await;
+    let calls = async || {
+        let _ = transport(&unknown)
+            .execute::<Model>(ApiRequest::get("/api/merchant/qr/details"), &NoAuth)
+            .await;
+        let _ = transport(&unfit)
+            .execute::<Unfit>(ApiRequest::get("/api/merchant/employee/list"), &NoAuth)
+            .await;
+        let _ = transport(&unlisted)
+            .execute::<Value>(
+                ApiRequest::get("/api/merchant/split-receiver/list"),
+                &NoAuth,
+            )
+            .await;
+    };
+
+    let before = built();
+    calls().await;
+    let first = built();
+    assert!(
+        first.0 > before.0 && first.1 > before.1,
+        "{before:?} {first:?}"
+    );
+    calls().await;
+    assert_eq!(built(), first);
+}
+
+/// A decode error that names no place is read for once a minute: reading a large body
+/// for it again each time costs more than it tells.
+#[tokio::test]
+async fn a_body_without_a_place_is_not_read_for_every_answer() {
+    #[derive(serde::Deserialize)]
+    struct Model {
+        #[serde(rename = "amount")]
+        _amount: i64,
+    }
+    let route = "/api/merchant/wallet";
+    let server = server(route, 200, "not json", "application/json").await;
+    let call = async || {
+        let _ = transport(&server)
+            .execute::<Model>(ApiRequest::get(route), &NoAuth)
+            .await;
+    };
+    let before = super::tree::reads();
+    call().await;
+    assert_eq!(super::tree::reads(), before + 1);
+    call().await;
+    assert_eq!(super::tree::reads(), before + 1);
+}
+
+/// So is valid JSON in which the probe finds nothing that does not fit.
+#[test]
+fn a_body_in_which_no_field_is_found_is_not_read_for_every_delivery() {
+    #[derive(serde::Deserialize)]
+    struct Model {
+        #[serde(rename = "amount")]
+        _amount: i64,
+    }
+    let call = || {
+        super::webhook::<Model>(
+            "webhook:installment",
+            &super::Via::DIRECT,
+            &http::HeaderMap::new(),
+            br#"{"amount":1}"#,
+            400,
+            Some(super::Action::Answered400),
+            false,
+        );
+    };
+    let before = super::tree::reads();
+    call();
+    call();
+    assert_eq!(super::tree::reads(), before + 1);
+}
+
+/// Those already reported do not count towards the four, so what one answer costs is
+/// bounded by how many of its values are looked at.
+#[test]
+fn only_the_first_unknown_values_of_an_answer_are_looked_at() {
+    // Words a report may show, so that each value is a report of its own.
+    let word = |at: u8| {
+        format!(
+            "q{}{}",
+            char::from(b'a' + at / 26),
+            char::from(b'a' + at % 26)
+        )
+    };
+    let values: Vec<String> = (0..=255)
+        .map(word)
+        .chain(["zzz", "zzy"].map(str::to_owned))
+        .collect();
+    let body = serde_json::json!({ "type": values }).to_string();
+    for _ in 0..80 {
+        super::webhook::<Shades>(
+            "webhook:acquiring",
+            &super::Via::DIRECT,
+            &http::HeaderMap::new(),
+            body.as_bytes(),
+            200,
+            None,
+            true,
+        );
+    }
+    let reports = noticed("webhook:acquiring", "unknown-value");
+    assert_eq!(reports.len(), 256);
+}
+
+/// The key of "already seen" is the report's own, so another field that does not decode
+/// is heard of too.
+#[tokio::test]
+async fn each_field_that_does_not_decode_is_reported() {
+    #[derive(serde::Deserialize)]
+    struct Two {
+        #[serde(rename = "amount")]
+        _amount: i64,
+        #[serde(rename = "ccy")]
+        _ccy: i64,
+    }
+    let route = "/api/merchant/subscription/status";
+    for body in [r#"{"amount":"x","ccy":1}"#, r#"{"amount":1,"ccy":"x"}"#] {
+        let server = server(route, 200, body, "application/json").await;
+        let _ = transport(&server)
+            .execute::<Two>(ApiRequest::get(route), &NoAuth)
+            .await;
+    }
+    let reports = noticed("GET /api/merchant/subscription/status", "unparsed");
+    assert_eq!(reports.len(), 2, "{reports:?}");
 }
 
 /// `Call::map_with_headers` makes a value of the model and the answer's headers, so the

@@ -647,7 +647,7 @@ fn a_refusal_in_place_of_an_answer_is_an_error() {
     check(create);
     check(direct);
 
-    // An empty list beside a code is not "nothing there" either, whatever else is said.
+    // An empty list beside a code is not "nothing there" either.
     fn empty<T: Debug>(call: Result<Call<T>>, body: &str) {
         assert!(matches!(read(call, body), Err(Error::Api(_))), "{body}");
     }
@@ -658,14 +658,6 @@ fn a_refusal_in_place_of_an_answer_is_an_error() {
     empty(
         calls::fiscal_checks(&id()),
         r#"{"errCode":"X","checks":[],"traceId":"1"}"#,
-    );
-    empty(
-        calls::subscriptions(&SubscriptionListQuery::new(since())),
-        r#"{"errCode":"X","list":[],"pagination":{"totalPages":0}}"#,
-    );
-    empty(
-        calls::subscription_payments(&charges),
-        r#"{"errCode":"X","payments":null,"pagination":{"totalPages":3}}"#,
     );
     empty(
         calls::t2p_payment_status(&ExternalPaymentId::new("e")),

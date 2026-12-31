@@ -867,7 +867,7 @@ monobank_core::endpoints! {
             .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?)
             .query_opt("limit", query.paging.limit.map(|n| n.to_string()))
             .query_opt("page", query.paging.page.map(|n| n.to_string()));
-        answer::json_unless(api, |page: &SubscriptionPayments| page.payments.is_empty())
+        answer::json(api)
     }
 
     /// A page of the merchant's subscriptions.
@@ -900,7 +900,7 @@ monobank_core::endpoints! {
             .query_opt("page", query.paging.page.map(|n| n.to_string()))
             .query("dateFrom", rfc3339(query.date_from)?)
             .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?);
-        answer::json_unless(api, |page: &SubscriptionList| page.list.is_empty())
+        answer::json(api)
     }
 
     /// Deletes a subscription that has no charges yet (its first payment was never

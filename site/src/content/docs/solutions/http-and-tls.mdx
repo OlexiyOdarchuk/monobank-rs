@@ -74,6 +74,10 @@ cargo add monobank --no-default-features --features personal,native-tls
 і `native-tls`, а фасад передає їх усім увімкненим API. Без жодної з двох `build`
 відхиляє `root_certificate`.
 
+У білдерів Open Banking натомість є `trust_only_root_certificate(pem)`: задані корені
+заміняють системні і в асинхронному, і в блокувальному клієнті, тож хост, підписаний
+системним коренем, відхиляється.
+
 ## `reqwest-0_13`: налаштування, яких немає в білдері
 
 Функція `reqwest-0_13` додає до кожного білдера `configure_reqwest_0_13`: замикання над

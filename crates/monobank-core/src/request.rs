@@ -67,12 +67,12 @@ pub(crate) enum Repeat404 {
     Unknown(&'static str),
 }
 
-/// Whether an answer with `status` leaves open that a change was made.
-fn leaves_open(status: StatusCode) -> bool {
-    status.is_success()
-        || status.is_server_error()
-        || status == StatusCode::REQUEST_TIMEOUT
-        || status == StatusCode::TOO_MANY_REQUESTS
+/// Whether an attempt answered with `status` may have made its change: a success (one the
+/// call cannot read or does not expect), 408 or 5xx. A 429 is a refusal, as any other
+/// 4xx: the bank did not carry the request out. The one place that says so, for the text
+/// of an error and for what a repeat may assume of the attempt before it.
+pub(crate) fn may_have_been_done(status: StatusCode) -> bool {
+    status.is_success() || status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT
 }
 
 /// One request to an API: what to send, which statuses mean success, whether it may be
@@ -302,7 +302,8 @@ impl ApiRequest {
     /// answer, a timeout after sending, 408 or 5xx. A refused connection and a 429 are
     /// not such attempts.
     ///
-    /// - A repeated 404 with an empty or JSON body means the object is gone: success.
+    /// - A repeated 404 with an empty body or a JSON object means the object is gone:
+    ///   success.
     /// - A repeated 404 with anything else (a gateway's page, a body that breaks off) is
     ///   the 404 error, saying the outcome is unknown.
     /// - Another 4xx on a repeat keeps its status and says the earlier attempt may have
@@ -334,8 +335,9 @@ impl ApiRequest {
     }
 
     /// Raises (or lowers) the most a successful answer may have, in bytes. Without it
-    /// the limit is the client's `max_response_size`, by default 8 MiB, far above the JSON answers known today; an endpoint that
-    /// returns a document (installment PDFs) sets what it needs.
+    /// the limit is the client's `max_response_size`, by default 8 MiB, far above the JSON
+    /// answers known today; an endpoint that returns a document (installment PDFs) sets
+    /// what it needs.
     ///
     /// Past the limit the call fails with [`Error::ResponseTooLarge`], without the
     /// rest of the body being read (HTTP/1.1 closes the connection, HTTP/2 resets the
@@ -354,7 +356,8 @@ impl ApiRequest {
     /// Marks a call that changes something, and gives it its own words for an outcome
     /// left unknown (`note`; `None` keeps the general sentence). The error's text then
     /// ends with them when the answer breaks off, times out, is past the size limit or
-    /// cannot be read, and on 408, 429, 5xx or a success the request does not expect.
+    /// cannot be read, on 408, 5xx or a success the request does not expect, and on any 4xx
+    /// (429 too) after an earlier attempt that may have reached the bank.
     ///
     /// A request whose class is not [`RetryClass::Safe`] counts as such a call without
     /// this. Mark a change whose class is `Safe` (a repeated `DELETE`), and one with
@@ -401,10 +404,10 @@ impl ApiRequest {
     }
 
     /// [`unknown_note`](Self::unknown_note), if an answer with `status` leaves open
-    /// whether a change was made: a success whose body is not read or not expected, 408,
-    /// 429 or 5xx. Every other status is a refusal.
+    /// whether a change was made: a success whose body is not read or not expected, 408
+    /// or 5xx. Every other status is a refusal.
     pub(crate) fn note_for(&self, status: StatusCode) -> Option<&'static str> {
-        self.unknown_note().filter(|_| leaves_open(status))
+        self.unknown_note().filter(|_| may_have_been_done(status))
     }
 
     /// What the client's rate limiter counts this request under.
@@ -555,24 +558,11 @@ impl ApiRequest {
         answer: &crate::call::Answer<'_>,
         now: Option<jiff::Timestamp>,
     ) -> ApiError {
-        self.error_reader()(answer, now)
-    }
-
-    /// [`error`](Self::error) for a step that outlives the request: it keeps what the error
-    /// says of the request, not its body or headers.
-    pub(crate) fn error_reader(
-        &self,
-    ) -> impl Fn(&crate::call::Answer<'_>, Option<jiff::Timestamp>) -> ApiError + Send + Sync + use<>
-    {
-        let (method, route) = (self.method, self.route);
-        let path = self.path().unwrap_or_else(|_| String::from(route));
-        let note = self.unknown_note();
-        move |answer, now| {
-            let error = ApiError::from_answer(method, route, &path, answer, now);
-            match note.filter(|_| leaves_open(answer.status())) {
-                Some(note) => error.with_note(note),
-                None => error,
-            }
+        let path = self.path().unwrap_or_else(|_| String::from(self.route));
+        let error = ApiError::from_answer(self.method, self.route, &path, answer, now);
+        match self.note_for(answer.status()) {
+            Some(note) => error.with_note(note),
+            None => error,
         }
     }
 

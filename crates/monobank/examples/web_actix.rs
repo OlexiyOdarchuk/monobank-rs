@@ -226,7 +226,7 @@ impl Site {
 struct StopLimits {
     /// For the deliveries already queued for the relay's targets.
     relay: Duration,
-    /// For the requests in flight, after that.
+    /// For the handlers and the requests in flight together, after that.
     server: Duration,
 }
 
@@ -245,6 +245,7 @@ async fn serve(
     limits: StopLimits,
 ) -> std::io::Result<()> {
     let receiver = site.receiver.clone();
+    let payments = site.business.as_ref().map(|both| both.payments.clone());
     let server = HttpServer::new(move || App::new().configure(|config| site.routes(config)))
         // Reading the request's head only: a pull of the relay's API may then wait
         // 25 s, which actix-web does not cut. Nor does it cut a body that comes slowly:
@@ -264,8 +265,22 @@ async fn serve(
             // are answered 503 at once (the spec does not say whether the bank delivers
             // again). The business webhook works as usual until the next step.
             receiver.relay().shutdown(limits.relay).await;
-            // Then the server: it takes no new connections, and requests in flight finish.
-            handle.stop(true).await;
+            // Then no new connections, and the handlers: a stopped worker without
+            // connections ends at once, and would cut the handler of a sender whose
+            // connection was reset.
+            handle.pause().await;
+            let finish = async {
+                receiver.wait_for_handlers(limits.server).await;
+                if let Some(payments) = payments {
+                    payments.wait_for_handlers(limits.server).await;
+                }
+                // Then the server: requests in flight finish.
+                handle.stop(true).await;
+            };
+            // One limit for both: the server's own begins only when it is told to stop.
+            if tokio::time::timeout(limits.server, finish).await.is_err() {
+                handle.stop(false).await;
+            }
         };
         tokio::select! {
             () = in_order => {}
@@ -628,7 +643,19 @@ mod tests {
         oneshot::Sender<()>,
         actix_web::rt::task::JoinHandle<std::io::Result<()>>,
     ) {
-        let site = site(&all()).unwrap();
+        running_site(site(&all()).unwrap(), relay, server).await
+    }
+
+    async fn running_site(
+        site: Site,
+        relay: Duration,
+        server: Duration,
+    ) -> (
+        SocketAddr,
+        oneshot::Sender<()>,
+        oneshot::Sender<()>,
+        actix_web::rt::task::JoinHandle<std::io::Result<()>>,
+    ) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel();
@@ -670,6 +697,45 @@ mod tests {
             let (address, stop, _stop_now, server) = running(LONG, Duration::from_secs(1)).await;
             let (_stream, _rest) = half_a_request(address).await;
             stop.send(()).unwrap();
+            soon(server).await.unwrap().unwrap();
+        });
+    }
+
+    /// A payment that is never done takes the wait for the handlers, a hanging request the
+    /// stop of the server: both together have the one limit.
+    #[test]
+    fn the_handlers_and_the_requests_share_one_limit() {
+        actix_web::rt::System::new().block_on(async {
+            let site = site(&all()).unwrap();
+            let (_, _, answer) = post(site.clone(), TOKEN_PATH, token_request(SECRET)).await;
+            let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            let token = answer["access_token"].as_str().unwrap();
+            let (headers, body) = payment(token, BUSINESS[2].1);
+            let payments = site.business.as_ref().unwrap().payments.clone();
+            let mut map = monobank::business::webhook::HeaderMap::new();
+            for (name, value) in headers {
+                map.insert(name, value.parse().unwrap());
+            }
+            let _never_done = payments.receive(&map, body.as_bytes()).await.unwrap();
+            let limit = Duration::from_secs(3);
+            let (address, stop, _stop_now, server) = running_site(site, LONG, limit).await;
+            let (_stream, _rest) = half_a_request(address).await;
+            let start = Instant::now();
+            stop.send(()).unwrap();
+            soon(server).await.unwrap().unwrap();
+            assert!(start.elapsed() < limit * 3 / 2, "{:?}", start.elapsed());
+        });
+    }
+
+    /// The server is already waiting for its last request.
+    #[test]
+    fn a_second_signal_ends_the_wait_for_a_request() {
+        actix_web::rt::System::new().block_on(async {
+            let (address, stop, stop_now, server) = running(LONG, LONG).await;
+            let (_stream, _rest) = half_a_request(address).await;
+            stop.send(()).unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            stop_now.send(()).unwrap();
             soon(server).await.unwrap().unwrap();
         });
     }

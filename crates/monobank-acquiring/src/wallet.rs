@@ -55,7 +55,7 @@ pub struct WalletCard {
     pub country: Option<String>,
 }
 
-#[derive(PartialEq, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct WalletBody {
     #[serde(deserialize_with = "crate::answer::null_as_default")]
     wallet: Vec<WalletCard>,

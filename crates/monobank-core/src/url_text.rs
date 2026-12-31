@@ -3,6 +3,7 @@
 use alloc::format;
 #[cfg(feature = "__url-check")]
 use alloc::string::String;
+use core::net::IpAddr;
 #[cfg(feature = "__url-check")]
 use core::net::Ipv4Addr;
 
@@ -96,8 +97,10 @@ pub fn ensure_url_text_as_written(url: &str, what: &str) -> Result<()> {
 /// - in a non-ASCII host also: anything but letters, decimal digits, marks and the signs
 ///   U+00B7, U+3007 and U+30FB, variation selectors, U+034F, and whatever the parser's
 ///   mapping replaces or drops (mathematical and segmented digits, which it reads as an
-///   IPv4 address, among them). `ß` passes; write such a name in its `xn--` form, since
-///   old parsers read it as `ss`;
+///   IPv4 address, among them). The Thai and Lao vowels U+0E33 and U+0EB3 pass. A name
+///   with a sign that is refused (the Hebrew gershayim, the Armenian ligature `և`, a
+///   typographic apostrophe) is written in its `xn--` form; so is one with `ß`, which
+///   passes, since old parsers read it as `ss`;
 /// - in the path: the segments `.` and `..`, also written with `%2e`.
 ///
 /// The parser may still change the letter case of the scheme and host, drop a default or
@@ -186,6 +189,10 @@ fn host_labels_read_as_written(authority: &str) -> bool {
             // Letter by letter: a whole word would end a Greek name in the final sigma.
             let small: String = label.chars().flat_map(char::to_lowercase).collect();
             let composed = ComposingNormalizerBorrowed::new_nfc().normalize(&small);
+            // The one vowel of Thai and of Lao that the mapping writes as two signs.
+            let composed = composed
+                .replace('\u{e33}', "\u{e4d}\u{e32}")
+                .replace('\u{eb3}', "\u{ecd}\u{eb2}");
             allowed && idna::domain_to_unicode(label).0 == composed
         })
 }
@@ -234,6 +241,28 @@ fn is_format(c: char) -> bool {
             | '\u{e0001}'
             | '\u{e0020}'..='\u{e007f}'
     )
+}
+
+/// Whether `host`, as a URL writes it (`[::1]` with or without the brackets), names this
+/// machine: `localhost`, a name under it (RFC 6761), `127.0.0.0/8` written as four decimal
+/// numbers, `::1`, and such an IPv4 address mapped into IPv6. A dot may end a name.
+#[doc(hidden)]
+#[must_use]
+pub fn is_this_machine(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host);
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => return ip.is_loopback(),
+        Ok(IpAddr::V6(ip)) => {
+            return ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback());
+        }
+        Err(_) => {}
+    }
+    let name = bare.strip_suffix('.').unwrap_or(bare);
+    let last = name.rsplit('.').next().unwrap_or_default();
+    last.eq_ignore_ascii_case("localhost")
 }
 
 /// The scheme ends at the first `:`, as the parser reads it. The parser takes `\` for
@@ -405,6 +434,10 @@ mod tests {
             "ⓗ.укр",
             "★.укр",
             "ℂ.example",
+            // A Hebrew gershayim, an Armenian ligature, a typographic apostrophe.
+            "צה\u{5f4}ל.example",
+            "\u{587}.example",
+            "l\u{2019}eau.example",
             "²\u{2460}.укр",
             "пр\u{fe0f}иклад.укр",
             "пр\u{34f}иклад.укр",
@@ -444,6 +477,9 @@ mod tests {
             "二\u{3007}二.jp",
             "col\u{b7}legi.cat",
             "xn--80aikifvh.укр",
+            // The parser splits these two, common in Thai and Lao names.
+            "น้ำ.ไทย",
+            "ຄຳ.ລາວ",
             // Decomposed letters.
             "и\u{306}од.укр",
             "bu\u{308}cher.example",
@@ -514,6 +550,62 @@ mod tests {
         }
         let all = (0..=0x10_FFFF).filter_map(char::from_u32);
         assert_eq!(all.filter(|c| is_format(*c)).count(), 170);
+    }
+
+    /// The cases of the Go SDK's table (`internal/webhookurltest`, its #621) that the
+    /// tests above lack, so both SDKs answer the same about one address.
+    #[test]
+    fn the_cases_shared_with_the_go_sdk() {
+        for url in [
+            "https://example.com\u{200e}:8443",
+            "https://exam\u{e0061}ple.com",
+            "https://exam\u{fe0f}ple.com",
+            "https://exam\u{180b}ple.com",
+            "https://exam\u{e0100}ple.com",
+            "https://exam\u{34f}ple.com",
+            "https://exam\u{3164}ple.com",
+            "https://\u{2460}.example.com",
+            "https://example\u{b2}.com",
+            "https://example\u{2163}.com",
+            "https://example\u{2024}com",
+            "https://example.com\u{2044}a.example",
+            "https://a\u{ff65}b.example",
+            "https://a\u{2160}.example",
+            "https://\u{1f4b3}.example.com",
+            "https://exam\u{fffd}ple.com",
+            "https://example.com\u{ff61}",
+            "https://\u{ff11}.2.3.4",
+            "https://a\u{ff01}.com",
+            "https://a\u{ff5e}.com",
+            "https://127.0.0.\u{1d7cf}",
+            "https://a\u{1d7ce}.com",
+            "https://a\u{1d7ff}.com",
+            "https://127.0.0.\u{1fbf0}",
+            "https://127.0.0.\u{1fbf9}",
+            "https://exam%E2%80%8Bple.com",
+            "https://%D0%B0.com",
+            "https://[fe80::1%25eth0]",
+            "https://127.0.0.0X1",
+            "https://127.0x",
+            "https://localhost/a/..",
+        ] {
+            refused(&format!("{url}/s3cret"));
+        }
+        for host in [
+            "xn--strae-oqa.example",
+            "xn--ls8h.example",
+            "0x7f.example.com",
+            "example.0xyz",
+            "हिन्दी.भारत",
+            "ที่นี่.ไทย",
+            "cafe\u{301}.example",
+            "ア\u{30fb}イ.example",
+            // Digits of another script, in a right-to-left name.
+            "\u{627}\u{661}\u{662}.example",
+            "例え.中国",
+        ] {
+            allowed(&format!("https://{host}/s3cret"));
+        }
     }
 
     fn decoded(text: &str) -> Vec<u8> {

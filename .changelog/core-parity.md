@@ -1,8 +1,14 @@
 - **Changed behaviour:** once the bank's status is known, it is told although the body of the
   answer broke off or timed out: an error status is `Error::Api` (it was `Error::Transport`).
-- **Changed behaviour:** a call that returns nothing (a delete, a cancel, a webhook setting, in
-  every API) is `Error::Api` when the bank refuses with a success status, that is, sends an
-  `errCode` that is not empty. It was a success. Any other body still is.
+- **Changed behaviour:** when the bank refuses with a success status, that is, sends an
+  `errCode` that is not empty and no data beside it, the call is `Error::Api` with that
+  status, in every API. It was a success with empty fields, or `Error::Decode`. An answer with
+  data and an `errCode` of its own (a failed invoice) is read as before; one the call cannot
+  read is `Error::Api`. For a call that returns nothing (a delete, a cancel, a webhook
+  setting) any `errCode` is a refusal, and any other body is a success.
+- Blocking client: a connection reset in the middle of an answer that has no length, or TLS
+  closed without its goodbye, is an error, as in the async client. It was taken for the end
+  of the answer.
 - New `Call::empty` makes a call that reads no answer. If the body of its success breaks off
   before a complete JSON value came, it is an error all the same: what is lost may be a refusal.
 - **Changed behaviour:** when a call that changes something was answered with success and the
@@ -12,6 +18,9 @@
 - The error of a call that changes something also says that the action may have been done when
   no answer came at all: the connection broke, or the time ran out, after the request may have
   been sent. A refused connection says nothing of the kind.
+- An HTTP 429 to a call that changes something is a refusal: the bank did not carry the
+  request out, and the error does not say that the action may have been done. It does if an
+  earlier attempt of the same call may have reached the bank, for any last 4xx.
 - **Changed behaviour:** `TransportError::is_connect()` is false if an earlier attempt of a
   call that changes something may have reached the bank, although the last one could not
   connect.
@@ -42,6 +51,7 @@
   The bank answers 403 with no hint.
 - The text of `ApiError` ends with the `Trace-Id` when the bank sent one.
 - A byte sequence that is not UTF-8, or an unpaired surrogate escape, in a JSON answer is
-  read as U+FFFD instead of failing the whole answer.
+  read as U+FFFD instead of failing the whole answer; in an error too, which keeps its code
+  and description.
 - Reports of undocumented behaviour name the `user-agent` and `max-response-size` settings
   among the options set (never their values).

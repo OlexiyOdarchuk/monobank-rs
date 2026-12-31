@@ -139,7 +139,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). Also a dev-dependency of the facade, with no features of its own: the HTTP client of the `relay_pull` example, which pulls events from a relay (TLS comes from the SDK's `rustls` or `native-tls` feature). |
 | `ureq` `~3.6` (no default features) | (core: with its `blocking` feature) The blocking client: HTTP/1.1, pooling, TLS, proxies. The environment's proxy is picked by the SDK (`proxy_env`, a port of hyper-util 0.1.22's `Matcher`, which reqwest uses, checked against it in a test: the variable by the base URL's scheme, `ALL_PROXY` when that value is not a proxy, the first name set wins even when empty, nothing at all in a CGI script, `NO_PROXY`; none for a base URL on this machine), not by ureq's `Proxy::try_from_env`, which takes the first of `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` for every scheme and panics on every request with a SOCKS one (no `socks-proxy` feature). If the environment names a SOCKS proxy for the base URL, `build` fails and says what to do (maintainer, 2026-12-30): someone who set one does not expect a direct connection. The name lookup and the connecting go through ureq's `unversioned::resolver` and `unversioned::transport`, to tell their errors (nothing was sent) from an I/O error of a connection in use, which may have the same kind; any ureq minor may break those modules (and the `unversioned_rustls_crypto_provider` that `tls.rs` calls), so the requirement is `~3.6`: a published SDK keeps compiling when the next minor comes out. The price: cargo keeps one 3.x in a tree, so a program that needs a newer ureq minor next to the `blocking` feature does not resolve until our release that takes it. A new minor therefore gets a prompt release (Dependabot proposes it in its next weekly run, without the week of waiting other crates get). Chosen over reqwest's blocking client, which runs a tokio runtime on a thread (a crate on ureq with rustls is 21 crates, reqwest's blocking 90). Core's `rustls` turns on ureq's `rustls` (aws-lc-rs, as reqwest's) and `platform-verifier` (the system's roots, as reqwest's rustls backend), `native-tls` its `native-tls-no-default` (the system's roots, no bundled ones). Redirects off, statuses not errors, no gzip. Not public: `blocking::Transport` is hidden and names no ureq type. |
-| `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`; `url` and `tracing` also with `blocking`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. It also takes `net`: the relay resolves a registered target's host itself (`tokio::net::lookup_host`), so that every address is checked before reqwest connects to it. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` or `actix-web` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key); so does `monobank-core` with either feature, for the hidden `run_detached` both routers run a delivery with. Under actix-web the task runs on the worker thread's tokio runtime. The facade's dev-dependency also takes `signal`: the `web_axum` example stops on Ctrl+C and SIGTERM (signal-hook-registry is already in the tree through actix-web). |
+| `tokio` (`time`, `sync`, `rt`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`; `url` and `tracing` also with `blocking`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. It also takes `net`: the relay resolves a registered target's host itself (`tokio::net::lookup_host`), so that every address is checked before reqwest connects to it. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` or `actix-web` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key); `monobank-core` takes it always (reqwest brings it anyway): for the hidden `run_detached` both routers run a delivery with, and for the timer that lets go of a `Pending` from `receive` when its lease ends. Under actix-web the task runs on the worker thread's tokio runtime. The facade's dev-dependency also takes `signal`: the `web_axum` example stops on Ctrl+C and SIGTERM (signal-hook-registry is already in the tree through actix-web). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. The workspace entry of `serde` has no default features, so that `monobank-types` builds `no_std` + `alloc`; the other crates turn on `std`. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. `monobank-personal` and `monobank-acquiring` turn on `float_roundtrip`, so what the SDK writes reads back unchanged: a number in an unknown webhook event's `data` (personal) or in a statement's `metadata` (acquiring), kept as `serde_json::Value`, reads to the same `f64` from the bank's text and from the shortest text of that `f64` the SDK writes; with the default reading an unknown event or a cached statement could come back unequal after a queue or a cache (found by the `personal_parse` fuzz target). Cargo turns features on for the whole build, so every crate of the user's build that reads floats with `serde_json` gets the exact reading too, at a small cost in float parsing speed. The other crates read a `Value` only on the way to a string or a model, never keep one, and leave it off. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. Also a dev-dependency of the facade: today's date in Kyiv in the business, installment and Open Banking examples, with the time-zone database features (`tzdb-zoneinfo`, `tzdb-bundle-platform`, whose crates are already in the tree). The same for `monobank-laravel`, as a dev-dependency of its examples: the installment one dates the order in Kyiv, which needs the time-zone database. |
 | `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
@@ -391,10 +391,12 @@ The `Client::builder` of each crate holds a `TransportBuilder` and gets `base_ur
 `transport_builder_methods!` macro; its `new` uses the infallible `Transport::new`.
 Whether that last method exists is decided by `monobank-core`'s feature (the macro calls
 a helper macro of core defined per feature), not by the API crate's, which only passes
-the feature on. Inside core, settings of the HTTP client are `Fn` adjustments of
+the feature on. Open Banking takes the macro's `only_roots` form: its
+`trust_only_root_certificate` replaces the system's roots in both clients (the maintainer,
+2026-12-30), where the other crates' `root_certificate` adds to them in the async client. Inside core, settings of the HTTP client are `Fn` adjustments of
 reqwest's builder, run at the lazy build and again after a failed one; redirects are
 turned off after all of them. Open Banking's mTLS identity goes through
-`TransportBuilder::client_identity` and `root_certificate`, which build the
+`TransportBuilder::client_identity` and `trust_only_root_certificate`, which build the
 `reqwest::Identity` and roots in `monobank-core`, where the features are known after
 unification. Whenever `rustls` is compiled in, the client with an identity uses rustls
 (`client_identity`'s adjustment calls `tls_backend_rustls()` after the default client
@@ -490,8 +492,9 @@ pub enum Error {
 path (filled in, no query; only through `path()`, as ids can identify a person), `description`
 (`errorDescription` / `errText` / `message`), `code` (`errorCode` / `errCode`),
 `trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, and the raw body
-truncated to 4 KiB. `Display` shows `description`, `code` and `trace_id` (at most 128
-characters; no other header) with control characters,
+truncated to 4 KiB (the error also keeps a longer body short of 64 KiB whole, behind a
+hidden accessor, for Open Banking's `client_messages`). `Display` shows `description`,
+`code` and `trace_id` (at most 128 characters; no other header) with control characters,
 line and paragraph separators, every Unicode `Default_Ignorable_Code_Point`
 (bidirectional and zero-width marks, the soft hyphen, variation selectors, tag
 characters...), the interlinear annotation characters (U+FFF9 to U+FFFB) and the backslash
@@ -556,15 +559,28 @@ size, and the limit also counts what a user's HTTP client decompresses.
   before that nothing was). If what came of a write's answer is one complete JSON value
   that the model reads, the call succeeds: the data is whole and only the end of the
   transfer is missing (agreed with go-monobank-sdk, 2026-12-30). A bare number, `true` or
-  `null` does not count, as it does not show its end. If that value is a refusal (`errCode`
-  with `errText`, or alone), it is an `ApiError`. The same holds for a
-  write that reads no answer (`Call::empty`): a complete value is a success, or an `ApiError`
-  if it is an object with an `errCode` (any: no model has one here). `ApiError::is_refusal`
-  judges both kinds, and `Call::empty` asks it about a whole body too. Without a complete
+  `null` does not count, as it does not show its end. The same holds for a
+  write that reads no answer (`Call::empty`). Without a complete
   value, also when nothing of an announced body came, it is the error: what is lost could
   have been an `errCode`. A body that is really empty (`Content-Length: 0`, a finished chunked
   one, 204) is a success. An answer past the size limit is not asked again; to a write its
   error says that the operation may have been done.
+- A refusal the bank sends with a success status (`ApiError::is_refusal`; one rule for reads
+  and writes, whole bodies and ones that broke off after it, #453, 2026-12-31): an object
+  with an `errCode` that is not empty is an `ApiError` with that status if no other key holds
+  something. `errText`, a trace id, `null`, an empty text, list or object hold nothing; a
+  number or a bool does. If another key holds something, the model reads the answer (an
+  acquiring invoice has an `errCode` of its own: why its payment failed); if it cannot, it is
+  the `ApiError` too, not a decode error. A call that reads no answer has no model, so there
+  any `errCode` is a refusal. It is never repeated. The front-ends and `Call::finish` ask the
+  same function, and all of core reads the bank's JSON through `read_json`, which puts U+FFFD
+  for a broken character, so one cannot hide a refusal. The jars of `send.monobank.ua` keep a
+  stricter rule of their own.
+- Only a closed connection ends a body that has no length. ureq takes a reset or aborted one,
+  and TLS closed without `close_notify`, for that end; the blocking client's connector
+  (`blocking::ConnectErrors`) wraps the connection so that they are errors, as in reqwest. The
+  one difference left: ureq takes a chunked body that ends after `0\r\n`, without the last
+  empty line, as whole, and reqwest does not. The data is complete there.
 - A success to a write whose body is lost must not look like an ordinary failure to a retry
   loop around the SDK: its text names the status and says that the operation may have been
   done, and `is_timeout()` is false for it even when the time ran out. A timeout before the status stays
@@ -587,18 +603,27 @@ size, and the limit also counts what a user's HTTP client decompresses.
   cancelled") and the caller sees an error for something that worked (go-monobank-sdk
   repeats every DELETE and shows it). An endpoint that answers success for an object
   already gone may opt in, and so may one whose crate says what a repeated 404 means
-  (`gone_if_repeated`, one object; `unknown_if_repeated`, a list).
+  (`gone_if_repeated`, one object; `unknown_if_repeated`, a list). Repeated today: corp-api's
+  four deletes and Open Banking's consent revoke and payment cancel. Sent once, as in
+  go-monobank-sdk: acquiring's `delete_card` and corporate's `cancel_signature`, where a
+  repeat's answer cannot be told from the one to a wrong id.
+- A 4xx on a repeat of a call with an `Idempotency-Key`, after an attempt that may have
+  reached the bank (as below), says that attempt may have been carried out and to repeat
+  only with the same key: read as a clean refusal it could be paid again with a new one. A
+  4xx (429 too) on a repeat of any other change says so in the call's own words.
 - What a repeat of such a DELETE is told. An earlier attempt counts if it may have reached
   the bank: a lost or broken answer, a timeout after sending, 408 or 5xx; a refused
   connection and a 429 do not (the SDK does not repeat a 408 itself). After one:
-  a 404 with an empty or JSON body is success for one object and stays an error with the
+  a 404 with an empty body or a JSON object is success for one object and stays an error with the
   crate's note for a list; a 404 with any other body (a gateway's page, one that breaks
   off) is `Error::Api` 404 saying the outcome is unknown; another 4xx keeps its status and
   says the earlier attempt may have been carried out. A first answer is never changed.
 - An outcome left unknown is said in the error's text: for a request whose class is not
   `Safe`, or marked with `ApiRequest::changes_state`, when the answer breaks off, times
-  out, is past the size limit or cannot be read, and on 408, 429, 5xx or a success the
-  request does not expect. With an idempotency key it says to repeat with the same key.
+  out, is past the size limit or cannot be read, and on 408, 5xx or a success the
+  request does not expect. A 429 is a refusal, as any other 4xx: the bank did not carry
+  the request out, so its error says nothing of the kind, unless an earlier attempt of the
+  call may have reached the bank. With an idempotency key it says to repeat with the same key.
   So does a connection lost before any answer, after the request may have been sent.
 - Backoff: exponential with full jitter (base 500 ms), honours `Retry-After` and
   corp-api's `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default
@@ -632,8 +657,8 @@ size, and the limit also counts what a user's HTTP client decompresses.
 - The personal and acquiring webhook receivers fetch the bank's key with the user's client
   but without its limiter (`Transport::without_rate_limiter`; #437, 2026-12-30): after a
   failed fetch the repeat would wait for a slot an interval away, `KeyCache` gives a fetch up
-  after 60 s, and the next one would wait again, so with an interval of 60 s or more no key
-  might come. `KeyCache` limits these calls itself: one fetch in 30 s.
+  after 45 s, and the next one would wait again, so with an interval of 45 s or more no key
+  might come. `KeyCache` limits these calls itself: one fetch in 30 s, 5 s after a failed one.
 - Personal statements: the bank allows one call per 60 s. Range iterators wait between
   their own pages (`statement_pacing`, default 60 s, `Duration::ZERO` turns it off). The
   wait counts from the end of the call before, and a limiter's interval from that call's
@@ -718,9 +743,15 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   key; with no key at all the caller gets `KeyUnavailable` (answered 503). The running
   fetch is kept in the cache, not in the caller's future: a dropped caller leaves it for
   the next one to carry on, so requests that disconnect can neither start extra fetches
-  nor keep the key from being fetched (no background task needed). A fetch still running
-  after a whole interval is given up and replaced; one that panicked is cleared, so the
-  next allowed refresh starts anew.
+  nor keep the key from being fetched (no background task needed). After a fetch that
+  failed the next may start 5 s later, not 30 (or after the interval, if shorter): while the
+  key is missing every webhook is refused (#456). One fetch gets 45 s, counted from its
+  start whoever waits for it, and is then a failure: the bank sends a webhook again after
+  60 s, so a fetch that hangs from the first delivery must end, with the 5 s after it, before
+  that repeat, or it costs two of the three attempts. Nothing adds to the 45 s: the client's
+  timeout (60 s) and its repeats run inside it, its rate limiter is left out, and those who
+  wait for a running fetch share its limit. A fetch that panicked is cleared, so the next
+  allowed refresh starts anew.
 - `trait Deduper { fn claim(&self, key: &str, lease: Duration) -> BoxFuture<Result<Claim>>;
   fn confirm(&self, key: &str) -> BoxFuture<Result<()>>; fn release(&self, key: &str,
   token: &ClaimToken) -> BoxFuture<Result<()>> }` (maintainer, 2026-12-16 and
@@ -746,14 +777,19 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   `MIN_LEASE`..=`MAX_LEASE` (1 to 59 s, checked by `check_lease` in `build()`): under
   1 s a store's expiry cannot hold it, at 60 s or more a claim left by a crash still
   blocks the bank's redelivery 60 s later. Since the claim is made after the key fetch,
-  `build()` also refuses `lease + key_timeout >= 60 s` (maintainer, 2026-12-17). The dedup
-  window is the deduper's: `MemoryDeduper` is bounded by count (default 10 000 keys,
-  about 100 to 130 bytes plus the key each, oldest claim evicted first, leases measured
-  on tokio's clock, expired ones found on access, no background task); a persistent one
+  `build()` also refuses `lease + key_timeout >= 60 s` (maintainer, 2026-12-17). The bound
+  leaves out the wait for another delivery in the process and the store's 2 s. The dedup
+  window is the deduper's: `MemoryDeduper` is bounded by count (default 100 000 keys,
+  maintainer, 2026-12-30, #429; about 200 bytes plus the key each; the key least recently
+  asked about evicted first, a claim in force never, so it can go over its capacity while
+  that many handlers run; a `warn`, once a minute at most, counts keys evicted within
+  20 minutes of their first claim, the longest redelivery window of the banks; leases
+  measured on tokio's clock, expired ones found on access, no background task); a persistent one
   keeps done keys for a time, which is how the relay's 24 h `max_event_age` window fits
   (#55). A store failure is `Error::Deduper`, answered 503. Documented: in-memory loses
-  state on restart; use a persistent one in production. go-monobank-sdk instead
-  serialises deliveries per id in one process and records only after success.
+  state on restart; use a persistent one in production.
+- `Deliveries` (hidden; one per receiver, shared by its clones; #456): what the process
+  knows on top of the deduper, below under "One delivery, one run".
 - Body limit: `DEFAULT_MAX_BODY_BYTES` (1 MiB), `check_body_size`.
 - `Delivery<T, S = Infallible, O = Infallible>` (`New(T)`, `Duplicate`, `Stale(S)` for
   an event past a receiver's age limit, and `OtherAccount(O)` for an event of an account
@@ -766,7 +802,8 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   can cause, `error` for an unknown signature version, `warn` for the rest. `InvalidBody` never quotes the body in `Display`/`Debug`.
   `KeyUnavailable::new()` lets a receiver answer 503 itself: for a webhook that names a
   key it could not fetch yet, or when it stopped waiting for the fetch.
-  `WebhookError::InProgress` (503): another delivery holds the event's claim.
+  `WebhookError::InProgress` (503): another process holds the event's claim, or the claim
+  of a delivery cut short has not run out.
 
 - `trait DedupKey { fn dedup_key(&self) -> Option<Cow<str>> }`, implemented by each
   API crate's event (no key: always new, never recorded); `claim(dedup, event, lease)`
@@ -815,12 +852,90 @@ since the resource reads the `Payload` itself), the same statuses and texts
 (`ResponseError` for `WebhookError` shares axum's text table), the same reports to
 `on_rejected`, and `run_detached` for each POST. One difference is the framework's own:
 actix-web does not drop a request whose client closes its side (it notices only when it
-writes), where axum drops it; the task finishes the delivery either way. A stopping server does
-cancel it: at the shutdown timeout each actix-web worker's runtime is dropped with its
-tasks, and the claim stays until its lease runs out. The tests of each axum router run
+writes), where axum drops it; the task finishes the delivery either way. A stopping server
+may cancel it: an actix-web worker ends as soon as it has no connections, and at the shutdown
+timeout in any case, and its runtime is dropped with its tasks. A sender that hung up normally
+keeps its connection there until the answer; one whose connection was reset does not, so its
+handler is cut at once. Hence the order `ServerHandle::pause`, `wait_for_handlers`,
+`ServerHandle::stop(true)` (`crates/monobank/tests/webhook_shutdown.rs`, real servers). axum's
+tasks are on the app's own runtime and outlive the server. The tests of each axum router run
 unchanged against the actix-web resource on a real server (business: in process, as its
 axum tests). Each receiver keeps a private `deliver` the two share, so only the reading of
 the request differs between them.
+
+A request refused while its body is read (too large, broken off, too slow) is not verified,
+so nothing of it goes anywhere: the answer, the log and `on_rejected` hold the SDK's fixed
+texts only, never those of axum's or actix-web's error, which quote the error of the
+connection. `crates/monobank/tests/webhook_refused_body.rs` checks it for every receiver on
+both frameworks with a marker in the headers, the body and that error.
+
+**One delivery, one run (#456).** The deduper's claim ends with its lease, so alone it lets
+a repeat start a second run while a slow handler still works. Every receiver therefore
+holds in its process, from after the signature until the event is dealt with (the count of
+running deliveries alone begins on arrival, before the signature, and holds nothing of the
+request):
+
+- the event, by its dedup key. A repeat waits for it and gets its result: `Duplicate` (200)
+  after a success, a run of its own after a failure. It waits as long as its request lives
+  (ready routes: `run_detached` keeps a sender in the request's future; dropped, the waiting ends with
+  `InProgress` and nothing is claimed): a repeat nobody waits for is not needed, the bank
+  sends another. The claim in the store, and so its lease, starts only when the waiting is
+  over.
+- the payment, order or invoice, by `DedupKey::serial_key` (business payment id, installment
+  order id, acquiring invoice id; `None` for personal, so transactions of one account run at
+  the same time). Two states of one object run one after the other. In the ready routes a
+  waiting state goes on waiting when its request ends, unlike a repeat: it is another event, and the bank may have
+  spent its last attempt on it (go-monobank-sdk gives it up there). This orders nothing.
+- the last 1024 events that were handled but not recorded (`confirm` failed, timed out,
+  panicked or was dropped halfway): their repeats are `Duplicate`. Without it, a repeat after
+  the lease would run the handler again.
+- the number of deliveries running: `wait_for_handlers(timeout)` waits for zero and returns
+  how many did not finish: those left, and those cut with the runtime of their task since the
+  receiver was built (with a `warn` each). A detached handler outlives its request, and a
+  stopped axum server does not wait for it. It stops nothing itself. The order of a stop: the
+  relay (its receiver answers 503 from then on, and waiting pulls end), then with axum the
+  server and this, with actix-web `pause`, this and the server.
+
+A direct `handle` or `receive` (a receiver mounted by hand, monobank-laravel's routes) cannot
+see its request end, so there a repeat and another state wait only until 3 s after their own
+arrival, and are then `InProgress` (503; go-monobank-sdk's number too). The fetch of the
+bank's key (`key_timeout`, 3 s) runs inside the same 3 s, so the waits do not add up: with the
+2 s the claim in the store may take, a delivery reaches its handler or its 503 within the 5 s
+the personal API waits, the shortest of the APIs. Two things come on top: a longer
+`key_timeout` set by the app, and, with relay targets, 2 s for the relay's own record when its
+store hangs. While a `Pending` from `receive` is held longer, the bank's few attempts at the
+next state may all get that 503. A `Pending` holds its event and object for its lease at most,
+since nothing tells one that is slow from one that was lost, and the claim in the store ends
+then too. So "one run" holds for a `Pending` only until its lease ends: after it the event can
+be processed a second time, in the same process too, also when `Pending::handle` begins only
+then. Begun within the lease, `Pending::handle`, `confirm` and `release` hold the event until
+they are done.
+
+The event's lock is always taken before the object's, so two deliveries cannot wait for each
+other. None of it is reached before the signature (business: token and HMAC): a forged
+delivery neither waits nor leaves a key. `tests/webhook_once.rs` of each API crate checks
+all of it on axum and actix-web (the tests are core's `tests/support/webhook_once.rs`), with
+a missing, a wrong and a foreign signature.
+
+The places where something can stop:
+
+| What stops | What the process does | What another process, or this one restarted, does |
+|---|---|---|
+| The sender hangs up while the handler runs | The handler goes on; its result is recorded | 503 while the lease holds |
+| The sender of a waiting repeat hangs up | The repeat is given up, nothing claimed | - |
+| The handler outlives its lease | Repeats wait, one run; one `warn` when the lease ends | Claims the event: a second run beside the first. Only a longer lease or a shorter handler prevents it |
+| The handler never ends | Repeats and later states of the object wait for ever (a direct call: 503 after 3 s), unless `handler_timeout` is set (off by default: stopping a handler at an `await` can leave its work half done) | Runs it after the lease |
+| The handler fails or panics (ready routes) | Released; a waiting repeat runs it | The next delivery runs it |
+| The future of `handle` is dropped mid-handler (no task of its own) | The hold ends, the claim stays until its lease ends: 503, then a new run | The same |
+| A `Pending` from `receive` is lost, or kept past its lease | Its event and object are free again when its lease ends: the next delivery is new | The same |
+| The worker's runtime ends (actix-web) | Its handlers are cut, and `wait_for_handlers` counts them | A run after the lease |
+| The store does not answer a claim (2 s) | 503, no run. If the store did set the key, 503 until its lease ends | The same |
+| The store does not take a confirm (2 s) | Still 200; remembered, so repeats are duplicates | A second run after the lease |
+| The store does not take a release (2 s) | Still 500; 503 until the lease ends, then a run | The same |
+| The process stops | `wait_for_handlers` first; what is cut short leaves its claim | A run after the lease |
+
+The free `claim` and `handle_with`, for receivers of one's own, have no such memory; they do
+have the 2 s limit and the `warn` past the lease.
 
 The ready axum and actix-web routes give the whole body 10 seconds from the first
 read (#389). Webhooks are small JSON messages sent at once and the personal API
@@ -834,7 +949,8 @@ also refuses broken streams, so it never processes a partial request. Its 408 is
 ends before verification, the handler or a relay long poll. Hosts reading the
 body themselves set their own limits. This includes `monobank-laravel`, which
 keeps the framework's `SERVER_BODY_TIMEOUT` (60 seconds per 16 KB on average by
-default).
+default). A route sees a request only after its headers, so the time to read those is the
+server's to limit; the axum docs say so.
 
 What a router, a resource or a host refuses while it reads the body, before `handle` sees
 it, goes through two public methods that every receiver has (#334), the shape #328 gave
@@ -1109,17 +1225,44 @@ a known error format) and `new-field` (a key the model does not have).
   documents for another call, `MissingData`). A call may name top-level keys its
   endpoint documents and its model does not read, which are then not new: the other
   answer of `GET /personal/client-info`, what the jar page sends besides `JarPage`.
-  An access end that is not a time (`AccessEnd::Unknown`) is reported as `unknown-value`
-  without the value. So are unknown values of `gender` and `documentType`, without its
+  An access end that is not a time (`AccessEnd::Unknown`) and an unreadable
+  `GrantInfo::granted_at` are reported as `unknown-value` without the value; `got.type` is
+  the JSON type it came as (`integer` for a number), with the class and length of its
+  JSON text. So are unknown values of `gender` and `documentType`, without its
   class and length too: these fields describe a person, so nothing about their value is
   sent, and their `got` is `{"type":"string"}` in the payload, the log line, the issue
   link and the signature. The list is `HIDDEN_VALUE_FIELDS` in the crate and
-  `edge/report/hidden.json` in the Worker (a test keeps them equal), matched against the
-  last name of the path; the Worker refuses a class or a length for them.
+  `edge/report/hidden.json` in the Worker (a test keeps them equal), matched against
+  every name of the path, a map's key included: nothing about what is inside a hidden
+  field is told; the Worker refuses a class or a length for them. A hidden field
+  always shows as a string, whatever JSON type it came as: in `got` of every kind and in
+  every shape of a body (responses, requests, webhooks), without keys or elements.
+  Before sending, the SDK and the Worker refuse a report whose `got` or body shape shows
+  anything else at a hidden field. They know the field by its name: the key in a shape and
+  any name of the path. Not covered: a value under `?` (a key the model does not
+  name, a map's key, every key of an error body), whose name the report no longer has, and
+  in the Worker a path cut at a map, which names the map (the SDK still knows the field of
+  an `unparsed` report there).
+  A report already given is recognised by its signature and shown value before the
+  answer's shape and the payload are built. The reason of an `unparsed` report on a hidden
+  field says "was a value, which the SDK could not read". After a failed decode for which
+  no field can be named, the bodies of that place, action and model are not read for a
+  minute (Go's `unplacedEvery`); a failure with a place there waits that minute too, as
+  telling them apart takes the reading.
+  The statuses are those of the specs; for acquiring, of the ReDoc spec and the docs
+  portal's together (`scripts/report-vocab.py`).
   `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,
   empty and non-JSON bodies, and endpoints with no statuses in the vocabulary (jars:
-  `POST /api/handler`; `GET /bank/jar/{longJarId}` is not listed yet, so its reports are
-  only warned about).
+  `POST /api/handler`, `GET /bank/jar/{longJarId}`). It also leaves out a 400 with a known
+  error format on a route whose list has no 4xx at all (the same rule in Go, #457): the
+  spec says nothing there about mistakes in a request, and that is the ordinary answer
+  to one.
+  An empty string in an enum field (or in a statement event's `type`) is not reported:
+  the bank documents empty fields; a blank one is reported. One answer or delivery
+  reports at most 4 unknown values, not counting those the process has already reported;
+  no more than its first 256 are looked at.
+  A value that comes in a header (`ASPSP-SCA-Approach`) has no path and is left out, as
+  in Go.
   Webhook receivers (statement, acquiring, installment, business) report a signed body
   they cannot read; the statement receiver also an event of an unknown type.
 - The report holds names and JSON types only: where (an endpoint template from the spec,
@@ -1534,7 +1677,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   of relayed events is a core `Deduper` (default a `MemoryDeduper`; may share the
   receiver's store) claimed with the event's dedup key prefixed `relay|` and confirmed
   once queued, so a redelivery after a failed handler (`handle`, or `receive` +
-  `release`) is processed but not relayed again. With targets or a relay source, an
+  `release`) is processed but not relayed again. While the record is claimed and not
+  confirmed, the delivery is 503: the one that claimed it may have been cut off before it
+  queued anything (the store set the key, and answered past its 2 s). With targets or a relay source, an
   event whose `statementItem.time` is older than `max_event_age` (24 h) is answered
   200 and neither processed nor relayed (`receive` gives `Delivery::Stale` with the
   event; a type the SDK does not know yet is checked by `data.statementItem.time` or
@@ -1990,11 +2135,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   sent as a number is read as text. An answer that is `[]` instead of an object is an error;
   a nested part that is (`paymentInfo`, `summary`, `pagination`) is `None`, so an odd detail
   does not lose the id of a payment. `src/answer.rs` has the readers.
-  An `errCode` in a whole 200 is `Error::Api`: for a write without an answer by
-  `Call::empty` (a 204 is a success there too), for the other calls by
-  `Call::with_refusals`, when the model cannot read the body or reads nothing in it (no row
-  of a list, even of `[]`; no field of a model of optional fields); an answer with data or
-  with the id of what was made keeps it. An empty text is no data, and 0 is no currency.
+  An `errCode` in a 200 follows core's rule ("Failure behaviour"), except that a decode
+  error with the id of what was made keeps it. For a write without an answer a 204 is a
+  success too. An empty text is no data, and 0 is no currency.
   Requests: a basket given without the builder is refused only for a line that
   cannot be right (the bank does not say that it compares the lines with the amount), a `webHookUrl`,
   `chargeUrl` or `statusUrl` goes through `ensure_url_as_written`, and an address the
@@ -2023,7 +2166,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `InProgress`; `build` refuses a lease outside 1–59 s or lease plus `key_timeout` of
   60 s or more, the personal API's bound, as acquiring documents no retry timing).
   No key id exists, so a failed signature triggers `refresh_after_failure`
-  (throttled, 30 s).
+  (throttled, 30 s; 5 s after a failed fetch).
   Each cached key carries the time its fetch started: a signature that fails with a
   key fetched after the request arrived is 401; one that fails while no such key can
   be had (throttled, fetch failed, timed out) is 503, so a forged request that armed
@@ -2188,7 +2331,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   400); `orders` in the daily report (up to 32 MiB) and an id in each row; at least one
   field of an order in `data` and `info`. A decode error of create, QR cart, confirm,
   reject and return says the action may have been done, and so does their `ApiError` for
-  408, 429, a 5xx or an unexpected 2xx (not for any other 4xx, a refusal). A blank or invalid store id is
+  408, a 5xx or an unexpected 2xx (not for any other 4xx, a refusal; a 429 is one). A blank or invalid store id is
   refused by `build()`; an empty `result_callback`, store name or IBAN is not sent.
   Requests are checked before sending (phone `+` and 1 to 15 digits, positive UAH
   amounts, 3 to 25 parts, field lengths of the spec).
@@ -2212,22 +2355,36 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   methods through a private `LinkClient` alias, as in business.
 - **openbanking**: the pure `calls` and `TransactionsPager` use `no_std` + `alloc`.
   A device must supply its own mTLS connector. The blocking client uses ureq with
-  a QWAC. With rustls it checks the key against the certificate before handing it
-  to ureq, which would panic on a mismatch. The async client uses mTLS via `reqwest::Identity` (QWAC PEM, given to
+  a QWAC. With rustls both clients check in `build` that the key belongs to the
+  certificate, with one function in core (ureq would panic on a mismatch, reqwest
+  would fail the first request); with native-tls alone it cannot be checked and the
+  first request fails. The async client uses mTLS via `reqwest::Identity` (QWAC PEM, given to
   `ClientBuilder::identity`); there is no `Client::new`: `build` needs a certificate or
   the user's own `reqwest::Client`. `Debug` shows the certificate's SHA-256
   fingerprint. Base URLs include `/ext` (the spec's servers), routes are the spec's
   paths. `X-Request-ID` is a fresh UUID v4 per call, set before the retry loop so
   repeats carry the same id; `Client::with_request_id` pins one (must be a UUID).
+  `Debug` of a statement query and of the pager hides the page cursor.
   The `PSU-*` headers are a typed `Psu` (address required where the spec requires it;
   `Client::with_psu_ip_address` adds it to account calls). Response headers
   (`ASPSP-SCA-Approach`, `Location`) are returned in the typed response structs, not
-  through hooks. Once sent, create and delete calls are never repeated (the spec has no
-  idempotency key); `GET`s and the desk's status `POST` are. Account calls give the
+  through hooks. Once sent, create calls are never repeated (the spec has no
+  idempotency key); `GET`s and the desk's status `POST` are. Revoking a consent and
+  cancelling a payment are repeated too, and a 404 on a repeat that follows an attempt
+  which may have reached the bank is success (`gone_if_repeated`; the maintainer,
+  2026-12-30). Each create, revoke and
+  cancel is marked with core's `changes_state` and a note of its own, so an error that
+  leaves the outcome open says what to check. Account calls give the
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
+  An amount is a string in the spec; a JSON number is read through `serde_json::Value`, so
+  also with `arbitrary_precision` on: a whole one of up to 64 bits exactly, another only
+  below 10^12 and with at most 15 significant digits, else a decode error. Values outside
+  the spec's pattern (such as `100.0000000000000001`) may lose digits.
   Statement pages follow `_links.next` by its `pageId`, each page with its own
-  `X-Request-ID`; a cursor seen before (the starting one included) ends the stream,
-  after that page's rows, with `Error::Decode` (a bank-side fault). `PSU-IP-Address`
+  `X-Request-ID`; a cursor seen before (the starting one included), or a `next` link
+  without a `pageId`, ends the stream, after that page's rows, with `Error::Decode`
+  (a bank-side fault: the statement is not complete). An empty or `null` `href` is the
+  end of the statement, as a last page may look like that. `PSU-IP-Address`
   is IPv4 (`format: ipv4`; IPv4-mapped IPv6 is sent as IPv4, other IPv6 refused; whether
   the bank takes IPv6 is an open question to it). Request values are checked against the
   spec before sending: IBANs fit its pattern as a whole, `rights` and `creditorIdType`
@@ -2243,25 +2400,26 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 |---|---|
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
-| A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (`errCode`). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
-| A 2xx whose body is a refusal (`errCode`), to a call that returns nothing (`Call::empty`) | `Error::Api` with that status, whether the body came whole or broke off after it. Any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
+| A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (next row). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
+| A 2xx whose body is a refusal: an `errCode` beside no data, or one in an answer the call's model cannot read | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any `errCode` is one, and any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
+| The connection is reset, or TLS closed without `close_notify`, in a body | As a body that breaks off, in both clients, also when the body has no length. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |
-| 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. |
+| 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. A refusal: the bank did not carry the request out, so a write's error does not say that it may have been done, unless an earlier attempt may have reached the bank. |
 | Own rate limiter's store down | Before the first attempt `Error::RateLimiter`, nothing sent; before a repeat the failure that caused the repeat, and a `warn` event. |
 | 403 with HTML, or a body neither blank nor JSON | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
 | 400 `VPN_BLOCKED` | `is_vpn_blocked()`, never retried. Try another network. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
 | Success body past the limit (`max_response_size`, 8 MiB by default, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
-| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries (corp-api's deletes are; a 404 on the repeat means done only where the path names one object). |
+| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries (corp-api's deletes are, and Open Banking's consent revoke and payment cancel; acquiring's `delete_card` and corporate's `cancel_signature` are not; a 404 on the repeat means done only where the path names one object). |
 | Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |
 | Forged webhook flood | Verification fails (401); key refresh throttled to one per 30 s, and forged requests naming unknown key ids inside the throttle get 503. |
-| Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |
-| Own deduper's store down | `Error::Deduper`; the receiver answers 503 and the bank redelivers. A failed confirm still answers 200 (the event was processed); a failed release leaves the claim until its lease runs out. |
-| Two deliveries of one webhook at once | The first claims it; the second gets 503 (`InProgress`) while the first's lease holds, and the bank's next delivery is a duplicate (first succeeded) or processed (first failed). |
+| Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. The next fetch may start 5 s later. One that hangs is given up after 45 s, so the bank's repeat at 60 s gets a new one. |
+| Own deduper's store down | `Error::Deduper`; the receiver answers 503 and the bank redelivers. A store has 2 s for an answer. A failed confirm still answers 200 (the event was processed), and the process remembers the event; a failed release leaves the claim until its lease runs out. |
+| Two deliveries of one webhook at once | In one process the second waits for the first: a duplicate if it succeeded, processed if it failed. In two processes the second gets 503 (`InProgress`) while the first's lease holds. |
 | Webhook handler dropped or process crashed mid-handler | Nothing is confirmed or released; the claim's lease (30 s) runs out and the bank's redelivery (60 s) is processed. |
-| Webhook handler takes longer than its lease | A redelivery after the lease runs it again at the same time; the slow one's release (failure or panic) carries its own token and leaves the new claim alone. |
+| Webhook handler takes longer than its lease | A `warn` event. In the same process a redelivery waits for it; another process runs the event again at the same time, and the slow one's release (failure or panic) carries its own token and leaves the new claim alone. |
 | Caller drops the future | Request cancelled; no background work left behind (a webhook claim expires with its lease). Relay deliveries already queued are sent by their target's task. |
 | A relay target is down | Each event retried at +60 s and +600 s, then dropped for that target (`warn`, host only); at most 1024 waiting per target. |
 | The app stops with relay deliveries queued | `Relay::shutdown(timeout)`: the receiver answers 503, the queue gets until the timeout, the rest is dropped and counted. Without it, they are lost with the process. |

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
-    ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport as Connection,
+    Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport as Connection,
 };
 use url::Url;
 
@@ -21,16 +21,15 @@ use crate::error::{Error, Result};
 use crate::front::{
     BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat,
     announced_too_large, answer, broken_answer, check_max_response_size, check_proxy_url,
-    checked_base_url, is_loopback, judge, may_have_arrived, request_headers, request_span,
-    request_url, transport_failure, unread, url_origin, user_agent_value,
+    checked_base_url, is_loopback, judge, request_headers, request_span, request_url,
+    transport_failure, unread, url_origin, user_agent_value,
 };
 use crate::limit::{BlockingRateLimiter, RateLimitContext};
 use crate::proxy_env::{EnvProxy, proxy_for};
-use crate::request::ApiRequest;
-use crate::request::DEFAULT_MAX_BODY;
+use crate::request::{ApiRequest, DEFAULT_MAX_BODY, may_have_been_done};
 use crate::retry::{Attempt, RetryPolicy, run_blocking};
 use crate::secret::Secret;
-use crate::transport_error::{NotSent, TransportError};
+use crate::transport_error::{NotSent, TransportError, not_an_end};
 use crate::wire::{HeaderValue, Headers, Method, StatusCode};
 
 /// Sends requests for an API crate's blocking client: base URL, retries, rate limit,
@@ -241,7 +240,7 @@ impl Transport {
             if went_out {
                 verdict = after_repeat(request, status, &body, whole, verdict);
             }
-            went_out |= may_have_arrived(status);
+            went_out |= may_have_been_done(status);
             match verdict {
                 Verdict::Expected(lost) => {
                     Attempt::Done(Ok((status, response_headers, body, lost)))
@@ -454,6 +453,13 @@ impl TransportBuilder {
         self
     }
 
+    /// The same as [`root_certificate`](Self::root_certificate) here: the blocking
+    /// client's roots always replace the system's. It exists for the builders that
+    /// promise that of both clients.
+    pub fn trust_only_root_certificate(self, pem: impl AsRef<[u8]>) -> Self {
+        self.root_certificate(pem)
+    }
+
     /// Checks the settings the user gave and makes the transport.
     ///
     /// # Errors
@@ -584,7 +590,8 @@ impl Resolver for LookupErrors {
 }
 
 /// ureq's connector, whose I/O errors say that no connection was made. ureq calls it before
-/// it writes the request, and not for a connection from its pool.
+/// it writes the request, and not for a connection from its pool. The connections it makes
+/// are [`Unbroken`].
 #[derive(Debug)]
 struct ConnectErrors(DefaultConnector);
 
@@ -598,11 +605,63 @@ impl Connector for ConnectErrors {
     ) -> std::result::Result<Option<Self::Out>, ureq::Error> {
         self.0
             .connect(details, chained)
+            .map(|made| made.map(|connection| -> Self::Out { Box::new(Unbroken(connection)) }))
             .map_err(|error| match error {
                 // Through a proxy ureq connects by this connector again: marked already.
                 ureq::Error::Io(e) if !NotSent::is(&e) => ureq::Error::Io(NotSent::connect(e)),
                 other => other,
             })
+    }
+}
+
+/// A connection that breaks with an error. ureq takes three kinds of them for the normal end
+/// of an answer that has no length ([`not_an_end`]), so a cut one would read as whole. A
+/// connection the server closed as it should is no error, and stays the end.
+///
+/// One difference from the async client is left: ureq takes a chunked body that ends after
+/// `0\r\n`, without the empty line, as whole. All of its data came.
+#[derive(Debug)]
+struct Unbroken(Box<dyn Connection>);
+
+impl Unbroken {
+    fn told<T>(result: std::result::Result<T, ureq::Error>) -> std::result::Result<T, ureq::Error> {
+        result.map_err(|error| match error {
+            ureq::Error::Io(e) => ureq::Error::Io(not_an_end(e)),
+            other => other,
+        })
+    }
+}
+
+impl Connection for Unbroken {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.0.buffers()
+    }
+
+    fn transmit_output(
+        &mut self,
+        amount: usize,
+        timeout: NextTimeout,
+    ) -> std::result::Result<(), ureq::Error> {
+        Self::told(self.0.transmit_output(amount, timeout))
+    }
+
+    fn maybe_await_input(
+        &mut self,
+        timeout: NextTimeout,
+    ) -> std::result::Result<bool, ureq::Error> {
+        Self::told(self.0.maybe_await_input(timeout))
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> std::result::Result<bool, ureq::Error> {
+        Self::told(self.0.await_input(timeout))
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.0.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.0.is_tls()
     }
 }
 

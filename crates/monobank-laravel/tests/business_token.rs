@@ -460,7 +460,7 @@ async fn a_token_request_that_breaks_off_is_408() {
     assert_eq!(status, 408);
     assert_eq!(
         json,
-        serde_json::json!({ "error": "request body did not arrive whole" })
+        serde_json::json!({ "error": "the body did not arrive whole" })
     );
 
     // The control: the whole body, in two chunks, gets a token.

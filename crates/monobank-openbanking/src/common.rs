@@ -6,6 +6,7 @@ use core::net::IpAddr;
 
 use monobank_core::{ApiError, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 #[cfg(feature = "std")]
 use url::Url;
@@ -211,6 +212,12 @@ impl TryFrom<Currency> for CurrencyCode {
 /// unknown currency) does not fail a whole answer. [`money`](Self::money) gives the
 /// exact [`Money`] when it can; requests are made from [`Money`] with
 /// [`Amount::from_money`], so they are always exact.
+///
+/// The spec's amount is a string. A JSON number is read too: a whole one of up to 64
+/// bits exactly; another only below 10^12 and with at most 15 significant digits, and
+/// without trailing zeros (`100.50` reads as `"100.5"`). Any other number is a decode
+/// error rather than a rounded amount. (A number with more digits than the spec's
+/// pattern allows can still round to a shorter one before the SDK sees it.)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "amount")]
@@ -218,6 +225,7 @@ pub struct Amount {
     /// The currency (`currency`).
     pub currency: CurrencyCode,
     /// The amount in major units, as written: `"100.02"`, `"-15.5"` (`amount`).
+    #[serde(deserialize_with = "decimal_text")]
     pub amount: String,
 }
 
@@ -251,6 +259,47 @@ impl Amount {
     }
 }
 
+/// A string as written, or a number, which the spec does not allow, as the decimal it
+/// stands for: refused rather than rounded.
+fn decimal_text<'de, D>(deserializer: D) -> core::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    // Through `Value`: with `serde_json/arbitrary_precision`, which any crate of an
+    // application can turn on, a number reaches a plain visitor as a map.
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Ok(text),
+        serde_json::Value::Number(number) => number_text(&number).ok_or_else(|| {
+            D::Error::custom("an amount sent as a number has too many digits to be read exactly")
+        }),
+        _ => Err(D::Error::custom("an amount is text or a number")),
+    }
+}
+
+/// Up to this many digits before the dot (below 10^12), every number of the spec's
+/// pattern with more than 15 significant digits reads as an `f64` whose shortest form
+/// has more than 15 too: neighbouring `f64` are closer than 0.001 there. Above,
+/// `99999999999999.999` would read as `1e14`.
+const WHOLE_DIGITS: usize = 12;
+
+/// The decimal of a number, or `None` if it may not be the one that was sent.
+fn number_text(number: &serde_json::Number) -> Option<String> {
+    if let Some(whole) = number.as_u64() {
+        return Some(whole.to_string());
+    }
+    if let Some(whole) = number.as_i64() {
+        return Some(whole.to_string());
+    }
+    let number = number.as_f64()?;
+    // `Display` writes the shortest decimal that reads back, never an exponent.
+    let text = number.to_string();
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    let significant = digits.trim_matches('0').len();
+    let unsigned = text.strip_prefix('-').unwrap_or(&text);
+    let whole = unsigned.find('.').unwrap_or(unsigned.len());
+    (number.is_finite() && whole <= WHOLE_DIGITS && significant <= 15).then_some(text)
+}
+
 /// Whether `text` matches the spec's amount pattern, `-?[0-9]{1,14}(\.[0-9]{1,3})?`.
 fn fits_amount_pattern(text: &str) -> bool {
     let digits = |part: &str, max: usize| {
@@ -273,6 +322,44 @@ fn major_units(money: Money) -> String {
         .to_owned()
 }
 
+/// `null` read as the empty value, for `_links` and the lists of the answers: the spec
+/// has nothing `nullable`, but a `null` there must not cost the caller the rest of the
+/// answer, such as the id of what was just created. A field with no `default` beside
+/// this stays required.
+pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// An id or a status of the answer to a create, which is no use empty or blank: a
+/// decode error then, as for a missing one.
+pub(crate) fn not_blank<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    let text = String::deserialize(deserializer)?;
+    if text.trim().is_empty() {
+        return Err(serde::de::Error::custom("an empty or blank value"));
+    }
+    Ok(T::from(text))
+}
+
+/// A status the spec does not require in the answer to a create: blank is none, so the
+/// rest of the answer is not lost.
+pub(crate) fn blank_as_none<'de, D, T>(deserializer: D) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|text| !text.trim().is_empty())
+        .map(T::from))
+}
+
 /// A link of the API's `_links` (`{"href": "..."}`).
 ///
 /// `Debug` shows the scheme and host only: a link to the bank's authorisation page
@@ -281,7 +368,8 @@ fn major_units(money: Money) -> String {
 #[non_exhaustive]
 #[doc(alias = "hrefType")]
 pub struct Href {
-    /// The URL (`href`).
+    /// The URL (`href`). Empty if the bank sent `null` or none.
+    #[serde(default, deserialize_with = "null_as_default")]
     pub href: String,
 }
 
@@ -549,7 +637,9 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 /// [`ClientMessage`]). [`ApiError::code`] and [`ApiError::description`] hold the code
 /// and text of the first message of this list, each cut to 512 characters: a longer text
 /// ends with `…` there and is whole here. Empty if the body is not such an answer (an HTML
-/// page of a proxy, say), or was longer than the 4 KiB an [`ApiError`] keeps.
+/// page of a proxy, say), or was 64 KiB or longer, which is more than the client reads
+/// whole. [`ApiError::body`] shows only the first 4 KiB; the messages are read from all
+/// that was read.
 ///
 #[cfg_attr(feature = "tokio", doc = "```no_run")]
 #[cfg_attr(not(feature = "tokio"), doc = "```ignore")]
@@ -567,7 +657,8 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 /// ```
 #[must_use]
 pub fn client_messages(error: &ApiError) -> Vec<ClientMessage> {
-    let Ok(serde_json::Value::Object(body)) = serde_json::from_str(error.body()) else {
+    let body = error.__whole_body().as_bytes();
+    let Ok(serde_json::Value::Object(body)) = monobank_core::read_json(body) else {
         return Vec::new();
     };
     // Each entry is read on its own: one that is not an object carries no message and
@@ -621,7 +712,8 @@ pub(crate) fn redact_opt<T>(value: Option<&T>) -> Option<Redacted> {
     value.map(|_| Redacted)
 }
 
-/// A name as its first letter and `***`: enough to tell two apart in a log.
+/// A name as its first letter and `***`: enough to tell two apart in a log. A name of
+/// one letter would be shown whole, so it is `***`.
 pub(crate) struct Initial<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for Initial<'_> {
@@ -703,6 +795,38 @@ impl fmt::Debug for UrlOrigin<'_> {
     }
 }
 
+/// A code the bank may send as a number: its text then; `None` for anything else.
+pub(crate) fn lenient_code_text<'de, D>(
+    deserializer: D,
+) -> core::result::Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Some(text),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    })
+}
+
+/// A list of text lines. A value that is not a list is one line, a value that is not
+/// text is kept as its JSON text, and `null` is no line, so one odd row does not fail a
+/// page.
+pub(crate) fn lenient_lines<'de, D>(deserializer: D) -> core::result::Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let line = |value| match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(text) => Some(text),
+        other => Some(other.to_string()),
+    };
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(values) => values.into_iter().filter_map(line).collect(),
+        value => line(value).into_iter().collect(),
+    })
+}
+
 /// A date of a statement row (`2024-01-01`), read leniently: anything that is not a
 /// plain date becomes `None`, so one odd row does not fail a page.
 pub(crate) fn lenient_date<'de, D>(
@@ -741,6 +865,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `serde_json` never hands over, another deserializer can.
+    #[test]
+    fn an_amount_from_a_128_bit_integer_or_no_number_at_all() {
+        use serde::de::value::{Error, F64Deserializer, I128Deserializer, U128Deserializer};
+
+        // Past 64 bits `Value` holds no number.
+        assert!(decimal_text(I128Deserializer::<Error>::new(i128::MIN)).is_err());
+        assert!(decimal_text(U128Deserializer::<Error>::new(u128::MAX)).is_err());
+        for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(decimal_text(F64Deserializer::<Error>::new(number)).is_err());
+        }
+    }
 
     #[test]
     fn initials_hide_single_characters() {
@@ -978,6 +1115,9 @@ mod tests {
         assert_eq!(messages[0].code, CURRENCY_MISMATCH);
         assert_eq!(messages[1].text, None);
         assert_eq!(error.code(), Some(CURRENCY_MISMATCH));
+        let broken = br#"{"apiClientMessages":[{"code":"BAD_REQUEST","text":"no \ud83d"}]}"#;
+        let broken = client_messages(&api_error("/v2/accounts", "/v2/accounts", 400, broken));
+        assert_eq!(broken[0].text.as_deref(), Some("no \u{fffd}"));
         let html = api_error("/v2/accounts", "/v2/accounts", 502, b"<html></html>");
         assert!(client_messages(&html).is_empty());
     }

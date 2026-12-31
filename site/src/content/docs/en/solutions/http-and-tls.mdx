@@ -76,6 +76,10 @@ Then rustls is really left out of the build: every crate of the SDK has the same
 and `native-tls` features, and the facade passes them to every API that is on. With
 neither, `build` refuses `root_certificate`.
 
+The Open Banking builders have `trust_only_root_certificate(pem)` instead: the given roots
+replace the system's in the async and the blocking client alike, so a host signed by a system
+root is refused.
+
 ## `reqwest-0_13`: settings the builder does not have
 
 The `reqwest-0_13` feature adds `configure_reqwest_0_13` to every builder: a closure over

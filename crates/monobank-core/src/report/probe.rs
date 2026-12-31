@@ -26,7 +26,7 @@ use serde::de::{
 };
 
 use super::tree::Node;
-use super::vocab::JsonType;
+use super::vocab::{HIDDEN_VALUE_FIELDS, JsonType, describes_a_person};
 
 /// One step of a path inside the body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +35,8 @@ pub(crate) enum Seg {
     Name(&'static str),
     /// An element of an array.
     Elem,
-    /// A value of a map: the key is data.
-    MapValue,
+    /// A value of a map: the key is data, kept only when it names a hidden field.
+    MapValue(Option<&'static str>),
     /// A key the model does not read.
     Unknown,
 }
@@ -65,6 +65,8 @@ pub(crate) struct Mismatch {
     pub(crate) in_map: bool,
     /// A field the model needs was not there; `path` names it.
     pub(crate) missing: bool,
+    /// It is at or inside a field that describes a person; the path may not say so.
+    pub(crate) hidden: bool,
 }
 
 /// What a probe found.
@@ -77,6 +79,9 @@ pub(crate) struct Findings {
     pub(crate) unknown: Vec<(String, String)>,
     /// The paths in `unknown` whose value a report leaves out.
     pub(crate) unshown: HashSet<String>,
+    /// The JSON types of the entries of `unknown` that did not come as a string, by
+    /// path and value.
+    pub(crate) unknown_types: HashMap<(String, String), JsonType>,
     /// Paths (ending in `?`) and value types of the keys the model did not read, each
     /// once.
     pub(crate) new_fields: Vec<(String, JsonType)>,
@@ -124,17 +129,34 @@ pub(crate) fn note_enum() {
 }
 
 /// Called by `string_enum!` when it made `Unknown(value)`; `shown` is false for an enum
-/// whose values a report leaves out.
+/// whose values a report leaves out. An empty string is not noted: the bank documents
+/// empty fields.
 pub(crate) fn note_unknown(value: &str, shown: bool) {
+    if value.is_empty() {
+        // The mark of a made-up leaf goes, as with any other value.
+        let _ = with(|state| state.made_up &= state.synthetic > 0);
+        return;
+    }
+    note_unknown_as(value, shown, JsonType::STRING);
+}
+
+/// [`note_unknown`] for a value that came as `got`, with its JSON text for `value`.
+pub(crate) fn note_unknown_as(value: &str, shown: bool, got: JsonType) {
     let probed = with(|state| {
         if state.synthetic > 0 || std::mem::take(&mut state.made_up) {
             return;
         }
-        let (path, _) = render(&state.path);
+        let path = value_path(&state.path);
         if !shown {
             state.found.unshown.insert(path.clone());
         }
         if state.seen_unknown.insert((path.clone(), value.to_owned())) {
+            if got != JsonType::STRING {
+                state
+                    .found
+                    .unknown_types
+                    .insert((path.clone(), value.to_owned()), got);
+            }
             state.found.unknown.push((path, value.to_owned()));
         }
     });
@@ -236,7 +258,7 @@ pub(crate) fn render(path: &[Seg]) -> (String, bool) {
                 out.push_str(name);
             }
             Seg::Elem => out.push_str("[]"),
-            Seg::MapValue => return (out, true),
+            Seg::MapValue(_) => return (out, true),
             Seg::Unknown => {
                 if !out.is_empty() {
                     out.push('.');
@@ -246,6 +268,31 @@ pub(crate) fn render(path: &[Seg]) -> (String, bool) {
         }
     }
     (out, false)
+}
+
+/// The path of an unknown value: as [`render`] writes it, but what is at or inside a
+/// hidden field keeps that field's name inside a map too (`metadata.gender`), so that the
+/// report knows to say nothing about its value.
+fn value_path(path: &[Seg]) -> String {
+    let (cut, _) = render(path);
+    let map = path.iter().position(|seg| matches!(seg, Seg::MapValue(_)));
+    let Some(map) = map.filter(|_| !describes_a_person(&cut)) else {
+        return cut;
+    };
+    let rest = path.get(map..).unwrap_or_default();
+    let own = rest.iter().enumerate().find_map(|(at, seg)| match seg {
+        // With what follows it, such as `documentType[]`.
+        Seg::Name(name) if describes_a_person(name) => {
+            Some(render(rest.get(at..).unwrap_or_default()).0)
+        }
+        Seg::MapValue(name) => name.map(str::to_owned),
+        _ => None,
+    });
+    match own {
+        Some(own) if cut.is_empty() => own,
+        Some(own) => format!("{cut}.{own}"),
+        None => cut,
+    }
 }
 
 /// The key under which the schema of a place is kept: the path with a map's value as
@@ -259,7 +306,7 @@ pub(crate) fn schema_key(path: &[Seg]) -> String {
                 out.push_str(name);
             }
             Seg::Elem => out.push_str("[]"),
-            Seg::MapValue => out.push_str("{}"),
+            Seg::MapValue(_) => out.push_str("{}"),
             Seg::Unknown => out.push_str(".?"),
         }
     }
@@ -299,6 +346,7 @@ impl de::Error for Error {
                     is_enum: false,
                     in_map,
                     missing: true,
+                    hidden: false,
                 });
             }
         });
@@ -316,6 +364,9 @@ fn record(expected: JsonType, got: JsonType) {
             return;
         }
         let (path, in_map) = render(&state.path);
+        // A hidden field always shows as a string.
+        let hidden = hidden(&state.path);
+        let got = if hidden { JsonType::STRING } else { got };
         state.found.mismatch = Some(Mismatch {
             path,
             expected,
@@ -323,6 +374,7 @@ fn record(expected: JsonType, got: JsonType) {
             is_enum,
             in_map,
             missing: false,
+            hidden,
         });
     });
 }
@@ -362,11 +414,34 @@ fn learn(schema: Schema) {
     });
 }
 
+/// The hidden field `key` names, if it names one.
+fn hidden_name(key: &str) -> Option<&'static str> {
+    HIDDEN_VALUE_FIELDS.into_iter().find(|name| *name == key)
+}
+
+/// Whether `path` is at or inside a field that describes a person.
+fn hidden(path: &[Seg]) -> bool {
+    path.iter().any(|seg| match seg {
+        Seg::Name(name) => describes_a_person(name),
+        Seg::MapValue(name) => name.is_some(),
+        Seg::Elem | Seg::Unknown => false,
+    })
+}
+
 fn new_field(key: &str, got: JsonType) {
     let _ = with(|state| {
         if state.synthetic > 0 || (state.path.is_empty() && state.known.contains(&key)) {
             return;
         }
+        // Nothing inside a hidden field is told of, and it shows as a string itself.
+        if hidden(&state.path) {
+            return;
+        }
+        let got = if describes_a_person(key) {
+            JsonType::STRING
+        } else {
+            got
+        };
         let mut path = state.path.clone();
         path.push(Seg::Unknown);
         let (path, in_map) = render(&path);
@@ -674,7 +749,7 @@ impl<'de> MapAccess<'de> for Map<'_> {
                     Seg::Unknown
                 }
             },
-            Some(None) | None => Seg::MapValue,
+            Some(None) | None => Seg::MapValue(hidden_name(key)),
         };
         self.value = Some((node, seg));
         let key: StrDeserializer<'_, Error> = key.as_str().into_deserializer();
@@ -881,6 +956,39 @@ mod tests {
         assert_eq!(mismatch.got, JsonType::NUMBER);
     }
 
+    /// A report's path stops at a map; a field that describes a person keeps its name, or
+    /// the report would tell its value's class and length under the map's name.
+    #[test]
+    fn a_field_that_describes_a_person_is_named_inside_a_map() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Person {
+            gender: AccountType,
+            document_type: Vec<AccountType>,
+            #[serde(rename = "type")]
+            kind: AccountType,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct People {
+            metadata: HashMap<String, Vec<Person>>,
+        }
+        let body = r#"{"metadata":{"PRIVATE":[{"gender":"a","documentType":["b"],"type":"c"}]}}"#;
+        let found = probe::<People>(&Node::read(body.as_bytes()).unwrap(), &[]);
+        let paths: Vec<&str> = found
+            .unknown
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            ["metadata.gender", "metadata.documentType[]", "metadata"]
+        );
+        assert!(describes_a_person(paths[0]));
+        assert!(describes_a_person(paths[1]));
+    }
+
     #[test]
     fn a_missing_field_is_named() {
         let found = findings(r#"{"clientId":"x","accounts":[]}"#);
@@ -897,6 +1005,15 @@ mod tests {
             let _: AccountType = serde_json::from_str(r#""black""#).unwrap();
             assert!(!watch.saw_unknown());
             let _: AccountType = serde_json::from_str(r#""PRIVATE""#).unwrap();
+            assert!(watch.saw_unknown());
+        }
+        {
+            // An empty field is documented; a blank one is not.
+            let watch = Watch::start();
+            let empty: AccountType = serde_json::from_str(r#""""#).unwrap();
+            assert_eq!(empty, AccountType::Unknown(String::new()));
+            assert!(!watch.saw_unknown());
+            let _: AccountType = serde_json::from_str(r#"" ""#).unwrap();
             assert!(watch.saw_unknown());
         }
         // Not watched: nothing is kept.

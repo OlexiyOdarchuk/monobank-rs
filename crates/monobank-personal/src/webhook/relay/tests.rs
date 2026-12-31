@@ -1770,7 +1770,11 @@ impl Deduper for SlowRecord {
 #[tokio::test(start_paused = true)]
 async fn a_hung_record_does_not_hold_shutdown_past_its_timeout() {
     let script = Script::new(Outcome::Delivered);
-    let record = Arc::new(SlowRecord(MemoryDeduper::new(), Duration::from_secs(600)));
+    // Longer than the shutdown may take, shorter than the 2 s a store call has.
+    let record = Arc::new(SlowRecord(
+        MemoryDeduper::new(),
+        Duration::from_millis(1_500),
+    ));
     let relay = Arc::new(Relay::new(
         vec![target("https://t.example/a", Filter::default())],
         Some(script.sender()),
@@ -1941,4 +1945,62 @@ proptest! {
             "a raw character of the hidden set"
         );
     }
+}
+
+/// A record whose store took the claim, but too late for the 2 s a call to it has.
+struct LateRecord(MemoryDeduper);
+
+impl Deduper for LateRecord {
+    fn claim<'a>(
+        &'a self,
+        key: &'a str,
+        lease: Duration,
+    ) -> monobank_core::BoxFuture<'a, Result<monobank_core::webhook::Claim>> {
+        Box::pin(async move {
+            let claim = self.0.claim(key, lease).await?;
+            if matches!(claim, monobank_core::webhook::Claim::Claimed(_)) {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            Ok(claim)
+        })
+    }
+
+    fn confirm<'a>(&'a self, key: &'a str) -> monobank_core::BoxFuture<'a, Result<()>> {
+        self.0.confirm(key)
+    }
+
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a monobank_core::webhook::ClaimToken,
+    ) -> monobank_core::BoxFuture<'a, Result<()>> {
+        self.0.release(key, token)
+    }
+}
+
+/// The claim is in the store and nothing was sent: a repeat must not pass for relayed.
+#[tokio::test(start_paused = true)]
+async fn a_record_claimed_too_late_does_not_lose_the_event() {
+    let script = Script::new(Outcome::Delivered);
+    let relay = Relay::new(
+        vec![target("https://t.example/a", Filter::default())],
+        Some(script.sender()),
+        Arc::new(LateRecord(MemoryDeduper::new())),
+    );
+    let headers = signed_headers();
+    let (text, event) = (body("tx1"), event("tx1"));
+    let deliver = || {
+        relay.relay(
+            &headers,
+            text.as_bytes(),
+            Some(&event),
+            LEASE,
+            Instant::now(),
+        )
+    };
+    let late = deliver().await.unwrap_err();
+    assert!(matches!(late, WebhookError::Deduper(_)), "{late:?}");
+    let repeat = deliver().await.unwrap_err();
+    assert!(matches!(repeat, WebhookError::InProgress), "{repeat:?}");
+    assert_eq!(script.attempts(), 0);
 }

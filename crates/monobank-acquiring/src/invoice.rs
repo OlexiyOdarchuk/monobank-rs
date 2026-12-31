@@ -1745,7 +1745,6 @@ fn check_verification_saves_the_card(
 }
 
 /// A [`Receipt`] whose PDF is there: what is asked for when no letter is.
-#[derive(PartialEq)]
 pub(crate) struct ReceiptWithFile(Receipt);
 
 impl<'de> Deserialize<'de> for ReceiptWithFile {
@@ -1760,7 +1759,7 @@ impl<'de> Deserialize<'de> for ReceiptWithFile {
     }
 }
 
-#[derive(PartialEq, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct FiscalChecks {
     #[serde(default, deserialize_with = "crate::answer::null_as_default")]
     checks: Vec<FiscalCheck>,

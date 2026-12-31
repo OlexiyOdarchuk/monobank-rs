@@ -152,14 +152,14 @@ impl fmt::Debug for MonopayKey {
     }
 }
 
-#[derive(PartialEq, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImportResult {
     #[serde(deserialize_with = "crate::answer::id")]
     key_id: MonopayKeyId,
 }
 
-#[derive(PartialEq, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct ResultBody<T> {
     result: T,
 }

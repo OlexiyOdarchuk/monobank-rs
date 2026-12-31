@@ -854,12 +854,19 @@ async fn a_blocking_builder_gets_the_transport_settings() {
 // connection, a non-TLS server behind an `https` URL) come from a raw socket.
 
 /// What a raw server does with one connection, after reading the request's head.
-#[derive(Clone)]
+/// The clients' timeout where a server stalls, which it does for three times as long:
+/// enough for a loaded machine not to reach it by itself.
+const TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug)]
 enum Script {
     /// Closes the connection without an answer.
     Close,
     /// Writes these bytes, then closes.
     Write(Vec<u8>),
+    /// Writes these bytes, then resets the connection, for a request with a body: it is
+    /// left unread.
+    Reset(Vec<u8>),
     /// Writes these bytes, then holds the connection open this long.
     Stall(Vec<u8>, Duration),
 }
@@ -916,6 +923,11 @@ fn raw_server(scheme: &str, scripts: Vec<Script>) -> Raw {
                 Script::Close => {}
                 Script::Write(bytes) => {
                     let _ = stream.write_all(&bytes);
+                }
+                Script::Reset(bytes) => {
+                    let _ = stream.write_all(&bytes);
+                    // A reset drops what the client has not read yet.
+                    std::thread::sleep(Duration::from_millis(200));
                 }
                 Script::Stall(bytes, hold) => {
                     let _ = stream.write_all(&bytes);
@@ -979,14 +991,9 @@ async fn on_both<T: Send + 'static>(
 async fn a_timeout_while_the_body_is_read_is_a_timeout() {
     let partial = b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"a\":".to_vec();
     let results = on_both(
-        || {
-            raw_server(
-                "http",
-                vec![Script::Stall(partial.clone(), Duration::from_secs(3))],
-            )
-        },
+        || raw_server("http", vec![Script::Stall(partial.clone(), TIMEOUT * 3)]),
         RetryPolicy::none(),
-        Duration::from_millis(300),
+        TIMEOUT,
         || Call::<serde_json::Value>::json(ApiRequest::get("/x")),
     )
     .await;
@@ -1068,13 +1075,13 @@ async fn a_read_whose_answer_broke_off_is_repeated_and_a_write_is_not() {
 fn broken_answer(head: &str, body: &str, stall: bool) -> Script {
     let bytes = format!("HTTP/1.1 {head}\r\ncontent-length: 1000\r\n\r\n{body}").into_bytes();
     if stall {
-        Script::Stall(bytes, Duration::from_secs(2))
+        Script::Stall(bytes, TIMEOUT * 3)
     } else {
         Script::Write(bytes)
     }
 }
 
-/// `call` through both clients on a server that gives `scripts`, with a timeout of 300 ms.
+/// `call` through both clients on a server that gives `scripts`, with [`TIMEOUT`].
 async fn on_broken<T: Send + 'static>(
     scripts: Vec<Script>,
     call: impl Fn() -> Call<T> + Send + Sync + Clone + 'static,
@@ -1082,7 +1089,7 @@ async fn on_broken<T: Send + 'static>(
     on_both(
         || raw_server("http", scripts.clone()),
         fast_retries(),
-        Duration::from_millis(300),
+        TIMEOUT,
         call,
     )
     .await
@@ -1228,6 +1235,178 @@ async fn a_whole_refusal_in_a_success_is_an_api_error_without_an_answer_to_read(
             assert_eq!(told.and_then(|e| e.code()), code, "{body}: {result:?}");
             assert_eq!(result.is_err(), code.is_some(), "{body}: {result:?}");
             assert_eq!(connections, 1);
+        }
+    }
+}
+
+// The rule of `Call` for a refusal is the same for a whole body and for one that broke off
+// after it, for a read and for a write, and a read is not asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_in_a_success_is_one_whatever_the_model() {
+    #[derive(Debug, serde::Deserialize)]
+    struct Loose {
+        id: Option<String>,
+        #[serde(default)]
+        list: Vec<Paid>,
+    }
+    let alone = r#"{"errCode":"X","errText":"no","id":null,"list":[]}"#;
+    let with_data = r#"{"errCode":"59","errText":"no","id":"i"}"#;
+    let unreadable = r#"{"errCode":"X","id":7}"#;
+    for request in [ApiRequest::get("/x"), ApiRequest::post("/x")] {
+        for lost in [0, 100] {
+            let script =
+                |body: &str| vec![raw_answer("200 OK", body.as_bytes(), body.len() + lost)];
+            let strict = {
+                let request = request.clone();
+                move || Call::<Paid>::json(request.clone()).map(|paid| Some(paid.id))
+            };
+            let loose = {
+                let request = request.clone();
+                move || Call::<Loose>::json(request.clone()).map(|loose| loose.id)
+            };
+            let rows = {
+                let request = request.clone();
+                move || {
+                    Call::<Loose>::json(request.clone())
+                        .map(|loose| loose.list.into_iter().next().map(|paid| paid.id))
+                }
+            };
+            let mut refused = Vec::from(on_broken(script(alone), strict.clone()).await);
+            refused.extend(on_broken(script(alone), loose.clone()).await);
+            refused.extend(on_broken(script(alone), rows).await);
+            // A read asks again for the rest of an answer that is not known to be a refusal.
+            if lost == 0 || request.method().as_str() == "POST" {
+                refused.extend(on_broken(script(unreadable), strict.clone()).await);
+                for (result, _) in on_broken(script(with_data), strict).await {
+                    assert_eq!(result.unwrap().as_deref(), Some("i"));
+                }
+                for (result, _) in on_broken(script(with_data), loose).await {
+                    assert_eq!(result.unwrap().as_deref(), Some("i"));
+                }
+            }
+            for (result, connections) in refused {
+                let error = result.unwrap_err();
+                let api = error
+                    .api_error()
+                    .unwrap_or_else(|| panic!("{lost}: {error:?}"));
+                assert_eq!((api.status().as_u16(), api.code()), (200, Some("X")));
+                assert_eq!(connections, 1);
+            }
+        }
+    }
+}
+
+// Only a closed connection ends a body that has no length. A reset one (a proxy or the
+// server died) does not, and neither client may take what came for the whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_connection_is_not_the_end_of_a_body() {
+    // The server leaves this unread, so closing resets the connection.
+    let write = || {
+        ApiRequest::post("/x")
+            .json(&serde_json::json!({"a": 1}))
+            .unwrap()
+    };
+    let no_length = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
+    let with_length = "HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n";
+    let chunked = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+    let cut = r#"{"errCode":"X","errT"#;
+    for answer in [
+        no_length.to_owned(),
+        format!("{no_length}{cut}"),
+        format!("{with_length}{cut}"),
+        format!("{chunked}14\r\n{cut}\r\n"),
+        format!("{chunked}ff\r\n{cut}"),
+    ] {
+        let script = || vec![Script::Reset(answer.clone().into_bytes())];
+        let empty = move || Call::empty(write());
+        let json = move || json_call(write()).map(|_| ());
+        let mut results = Vec::from(on_broken(script(), empty).await);
+        results.extend(on_broken(script(), json).await);
+        for (result, connections) in results {
+            let Err(Error::Transport(e)) = result else {
+                panic!("{answer:?}: {result:?}");
+            };
+            assert!(e.is_body() && !e.is_timeout(), "{answer:?}: {e:?}");
+            assert!(e.to_string().contains("may have been done"), "{e}");
+            assert_eq!(connections, 1);
+        }
+    }
+    // Closed as it should be: the end.
+    for body in ["", r#"{"status":"ok"}"#, r#"{"cut"#] {
+        let script = vec![Script::Write(format!("{no_length}{body}").into_bytes())];
+        for (result, _) in on_broken(script, || Call::empty(ApiRequest::post("/x"))).await {
+            assert!(result.is_ok(), "{body}: {result:?}");
+        }
+    }
+    // One JSON value came whole before the reset: as with any other break.
+    let done = format!("{no_length}{{\"id\":\"i\"}}");
+    let read = move || Call::<Paid>::json(write());
+    for (result, _) in on_broken(vec![Script::Reset(done.into_bytes())], read).await {
+        assert_eq!(result.unwrap(), Paid { id: "i".into() });
+    }
+}
+
+/// An `HTTP/1.1` answer whose `content-length` is `length`, then the end of the connection.
+fn raw_answer(head: &str, body: &[u8], length: usize) -> Script {
+    let head = format!("HTTP/1.1 {head}\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n");
+    Script::Write([head.as_bytes(), body].concat())
+}
+
+// The bank cuts a long text in the middle of a character: a broken character must not hide
+// what the answer says, whole or broken off after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_character_does_not_hide_a_refusal() {
+    let refusals: [&[u8]; 3] = [
+        b"{\"errCode\":\"BAD\",\"errText\":\"\xd0\"}",
+        b"{\"errCode\":\"BAD\",\"errText\":\"no\xf0\x9f\x98\"}",
+        br#"{"errCode":"BAD","errText":"no \ud83d"}"#,
+    ];
+    let success = br#"{"status":"done \ud83d"}"#;
+    for lost in [0, 100] {
+        for body in refusals {
+            let script = || vec![raw_answer("200 OK", body, body.len() + lost)];
+            let empty = || Call::empty(ApiRequest::post("/refund"));
+            let mut results = Vec::from(on_broken(script(), empty).await);
+            // A model that reads it: `Paid` needs its own field.
+            let read = || Call::<Paid>::json(ApiRequest::post("/refund")).map(|_| ());
+            if lost > 0 {
+                results.extend(on_broken(script(), read).await);
+            }
+            for (result, connections) in results {
+                let error = result.unwrap_err();
+                let api = error.api_error().unwrap_or_else(|| panic!("{error:?}"));
+                assert_eq!((api.status().as_u16(), api.code()), (200, Some("BAD")));
+                assert!(api.description().unwrap().contains('\u{fffd}'), "{api:?}");
+                assert_eq!(connections, 1);
+            }
+        }
+        // And no refusal is made of a success.
+        let script = vec![raw_answer("200 OK", success, success.len() + lost)];
+        for (result, _) in on_broken(script, || Call::empty(ApiRequest::post("/refund"))).await {
+            assert!(result.is_ok(), "{lost}: {result:?}");
+        }
+        let script = vec![raw_answer("200 OK", success, success.len() + lost)];
+        for (result, _) in on_broken(script, || json_call(ApiRequest::post("/refund"))).await {
+            assert_eq!(result.unwrap()["status"], "done \u{fffd}");
+        }
+    }
+}
+
+// The same for the bank's 404 to a repeated delete.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_character_does_not_hide_the_banks_404() {
+    for body in [
+        &b"{\"errText\":\"\xd0\"}"[..],
+        br#"{"errText":"no \ud83d"}"#,
+    ] {
+        let gone = raw_answer("404 Not Found", body, body.len());
+        let call = || {
+            let request = ApiRequest::delete("/x").retry(RetryClass::Safe);
+            Call::empty(request.changes_state(None).gone_if_repeated())
+        };
+        for (result, connections) in on_broken(vec![Script::Close, gone], call).await {
+            assert!(result.is_ok(), "{result:?}");
+            assert!(connections > 1);
         }
     }
 }
@@ -1408,7 +1587,7 @@ fn writes() -> Vec<(ApiRequest, &'static str)> {
 // The bank got the request and no answer came: it may have done the work.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_without_any_answer_says_that_it_may_have_been_done() {
-    let silent = Script::Stall(Vec::new(), Duration::from_secs(2));
+    let silent = Script::Stall(Vec::new(), TIMEOUT * 3);
     for (script, timed_out) in [(Script::Close, false), (silent, true)] {
         for (request, words) in writes() {
             let call = move || json_call(request.clone());
@@ -1474,6 +1653,64 @@ async fn a_refused_repeat_does_not_hide_that_an_earlier_attempt_was_sent() {
         // `is_connect` promises that nothing was sent.
         assert!(!e.is_connect() && e.is_request(), "{e:?}");
         assert!(e.to_string().contains("may have been done"), "{e}");
+    }
+}
+
+/// A whole answer with `head` as its status, on a connection of its own.
+fn whole_answer(head: &str) -> Script {
+    raw_answer(head, b"{}", 2)
+}
+
+// A 429 is a refusal, the bank did not carry the request out: no note, repeated or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_429_leaves_no_doubt_about_a_write() {
+    for (request, words) in writes() {
+        let scripts = vec![whole_answer("429 Too Many Requests")];
+        let call = move || json_call(request.clone());
+        for (result, _) in on_broken(scripts, call).await {
+            let error = result.unwrap_err();
+            assert_eq!(error.api_error().unwrap().status(), 429);
+            assert!(!error.to_string().contains(words), "{error}");
+        }
+    }
+}
+
+// The last answer refuses the last attempt only: what an earlier one did is still unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_does_not_hide_that_an_earlier_attempt_may_have_arrived() {
+    let safe = || ApiRequest::delete("/x").retry(RetryClass::Safe);
+    let keyed = ApiRequest::post("/x").idempotency_key("abc".parse().unwrap());
+    let earlier = [
+        Script::Close,
+        Script::Stall(Vec::new(), TIMEOUT * 3),
+        whole_answer("503 Service Unavailable"),
+    ];
+    for (request, words) in [
+        (keyed, "same idempotency key"),
+        (safe().changes_state(None), "may have been done"),
+        (safe().changes_state("read the order"), "read the order"),
+        (safe().gone_if_repeated(), "may have been carried out"),
+    ] {
+        for first in &earlier {
+            for last in ["429 Too Many Requests", "400 Bad Request"] {
+                let scripts = vec![first.clone(), whole_answer(last)];
+                let request = request.clone();
+                let call = move || json_call(request.clone());
+                for (result, connections) in on_broken(scripts, call).await {
+                    assert!(connections > 1, "{first:?}, {last}");
+                    let error = result.unwrap_err();
+                    let status = error.api_error().unwrap().status().as_u16();
+                    assert_eq!(status.to_string(), last[..3]);
+                    assert!(error.to_string().contains(words), "{first:?}: {error}");
+                }
+            }
+        }
+    }
+    // A read has no such doubt.
+    let scripts = vec![Script::Close, whole_answer("429 Too Many Requests")];
+    for (result, _) in on_broken(scripts, || json_call(ApiRequest::get("/x"))).await {
+        let text = result.unwrap_err().to_string();
+        assert!(!text.contains("may have been"), "{text}");
     }
 }
 

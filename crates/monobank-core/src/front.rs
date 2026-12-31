@@ -5,14 +5,14 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
-use url::{Host, Url};
+use url::Url;
 
-use crate::call::Answer;
+use crate::call::{Answer, read_json};
 use crate::error::{ApiError, Error, Result};
-use crate::request::{ApiRequest, Repeat404};
+use crate::request::{ApiRequest, Repeat404, RetryClass};
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
-use crate::url_text::{ensure_explicit_host, has_explicit_host};
+use crate::url_text::{ensure_explicit_host, has_explicit_host, is_this_machine};
 use crate::wire::{HeaderValue, Headers, Method, StatusCode};
 
 /// The SDK's part of the `User-Agent`: the whole header by default, and its end when the
@@ -156,12 +156,12 @@ pub(crate) enum BodyEnd {
 /// [`ApiRequest::read_limit`].
 #[derive(Debug)]
 pub(crate) enum Verdict {
-    /// An expected status with the whole body: the call's step reads it. With an error, the end of a write's answer was lost after
-    /// one complete JSON value: the error stands if the step cannot read that value.
+    /// An expected status with the whole body: the call's step reads it. With an error, the
+    /// end of a write's answer was lost after one complete JSON value: the error stands if
+    /// the step cannot read that value.
     Expected(Option<Error>),
-    /// An expected status whose body broke off. `repeat`
-    /// for a read, which a second request cannot do twice; never for a write, whatever
-    /// its key: the bank handled it.
+    /// An expected status whose body broke off. `repeat` for a read, which a second request
+    /// cannot do twice; never for a write, whatever its key: the bank handled it.
     Broken { error: Error, repeat: bool },
     /// An expected status whose body went past the limit: not repeated.
     TooLarge(Error),
@@ -171,9 +171,9 @@ pub(crate) enum Verdict {
         status: StatusCode,
         hint: Option<Duration>,
     },
-    /// The final answer with a status the request does not expect, or a write's refusal
-    /// sent with one it does. `whole` is false for
-    /// a body cut at the limit or broken off, which is not reported.
+    /// The final answer with a status the request does not expect, or a refusal sent with
+    /// one it does, after which the body broke off. `whole` is false for a body cut at the
+    /// limit or broken off, which is not reported.
     Failed {
         error: ApiError,
         // The async front-end's report reads it; the blocking one has no reports.
@@ -182,18 +182,20 @@ pub(crate) enum Verdict {
     },
 }
 
-/// Whether an answer with `status` leaves open that the attempt reached the bank and was
-/// carried out: 408 or 5xx. A 429 or any other 4xx is a refusal.
-pub(crate) fn may_have_arrived(status: StatusCode) -> bool {
-    status == StatusCode::REQUEST_TIMEOUT || status.is_server_error()
+/// Whether the bank deduplicates `request` by a key.
+fn is_keyed(request: &ApiRequest) -> bool {
+    matches!(request.retry, RetryClass::Idempotent(_))
 }
 
 /// The verdict on an answer with `status` to an attempt of `request`, given that an
 /// earlier one may have reached the bank. For a request whose crate said what that means
 /// ([`ApiRequest::gone_if_repeated`], [`ApiRequest::unknown_if_repeated`]): a 404 with an
-/// empty or JSON body says the object of a single delete is gone; any other 404 may come
+/// empty body or a JSON object says the object of a single delete is gone; any other 404 may come
 /// from a gateway, and any other 4xx may only mean that the earlier attempt worked, so
-/// the error says so. `whole` is `false` for a body cut or lost.
+/// the error says so. A 4xx to a call with an idempotency key says so too: a caller who
+/// reads it as a clean refusal could pay again with a new key. So does a 4xx to any other
+/// change, in the call's words. `whole` is `false` for a
+/// body cut or lost.
 pub(crate) fn after_repeat(
     request: &ApiRequest,
     status: StatusCode,
@@ -201,11 +203,12 @@ pub(crate) fn after_repeat(
     whole: bool,
     verdict: Verdict,
 ) -> Verdict {
-    let Some(meaning) = request.repeat_404 else {
-        return verdict;
-    };
-    let note = if status == StatusCode::NOT_FOUND {
-        let banks = whole && (body.trim_ascii().is_empty() || is_complete_json(body));
+    let note = if status == StatusCode::NOT_FOUND
+        && let Some(meaning) = request.repeat_404
+    {
+        // A gateway may answer `null` or `"Not Found"`, so only an object is the bank's.
+        let object = body.trim_ascii_start().starts_with(b"{") && is_complete_json(body);
+        let banks = whole && (body.trim_ascii().is_empty() || object);
         match meaning {
             Repeat404::Gone if banks => return Verdict::Expected(None),
             Repeat404::Gone => {
@@ -214,8 +217,15 @@ pub(crate) fn after_repeat(
             }
             Repeat404::Unknown(note) => note,
         }
-    } else if status.is_client_error() {
+    } else if status.is_client_error() && is_keyed(request) {
+        "an earlier attempt may have been carried out: repeat it only with the same \
+         idempotency key"
+    } else if status.is_client_error() && request.repeat_404.is_some() {
         "an earlier attempt may have been carried out: read the state before you try again"
+    } else if status.is_client_error()
+        && let Some(note) = request.unknown_note()
+    {
+        note
     } else {
         return verdict;
     };
@@ -256,9 +266,9 @@ pub(crate) fn judge(
         return match end {
             BodyEnd::Exceeded => Verdict::TooLarge(request.too_large(status)),
             BodyEnd::Broken(error) => {
-                let write = request.is_write();
-                // Only a refusal that came whole is one here: a cut one leaves it open.
-                if write && ApiError::is_refusal(body, reads_answer) {
+                // Only a refusal that came whole is one here: a cut one leaves it open. A
+                // whole body is `call::read_answer`'s, by the same rule.
+                if ApiError::is_refusal(body, reads_answer) {
                     let error = request.error(&answer(status, headers, body), now);
                     return Verdict::Failed {
                         error,
@@ -270,7 +280,8 @@ pub(crate) fn judge(
                     error = error.with_note(note);
                 }
                 let error = Error::Transport(error);
-                let repeat = !write && [Method::GET, Method::HEAD].contains(request.method());
+                let repeat =
+                    !request.is_write() && [Method::GET, Method::HEAD].contains(request.method());
                 if !repeat && is_complete_json(body) {
                     Verdict::Expected(Some(error))
                 } else {
@@ -306,7 +317,7 @@ pub(crate) fn judge(
 /// the start of `123`), so only an object, an array or a string counts.
 fn is_complete_json(body: &[u8]) -> bool {
     matches!(body.trim_ascii_start().first(), Some(b'{' | b'[' | b'"'))
-        && serde_json::from_slice::<serde::de::IgnoredAny>(body).is_ok()
+        && read_json::<serde::de::IgnoredAny>(body).is_ok()
 }
 
 /// The error of a call whose step returned `error`, `lost` being [`Verdict::Expected`]'s.
@@ -434,7 +445,7 @@ pub(crate) fn parse_base_url(url: &str) -> Result<Url> {
     Ok(parsed)
 }
 
-/// Refuses plain `http` unless the host is this machine (`localhost`, `127.0.0.0/8`,
+/// Refuses plain `http` unless the host is this machine (`localhost` and names under it, `127.0.0.0/8`,
 /// `::1`) or `allow_insecure` is set. Also for URLs the bank calls back (corporate
 /// callback URL).
 ///
@@ -454,13 +465,7 @@ pub fn ensure_secure_url(url: &Url, allow_insecure: bool) -> Result<()> {
 
 /// Whether `url` names this machine.
 pub(crate) fn is_loopback(url: &Url) -> bool {
-    match url.host() {
-        // The URL parser lowercases domains.
-        Some(Host::Domain(domain)) => domain == "localhost",
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
+    url.host_str().is_some_and(is_this_machine)
 }
 
 /// The answer as the call's step and [`ApiRequest::error`] read it.
@@ -485,6 +490,10 @@ pub(crate) fn answer<'a>(status: StatusCode, headers: &'a Headers, body: &'a [u8
 /// `rate_limiter` takes a `BlockingRateLimiter`, `root_certificate` trusts the roots
 /// instead of the system's (ureq cannot add one to the platform's verifier), and there
 /// is no `configure_reqwest_0_13`.
+///
+/// With `only_roots` before the field (`only_roots transport`,
+/// `blocking only_roots transport`), `trust_only_root_certificate` is there instead of
+/// `root_certificate`: the given roots replace the system's in both clients.
 ///
 /// ```
 /// use std::time::Duration;
@@ -536,20 +545,26 @@ pub(crate) fn answer<'a>(status: StatusCode, headers: &'a Headers, body: &'a [u8
 #[doc(hidden)]
 #[macro_export]
 macro_rules! transport_builder_methods {
+    (blocking only_roots $field:ident) => {
+        $crate::__transport_builder_methods!($field, $crate::BlockingRateLimiter);
+        $crate::__only_root_certificate_method!($field);
+    };
     (blocking $field:ident) => {
-        $crate::__transport_builder_methods!(
+        $crate::__transport_builder_methods!($field, $crate::BlockingRateLimiter);
+        $crate::__root_certificate_method!(
             $field,
-            $crate::BlockingRateLimiter,
             "instead of the system's roots (the blocking client cannot add a root to the \
              platform's verifier, so with one set only the roots given here are trusted)"
         );
     };
+    (only_roots $field:ident) => {
+        $crate::__transport_builder_methods!($field, $crate::RateLimiter);
+        $crate::__only_root_certificate_method!($field);
+        $crate::__reqwest_0_13_builder_method!($field);
+    };
     ($field:ident) => {
-        $crate::__transport_builder_methods!(
-            $field,
-            $crate::RateLimiter,
-            "besides the system's roots"
-        );
+        $crate::__transport_builder_methods!($field, $crate::RateLimiter);
+        $crate::__root_certificate_method!($field, "besides the system's roots");
         $crate::__reqwest_0_13_builder_method!($field);
     };
 }
@@ -558,7 +573,7 @@ macro_rules! transport_builder_methods {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __transport_builder_methods {
-    ($field:ident, $limiter:path, $roots:literal) => {
+    ($field:ident, $limiter:path) => {
         /// Names your application in the `User-Agent` of every request:
         /// `myshop/2.1` makes it `myshop/2.1 monobank-rs/<version>` (by default it is
         /// `monobank-rs/<version>` alone). Give a name and a version, as RFC 9110 writes
@@ -581,7 +596,7 @@ macro_rules! __transport_builder_methods {
         /// A path in the URL is kept as a prefix of every request path. `build` checks
         /// the URL: it must be an absolute `http` or `https` URL without a user name,
         /// password, query or fragment (`Error::InvalidRequest` otherwise), and plain
-        /// `http://` is accepted only for this machine (`localhost`, `127.0.0.0/8`,
+        /// `http://` is accepted only for this machine (`localhost` and names under it, `127.0.0.0/8`,
         /// `::1`), unless [`allow_insecure_base_url`](Self::allow_insecure_base_url) is
         /// set (`Error::InsecureUrl` otherwise), so credentials do not travel
         /// unencrypted by mistake.
@@ -658,7 +673,7 @@ macro_rules! __transport_builder_methods {
         /// name the upper case one is read first, and if it is set, even empty, the
         /// lower case one is not. In a CGI script (`REQUEST_METHOD` is set) none of them
         /// is read: a request header can set `HTTP_PROXY` there. A base URL on this machine
-        /// (`localhost`, `127.0.0.0/8`, `::1`) is called directly, past the environment's
+        /// (`localhost`, a name under it, `127.0.0.0/8`, `::1`) is called directly, past the environment's
         /// proxies.
         ///
         /// The blocking client cannot use a SOCKS proxy: if the environment names one for
@@ -676,7 +691,14 @@ macro_rules! __transport_builder_methods {
             self.$field = self.$field.proxy(url);
             self
         }
+    };
+}
 
+/// `root_certificate` of [`transport_builder_methods!`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __root_certificate_method {
+    ($field:ident, $roots:literal) => {
         #[doc = concat!(
                     "Trusts the CA certificates of `pem` (one or more ",
                     "`-----BEGIN CERTIFICATE-----` blocks) for the server's certificate, ",
@@ -690,9 +712,40 @@ macro_rules! __transport_builder_methods {
         /// your credentials.
         ///
         /// `build` refuses a certificate that does not parse, and any root when no TLS
-        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`. With
+        /// `native-tls` alone the blocking client cannot try a root first: one that is
+        /// framed as PEM but is no certificate then fails the connections instead.
         pub fn root_certificate(mut self, pem: impl ::std::convert::AsRef<[u8]>) -> Self {
             self.$field = self.$field.root_certificate(pem);
+            self
+        }
+    };
+}
+
+/// `trust_only_root_certificate` of [`transport_builder_methods!`] with `only_roots`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __only_root_certificate_method {
+    ($field:ident) => {
+        /// Trusts for the server's certificate only the CA certificates of `pem` (one or
+        /// more `-----BEGIN CERTIFICATE-----` blocks): they replace the system's roots,
+        /// so a host signed by one of those is refused. For a test host or a
+        /// TLS-inspecting proxy with a private CA. The bank's hosts need none. Several
+        /// calls add several roots.
+        ///
+        /// A TLS-inspecting proxy decrypts the traffic: it sees the token, every request
+        /// and every answer. Trust its CA only for a proxy you control and trust with
+        /// your credentials.
+        ///
+        /// `build` refuses a certificate that does not parse, and any root when no TLS
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`. With
+        /// `native-tls` alone the blocking client cannot try a root first: one that is
+        /// framed as PEM but is no certificate then fails the connections instead.
+        pub fn trust_only_root_certificate(
+            mut self,
+            pem: impl ::std::convert::AsRef<[u8]>,
+        ) -> Self {
+            self.$field = self.$field.trust_only_root_certificate(pem);
             self
         }
     };
@@ -1096,6 +1149,32 @@ mod tests {
             "https://api.example/@v1",
         ] {
             assert!(parse_base_url(url).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn this_machine_has_several_names() {
+        for (url, here) in [
+            ("http://localhost", true),
+            ("http://LOCALHOST.:8080/x", true),
+            ("http://a.localhost", true),
+            ("http://a.b.localhost.", true),
+            ("http://127.0.0.1", true),
+            ("http://127.8.8.8", true),
+            ("http://[::1]:80", true),
+            ("http://[::ffff:127.0.0.1]", true),
+            ("http://[::ffff:127.8.8.8]", true),
+            ("http://localhost.example.com", false),
+            ("http://notlocalhost", false),
+            ("http://127.0.0.1.example.com", false),
+            ("http://128.0.0.1", false),
+            ("http://[::ffff:128.0.0.1]", false),
+            ("http://[::2]", false),
+            ("http://0.0.0.0", false),
+        ] {
+            let parsed = Url::parse(url).unwrap();
+            assert_eq!(is_loopback(&parsed), here, "{url}");
+            assert_eq!(ensure_secure_url(&parsed, false).is_ok(), here, "{url}");
         }
     }
 

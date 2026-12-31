@@ -188,7 +188,7 @@ impl fmt::Debug for ClientBuilder {
 }
 
 impl ClientBuilder {
-    monobank_core::transport_builder_methods!(transport);
+    monobank_core::transport_builder_methods!(only_roots transport);
 
     /// Sends the requests to `environment`.
     ///
@@ -232,8 +232,10 @@ impl ClientBuilder {
     }
 
     /// Makes the client. Its HTTP client is built on the first call, with the
-    /// certificate; a key that does not belong to the certificate shows up there, as
-    /// [`Error::Transport`](crate::Error::Transport). With `configure_reqwest_0_13`
+    /// certificate. With `rustls`, a key that does not belong to the certificate is
+    /// refused here; with `native-tls` alone it cannot be checked and shows up on the
+    /// first call, as [`Error::Transport`](crate::Error::Transport). With
+    /// `configure_reqwest_0_13`
     /// (`reqwest-0_13` feature) it is built here instead.
     ///
     /// # Errors
@@ -241,10 +243,11 @@ impl ClientBuilder {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): no
     ///   [`identity`](Self::identity) and no `configure_reqwest_0_13` (the bank would
     ///   only drop the connection); a certificate or key that is missing, encrypted, of
-    ///   a kind the TLS feature does not read, or does not parse; no TLS feature on.
-    ///   The message never quotes the key.
+    ///   a kind the TLS feature does not read, or does not parse; a key that does not
+    ///   belong to the certificate (`rustls`); no TLS feature on. The message never
+    ///   quotes the key.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if a
-    ///   [`root_certificate`](Self::root_certificate) does not parse, or the
+    ///   [`trust_only_root_certificate`](Self::trust_only_root_certificate) does not parse, or the
     ///   [`proxy`](Self::proxy) URL is not `http` or `https`.
     /// - [`Error::Transport`](crate::Error::Transport) if `configure_reqwest_0_13` was
     ///   given and the HTTP client cannot be built.
@@ -426,9 +429,9 @@ impl Client {
     ///
     /// Each page is one [`transactions`](Self::transactions) call, made when the
     /// stream needs it; dropping the stream stops. An error ends the stream after the
-    /// rows before it. A page whose next cursor was already read (the bank looping)
-    /// ends it, after that page's rows, with [`Error::Decode`](crate::Error::Decode)
-    /// instead of looping. Each page gets its own `X-Request-ID`: one pinned with
+    /// rows before it. A page whose next cursor was already read (the bank looping),
+    /// or whose next link has no `pageId`, ends it, after that page's rows, with
+    /// [`Error::Decode`](crate::Error::Decode). Each page gets its own `X-Request-ID`: one pinned with
     /// [`with_request_id`](Self::with_request_id) is not used here, as it would name
     /// several requests.
     ///
@@ -437,7 +440,7 @@ impl Client {
     /// An error is the stream's last item; the rows before it are correct.
     ///
     /// - [`Error::Decode`](crate::Error::Decode): the bank gave a next-page cursor that
-    ///   was already followed.
+    ///   was already followed, or a next link without a `pageId`.
     /// - The errors of [`transactions`](Self::transactions), from any of its calls.
     ///
     /// # Examples
@@ -540,7 +543,7 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("CERTIFICATE"), "{err}");
         let err = Client::builder(Environment::Stage)
-            .root_certificate("root")
+            .trust_only_root_certificate("root")
             .configure_reqwest_0_13(own)
             .build()
             .unwrap_err();

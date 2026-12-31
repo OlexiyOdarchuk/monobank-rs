@@ -67,7 +67,7 @@ pub(crate) fn check(report: &Behaviour) -> Result<(), &'static str> {
         if !(1..=100).contains(&report.attempt()) {
             return Err("request");
         }
-        if !report.request_body.as_ref().is_none_or(names_known) {
+        if !report.request_body.as_ref().is_none_or(shape_allowed) {
             return Err("request");
         }
         if !(100..=599).contains(&report.status()) {
@@ -77,7 +77,7 @@ pub(crate) fn check(report: &Behaviour) -> Result<(), &'static str> {
     if !sorted_from(&report.headers, &vocab::HEADER_NAMES) || report.other_headers() > 10_000 {
         return Err("response");
     }
-    if !report.response_body.as_ref().is_none_or(names_known) {
+    if !report.response_body.as_ref().is_none_or(shape_allowed) {
         return Err("response");
     }
     if !valid_path(&report.path, report.kind) {
@@ -95,7 +95,7 @@ pub(crate) fn check(report: &Behaviour) -> Result<(), &'static str> {
         }
         _ => {}
     }
-    if !report.got.single() {
+    if !report.got.single() || report.is_hidden() && report.got != vocab::JsonType::STRING {
         return Err("got");
     }
     // An unknown value has its class and length, but for a field that describes a
@@ -140,8 +140,8 @@ fn sorted_from(names: &[&str], list: &[&str]) -> bool {
 }
 
 /// Every key of the shape is a name of the vocabulary or `?`.
-fn names_known(shape: &Shape) -> bool {
-    shape.all_keys(&|key| key == "?" || vocab::is_field(key))
+fn shape_allowed(shape: &Shape) -> bool {
+    shape.all_keys(&|key| key == "?" || vocab::is_field(key)) && shape.hidden_as_strings()
 }
 
 /// A path of the models' names joined by `.`, with `[]` after a name (or alone at the
