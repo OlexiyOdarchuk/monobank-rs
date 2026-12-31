@@ -50,7 +50,8 @@ MONO_TOKEN=... cargo run -p monobank --features axum --example personal_webhook 
 
 <Example example="monobank/personal_webhook#handler" />
 
-Подія, підписана банком, яку SDK не може прочитати, приходить як `WebhookEvent::Unparsed`:
+Кінцевий стан платежу, створеного без `callback_url`, приходить на ту саму адресу як
+`WebhookEvent::Payment`. Подія, підписана банком, яку SDK не може прочитати, приходить як `WebhookEvent::Unparsed`:
 збережіть байти й подивіться. Помилка обробника означає відповідь 500. Приймач звільняє подію для можливої повторної доставки.
 
 ## 4. Сервер

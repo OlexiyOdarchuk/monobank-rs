@@ -98,7 +98,7 @@
 #![cfg_attr(feature = "tokio", doc = "```no_run")]
 #![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 //! use monobank_acquiring::invoice::InvoiceStatus;
-//! use monobank_acquiring::webhook::{HeaderMap, Receiver};
+//! use monobank_acquiring::webhook::{HeaderMap, Receiver, WebhookEvent};
 //! use monobank_acquiring::Client;
 //!
 //! # async fn mark_paid(_: &monobank_acquiring::InvoiceId) -> Result<(), std::io::Error> { Ok(()) }
@@ -110,9 +110,13 @@
 //! async fn on_webhook(receiver: Receiver, headers: HeaderMap, body: Vec<u8>) -> u16 {
 //!     let result = tokio::spawn(async move {
 //!         receiver
-//!             .handle(&headers, &body, |invoice| async move {
-//!                 match invoice.status {
-//!                     InvoiceStatus::Success => mark_paid(&invoice.invoice_id).await,
+//!             .handle(&headers, &body, |event| async move {
+//!                 match event {
+//!                     WebhookEvent::Invoice(invoice) if invoice.status == InvoiceStatus::Success => {
+//!                         mark_paid(&invoice.invoice_id).await
+//!                     }
+//!                     // Another status; or `Unparsed`, a signed body this SDK cannot
+//!                     // read: store its `body()`, it is never a payment.
 //!                     _ => Ok(()),
 //!                 }
 //!             })

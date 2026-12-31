@@ -139,8 +139,8 @@ async fn cancel_rename(client: &Client) -> Result<(), Box<dyn std::error::Error>
 // endregion
 
 // region: webhook
-/// One webhook for every client who gave access. Serve `corporate::webhook::Receiver`
-/// at the URL first: the bank POSTs an empty body there before it answers.
+/// One webhook for every client who gave access. Serve a receiver built with
+/// `corporate::webhook::Receiver::builder().corporate()` at the URL first: the bank POSTs an empty body there before it answers.
 async fn webhook(client: &Client, url: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     match url {
         Some(url) => client.set_webhook(url).await?,

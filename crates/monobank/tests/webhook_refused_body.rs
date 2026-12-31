@@ -82,12 +82,17 @@ impl Refusal {
         Self::TooSlow,
     ];
 
-    /// The answer: a status and a text of the SDK's own, the same for every receiver.
-    fn answer(self) -> (u16, &'static str) {
-        match self {
+    /// The answer: a status and a text of the SDK's own, the same for every receiver;
+    /// the business one puts it into JSON.
+    fn answer(self, business: bool) -> (u16, String) {
+        let (status, text) = match self {
             Self::TooLargeByHeader | Self::TooLarge => (413, "body too large"),
             Self::BrokenOff | Self::TooSlow => (408, "the body did not arrive whole"),
+        };
+        if business {
+            return (status, format!("{{\"error\":\"{text}\"}}\n"));
         }
+        (status, text.to_owned())
     }
 
     fn body(self) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
@@ -105,7 +110,9 @@ impl Refusal {
         }
     }
 
-    fn headers(self) -> Vec<(&'static str, String)> {
+    /// The business receiver checks the token and the form of the headers before the body,
+    /// so for it they are right, and the signature has the right form.
+    fn headers(self, business: bool) -> Vec<(&'static str, String)> {
         let mut headers: Vec<_> = [
             "x-sign",
             "x-key-id",
@@ -119,6 +126,23 @@ impl Refusal {
         ]
         .map(|name| (name, MARKER.to_owned()))
         .into();
+        if business {
+            headers.retain(|(name, _)| !name.starts_with("x-bank-") && *name != "authorization");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let id = "8e2dfb3c-b479-4623-a239-b0cc1b850d41";
+            headers.extend([
+                ("authorization", "Bearer token".to_owned()),
+                ("x-bank-signature-version", "1".to_owned()),
+                ("x-bank-event-id", id.to_owned()),
+                ("x-bank-delivery-id", id.to_owned()),
+                ("x-bank-event-type", "payment.incoming".to_owned()),
+                ("x-bank-timestamp", now.to_string()),
+                ("x-bank-signature", "ab".repeat(32)),
+            ]);
+        }
         if matches!(self, Self::TooLargeByHeader) {
             headers.push(("content-length", (MARKER.len() * LIMIT).to_string()));
         }
@@ -128,9 +152,9 @@ impl Refusal {
 
 const MARKER_HEADER: &str = "marker-7f3a";
 
-async fn axum_answer(router: axum::Router, refusal: Refusal) -> (u16, String) {
+async fn axum_answer(router: axum::Router, refusal: Refusal, business: bool) -> (u16, String) {
     let mut request = http::Request::post("/");
-    for (name, value) in refusal.headers() {
+    for (name, value) in refusal.headers(business) {
         request = request.header(name, value);
     }
     let body = axum::body::Body::from_stream(refusal.body());
@@ -145,13 +169,17 @@ async fn axum_answer(router: axum::Router, refusal: Refusal) -> (u16, String) {
     )
 }
 
-async fn actix_answer(resource: actix_web::Resource, refusal: Refusal) -> (u16, String) {
+async fn actix_answer(
+    resource: actix_web::Resource,
+    refusal: Refusal,
+    business: bool,
+) -> (u16, String) {
     use actix_web::dev::Payload;
     use actix_web::error::PayloadError;
     use actix_web::test::{TestRequest, call_service, init_service, read_body};
     let app = init_service(actix_web::App::new().service(resource)).await;
     let request = refusal
-        .headers()
+        .headers(business)
         .into_iter()
         .fold(TestRequest::post().uri("/hook"), |request, header| {
             request.append_header(header)
@@ -173,6 +201,7 @@ macro_rules! check {
     ($logs:expr, $name:literal, $builder:expr) => {
         for refusal in Refusal::ALL {
             for framework in ["axum", "actix-web"] {
+                let business = $name == "business";
                 let case = format!("{} {framework} {refusal:?}", $name);
                 let hooked = Arc::new(Mutex::new(Vec::new()));
                 let hook = Arc::clone(&hooked);
@@ -185,12 +214,12 @@ macro_rules! check {
                     .unwrap();
                 let handler = |_| async { Ok::<_, Infallible>(()) };
                 let (status, text) = if framework == "axum" {
-                    axum_answer(receiver.into_router(handler), refusal).await
+                    axum_answer(receiver.into_router(handler), refusal, business).await
                 } else {
                     let resource = receiver.into_actix_resource("/hook", handler);
-                    actix_answer(resource, refusal).await
+                    actix_answer(resource, refusal, business).await
                 };
-                assert_eq!((status, text.as_str()), refusal.answer(), "{case}");
+                assert_eq!((status, text), refusal.answer(business), "{case}");
                 let hooked = hooked.lock().unwrap().clone();
                 assert_eq!(hooked.len(), 1, "{case}: {hooked:?}");
                 assert!(!hooked[0].contains(MARKER), "{case}: {hooked:?}");

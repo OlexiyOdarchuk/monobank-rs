@@ -17,6 +17,10 @@
 Для асинхронних викликів потрібен Tokio. Щоб зібрати SDK із типовим TLS-бекендом
 `rustls`, потрібен компілятор C для `aws-lc-sys`.
 
+Без Tokio виклики робить блокувальний клієнт, feature `blocking`
+([посібник](https://monobank.ishawyha.dev/rust/solutions/blocking/)):
+`cargo add monobank --no-default-features --features personal,blocking,rustls`.
+
 ## Що покриває
 
 | API | Крейт | Feature крейту `monobank` |

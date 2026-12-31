@@ -17,6 +17,10 @@ Go SDK has a site too: <https://monobank.ishawyha.dev/go/en/>.
 Async calls need a Tokio runtime. Building the default `rustls` TLS backend requires
 a C compiler for `aws-lc-sys`.
 
+Without Tokio, the blocking client makes the calls, feature `blocking`
+([guide](https://monobank.ishawyha.dev/rust/en/solutions/blocking/)):
+`cargo add monobank --no-default-features --features personal,blocking,rustls`.
+
 ## Coverage
 
 | API | Crate | Feature of `monobank` |

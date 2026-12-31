@@ -736,9 +736,8 @@ pub struct Invoice {
     )]
     pub tips_info: Option<TipsInfo>,
     /// The SHA-256 of the webhook body the invoice was read from, set by
-    /// [`webhook::parse`](crate::webhook::parse) only: the dedup key of a webhook
-    /// without `modifiedDate`. Not part of the invoice's value (never serialized,
-    /// ignored by `==`).
+    /// [`webhook::parse`](crate::webhook::parse) only: the dedup key needs it. Not part
+    /// of the invoice's value (never serialized, ignored by `==`).
     #[serde(skip)]
     pub(crate) body_digest: BodyDigest,
 }

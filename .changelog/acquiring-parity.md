@@ -7,7 +7,8 @@
   `StatementRefund`; `MerchantDetails::merchant_name` and `edrpou`; `Receipt::file`;
   `FiscalCheck::fiscalization_source`; the counts of `SubscriptionSummary` and `Pagination`;
   `interval` of `Subscription` and `SubscriptionListItem`; `SubscriptionPayment::charged_at`;
-  `T2pTerminal::name` and `terminal`; `PosCancelResult::status`.
+  `T2pTerminal::name` and `terminal`; `PosCancelResult::status`. An unreadable `created_date`
+  or `modified_date` no longer fails an `Invoice`, in a webhook too.
 - An acquiring answer without what it is for is a decode error: a blank or missing id,
   status or page address in the answer to a call that changes something, `[]` in place of
   an object, a receipt without its PDF when no letter was asked for. The error says that the

@@ -151,10 +151,20 @@ fn router(
     expected: Arc<OnceLock<Expected>>,
     done: Arc<Notify>,
 ) -> axum::Router {
-    let webhook = Receiver::new(client).into_router(move |invoice: Invoice| {
+    let webhook = Receiver::new(client).into_router(move |event: WebhookEvent| {
         let expected = Arc::clone(&expected);
         let done = Arc::clone(&done);
         async move {
+            let invoice = match event {
+                WebhookEvent::Invoice(invoice) => invoice,
+                // Signed by the bank, and this SDK could not read it: never a payment. A
+                // real shop stores `event.body()` and asks for the invoice's status.
+                WebhookEvent::Unparsed(event) => {
+                    println!("a webhook the SDK could not read: {}", event.reason());
+                    return Ok(());
+                }
+                _ => return Ok(()),
+            };
             if expected
                 .get()
                 .is_some_and(|expected| expected.matches(&invoice))
