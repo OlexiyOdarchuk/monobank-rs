@@ -48,7 +48,8 @@ production a confirmed payment moves real money**, so the example's `create` als
 - A currency other than the accounts' gets `CURRENCY_MISMATCH` from the bank.
 - **Sent once.** The API has no idempotency key, so a repeat would register a second
   payment. After `Error::Transport`, a 408, 429 or 5xx, or `Error::Decode` (such as a `201` without an id), the payment may exist: do
-  not send it again without finding out. There is no id to look it up by and the API lists no
+  not send it again without finding out. There is no id to look it up by (after
+  `Error::Decode`, `DecodeError::body()` may still hold it) and the API lists no
   payments; without the id you cannot start its confirmation, and what is left to check is the
   payer's statement, if you hold a consent of theirs.
 

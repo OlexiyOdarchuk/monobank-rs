@@ -95,6 +95,24 @@ fn check_identity_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
              (or EC PRIVATE KEY, RSA PRIVATE KEY)",
         ));
     }
+    // reqwest takes the last key of a PEM, ureq and the check against the certificate
+    // the first.
+    let keys: usize = [PKCS8, "EC PRIVATE KEY", "RSA PRIVATE KEY"]
+        .iter()
+        .map(|label| {
+            let begin = format!("-----BEGIN {label}-----");
+            key_pem
+                .windows(begin.len())
+                .filter(|window| *window == begin.as_bytes())
+                .count()
+        })
+        .sum();
+    if keys > 1 {
+        return Err(Error::invalid(
+            "the private key file holds more than one private key; keep the one of the \
+             client certificate",
+        ));
+    }
     Ok(())
 }
 
@@ -463,6 +481,20 @@ mod tests {
             Err(Error::InvalidRequest(_))
         ));
         assert!(root_certificates(b"no pem").is_err());
+    }
+
+    // Backends differ in which of two keys they take, so the one checked against the
+    // certificate might not be the one presented.
+    #[cfg(feature = "tokio")]
+    #[test]
+    fn refuses_a_file_with_two_private_keys() {
+        let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        let pkcs8 = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+        let ec = "-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----\n";
+        for keys in [[pkcs8, pkcs8], [pkcs8, ec], [ec, pkcs8]] {
+            let err = check_identity(cert, keys.concat().as_bytes()).unwrap_err();
+            assert!(err.to_string().contains("more than one"), "{err}");
+        }
     }
 
     #[cfg(feature = "tokio")]

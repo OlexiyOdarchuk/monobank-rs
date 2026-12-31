@@ -2132,9 +2132,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   cancel is marked with core's `changes_state` and a note of its own, so an error that
   leaves the outcome open says what to check. Account calls give the
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
-  An amount is a string in the spec; a JSON number is read by a plain visitor, without
-  `serde_json`'s private raw value: a whole one exactly, another only below 10^12 and with
-  at most 15 significant digits, else a decode error, never rounded.
+  An amount is a string in the spec; a JSON number is read through `serde_json::Value`, so
+  also with `arbitrary_precision` on: a whole one of up to 64 bits exactly, another only
+  below 10^12 and with at most 15 significant digits, else a decode error. Values outside
+  the spec's pattern (such as `100.0000000000000001`) may lose digits.
   Statement pages follow `_links.next` by its `pageId`, each page with its own
   `X-Request-ID`; a cursor seen before (the starting one included), or a `next` link
   without a `pageId`, ends the stream, after that page's rows, with `Error::Decode`
@@ -2161,7 +2162,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
 | Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
-| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries (corp-api's deletes are; a 404 on the repeat means done only where the path names one object). |
+| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries (corp-api's deletes are, and Open Banking's consent revoke and payment cancel; a 404 on the repeat means done only where the path names one object). |
 | Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |
 | Forged webhook flood | Verification fails (401); key refresh throttled to one per 30 s, and forged requests naming unknown key ids inside the throttle get 503. |
 | Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |

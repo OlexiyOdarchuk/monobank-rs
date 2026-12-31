@@ -115,7 +115,8 @@ Reads (`GET`) are repeated after a temporary failure, and so are revoking a cons
 cancelling a payment. Nothing that creates is:
 the API has no idempotency key, so repeating a payment after a lost answer could make a
 second one. After `Error::Transport`, a 408, 429 or 5xx, or `Error::Decode` (such as a `201` without an id) on a create, do not send it again
-without finding out. There is no id to look it up by, and the API lists neither payments nor
+without finding out. There is no id to look it up by (after `Error::Decode`, such as a blank
+status, `DecodeError::body()` may still hold it), and the API lists neither payments nor
 consents: for a payment what is left is the payer's statement, if you hold a consent of
 theirs; a new consent request may make a second consent.
 

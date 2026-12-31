@@ -62,6 +62,8 @@ fn a_number_is_read_as_written_or_refused() {
         "-12345678901234.567",
         // Rounds to 1e14, which has one significant digit.
         "99999999999999.999",
+        // Reads as 50000000000000, also one digit: only the 10^12 limit refuses it.
+        "50000000000000.001",
         // A whole number past 64 bits arrives as a float.
         "18446744073709551616",
         "100000000000000000001",

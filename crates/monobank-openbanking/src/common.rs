@@ -6,7 +6,7 @@ use core::net::IpAddr;
 
 use monobank_core::{ApiError, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
-use serde::de::Visitor;
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 #[cfg(feature = "std")]
 use url::Url;
@@ -265,10 +265,16 @@ fn decimal_text<'de, D>(deserializer: D) -> core::result::Result<String, D::Erro
 where
     D: Deserializer<'de>,
 {
-    deserializer.deserialize_any(DecimalText)
+    // Through `Value`: with `serde_json/arbitrary_precision`, which any crate of an
+    // application can turn on, a number reaches a plain visitor as a map.
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Ok(text),
+        serde_json::Value::Number(number) => number_text(&number).ok_or_else(|| {
+            D::Error::custom("an amount sent as a number has too many digits to be read exactly")
+        }),
+        _ => Err(D::Error::custom("an amount is text or a number")),
+    }
 }
-
-struct DecimalText;
 
 /// Up to this many digits before the dot (below 10^12), every number of the spec's
 /// pattern with more than 15 significant digits reads as an `f64` whose shortest form
@@ -276,52 +282,22 @@ struct DecimalText;
 /// `99999999999999.999` would read as `1e14`.
 const WHOLE_DIGITS: usize = 12;
 
-impl Visitor<'_> for DecimalText {
-    type Value = String;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an amount as text or a number")
+/// The decimal of a number, or `None` if it may not be the one that was sent.
+fn number_text(number: &serde_json::Number) -> Option<String> {
+    if let Some(whole) = number.as_u64() {
+        return Some(whole.to_string());
     }
-
-    fn visit_str<E: serde::de::Error>(self, text: &str) -> core::result::Result<String, E> {
-        Ok(text.to_owned())
+    if let Some(whole) = number.as_i64() {
+        return Some(whole.to_string());
     }
-
-    fn visit_string<E: serde::de::Error>(self, text: String) -> core::result::Result<String, E> {
-        Ok(text)
-    }
-
-    fn visit_i64<E: serde::de::Error>(self, number: i64) -> core::result::Result<String, E> {
-        Ok(number.to_string())
-    }
-
-    fn visit_u64<E: serde::de::Error>(self, number: u64) -> core::result::Result<String, E> {
-        Ok(number.to_string())
-    }
-
-    fn visit_i128<E: serde::de::Error>(self, number: i128) -> core::result::Result<String, E> {
-        Ok(number.to_string())
-    }
-
-    fn visit_u128<E: serde::de::Error>(self, number: u128) -> core::result::Result<String, E> {
-        Ok(number.to_string())
-    }
-
-    fn visit_f64<E: serde::de::Error>(self, number: f64) -> core::result::Result<String, E> {
-        // `Display` writes the shortest decimal that reads back, never an exponent.
-        let text = number.to_string();
-        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
-        let significant = digits.trim_matches('0').len();
-        let unsigned = text.strip_prefix('-').unwrap_or(&text);
-        let whole = unsigned.find('.').unwrap_or(unsigned.len());
-        if number.is_finite() && whole <= WHOLE_DIGITS && significant <= 15 {
-            Ok(text)
-        } else {
-            Err(E::custom(
-                "an amount sent as a number has too many digits to be read exactly",
-            ))
-        }
-    }
+    let number = number.as_f64()?;
+    // `Display` writes the shortest decimal that reads back, never an exponent.
+    let text = number.to_string();
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    let significant = digits.trim_matches('0').len();
+    let unsigned = text.strip_prefix('-').unwrap_or(&text);
+    let whole = unsigned.find('.').unwrap_or(unsigned.len());
+    (number.is_finite() && whole <= WHOLE_DIGITS && significant <= 15).then_some(text)
 }
 
 /// Whether `text` matches the spec's amount pattern, `-?[0-9]{1,14}(\.[0-9]{1,3})?`.
@@ -894,10 +870,9 @@ mod tests {
     fn an_amount_from_a_128_bit_integer_or_no_number_at_all() {
         use serde::de::value::{Error, F64Deserializer, I128Deserializer, U128Deserializer};
 
-        let read = decimal_text(I128Deserializer::<Error>::new(i128::MIN));
-        assert_eq!(read.ok(), Some(i128::MIN.to_string()));
-        let read = decimal_text(U128Deserializer::<Error>::new(u128::MAX));
-        assert_eq!(read.ok(), Some(u128::MAX.to_string()));
+        // Past 64 bits `Value` holds no number.
+        assert!(decimal_text(I128Deserializer::<Error>::new(i128::MIN)).is_err());
+        assert!(decimal_text(U128Deserializer::<Error>::new(u128::MAX)).is_err());
         for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(decimal_text(F64Deserializer::<Error>::new(number)).is_err());
         }
