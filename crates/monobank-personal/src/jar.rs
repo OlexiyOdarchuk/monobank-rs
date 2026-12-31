@@ -54,8 +54,8 @@
 use core::fmt;
 
 use monobank_core::{
-    Answer, ApiError, ApiRequest, Call, DecodeError, Error, InvalidRequest, Method, Result,
-    RetryClass, StatusCode,
+    Answer, ApiError, ApiRequest, Call, Error, InvalidRequest, Method, Result, RetryClass,
+    StatusCode, decode_json, read_json,
 };
 use monobank_types::{Currency, Money};
 use serde::de::DeserializeOwned;
@@ -429,7 +429,7 @@ pub(crate) struct ErrorProbe {
 
 impl ErrorProbe {
     fn is_error(body: &[u8]) -> bool {
-        serde_json::from_slice::<Self>(body).is_ok_and(|probe| match probe.code {
+        read_json::<Self>(body).is_ok_and(|probe| match probe.code {
             None | Some(serde_json::Value::Null) => false,
             Some(serde_json::Value::String(code)) => !code.is_empty(),
             Some(_) => true,
@@ -560,15 +560,7 @@ fn read_jar<T: DeserializeOwned>(
     if ErrorProbe::is_error(answer.body()) {
         return Err(ApiError::from_answer(method, route, path, answer, now).into());
     }
-    serde_json::from_slice(answer.body()).map_err(|source| {
-        Error::Decode(DecodeError::new(
-            method,
-            route,
-            answer.status(),
-            source,
-            answer.body(),
-        ))
-    })
+    decode_json(method, route, answer)
 }
 
 /// The async client (`tokio` feature).
@@ -819,6 +811,28 @@ mod tests {
             "https://send.monobank.ua/jar/..",
         ] {
             assert_eq!(id(link), None, "{link}");
+        }
+    }
+
+    // A jar's owner names it: a broken character there must not lose the jar, nor one in
+    // an error's text the error.
+    #[test]
+    fn a_broken_character_does_not_lose_the_jar_or_the_error() {
+        let headers = monobank_core::Headers::new();
+        let read = |body: &[u8]| {
+            let answer = Answer::new(StatusCode::OK, &headers, body);
+            read_jar::<serde_json::Value>(Method::GET, "/x", "/x", &answer, None)
+        };
+        let named: [&[u8]; 2] = [b"{\"title\":\"\xd0\"}", br#"{"title":"\ud83d"}"#];
+        for body in named {
+            assert_eq!(read(body).unwrap()["title"], "\u{fffd}");
+        }
+        let refused: [&[u8]; 2] = [
+            b"{\"errCode\":\"TMR\",\"errText\":\"\xd0\"}",
+            br#"{"errCode":"\ud83d","errText":"no"}"#,
+        ];
+        for body in refused {
+            assert!(matches!(read(body), Err(Error::Api(_))));
         }
     }
 

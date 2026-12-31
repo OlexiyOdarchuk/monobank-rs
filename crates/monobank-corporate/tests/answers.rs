@@ -320,6 +320,23 @@ async fn client_info_of(body: &Value) -> Result<ClientInfo, Error> {
     client.client_info(&RequestId::new("request")).await
 }
 
+/// One broken character of a text does not lose the answer, nor what it is.
+#[tokio::test]
+async fn a_broken_character_does_not_lose_client_info() {
+    for (body, name) in [
+        (r#"{"permissions":"p","name":"I\ud83d"}"#, Some("I\u{fffd}")),
+        (r#"{"fName":"I\ud83d"}"#, None),
+    ] {
+        let (server, client) = setup().await;
+        mount(&server, "GET", "/personal/client-info", 200, body).await;
+        let result = client.client_info(&RequestId::new("request")).await;
+        match name {
+            Some(name) => assert_eq!(result.unwrap().name, name),
+            None => assert!(matches!(result, Err(Error::MissingData(_))), "{result:?}"),
+        }
+    }
+}
+
 /// The spec: with permission `d` only the monoID fields come (and `clientId`), and no
 /// `name`, `permissions`, `webHookUrl`, accounts or jars.
 #[tokio::test]

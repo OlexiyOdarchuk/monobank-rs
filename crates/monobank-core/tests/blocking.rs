@@ -1232,6 +1232,71 @@ async fn a_whole_refusal_in_a_success_is_an_api_error_without_an_answer_to_read(
     }
 }
 
+/// An `HTTP/1.1` answer whose `content-length` is `length`, then the end of the connection.
+fn raw_answer(head: &str, body: &[u8], length: usize) -> Script {
+    let head = format!("HTTP/1.1 {head}\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n");
+    Script::Write([head.as_bytes(), body].concat())
+}
+
+// The bank cuts a long text in the middle of a character: a broken character must not hide
+// what the answer says, whole or broken off after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_character_does_not_hide_a_refusal() {
+    let refusals: [&[u8]; 3] = [
+        b"{\"errCode\":\"BAD\",\"errText\":\"\xd0\"}",
+        b"{\"errCode\":\"BAD\",\"errText\":\"no\xf0\x9f\x98\"}",
+        br#"{"errCode":"BAD","errText":"no \ud83d"}"#,
+    ];
+    let success = br#"{"status":"done \ud83d"}"#;
+    for lost in [0, 100] {
+        for body in refusals {
+            let script = || vec![raw_answer("200 OK", body, body.len() + lost)];
+            let empty = || Call::empty(ApiRequest::post("/refund"));
+            let mut results = Vec::from(on_broken(script(), empty).await);
+            // A model that reads it: `Paid` needs its own field.
+            let read = || Call::<Paid>::json(ApiRequest::post("/refund")).map(|_| ());
+            if lost > 0 {
+                results.extend(on_broken(script(), read).await);
+            }
+            for (result, connections) in results {
+                let error = result.unwrap_err();
+                let api = error.api_error().unwrap_or_else(|| panic!("{error:?}"));
+                assert_eq!((api.status().as_u16(), api.code()), (200, Some("BAD")));
+                assert!(api.description().unwrap().contains('\u{fffd}'), "{api:?}");
+                assert_eq!(connections, 1);
+            }
+        }
+        // And no refusal is made of a success.
+        let script = vec![raw_answer("200 OK", success, success.len() + lost)];
+        for (result, _) in on_broken(script, || Call::empty(ApiRequest::post("/refund"))).await {
+            assert!(result.is_ok(), "{lost}: {result:?}");
+        }
+        let script = vec![raw_answer("200 OK", success, success.len() + lost)];
+        for (result, _) in on_broken(script, || json_call(ApiRequest::post("/refund"))).await {
+            assert_eq!(result.unwrap()["status"], "done \u{fffd}");
+        }
+    }
+}
+
+// The same for the bank's 404 to a repeated delete.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_character_does_not_hide_the_banks_404() {
+    for body in [
+        &b"{\"errText\":\"\xd0\"}"[..],
+        br#"{"errText":"no \ud83d"}"#,
+    ] {
+        let gone = raw_answer("404 Not Found", body, body.len());
+        let call = || {
+            let request = ApiRequest::delete("/x").retry(RetryClass::Safe);
+            Call::empty(request.changes_state(None).gone_if_repeated())
+        };
+        for (result, connections) in on_broken(vec![Script::Close, gone], call).await {
+            assert!(result.is_ok(), "{result:?}");
+            assert!(connections > 1);
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_whose_answer_is_really_empty_is_a_success() {
     for answer in [
@@ -1479,8 +1544,7 @@ async fn a_refused_repeat_does_not_hide_that_an_earlier_attempt_was_sent() {
 
 /// A whole answer with `head` as its status, on a connection of its own.
 fn whole_answer(head: &str) -> Script {
-    let head = format!("HTTP/1.1 {head}\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{{}}");
-    Script::Write(head.into_bytes())
+    raw_answer(head, b"{}", 2)
 }
 
 // A 429 is a refusal, the bank did not carry the request out: no note, repeated or not.

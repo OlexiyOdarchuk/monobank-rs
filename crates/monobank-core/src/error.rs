@@ -6,7 +6,7 @@ use alloc::string::{String, ToString};
 use core::fmt;
 use core::time::Duration;
 
-use crate::call::Answer;
+use crate::call::{Answer, read_json};
 use crate::retry::retry_after;
 use crate::transport_error::TransportError;
 use crate::wire::{Headers, Method, StatusCode};
@@ -610,12 +610,10 @@ impl ApiError {
     #[doc(hidden)]
     #[must_use]
     pub fn is_refusal(body: &[u8], reads_answer: bool) -> bool {
-        serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body).is_ok_and(
-            |map| {
-                map.get("errCode").and_then(code_text).is_some()
-                    && (!reads_answer || map.len() == 1 || map.contains_key("errText"))
-            },
-        )
+        read_json::<serde_json::Map<String, serde_json::Value>>(body).is_ok_and(|map| {
+            map.get("errCode").and_then(code_text).is_some()
+                && (!reads_answer || map.len() == 1 || map.contains_key("errText"))
+        })
     }
 
     /// Reads an error answer to `method route`; `path` is the route filled in, without
@@ -972,7 +970,7 @@ impl ParsedBody {
         if body.len() >= MAX_ERROR_READ {
             return Self::default();
         }
-        let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(body) else {
+        let Ok(serde_json::Value::Object(map)) = read_json(body) else {
             return Self::default();
         };
         let text = |key: &str| map.get(key).and_then(non_empty_str);
@@ -1059,8 +1057,7 @@ fn is_edge_page(headers: &Headers, body: &[u8]) -> bool {
         .and_then(|v| v.split(';').next())
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/html"));
     html_type
-        || (!body.trim_ascii().is_empty()
-            && serde_json::from_slice::<serde::de::IgnoredAny>(body).is_err())
+        || (!body.trim_ascii().is_empty() && read_json::<serde::de::IgnoredAny>(body).is_err())
 }
 
 /// The start of a body as text: at most [`MAX_ERROR_BODY`] bytes, cut at a character
@@ -1194,6 +1191,21 @@ mod tests {
             &map,
             body.as_bytes(),
         )
+    }
+
+    #[test]
+    fn a_broken_character_does_not_hide_the_message() {
+        let headers = Headers::new();
+        for body in [
+            &b"{\"errCode\":\"TMR\",\"errText\":\"no \xd0\"}"[..],
+            br#"{"errCode":"TMR","errText":"no \ud83d"}"#,
+        ] {
+            let answer = Answer::new(crate::StatusCode::BAD_REQUEST, &headers, body);
+            let e = ApiError::from_answer(crate::Method::GET, "/x", "/x", &answer, None);
+            assert_eq!(e.code(), Some("TMR"));
+            assert_eq!(e.description(), Some("no \u{fffd}"));
+            assert!(e.is_rate_limited());
+        }
     }
 
     #[test]

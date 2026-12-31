@@ -417,7 +417,8 @@ impl Call<Vec<u8>> {
 
 /// Reads one JSON value from an answer to `method route`; an empty body is `null`. A
 /// broken character of a text is U+FFFD, so it does not lose the whole answer.
-pub(crate) fn decode_json<T: DeserializeOwned>(
+#[doc(hidden)]
+pub fn decode_json<T: DeserializeOwned>(
     method: Method,
     route: &'static str,
     answer: &Answer<'_>,
@@ -428,22 +429,29 @@ pub(crate) fn decode_json<T: DeserializeOwned>(
     } else {
         raw
     };
-    serde_json::from_slice(json)
-        .or_else(|source| {
-            // Only once it failed, so a good answer is read once.
-            repaired_text(json)
-                .and_then(|json| serde_json::from_slice(&json).ok())
-                .ok_or(source)
-        })
-        .map_err(|source| {
-            Error::Decode(DecodeError::new(
-                method,
-                route,
-                answer.status(),
-                source,
-                answer.body(),
-            ))
-        })
+    read_json(json).map_err(|source| {
+        Error::Decode(DecodeError::new(
+            method,
+            route,
+            answer.status(),
+            source,
+            answer.body(),
+        ))
+    })
+}
+
+/// Reads one JSON value of an answer, with U+FFFD for each broken character of a text.
+/// Everything that reads the bank's JSON goes through here, the checks that only look at
+/// it too (a refusal, an error's message): else one broken character would hide from a
+/// check what the call then reads.
+#[doc(hidden)]
+pub fn read_json<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result<T> {
+    serde_json::from_slice(json).or_else(|source| {
+        // Only once it failed, so a good answer is read once.
+        repaired_text(json)
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .ok_or(source)
+    })
 }
 
 /// `json` with U+FFFD for each byte sequence that is not UTF-8 and each escaped surrogate
@@ -957,6 +965,7 @@ mod tests {
             r#"{"errCode":"X","errText":"no"}"#,
             r#"{"errCode":"X"}"#,
             r#"{"errCode":1001,"status":"ok"}"#,
+            r#"{"errCode":"X","errText":"\ud83d"}"#,
         ] {
             let error = finish(body).unwrap_err();
             let api = error

@@ -206,6 +206,8 @@ mod webhook_body;
 mod wire;
 
 pub use call::{Answer, Call};
+#[doc(hidden)]
+pub use call::{decode_json, read_json};
 pub use error::{
     ApiError, DecodeError, Error, InvalidRequest, PageOverflow, ResponseTooLarge, Result,
     SignatureError,

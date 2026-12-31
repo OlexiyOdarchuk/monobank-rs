@@ -34,7 +34,7 @@ impl Node {
         if body.is_empty() {
             return Some(Self::Null);
         }
-        serde_json::from_slice(body).ok()
+        crate::call::read_json(body).ok()
     }
 
     pub(crate) fn json_type(&self) -> JsonType {

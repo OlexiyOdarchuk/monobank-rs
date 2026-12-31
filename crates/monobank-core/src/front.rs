@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use url::{Host, Url};
 
-use crate::call::Answer;
+use crate::call::{Answer, read_json};
 use crate::error::{ApiError, Error, Result};
 use crate::request::{ApiRequest, Repeat404, RetryClass};
 use crate::retry::Attempt;
@@ -316,7 +316,7 @@ pub(crate) fn judge(
 /// the start of `123`), so only an object, an array or a string counts.
 fn is_complete_json(body: &[u8]) -> bool {
     matches!(body.trim_ascii_start().first(), Some(b'{' | b'[' | b'"'))
-        && serde_json::from_slice::<serde::de::IgnoredAny>(body).is_ok()
+        && read_json::<serde::de::IgnoredAny>(body).is_ok()
 }
 
 /// The error of a call whose step returned `error`, `lost` being [`Verdict::Expected`]'s.
