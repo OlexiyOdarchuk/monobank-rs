@@ -191,8 +191,9 @@
 //!   with a `warn`, and the event is passed on only if it comes once more. The process that
 //!   knows the event is waiting answers 503.
 //! - Before your handler runs, the [`deduper`](super::ReceiverBuilder::deduper) and the
-//!   record have 2 s for their answers together. Past them a new event is answered 503, is not
-//!   handled, and a `warn` says so; a repeat is 200. Once an event is queued, the record has
+//!   record have 2 s for their answers together. Past them a new event is answered 503 and
+//!   is not handled (the ready routes log it at `warn`, `handle` returns the error); a
+//!   repeat is 200. Once an event is queued, the record has
 //!   what is left, and at least 1 s, to confirm it; if it does not, a `warn` says so and your
 //!   handler runs.
 //!
