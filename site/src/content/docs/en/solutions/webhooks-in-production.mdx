@@ -187,7 +187,7 @@ lease.
 - **The event's body, not only your conclusion.** A signed event the SDK could not read
   comes as `Unparsed` (personal, corporate, acquiring, corp-api): store `body()` and send its
   report, never drop it in a `_ => Ok(())` arm. That is also a body without its id, status,
-  amount or currency, or with one of its fields twice, so such an event never looks like a
+  amount or currency, or with any key twice in one object, so such an event never looks like a
   payment.
 - **The order's state together with its effects**, in one transaction. Events may come out
   of order: for acquiring keep the state with the later `modifiedDate`.

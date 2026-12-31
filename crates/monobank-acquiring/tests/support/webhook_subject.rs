@@ -112,6 +112,13 @@ impl Subject for Acquiring {
             assert!(whole.contains(from), "{from}");
             whole.replacen(from, to, 1)
         };
+        let refund = |ccy: &str| {
+            let item = format!(r#"{{"status":"success","amount":4200,"ccy":{ccy}}}"#);
+            but(
+                r#""ccy":980"#,
+                &format!(r#""ccy":980,"cancelList":[{item}]"#),
+            )
+        };
         vec![
             "not json".to_owned(),
             "{}".to_owned(),
@@ -125,6 +132,11 @@ impl Subject for Acquiring {
             but(r#","ccy":980"#, ""),
             but("980", "null"),
             but("980", "0"),
+            // No currency code is negative or that large.
+            but("980", "-5"),
+            but("980", "3000000000"),
+            refund("-5"),
+            refund("3000000000"),
             but(r#""amount":4200"#, r#""amount":4200,"amount":1"#),
             but(
                 r#""status":"processing""#,
