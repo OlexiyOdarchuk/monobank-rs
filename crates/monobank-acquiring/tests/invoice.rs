@@ -456,7 +456,7 @@ async fn payment_direct_sends_the_card_and_debug_hides_it() {
         })
     );
     assert_eq!(result.status, PaymentStatus::Success);
-    assert_eq!(result.amount(), uah(4200));
+    assert_eq!(result.amount(), Some(uah(4200)));
     assert_eq!(result.tds_url, None);
 }
 
@@ -568,7 +568,7 @@ async fn receipt_reads_the_file() {
     let sent = only_request(&server).await;
     assert_call(&sent, "GET", "/api/merchant/invoice/receipt");
     assert_eq!(query(&sent), [("invoiceId".into(), "i".into())]);
-    assert_eq!(receipt.file, "CJFVBERi0xLj4QKJaqrr...");
+    assert_eq!(receipt.file.as_deref(), Some("CJFVBERi0xLj4QKJaqrr..."));
 }
 
 #[tokio::test]
@@ -656,7 +656,7 @@ async fn fiscal_checks_decodes_the_example() {
     assert_eq!(check.kind, FiscalCheckType::Sale);
     assert_eq!(check.status, FiscalCheckStatus::Done);
     assert_eq!(check.split_receiver_id, None);
-    assert_eq!(check.fiscalization_source, FiscalizationSource::Monopay);
+    assert_eq!(check.fiscalization_source, Some(FiscalizationSource::Monopay));
 }
 
 #[tokio::test]

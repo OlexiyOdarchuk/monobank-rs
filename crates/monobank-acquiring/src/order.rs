@@ -7,6 +7,7 @@ use core::fmt;
 use monobank_core::{InvalidRequest, Result};
 use serde::Serialize;
 
+use crate::basket;
 use crate::common::{Decimal, Email, SplitReceiverId};
 use crate::prelude::*;
 use crate::redact::{KeysOnly, Redacted, redact_opt};
@@ -148,8 +149,9 @@ const MAX_METADATA: usize = 10;
 impl MerchantPaymInfo {
     /// The rules of the spec v2412 that shape the order data: the length of
     /// `destination` and `comment`, the number of `metadata` entries, and each
-    /// discount's value (see [`Discount::check`]).
-    pub(crate) fn check(&self) -> Result<()> {
+    /// discount's value (see [`Discount::check`]); then the basket against the invoice's
+    /// `amount` (see [`basket::check`]).
+    pub(crate) fn check(&self, amount: i64) -> Result<()> {
         let too_long =
             |text: Option<&String>| text.is_some_and(|text| text.chars().count() > MAX_TEXT_CHARS);
         if too_long(self.destination.as_ref()) {
@@ -164,7 +166,8 @@ impl MerchantPaymInfo {
         self.discounts
             .iter()
             .chain(self.basket_order.iter().flat_map(|line| &line.discounts))
-            .try_for_each(Discount::check)
+            .try_for_each(Discount::check)?;
+        Ok(basket::check(self, amount)?)
     }
 }
 

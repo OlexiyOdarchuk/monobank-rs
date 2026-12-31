@@ -20,7 +20,7 @@
 //! | The bank's key for webhooks | [`pubkey`](Client::pubkey) |
 //! | QR cash desks | [`qr_list`](Client::qr_list), [`qr_details`](Client::qr_details), [`qr_reset_amount`](Client::qr_reset_amount) |
 //! | Saved cards, Apple Pay, Google Pay | [`wallet`](Client::wallet), [`delete_card`](Client::delete_card), [`wallet_payment`](Client::wallet_payment) |
-//! | Subscriptions | [`create_subscription`](Client::create_subscription), [`subscription_status`](Client::subscription_status), [`subscription_payments`](Client::subscription_payments), [`subscriptions`](Client::subscriptions), [`cancel_subscription`](Client::cancel_subscription), [`remove_subscription`](Client::remove_subscription) |
+//! | Subscriptions | [`create_subscription`](Client::create_subscription), [`subscription_status`](Client::subscription_status), [`subscription_payments`](Client::subscription_payments), [`subscriptions`](Client::subscriptions), all pages of both ([`subscriptions_stream`](Client::subscriptions_stream), [`subscription_payments_stream`](Client::subscription_payments_stream)), [`cancel_subscription`](Client::cancel_subscription), [`remove_subscription`](Client::remove_subscription) |
 //! | monopay button keys | [`monopay_import_key`](Client::monopay_import_key), [`monopay_keys`](Client::monopay_keys), [`monopay_delete_key`](Client::monopay_delete_key) |
 //! | Split payments | [`split_receivers`](Client::split_receivers), [`split_receiver`](Client::split_receiver) |
 //! | Terminals in a smartphone | [`t2p_terminals`](Client::t2p_terminals), [`t2p_payment_status`](Client::t2p_payment_status) |
@@ -34,7 +34,7 @@
 //! | Wait for an invoice to settle; see `expired` without a webhook | [`poll_invoice`](Client::poll_invoice) |
 //! | A basket checked against the amount | [`basket::Basket`] |
 //! | Compare the statement with your records | [`reconcile::reconcile`] |
-//! | What a subscription charge means for access: first payment, failed renewal, lost card | [`subscription::classify_charge`] |
+//! | What a subscription or its charge means for access: first payment, failed renewal, lost card, cancelled | [`subscription::classify_charge`], [`subscription::classify_subscription`] |
 //! | Sign the order of the monopay button | [`monopay::MonopaySigningKey`] |
 //!
 //! # First invoice
@@ -141,15 +141,32 @@
 //! a capture, a POS refund or a subscription refund of 0 or less is refused before
 //! anything is sent.
 //!
+//! # What an answer always has
+//!
+//! The answer to a call that changes something has its id and status, or it is
+//! [`Error::Decode`]; so is a row of money without its status, amount or currency.
+//! Everything else is an `Option`: dates, codes and descriptions are `None` when the bank
+//! left them out or sent something unreadable, never a zero, `false` or an empty text made
+//! up by the SDK. Before you act on money, look at what you need and treat `None` as "not
+//! known".
+//!
 //! # Repeats
 //!
 //! Reading calls (`GET`) are repeated after a temporary failure, per the client's
 //! [`RetryPolicy`]. Calls that move money or create something (`POST`) are sent once:
-//! the bank documents no idempotency key, so after [`Error::Transport`] read the state
-//! ([`invoice_status`](Client::invoice_status)) before trying again.
-//! [`send_receipt`](Client::send_receipt) is a `GET` but is sent once too, as each
-//! request e-mails the buyer. [`delete_card`](Client::delete_card) (`DELETE`) is sent
-//! once; after [`Error::Transport`], list the wallet to see whether the card is gone.
+//! the bank documents no idempotency key. [`delete_card`](Client::delete_card)
+//! (`DELETE`) and [`send_receipt`](Client::send_receipt) are sent once too: the last is a
+//! `GET`, but each request e-mails the buyer.
+//!
+//! For a call that changes something, **these errors mean unknown, not failed**:
+//! [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`], and
+//! [`Error::Api`] with 408, 429 or a 5xx. Do not repeat it: each call's "Unknown outcome"
+//! says what to read first. Give every payment attempt a new `reference` and every refund
+//! attempt a new `ext_ref`, stored before sending, or there is nothing to look for. The
+//! guides have the rules in full, for
+//! [payments](https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt)
+//! and [refunds](https://monobank.ishawyha.dev/rust/en/guides/acquiring/refunds/).
+//! [`DecodeError::id`] names the invoice or subscription whose answer could not be read.
 //!
 //! # Private data
 //!
@@ -240,6 +257,7 @@ mod prelude {
     pub(crate) use alloc::vec::Vec;
 }
 
+mod answer;
 pub mod basket;
 #[cfg(feature = "blocking")]
 pub mod blocking;
@@ -252,6 +270,8 @@ pub mod merchant;
 mod mode;
 pub mod monopay;
 pub mod order;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+mod pages;
 pub mod poll;
 pub mod pos;
 pub mod qr;

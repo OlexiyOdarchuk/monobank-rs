@@ -48,8 +48,8 @@ async fn merchant_details_decodes_the_example() {
     assert_call(&sent, "GET", "/api/merchant/details");
     assert_eq!(sent.url.query(), None);
     assert_eq!(me.merchant_id, MerchantId::new("12o4Vv7EWy"));
-    assert_eq!(me.merchant_name, "Your Favourite Company");
-    assert_eq!(me.edrpou, "4242424242");
+    assert_eq!(me.merchant_name.as_deref(), Some("Your Favourite Company"));
+    assert_eq!(me.edrpou.as_deref(), Some("4242424242"));
 }
 
 #[tokio::test]

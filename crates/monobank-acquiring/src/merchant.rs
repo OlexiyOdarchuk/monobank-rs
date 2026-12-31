@@ -4,17 +4,16 @@
 use core::fmt;
 
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, Call, InvalidRequest, id_type};
+use monobank_core::{ApiRequest, InvalidRequest, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
+use crate::answer;
 #[cfg(feature = "blocking")]
 use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::common::{
-    Iban, InvoiceId, ListBody, MaskedPan, Rrn, SplitReceiverId, SubmerchantCode, null_as_default,
-};
+use crate::common::{Iban, InvoiceId, MaskedPan, Rrn, SplitReceiverId, SubmerchantCode};
 use crate::prelude::*;
 // Deprecated, but the SDK still reads the employee list while the bank answers it.
 #[allow(deprecated)]
@@ -45,20 +44,31 @@ id_type! {
 #[doc(alias = "MerchantDetailsResponse")]
 pub struct MerchantDetails {
     /// The merchant's id (`merchantId`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub merchant_id: MerchantId,
-    /// The merchant's name (`merchantName`).
-    pub merchant_name: String,
-    /// The merchant's ЄДРПОУ code (`edrpou`), or a sole trader's tax number.
-    #[serde(default)]
-    pub edrpou: String,
+    /// The merchant's name (`merchantName`); `None` if missing or unreadable.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub merchant_name: Option<String>,
+    /// The merchant's ЄДРПОУ code (`edrpou`), or a sole trader's tax number;
+    /// `None` if missing or unreadable.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub edrpou: Option<String>,
 }
 
 impl fmt::Debug for MerchantDetails {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MerchantDetails")
             .field("merchant_id", &self.merchant_id)
-            .field("merchant_name", &Redacted)
-            .field("edrpou", &Redacted)
+            .field("merchant_name", &redact_opt(self.merchant_name.as_ref()))
+            .field("edrpou", &redact_opt(self.edrpou.as_ref()))
             .finish()
     }
 }
@@ -77,6 +87,7 @@ impl fmt::Debug for MerchantDetails {
 #[doc(alias = "PubkeyResponse")]
 pub struct MerchantPubKey {
     /// The key: base64 of a PEM document (`key`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub key: String,
 }
 
@@ -146,16 +157,33 @@ pub struct StatementRefund {
     pub amount: i64,
     /// Its currency (`ccy`).
     pub ccy: Currency,
-    /// When it was made (`date`).
-    pub date: Timestamp,
+    /// When it was made (`date`); `None` if missing or unreadable.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub date: Option<Timestamp>,
     /// The authorization code (`approvalCode`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub approval_code: Option<String>,
     /// The transaction id in the payment system (`rrn`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rrn: Option<Rrn>,
     /// The card the money went back to (`maskedPan`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub masked_pan: Option<MaskedPan>,
 }
 
@@ -175,7 +203,11 @@ impl StatementRefund {
 #[non_exhaustive]
 pub struct StatementSplit {
     /// The receiver (`splitReceiverId`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub split_receiver_id: Option<SplitReceiverId>,
     /// The part of the payment that goes to the receiver (`amount`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,16 +231,31 @@ pub struct StatementSplit {
 #[doc(alias = "MerchantStatementItem")]
 pub struct StatementItem {
     /// The invoice that was paid (`invoiceId`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub invoice_id: InvoiceId,
     /// Where it is (`status`: `hold`, `processing`, `success`, `failure`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub status: InvoiceStatus,
     /// The card that paid (`maskedPan`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub masked_pan: Option<MaskedPan>,
-    /// When the operation was made (`date`).
-    pub date: Timestamp,
+    /// When the operation was made (`date`); `None` if missing or unreadable.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::date",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub date: Option<Timestamp>,
     /// How it was paid (`paymentScheme`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub payment_scheme: Option<PaymentScheme>,
     /// The amount in minor units (`amount`); see [`amount()`](Self::amount).
     pub amount: i64,
@@ -220,27 +267,47 @@ pub struct StatementItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_fee: Option<i64>,
     /// The receivers of a split payment (`splitReceiverList`).
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "crate::answer::null_as_default")]
     pub split_receiver_list: Vec<StatementSplit>,
     /// The currency (`ccy`).
     pub ccy: Currency,
     /// The authorization code (`approvalCode`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub approval_code: Option<String>,
     /// The transaction id in the payment system (`rrn`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rrn: Option<Rrn>,
     /// Your reference (`reference`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub reference: Option<String>,
     /// The QR cash desk that took it (`shortQrId`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub short_qr_id: Option<ShortQrId>,
     /// The purpose of the payment (`destination`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub destination: Option<String>,
     /// The refunds (`cancelList`).
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "crate::answer::null_as_default")]
     pub cancel_list: Vec<StatementRefund>,
     /// Your own data given in
     /// [`MerchantPaymInfo::metadata`](crate::order::MerchantPaymInfo::metadata)
@@ -305,14 +372,23 @@ impl StatementItem {
 #[non_exhaustive]
 pub struct Submerchant {
     /// The terminal's code (`code`), for [`InvoiceRequest::submerchant`](crate::invoice::InvoiceRequest::submerchant).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub code: SubmerchantCode,
-    /// The owner's ЄДРПОУ or tax number (`edrpou`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The owner's ЄДРПОУ or tax number (`edrpou`); `None` if missing or unreadable.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub edrpou: Option<String>,
     /// The owner's IBAN (`iban`).
     pub iban: Iban,
     /// The owner's name (`owner`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub owner: Option<String>,
 }
 
@@ -342,11 +418,16 @@ impl fmt::Debug for Submerchant {
 pub struct Employee {
     /// The employee's id in acquiring (`id`), for
     /// [`InvoiceRequest::tips_employee`](crate::invoice::InvoiceRequest::tips_employee).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub id: EmployeeId,
     /// The name the merchant gave the bank (`name`).
     pub name: String,
     /// The employee's id in your system (`extRef`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub ext_ref: Option<String>,
 }
 
@@ -385,7 +466,7 @@ monobank_core::endpoints! {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/details")]
     pub fn merchant_details(&self) -> MerchantDetails {
-        ApiRequest::get(DETAILS)
+        answer::json(ApiRequest::get(DETAILS))
     }
 
     /// The bank's public key that signs webhooks (`X-Sign`).
@@ -401,7 +482,7 @@ monobank_core::endpoints! {
     /// As [`merchant_details`](Client::merchant_details).
     #[doc(alias = "/api/merchant/pubkey")]
     pub fn pubkey(&self) -> MerchantPubKey {
-        ApiRequest::get(PUBKEY)
+        answer::json(ApiRequest::get(PUBKEY))
     }
 
     /// The merchant's operations over a period, newest first.
@@ -453,7 +534,7 @@ monobank_core::endpoints! {
             .query("from", from.to_string())
             .query_opt("to", to.map(|to| to.to_string()))
             .query_opt("code", query.code.as_ref().map(SubmerchantCode::as_str));
-        Call::json(api).map(|body: ListBody<StatementItem>| body.list)
+        answer::list(api)
     }
 
     /// The submerchants' terminals, for the few merchants who must name one when they
@@ -469,7 +550,7 @@ monobank_core::endpoints! {
     /// As [`merchant_details`](Client::merchant_details).
     #[doc(alias = "/api/merchant/submerchant/list")]
     pub fn submerchants(&self) -> Vec<Submerchant> {
-        Call::json(ApiRequest::get(SUBMERCHANTS)).map(|body: ListBody<Submerchant>| body.list)
+        answer::list(ApiRequest::get(SUBMERCHANTS))
     }
 
     /// The employees who can get tips.
@@ -491,6 +572,6 @@ monobank_core::endpoints! {
     )]
     #[allow(deprecated)] // it returns the deprecated `Employee`
     pub fn employees(&self) -> Vec<Employee> {
-        Call::json(ApiRequest::get(EMPLOYEES)).map(|body: ListBody<Employee>| body.list)
+        answer::list(ApiRequest::get(EMPLOYEES))
     }
 }

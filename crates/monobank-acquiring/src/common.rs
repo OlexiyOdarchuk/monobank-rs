@@ -430,33 +430,43 @@ where
     })
 }
 
-/// `null` read as the default value, like a missing field: the bank writes
-/// `"cancelList": null` and `"cancelList": []` for the same thing.
-pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Default + Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
-
-/// The `{"list": [...]}` wrapper of the bank's list answers; a missing or `null` list
-/// is an empty one.
-#[derive(Deserialize)]
-#[serde(bound(deserialize = "T: Deserialize<'de>"))]
-pub(crate) struct ListBody<T> {
-    #[serde(default = "Vec::new", deserialize_with = "null_as_default")]
-    pub(crate) list: Vec<T>,
-}
-
 /// Refuses an id that is empty or blank before anything is sent: in a query string the
 /// transport would send it as is, and the bank would answer a vague 400.
 pub(crate) fn require_id(value: &str, what: &'static str) -> monobank_core::Result<()> {
-    if value.trim().is_empty() {
+    if monobank_core::is_blank(value) {
         Err(InvalidRequest::new(what).into())
     } else {
         Ok(())
     }
+}
+
+/// Refuses an address the bank calls (`webHookUrl`, `chargeUrl`) whose text a URL parser
+/// would read another way than it is written: the bank gets the text. `None` passes.
+///
+/// A build without `std` has no such parser and checks only that a host is there.
+pub(crate) fn check_url(url: Option<&str>, what: &str) -> monobank_core::Result<()> {
+    #[cfg(not(feature = "std"))]
+    use monobank_core::ensure_explicit_host as ensure;
+    #[cfg(feature = "std")]
+    use monobank_core::ensure_url_as_written as ensure;
+    url.map_or(Ok(()), |url| ensure(url, what))
+}
+
+/// [`check_url`] for an address the buyer's browser opens (`redirectUrl`): it may be an
+/// application's own (`myshop://paid`) and may end with a fragment (`#/orders/42`),
+/// which a browser keeps.
+pub(crate) fn check_return_url(url: Option<&str>, what: &str) -> monobank_core::Result<()> {
+    let Some((address, fragment)) = url.map(|url| url.split_once('#').unwrap_or((url, ""))) else {
+        return Ok(());
+    };
+    if fragment
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        let text = format!("{what} must not have spaces, line breaks or other control characters");
+        return Err(InvalidRequest::new(text).into());
+    }
+    check_url(Some(address), what)
 }
 
 /// Refuses an amount that is not positive: the bank's endpoints that take one move that
@@ -481,10 +491,10 @@ pub(crate) fn require_no_verification(
     }
 }
 
-/// A call whose answer the spec documents as empty: whatever body a success has is not
-/// read.
-pub(crate) fn empty(request: ApiRequest) -> Call<()> {
-    Call::new(request, |_| Ok(()))
+/// A call that changes something and whose answer the spec documents as empty: whatever
+/// body a success has is not read. `note` says what to check when the outcome is unknown.
+pub(crate) fn empty(request: ApiRequest, note: &'static str) -> Call<()> {
+    Call::new(request.changes_state(note), |_| Ok(()))
 }
 
 #[cfg(test)]
@@ -553,5 +563,53 @@ mod tests {
         );
         assert_eq!(format!("{:?}", Email::new("a@b.c")), "Email(***)");
         assert_eq!(format!("{:?}", Iban::new("UA21")), "Iban(***)");
+    }
+
+    #[test]
+    fn urls_are_sent_only_as_they_read() {
+        for url in [
+            None,
+            Some("https://shop.ua/hook?x=1"),
+            Some("https://shop.ua:8443/%D1%8F"),
+        ] {
+            assert!(
+                check_url(url, "u").is_ok() && check_return_url(url, "u").is_ok(),
+                "{url:?}"
+            );
+        }
+        for url in [
+            "",
+            " ",
+            "shop.ua/hook",
+            "https:/shop.ua/hook",
+            "https:shop.ua",
+            " https://shop.ua",
+            "https://shop.ua/a b",
+            "https://shop.ua/\n",
+            "https://user:pass@shop.ua/",
+            "https://shop.ua/../x",
+            "myshop:paid",
+        ] {
+            assert!(check_url(Some(url), "u").is_err(), "{url}");
+            assert!(check_return_url(Some(url), "u").is_err(), "{url}");
+        }
+        // Only a browser knows what to do with a fragment.
+        for url in [
+            "https://shop.ua/#/orders/42",
+            "https://shop.ua#",
+            "myshop://paid#1",
+        ] {
+            assert!(check_url(Some(url), "u").is_err(), "{url}");
+            assert!(check_return_url(Some(url), "u").is_ok(), "{url}");
+        }
+        assert!(check_return_url(Some("myshop://paid"), "u").is_ok());
+        assert!(check_return_url(Some("https://shop.ua/#a b"), "u").is_err());
+        let text = check_url(Some("https://u:secret@shop.ua"), "webHookUrl")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            text.contains("webHookUrl") && !text.contains("secret"),
+            "{text}"
+        );
     }
 }

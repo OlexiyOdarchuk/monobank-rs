@@ -15,7 +15,7 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
     }
     check!(
         // The wrappers, with a leaf inside: their own names are what is checked.
-        crate::common::ListBody<bool>,
+        crate::answer::ListBody<bool>,
         crate::monopay::ResultBody<bool>,
         crate::invoice::CreatedInvoice,
         crate::invoice::PaymentInfo,
@@ -100,13 +100,13 @@ fn the_answer_wrappers_read_the_whole_spec_examples() {
     let misread = [
         __misread_by::<crate::monopay::ResultBody<crate::monopay::ImportResult>>(import),
         __misread_by::<crate::monopay::ResultBody<Option<Vec<crate::monopay::MonopayKey>>>>(keys),
-        __misread_by::<crate::common::ListBody<crate::qr::QrCashDesk>>(qr),
+        __misread_by::<crate::answer::ListBody<crate::qr::QrCashDesk>>(qr),
         __misread_by::<crate::invoice::FiscalChecks>(checks),
     ];
     assert!(misread.iter().all(Vec::is_empty), "{misread:?}");
     // The check sees a key the wrapper skips.
     assert_eq!(
-        __misread_by::<crate::common::ListBody<crate::qr::QrCashDesk>>(br#"{"list":[],"total":1}"#),
+        __misread_by::<crate::answer::ListBody<crate::qr::QrCashDesk>>(br#"{"list":[],"total":1}"#),
         ["new field: ?"]
     );
 }

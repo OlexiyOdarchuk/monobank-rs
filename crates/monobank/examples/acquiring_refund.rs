@@ -290,7 +290,7 @@ async fn refund_pos(client: &Client, rrn: &str, amount: i64) -> Result<(), Box<d
     // `pos_cancel_status` with the refund's `cancelRef`.
     println!(
         "POS refund started: {} (transaction {})",
-        started.status,
+        started.status.as_deref().unwrap_or("no status given"),
         started.tran_id.as_deref().unwrap_or("not given")
     );
     // endregion

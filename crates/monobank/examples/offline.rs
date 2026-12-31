@@ -106,7 +106,7 @@ async fn split_payment() -> Result {
     )
     .await;
     let receipt = client.receipt(&created.invoice_id).await?;
-    assert_eq!(receipt.file, "dGVzdA==");
+    assert_eq!(receipt.file.as_deref(), Some("dGVzdA=="));
     // endregion
     Ok(())
 }

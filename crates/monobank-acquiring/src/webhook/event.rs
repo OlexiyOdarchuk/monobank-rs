@@ -122,7 +122,10 @@ impl DedupKey for Invoice {
         let mut refunds: Vec<String> = self
             .cancel_list
             .iter()
-            .map(|refund| format!("{}@{},", refund.status, refund.modified_date))
+            .map(|refund| {
+                let modified = refund.modified_date.map(|at| at.to_string());
+                format!("{}@{},", refund.status, modified.unwrap_or_default())
+            })
             .collect();
         refunds.sort_unstable();
         for refund in refunds {

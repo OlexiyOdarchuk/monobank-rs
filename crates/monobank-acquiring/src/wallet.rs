@@ -7,18 +7,21 @@
 
 use core::fmt;
 
-use monobank_core::{ApiRequest, Call, Secret};
+use monobank_core::{ApiRequest, Secret};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
+use crate::answer;
 #[cfg(feature = "blocking")]
 use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::empty;
 use crate::common::{CardToken, InitiationKind, MaskedPan, PaymentType, WalletId};
-use crate::common::{require_id, require_no_verification, require_positive};
-use crate::invoice::PaymentResult;
+use crate::common::{
+    check_return_url, check_url, require_id, require_no_verification, require_positive,
+};
+use crate::invoice::{MAY_BE_CHARGED, PaymentResult};
 use crate::order::MerchantPaymInfo;
 use crate::prelude::*;
 use crate::redact::origin_opt;
@@ -40,15 +43,20 @@ pub struct WalletCard {
     /// The card's token (`cardToken`).
     pub card_token: CardToken,
     /// The masked card number (`maskedPan`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub masked_pan: MaskedPan,
     /// The country of the card's bank, ISO 3166-1 numeric (`country`, `"804"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub country: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct WalletBody {
-    #[serde(default, deserialize_with = "crate::common::null_as_default")]
+    #[serde(deserialize_with = "crate::answer::null_as_default")]
     wallet: Vec<WalletCard>,
 }
 
@@ -222,7 +230,7 @@ monobank_core::endpoints! {
     pub fn wallet(&self, wallet: &WalletId) -> Vec<WalletCard> {
         let id = wallet.as_str();
         let api = ApiRequest::get(WALLET).query_opt("walletId", (!id.is_empty()).then_some(id));
-        Call::json(api).map(|body: WalletBody| body.wallet)
+        answer::json(api).map(|body: WalletBody| body.wallet)
     }
 
     /// Deletes a saved card.
@@ -230,9 +238,15 @@ monobank_core::endpoints! {
     /// `DELETE /api/merchant/wallet/card?cardToken=...`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/extras/tokens/delete--api--merchant--wallet--card).
     ///
-    /// Sent once; after [`Error::Transport`](crate::Error::Transport), list the wallet
-    /// ([`wallet`](Client::wallet)) to see whether the card is gone. The token goes in the
-    /// query string, which the SDK never writes to logs or errors.
+    /// Sent once. The token goes in the query string, which the SDK never writes to logs
+    /// or errors.
+    ///
+    /// # Unknown outcome
+    ///
+    /// After [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
+    /// [`Error::Api`](crate::Error::Api) with 408, 429 or a 5xx, the card may be deleted:
+    /// list the wallet ([`wallet`](Client::wallet)) to see whether it is gone.
     ///
     /// # Errors
     ///
@@ -246,7 +260,10 @@ monobank_core::endpoints! {
     pub fn delete_card(&self, card: &CardToken) -> () {
         require_id(card.expose_secret(), "the card token is empty")?;
         let api = ApiRequest::delete(CARD).query("cardToken", card.expose_secret());
-        empty(api)
+        empty(
+            api,
+            "the card may be deleted: read the wallet before you repeat the call",
+        )
     }
 
     /// Charges a saved card, or an Apple Pay or Google Pay token.
@@ -256,12 +273,24 @@ monobank_core::endpoints! {
     ///
     /// If the answer has a [`tds_url`](PaymentResult::tds_url), send the buyer there.
     /// Sends the CMS headers if the client has them. Not retried: a repeat could charge
-    /// twice. After [`Error::Transport`](crate::Error::Transport), read the invoice before trying again.
+    /// twice.
     ///
     /// A client in [`Mode::Test`](crate::Mode::Test) refuses this call when a line of
     /// the basket has a split receiver, unless it opted out with
     /// [`allow_split_on_test_token`](crate::ClientBuilder::allow_split_on_test_token);
     /// see [`Mode`](crate::Mode).
+    ///
+    /// # Unknown outcome
+    ///
+    /// After [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::Decode`](crate::Error::Decode),
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
+    /// [`Error::Api`](crate::Error::Api) with 408, 429 or a 5xx, the card may have been
+    /// charged: do not call it again. Look for the attempt by its `reference` in the
+    /// [`statement`](Client::statement), and charge again only when it is known to have
+    /// failed. An id in the error ([`DecodeError::id`](crate::DecodeError::id)) names the
+    /// invoice to read instead. The guide has [the whole
+    /// rule](https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt).
     ///
     /// # Errors
     ///
@@ -271,15 +300,15 @@ monobank_core::endpoints! {
     ///   `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is blank,
     ///   the amount is 0 or less, the payment type is `verification` (the bank takes
-    ///   `debit` and `hold` here), order data against the spec v2412 (as for
-    ///   [`create_invoice`](Self::create_invoice)), or the client is in test mode and
-    ///   the basket has a split receiver; nothing was sent.
+    ///   `debit` and `hold` here), order data against the spec v2412, a wrong basket or
+    ///   address (as for [`create_invoice`](Self::create_invoice)), or the client is in
+    ///   test mode and the basket has a split receiver; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
-    ///   with a success status, so it accepted the request and the money may have
-    ///   moved; do not repeat, read the status.
+    ///   with a success status, but not with an `invoiceId` and a `status`; the
+    ///   money may have moved.
     #[guard(guard_split_lines("wallet_payment", request.merchant_paym_info.as_ref()))]
     #[doc(alias = "/api/merchant/wallet/payment")]
     pub fn wallet_payment(&self, request: &WalletPaymentRequest) -> PaymentResult {
@@ -287,8 +316,10 @@ monobank_core::endpoints! {
         require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
         if let Some(info) = &request.merchant_paym_info {
-            info.check()?;
+            info.check(request.amount.minor())?;
         }
+        check_return_url(request.redirect_url.as_deref(), "redirectUrl")?;
+        check_url(request.webhook_url.as_deref(), "webHookUrl")?;
         let (mut card_token, mut g_token, mut a_token) = (None, None, None);
         match &request.source {
             WalletPaymentSource::Card(token) => {
@@ -316,6 +347,6 @@ monobank_core::endpoints! {
             webhook_url: request.webhook_url.as_deref(),
             payment_type: request.payment_type.as_ref(),
         };
-        ApiRequest::post(PAYMENT).json(&body)?
+        answer::of_write(ApiRequest::post(PAYMENT).json(&body)?, MAY_BE_CHARGED, "invoiceId")
     }
 }
