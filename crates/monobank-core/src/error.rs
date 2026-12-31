@@ -335,8 +335,7 @@ impl DecodeError {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         };
-        let answer: Option<serde_json::Map<String, serde_json::Value>> =
-            crate::call::read_json(body).ok();
+        let answer: Option<serde_json::Map<String, serde_json::Value>> = read_json(body).ok();
         self.0.id = answer
             .and_then(|mut answer| match answer.remove(field)? {
                 serde_json::Value::String(id) => Some(id),

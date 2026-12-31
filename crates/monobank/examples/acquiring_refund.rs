@@ -477,7 +477,7 @@ mod tests {
         for refusal in [400, 401, 403, 404, 405, 422, 429] {
             assert_eq!(api(refusal), Failed, "{refusal}");
         }
-        for open in [302, 408, 500, 502, 504] {
+        for open in [200, 302, 408, 500, 502, 504] {
             assert_eq!(api(open), Unknown, "{open}");
         }
     }
