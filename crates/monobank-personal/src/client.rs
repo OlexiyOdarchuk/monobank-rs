@@ -110,7 +110,7 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// [`Error::InvalidRequest`] for an invalid token header, amount below 1 UAH,
-    /// other currency, an empty or blank `externalId` or `account`, invalid field lengths or malformed callback URL, or a receiver
+    /// other currency, an empty or blank `externalId` or `account`, a purpose of only whitespace, invalid field lengths or malformed callback URL, or a receiver
     /// in another format than the spec states (nothing is sent; the message never
     /// quotes the value): an iban of `UA` and 27 digits, a code of 1 to 20 digits, a
     /// card of 13 to 19 digits with a valid Luhn check digit, a phone `0XXXXXXXXX` or
@@ -122,7 +122,9 @@ monobank_core::endpoints! {
     /// failure (400), disabled payments or unknown client (403), unsupported method
     /// (405), throttling (429) or an internal or confirmation service error (500).
     /// After a 500, [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`],
-    /// the payment may exist: see above.
+    /// the payment may exist: see above. [`Error::Decode`] here means only that the answer
+    /// has no usable `paymentId` (its text says that the action may have been done); any
+    /// other field that cannot be read is `None`.
     ///
     /// # Examples
     ///
@@ -145,7 +147,8 @@ monobank_core::endpoints! {
     /// ```
     #[doc(alias = "/personal/payment/create")]
     pub fn create_payment(&self, payment: &PaymentRequest) -> CreatedPayment {
-        create_payment_request(payment)?.limiter_key("/personal/payment/create")
+        let request = create_payment_request(payment)?.limiter_key("/personal/payment/create");
+        Call::json(request)
     }
 
     /// Reads a payment of the token owner, including debits from individual cards.
@@ -247,8 +250,11 @@ monobank_core::endpoints! {
     /// `url` must be `https`: every transaction of the client travels to it. It is
     /// checked like a base URL: absolute, with a host, no user name or password, no
     /// fragment, and plain `http` only to this machine (for local tests). A query is
-    /// allowed. The SDK sends it as you wrote it. Serve the webhook at a path with a
-    /// secret segment, such as `/webhooks/monobank/personal/<secret>` (see
+    /// allowed. The SDK sends it as you wrote it, so a URL with something a parser would
+    /// correct or drop is refused: a space, a line break, a backslash, a `%` without two
+    /// hex digits after it, or a host or path the parser would change (`127.1`, `..`,
+    /// look-alike characters; write a host name with `ß` in its `xn--` form). Serve the
+    /// webhook at a path with a secret segment, such as `/webhooks/monobank/personal/<secret>` (see
     /// [`webhook`](crate::webhook#the-url)); to change the secret, call this again with
     /// the new URL. To turn the webhook off, use [`delete_webhook`](Self::delete_webhook):
     /// an empty `url` is refused here.
@@ -260,8 +266,7 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`]: `url` is not an absolute `https` URL as above
     ///   (nothing is sent); the token is empty or not a valid header. Without the
     ///   `std` feature the URL is checked as text, more strictly: the host must be
-    ///   lower-case ASCII (no punycode `xn--` label), an IP address in its usual form,
-    ///   and the URL must have no spaces or backslashes.
+    ///   lower-case ASCII (no punycode `xn--` label) or an IP address in its usual form.
     /// - [`Error::InsecureUrl`]: `url` is plain `http` to another machine (nothing is
     ///   sent).
     /// - [`Error::Transport`]: no answer. The webhook may or may not be set: read
@@ -408,6 +413,9 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
     if !(3..=420).contains(&payment.purpose.chars().count()) {
         return Err(invalid("purpose must have 3 to 420 characters"));
     }
+    if is_blank(&payment.purpose) {
+        return Err(invalid("purpose is only whitespace"));
+    }
     crate::payee_check::check_payee(&payment.payee).map_err(invalid)?;
     let callback_url = payment.callback_url.as_ref().map(Secret::expose_secret);
     if let Some(url) = callback_url {
@@ -516,7 +524,9 @@ mod with_tokio {
     /// let client = Client::new(std::env::var("MONO_TOKEN").unwrap_or_default());
     /// let info = client.client_info().await?;
     /// for account in info.accounts_by_currency(Currency::UAH) {
-    ///     println!("{:?}: {}", account.account_type, account.balance());
+    ///     if let Some(balance) = account.balance() {
+    ///         println!("{:?}: {balance}", account.account_type);
+    ///     }
     /// }
     /// # Ok(())
     /// # }
@@ -652,7 +662,7 @@ mod with_tokio {
         ///     .statement(&AccountId::default_account(), week_ago, None)
         ///     .await?;
         /// for row in &rows {
-        ///     println!("{} {}", row.time, row.operation_amount());
+        ///     println!("{} {}", row.time, row.amount);
         /// }
         /// # Ok(())
         /// # }
@@ -687,10 +697,12 @@ mod with_tokio {
         /// - The period is cut into windows of at most 31 days, the newest first.
         /// - When more rows match than an answer holds (500), the bank keeps the newest
         ///   and leaves older ones out (observed). Following the spec, the stream asks
-        ///   the window again up to the oldest row's second and drops rows
-        ///   already yielded by id (transaction ids are unique, also across a client's
-        ///   accounts, monobank's support said on 2026-12-23). The order of the rows inside
-        ///   an answer is not relied on.
+        ///   the window again up to the oldest row's second and drops the
+        ///   rows already yielded at that second: one for each yielded, with the same id
+        ///   and amount or (a hold that closed) another amount of the same sign. So a
+        ///   reversal under the payment's id comes too, though
+        ///   transaction ids are unique, monobank's support said on 2026-12-23. The order
+        ///   of the rows inside an answer is not relied on.
         /// - Between its own calls it waits the client's
         ///   [`statement_pacing`](ClientBuilder::statement_pacing) (60 s by default), so a
         ///   year takes 12 calls or more and at least 11 minutes of waiting between them.
@@ -706,6 +718,10 @@ mod with_tokio {
         /// newer rows are left out without an error. Nothing is fetched until the stream
         /// is polled, at most one answer (500 rows) is held in memory, and dropping the
         /// stream stops it: no task keeps running.
+        ///
+        /// To go on later, start the next stream at `to`, or at the time just before the
+        /// first poll if that is earlier or `to` is `None`; not at the second after it,
+        /// as a row may still come in that second. Skip the rows you already have.
         ///
         /// # Errors
         ///
@@ -738,7 +754,7 @@ mod with_tokio {
         /// let rows = client.statement_stream(&AccountId::default_account(), from, None);
         /// let mut rows = std::pin::pin!(rows);
         /// while let Some(row) = rows.try_next().await? {
-        ///     println!("{} {}", row.time, row.operation_amount());
+        ///     println!("{} {}", row.time, row.amount);
         /// }
         /// # Ok(())
         /// # }

@@ -48,8 +48,12 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
     let info = mono.client_info().await?;
     let mut page = String::new();
     for account in &info.accounts {
-        // `balance()` is `Money`: whole minor units with the account's currency.
-        writeln!(page, "{:?}: {}", account.account_type, account.balance())
+        // `Money`: whole minor units with the account's currency. `None` when the bank left
+        // either out, which is not zero.
+        let balance = account
+            .balance()
+            .map_or_else(|| "?".to_owned(), |balance| balance.to_string());
+        writeln!(page, "{:?}: {balance}", account.account_type)
             .map_err(|error| laravel::Error::msg(error.to_string()))?;
     }
     Ok(page)

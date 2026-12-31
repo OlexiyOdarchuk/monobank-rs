@@ -36,7 +36,7 @@ cargo run -p monobank --example jar_progress -- https://send.monobank.ua/jar/<id
 
 | Ідентифікатор | Де його взяти | Метод | Хост |
 |---|---|---|---|
-| Короткий, 10 символів | кінець посилання `https://send.monobank.ua/jar/<id>` | `JarClient::by_short_id` | `send.monobank.ua` |
+| Короткий, 9 або 10 символів | кінець посилання `https://send.monobank.ua/jar/<id>` | `JarClient::by_short_id` | `send.monobank.ua` |
 | Довгий, 32 символи | у відповіді на запит за коротким (`extJarId`) і в адресі віджета | `JarClient::by_long_id` | `api.monobank.ua` |
 
 `send.monobank.ua` суворіше обмежує запити. Тому **довгий ідентифікатор шукайте один раз на
@@ -55,8 +55,8 @@ cargo run -p monobank --example jar_progress -- https://send.monobank.ua/jar/<id
 
 <Example example="monobank/jar_progress#progress" />
 
-`jar.amount()` і `jar.goal()` повертають `Money`; `goal()` дорівнює `None`, якщо мети
-немає. Відсоток рахуйте цілими числами, як тут:
+`jar.amount()` і `jar.goal()` повертають `Option<Money>`: `goal()` дорівнює `None`, якщо мети
+немає, а `amount()`, якщо у відповіді немає балансу (це не нуль). Відсоток рахуйте цілими числами, як тут:
 
 <Example example="monobank/jar_progress#percent" />
 
@@ -75,7 +75,9 @@ cargo run -p monobank --example jar_progress -- https://send.monobank.ua/jar/<id
   забагато, поки не виміряно. `send.monobank.ua` іноді надсилає ту саму помилку зі статусом
   **HTTP 200**; SDK і її читає як помилку (`status()` дорівнює 200), розбирати її самому
   не треба.
-- **Банка, яку власник закрив**: `Jar::closed` дорівнює `true`, а `JarPage::jar_status`
+- **Посилання на людину**, а не на банку, має такий самий вигляд. Тоді `by_short_id` повертає
+  `Error::MissingData`.
+- **Банка, яку власник закрив**: `Jar::closed` дорівнює `Some(true)`, а `JarPage::jar_status`
   дорівнює `JarStatus::Closed`. Поповнити її не можна.
 - Лімітер, якщо ви його задали, спільний для обох хостів, а кожен запит передає
   ідентифікатор банки як ключ, тож `IntervalLimiter::per_key` витримує паузу для кожної

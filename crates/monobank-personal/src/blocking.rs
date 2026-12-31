@@ -155,7 +155,7 @@ impl Client {
     /// let client = Client::new("token");
     /// let week_ago = Timestamp::now() - SignedDuration::from_hours(7 * 24);
     /// for row in client.statement(&AccountId::default_account(), week_ago, None)? {
-    ///     println!("{} {}", row.time, row.operation_amount());
+    ///     println!("{} {}", row.time, row.amount);
     /// }
     /// # Ok(())
     /// # }
@@ -185,6 +185,10 @@ impl Client {
     /// first `next`, at most one answer (500 rows) is held in memory, and dropping the
     /// iterator stops it.
     ///
+    /// To go on later, start the next walk at `to`, or at the time just before the first
+    /// `next` if that is earlier or `to` is `None`; not at the second after it, as a row
+    /// may still come in that second. Skip the rows you already have.
+    ///
     /// # Errors
     ///
     /// An error is the iterator's last item; the rows before it are correct, so a new
@@ -204,7 +208,7 @@ impl Client {
     /// let from = Timestamp::now() - SignedDuration::from_hours(90 * 24);
     /// for row in client.statement_iter(&AccountId::default_account(), from, None) {
     ///     let row = row?;
-    ///     println!("{} {}", row.time, row.operation_amount());
+    ///     println!("{} {}", row.time, row.amount);
     /// }
     /// # Ok(())
     /// # }
