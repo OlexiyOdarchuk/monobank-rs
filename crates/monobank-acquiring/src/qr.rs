@@ -19,7 +19,7 @@ use crate::common::InvoiceId;
 use crate::common::empty;
 use crate::common::require_id;
 use crate::prelude::*;
-use crate::redact::UrlOrigin;
+use crate::redact::origin_opt;
 
 const DETAILS: &str = "/api/merchant/qr/details";
 const RESET_AMOUNT: &str = "/api/merchant/qr/reset-amount";
@@ -63,10 +63,22 @@ pub struct QrCashDesk {
     /// Its short id (`shortQrId`).
     #[serde(deserialize_with = "crate::answer::id")]
     pub short_qr_id: ShortQrId,
-    /// Who sets the amount (`amountType`).
-    pub amount_type: QrAmountType,
-    /// The payment page of the cash desk (`pageUrl`).
-    pub page_url: String,
+    /// Who sets the amount (`amountType`). The spec requires it; `None` if it is missing or
+    /// unreadable, so that one desk does not lose the list.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub amount_type: Option<QrAmountType>,
+    /// The payment page of the cash desk (`pageUrl`); `None` as for
+    /// [`amount_type`](Self::amount_type).
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub page_url: Option<String>,
 }
 
 impl fmt::Debug for QrCashDesk {
@@ -75,7 +87,7 @@ impl fmt::Debug for QrCashDesk {
             .field("qr_id", &self.qr_id)
             .field("short_qr_id", &self.short_qr_id)
             .field("amount_type", &self.amount_type)
-            .field("page_url", &UrlOrigin(&self.page_url))
+            .field("page_url", &origin_opt(self.page_url.as_ref()))
             .finish()
     }
 }

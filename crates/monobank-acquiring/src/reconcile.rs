@@ -16,9 +16,8 @@ use crate::merchant::{StatementItem, StatementRefund};
 /// use monobank_acquiring::reconcile::LocalPayment;
 /// use monobank_acquiring::{Currency, Money};
 ///
-/// let paid = LocalPayment::new(Money::new(42_00, Currency::UAH)).status(InvoiceStatus::Success);
-/// let refunded = LocalPayment::new(Money::new(42_00, Currency::UAH))
-///     .status(InvoiceStatus::Success)
+/// let paid = LocalPayment::new(Money::new(42_00, Currency::UAH), InvoiceStatus::Success);
+/// let refunded = LocalPayment::new(Money::new(42_00, Currency::UAH), InvoiceStatus::Success)
 ///     .refunded(Money::new(10_00, Currency::UAH));
 /// # let _ = (paid, refunded);
 /// ```
@@ -26,27 +25,24 @@ use crate::merchant::{StatementItem, StatementRefund};
 #[must_use]
 pub struct LocalPayment {
     amount: Money,
-    status: Option<InvoiceStatus>,
+    status: InvoiceStatus,
     refunded: Option<Money>,
 }
 
 impl LocalPayment {
-    /// A payment of `amount` (amount and currency are both compared), with no refunds
-    /// and no status to compare.
-    pub fn new(amount: Money) -> Self {
+    /// A payment of `amount` (amount and currency are both compared) in the `status` you
+    /// hold, with no refunds.
+    ///
+    /// The statement has the statuses `hold`, `processing`, `success` and `failure`; your
+    /// `reversed` matches its `success` whose refunds cover the whole amount. A record
+    /// without a status of its own is best given the one it needs to be right: `success`
+    /// for an order you treat as paid.
+    pub fn new(amount: Money, status: InvoiceStatus) -> Self {
         Self {
             amount,
-            status: None,
+            status,
             refunded: None,
         }
-    }
-
-    /// The status you hold, compared with the statement's. The statement has
-    /// `hold`, `processing`, `success` and `failure`; your `reversed` matches its
-    /// `success` whose refunds cover the whole amount.
-    pub fn status(mut self, status: InvoiceStatus) -> Self {
-        self.status = Some(status);
-        self
     }
 
     /// How much you know was refunded. Without it, you know of no refunds, and every
@@ -138,7 +134,7 @@ pub enum MismatchKind {
 /// Compared for each invoice on both sides:
 ///
 /// - the amount with its currency;
-/// - the status, if your record has one (see [`LocalPayment::status`]);
+/// - the status (see [`LocalPayment::new`]);
 /// - the refunds: the statement's `cancelList` summed, against
 ///   [`LocalPayment::refunded`] (zero if not given).
 ///
@@ -159,10 +155,8 @@ pub enum MismatchKind {
 ///   explained row is a [`MismatchKind::Refunded`] whatever the sum: the docs do not
 ///   describe such rows.
 ///
-/// Two things pass as a match, so look at them yourself if they matter to you: two
-/// different `hold` rows that both agree with your record (it may be two holds), and a
-/// lone `failure` when your record has no status (its amount agrees, but nothing was
-/// paid). Give every record its [`status`](LocalPayment::status).
+/// One thing passes as a match, so look at it yourself if it matters to you: two
+/// different `hold` rows that both agree with your record (it may be two holds).
 ///
 /// The bank settles invoices made in EUR or USD in UAH (see
 /// [`Client::create_invoice`](crate::Client::create_invoice)): record what the bank
@@ -171,13 +165,15 @@ pub enum MismatchKind {
 /// ```
 /// use std::collections::HashMap;
 ///
+/// use monobank_acquiring::invoice::InvoiceStatus;
 /// use monobank_acquiring::reconcile::{LocalPayment, reconcile};
 /// use monobank_acquiring::{Currency, InvoiceId, Money};
 ///
 /// # fn run(statement: Vec<monobank_acquiring::merchant::StatementItem>) {
 /// // `statement` is what `Client::statement` returned for the period.
 /// let mut local = HashMap::new();
-/// local.insert(InvoiceId::new("p2_9ZgpZVsl3"), LocalPayment::new(Money::new(42_00, Currency::UAH)));
+/// let paid = LocalPayment::new(Money::new(42_00, Currency::UAH), InvoiceStatus::Success);
+/// local.insert(InvoiceId::new("p2_9ZgpZVsl3"), paid);
 /// let report = reconcile(&statement, &local);
 /// if !report.is_clean() {
 ///     println!("{} unknown to us, {} missing", report.only_remote.len(), report.only_local.len());
@@ -302,19 +298,17 @@ fn differences(row: &StatementItem, mine: &LocalPayment) -> Vec<MismatchKind> {
             remote,
         });
     }
-    if let Some(status) = &mine.status {
-        // The statement has no `reversed`: such an invoice is paid there, with the whole
-        // amount in its refunds.
-        let reversed = *status == InvoiceStatus::Reversed
-            && is_paid(row)
-            && !row.cancel_list.is_empty()
-            && sum(row.cancel_list.iter().map(|refund| (row, refund))) == Some(remote);
-        if *status != row.status && !reversed {
-            kinds.push(MismatchKind::Status {
-                local: status.clone(),
-                remote: row.status.clone(),
-            });
-        }
+    // The statement has no `reversed`: such an invoice is paid there, with the whole
+    // amount in its refunds.
+    let reversed = mine.status == InvoiceStatus::Reversed
+        && is_paid(row)
+        && !row.cancel_list.is_empty()
+        && sum(row.cancel_list.iter().map(|refund| (row, refund))) == Some(remote);
+    if mine.status != row.status && !reversed {
+        kinds.push(MismatchKind::Status {
+            local: mine.status.clone(),
+            remote: row.status.clone(),
+        });
     }
     kinds
 }
@@ -418,12 +412,9 @@ mod tests {
             row("b", "success", 200, 980, 2, &[]),
         ];
         let mut local = HashMap::new();
-        local.insert(
-            id("a"),
-            LocalPayment::new(uah(100)).status(InvoiceStatus::Success),
-        );
-        local.insert(id("z"), LocalPayment::new(uah(5)));
-        local.insert(id("c"), LocalPayment::new(uah(5)));
+        local.insert(id("a"), LocalPayment::new(uah(100), InvoiceStatus::Success));
+        local.insert(id("z"), LocalPayment::new(uah(5), InvoiceStatus::Success));
+        local.insert(id("c"), LocalPayment::new(uah(5), InvoiceStatus::Success));
         let report = reconcile(&statement, &local);
         assert_eq!(report.only_remote, vec![statement[1].clone()]);
         assert_eq!(report.only_local, vec![id("c"), id("z")]);
@@ -432,8 +423,31 @@ mod tests {
 
         local.remove(&id("z"));
         local.remove(&id("c"));
-        local.insert(id("b"), LocalPayment::new(uah(200)));
+        local.insert(id("b"), LocalPayment::new(uah(200), InvoiceStatus::Success));
         assert!(reconcile(&statement, &local).is_clean());
+    }
+
+    /// An order taken for paid is not clean until the bank says it is paid.
+    #[test]
+    fn a_payment_not_known_to_be_paid_is_never_clean() {
+        let local = HashMap::from([(id("a"), LocalPayment::new(uah(100), InvoiceStatus::Success))]);
+        for remote in ["hold", "processing", "failure", "settled"] {
+            let report = reconcile(&[row("a", remote, 100, 980, 1, &[])], &local);
+            assert!(!report.is_clean(), "{remote}");
+        }
+        assert!(reconcile(&[row("a", "success", 100, 980, 1, &[])], &local).is_clean());
+    }
+
+    /// A failed payment you hold as failed agrees; money held or under way does not.
+    #[test]
+    fn a_failure_you_know_of_is_clean_and_held_money_is_not() {
+        let failed = LocalPayment::new(uah(100), InvoiceStatus::Failure);
+        let local = HashMap::from([(id("a"), failed)]);
+        assert!(reconcile(&[row("a", "failure", 100, 980, 1, &[])], &local).is_clean());
+        for remote in ["hold", "processing"] {
+            let report = reconcile(&[row("a", remote, 100, 980, 1, &[])], &local);
+            assert!(!report.is_clean(), "{remote}");
+        }
     }
 
     #[test]
@@ -444,7 +458,7 @@ mod tests {
         // compared only the number).
         local.insert(
             id("a"),
-            LocalPayment::new(Money::new(100, Currency::USD)).status(InvoiceStatus::Failure),
+            LocalPayment::new(Money::new(100, Currency::USD), InvoiceStatus::Failure),
         );
         let report = reconcile(&statement, &local);
         assert_eq!(
@@ -472,7 +486,7 @@ mod tests {
         // showed.
         let statement = [row("a", "success", 100, 980, 1, &[30, 20])];
         let mut local = HashMap::new();
-        local.insert(id("a"), LocalPayment::new(uah(100)));
+        local.insert(id("a"), LocalPayment::new(uah(100), InvoiceStatus::Success));
         assert_eq!(
             reconcile(&statement, &local).mismatches,
             vec![Mismatch {
@@ -483,7 +497,10 @@ mod tests {
                 }
             }]
         );
-        local.insert(id("a"), LocalPayment::new(uah(100)).refunded(uah(50)));
+        local.insert(
+            id("a"),
+            LocalPayment::new(uah(100), InvoiceStatus::Success).refunded(uah(50)),
+        );
         assert!(reconcile(&statement, &local).is_clean());
     }
 
@@ -492,9 +509,7 @@ mod tests {
         let mut local = HashMap::new();
         local.insert(
             id("a"),
-            LocalPayment::new(uah(100))
-                .status(InvoiceStatus::Reversed)
-                .refunded(uah(100)),
+            LocalPayment::new(uah(100), InvoiceStatus::Reversed).refunded(uah(100)),
         );
         assert!(reconcile(&[row("a", "success", 100, 980, 1, &[100])], &local).is_clean());
         let partly = reconcile(&[row("a", "success", 100, 980, 1, &[40])], &local);
@@ -506,7 +521,10 @@ mod tests {
         let mut item = row("a", "success", 100, 980, 1, &[10]);
         item.cancel_list[0].ccy = Currency::USD;
         let mut local = HashMap::new();
-        local.insert(id("a"), LocalPayment::new(uah(100)).refunded(uah(10)));
+        local.insert(
+            id("a"),
+            LocalPayment::new(uah(100), InvoiceStatus::Success).refunded(uah(10)),
+        );
         assert_eq!(
             reconcile(&[item], &local).mismatches[0].kind,
             MismatchKind::Refunded {
@@ -524,7 +542,7 @@ mod tests {
     }
 
     fn paid(amount: i64) -> LocalPayment {
-        LocalPayment::new(uah(amount)).status(InvoiceStatus::Success)
+        LocalPayment::new(uah(amount), InvoiceStatus::Success)
     }
 
     /// The differences of the one invoice `a`, the same for `rows` in every order of
@@ -616,7 +634,7 @@ mod tests {
 
     #[test]
     fn a_failure_gives_way_to_a_payment_only() {
-        let held = LocalPayment::new(uah(100)).status(InvoiceStatus::Hold);
+        let held = LocalPayment::new(uah(100), InvoiceStatus::Hold);
         let rows = [
             part("failure", 100, Some(10), &[]),
             part("hold", 100, Some(20), &[]),
@@ -728,7 +746,7 @@ mod tests {
 
     #[test]
     fn reversed_needs_a_refund_of_the_whole_amount() {
-        let reversed = |amount| LocalPayment::new(uah(amount)).status(InvoiceStatus::Reversed);
+        let reversed = |amount| LocalPayment::new(uah(amount), InvoiceStatus::Reversed);
         // An amount of zero with no refunds is not a reversed payment.
         assert_eq!(
             kinds(&[part("success", 0, Some(1), &[])], reversed(0)),
@@ -770,10 +788,7 @@ mod tests {
     #[test]
     fn rows_without_a_date_are_never_merged() {
         let paid = || part("success", 100, None, &[]);
-        let local = HashMap::from([(
-            id("a"),
-            LocalPayment::new(uah(100)).status(InvoiceStatus::Success),
-        )]);
+        let local = HashMap::from([(id("a"), LocalPayment::new(uah(100), InvoiceStatus::Success))]);
         assert!(reconcile(&[paid()], &local).is_clean());
         let report = reconcile(&[paid(), paid()], &local);
         let kinds: Vec<_> = report.mismatches.into_iter().map(|m| m.kind).collect();
@@ -786,7 +801,10 @@ mod tests {
         );
         // The refund of each counts.
         let refunded = || part("success", 100, None, &[50]);
-        let local = HashMap::from([(id("a"), LocalPayment::new(uah(100)).refunded(uah(50)))]);
+        let local = HashMap::from([(
+            id("a"),
+            LocalPayment::new(uah(100), InvoiceStatus::Success).refunded(uah(50)),
+        )]);
         let twice = reconcile(&[refunded(), refunded()], &local).mismatches;
         let remote = Some(uah(100));
         let both = MismatchKind::Refunded {
@@ -802,7 +820,7 @@ mod tests {
             2
         );
         // Copies with a date count once.
-        let local = HashMap::from([(id("a"), LocalPayment::new(uah(100)))]);
+        let local = HashMap::from([(id("a"), LocalPayment::new(uah(100), InvoiceStatus::Success))]);
         let dated = || part("success", 100, Some(1), &[]);
         assert!(reconcile(&[dated(), dated()], &local).is_clean());
     }
@@ -839,16 +857,15 @@ mod tests {
 
         let money = |amount: i64, ccy: Currency| (ccy.numeric(), amount);
         let own = money(mine.amount.minor(), mine.amount.currency());
-        let own_status = mine.status.as_ref().map(InvoiceStatus::as_str);
+        let own_status = mine.status.as_str();
         let wrong_amount = |row: &StatementItem| money(row.amount, row.ccy) != own;
         let wrong_status = |row: &StatementItem| match own_status {
-            None => false,
-            Some("reversed") if is(row, "success") => {
+            "reversed" if is(row, "success") => {
                 let all: i64 = row.cancel_list.iter().map(|r| r.amount).sum();
                 let same = row.cancel_list.iter().all(|r| r.ccy == row.ccy);
                 row.cancel_list.is_empty() || !same || all != row.amount
             }
-            Some(own) => !is(row, own),
+            own => !is(row, own),
         };
         let faults =
             |row: &StatementItem| u8::from(wrong_amount(row)) + u8::from(wrong_status(row));
@@ -992,11 +1009,11 @@ mod tests {
 
     fn any_record() -> impl Strategy<Value = LocalPayment> {
         let status = prop_oneof![
-            3 => Just(Some("success")),
-            2 => Just(Some("reversed")),
-            1 => Just(Some("hold")),
-            1 => Just(Some("failure")),
-            1 => Just(None),
+            3 => Just("success"),
+            2 => Just("reversed"),
+            1 => Just("hold"),
+            1 => Just("failure"),
+            1 => Just("processing"),
         ];
         let refunded = prop_oneof![
             Just(None),
@@ -1007,7 +1024,7 @@ mod tests {
         (prop_oneof![Just(100_i64), Just(200)], status, refunded).prop_map(
             |(amount, status, refunded)| LocalPayment {
                 amount: uah(amount),
-                status: status.map(InvoiceStatus::from),
+                status: InvoiceStatus::from(status),
                 refunded: refunded.map(uah),
             },
         )
@@ -1054,8 +1071,7 @@ mod tests {
                 .enumerate()
                 .map(|(n, item)| {
                     let refunded = uah(i64::from(n % 3 == 0));
-                    let mine = LocalPayment::new(item.amount())
-                        .status(item.status.clone())
+                    let mine = LocalPayment::new(item.amount(), item.status.clone())
                         .refunded(refunded);
                     (item.invoice_id.clone(), mine)
                 })
@@ -1071,7 +1087,7 @@ mod tests {
             for item in &dropped {
                 local.remove(&item.invoice_id);
             }
-            local.insert(id("never-paid"), LocalPayment::new(uah(1)));
+            local.insert(id("never-paid"), LocalPayment::new(uah(1), InvoiceStatus::Success));
             let report = reconcile(&statement, &local);
             prop_assert_eq!(report.only_remote, dropped);
             prop_assert_eq!(report.only_local, vec![id("never-paid")]);

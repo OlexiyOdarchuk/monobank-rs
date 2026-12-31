@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use monobank_core::ApiRequest;
+use monobank_core::{ApiRequest, Call};
 use serde::{Deserialize, Serialize};
 
 use crate::answer;
@@ -169,13 +169,19 @@ monobank_core::endpoints! {
     ///   or the client is in test mode and did not opt out with
     ///   [`allow_split_on_test_token`](crate::ClientBuilder::allow_split_on_test_token);
     ///   nothing was sent.
+    /// - [`Error::Decode`](crate::Error::Decode): also an answer about another receiver.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[guard(guard_split("split_receiver"))]
     #[doc(alias = "/api/merchant/split-receiver/get-by-id")]
     pub fn split_receiver(&self, receiver: &SplitReceiverId) -> SplitReceiverDetails {
         require_id(receiver.as_str(), "the split receiver id is empty")?;
-        answer::json(ApiRequest::get(BY_ID).query("splitReceiverId", receiver.as_str()))
+        let api = ApiRequest::get(BY_ID).query("splitReceiverId", receiver.as_str());
+        Call::json_about(
+            api,
+            receiver.as_str(),
+            |answer: &SplitReceiverDetails| answer.id.as_str(),
+            "another split receiver",
+        )
     }
 }

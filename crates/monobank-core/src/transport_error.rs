@@ -153,6 +153,27 @@ impl TransportError {
         self.kind.retryable && (replay_safe || (self.is_connect() && !self.is_timeout()))
     }
 
+    /// Whether waiting cannot cure the failure: the host's certificate is refused, the TLS
+    /// handshake fails for what the two sides are (not TLS at all, no common version), the
+    /// request or the HTTP client could not be built, or the answer came from another URL.
+    ///
+    /// False for everything that may pass: a name that does not resolve now, a refused or
+    /// broken connection (in the handshake too), a timeout, a body that broke off, a failure
+    /// inside the server. A TLS failure that is not known for certain counts as one that
+    /// may pass.
+    ///
+    /// Internal to the SDK's crates (the invoice poll of acquiring): the rules may change.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_permanent(&self) -> bool {
+        let source = self.source.as_deref();
+        !self.kind.body
+            && !self.kind.timeout
+            && (self.kind.setup
+                || self.kind.redirected
+                || source.is_some_and(|source| tls_failed(source)))
+    }
+
     /// From reqwest, for a failure before the answer's status arrived (sending, or
     /// building the client). Without the URL: it can hold ids and query strings, and
     /// the `Display` of a reqwest error prints it.
@@ -442,6 +463,184 @@ impl core::error::Error for TransportError {
     }
 }
 
+/// Whether a TLS error that a wait cannot cure is among the causes of `error`.
+fn tls_failed(error: &(dyn core::error::Error + 'static)) -> bool {
+    core::iter::successors(Some(error), |error| cause(*error)).any(|error| {
+        #[cfg(feature = "rustls")]
+        if let Some(error) = error.downcast_ref::<rustls::Error>() {
+            return rustls_failed(error);
+        }
+        #[cfg(all(feature = "native-tls", feature = "std"))]
+        if let Some(error) = error.downcast_ref::<native_tls::Error>() {
+            return if cfg!(any(windows, target_vendor = "apple")) {
+                system_tls_failed(&std::format!("{error:?}"))
+            } else {
+                openssl_failed(&std::format!("{error}"))
+            };
+        }
+        // ureq's own words: a host name or a setting TLS does not take.
+        #[cfg(feature = "blocking")]
+        if let Some(ureq::Error::Tls(_)) = error.downcast_ref::<ureq::Error>() {
+            return true;
+        }
+        let _ = error;
+        false
+    })
+}
+
+/// OpenSSL's reasons (`ssl/ssl_err.c`, in the words of 1.1 and 3) that come from what the
+/// two sides are. Only what is listed counts: a broken connection, a server that ended the
+/// handshake and a reason not known here may pass.
+#[cfg(all(feature = "native-tls", feature = "std"))]
+fn openssl_failed(text: &str) -> bool {
+    const REASONS: [&str; 25] = [
+        "certificate verify failed",
+        "wrong version number",
+        "unknown protocol",
+        "unsupported protocol",
+        "http request",
+        "packet length too long",
+        "no protocols available",
+        "no ciphers available",
+        "alert handshake failure",
+        "alert protocol version",
+        "alert insufficient security",
+        "alert no certificate",
+        "alert bad certificate",
+        "alert unsupported certificate",
+        "alert certificate revoked",
+        "alert certificate expired",
+        "alert certificate unknown",
+        "alert certificate required",
+        "alert unknown ca",
+        "alert access denied",
+        "alert unrecognized name",
+        "alert missing extension",
+        "alert unsupported extension",
+        "alert no application protocol",
+        "alert no renegotiation",
+    ];
+    let text = text.to_ascii_lowercase();
+    // `tlsv1 unrecognized name` and a few others have no `alert` in 1.1.
+    let text = text
+        .replace("tlsv1 alert ", "alert ")
+        .replace("tlsv1 ", "alert ");
+    REASONS.iter().any(|reason| text.contains(reason))
+}
+
+/// The codes of Windows (`SChannel`) and macOS (Secure Transport) that come from what the
+/// two sides are. Read from the `Debug` text (`code: -9807`): native-tls gives them no
+/// other way, and the messages are in the user's language. Only what is listed counts, as
+/// in [`openssl_failed`].
+#[cfg(all(feature = "native-tls", feature = "std"))]
+fn system_tls_failed(debug: &str) -> bool {
+    let code = debug.split_once("code: ").and_then(|(_, rest)| {
+        let end = rest
+            .find(|c: char| c != '-' && !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest.get(..end)?.parse::<i32>().ok()
+    });
+    let Some(code) = code else { return false };
+    match code {
+        // Secure Transport (`SecureTransport.h`): not TLS or no common version; the
+        // server's certificate; the server's alerts about ours, the version or a cipher.
+        -9801..=-9800
+        | -9808..=-9807
+        | -9815..=-9812
+        | -9829..=-9824
+        | -9832..=-9831
+        | -9837..=-9836
+        | -9843
+        // What it says of an answer in plain HTTP: errSSLPeerRecordOverflow.
+        | -9847
+        // The verdict on the certificate (`SecBase.h`): host name, expired, not yet valid,
+        // revoked, not trusted.
+        | -67602
+        | -67820..=-67818
+        | -67843 => true,
+        // The bits of an `HRESULT` (`winerror.h`).
+        _ => matches!(
+            code.cast_unsigned(),
+            // SEC_E_UNSUPPORTED_FUNCTION (no common version), INVALID_TOKEN (not TLS),
+            // WRONG_PRINCIPAL, UNTRUSTED_ROOT, CERT_UNKNOWN, CERT_EXPIRED,
+            // ALGORITHM_MISMATCH, CERT_WRONG_USAGE. Not ILLEGAL_MESSAGE: it stands for the
+            // alert user_canceled as well as for handshake_failure.
+            0x8009_0302
+                | 0x8009_0308
+                | 0x8009_0322
+                | 0x8009_0325
+                | 0x8009_0327..=0x8009_0328
+                | 0x8009_0331
+                | 0x8009_0349
+                // CRYPT_E_REVOKED, and the CERT_E_* verdicts.
+                | 0x8009_2010
+                | 0x800B_0101..=0x800B_0114
+        ),
+    }
+}
+
+/// The next error in the chain. `source()` of an `io::Error` and of ureq's skips the error
+/// inside it, which is the one that says what failed.
+fn cause<'a>(
+    error: &'a (dyn core::error::Error + 'static),
+) -> Option<&'a (dyn core::error::Error + 'static)> {
+    #[cfg(feature = "std")]
+    if let Some(inner) = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::get_ref)
+    {
+        return Some(inner);
+    }
+    #[cfg(feature = "blocking")]
+    match error.downcast_ref::<ureq::Error>() {
+        Some(ureq::Error::Io(inner)) => return Some(inner),
+        #[cfg(feature = "rustls")]
+        Some(ureq::Error::Rustls(inner)) => return Some(inner),
+        #[cfg(feature = "native-tls")]
+        Some(ureq::Error::NativeTls(inner)) => return Some(inner),
+        _ => {}
+    }
+    error.source()
+}
+
+/// The errors of rustls that come from what the two sides are. Not among them: a record
+/// damaged on the way, an alert about a failure inside the server.
+#[cfg(feature = "rustls")]
+fn rustls_failed(error: &rustls::Error) -> bool {
+    use rustls::AlertDescription as A;
+    use rustls::Error as E;
+    match error {
+        E::InvalidCertificate(_)
+        | E::NoCertificatesPresented
+        | E::UnsupportedNameType
+        | E::InvalidMessage(_)
+        | E::InappropriateMessage { .. }
+        | E::InappropriateHandshakeMessage { .. }
+        | E::PeerIncompatible(_)
+        | E::NoApplicationProtocol => true,
+        E::AlertReceived(alert) => matches!(
+            alert,
+            A::HandshakeFailure
+                | A::NoCertificate
+                | A::BadCertificate
+                | A::UnsupportedCertificate
+                | A::CertificateRevoked
+                | A::CertificateExpired
+                | A::CertificateUnknown
+                | A::UnknownCA
+                | A::AccessDenied
+                | A::ProtocolVersion
+                | A::InsufficientSecurity
+                | A::MissingExtension
+                | A::UnsupportedExtension
+                | A::UnrecognisedName
+                | A::CertificateRequired
+                | A::NoApplicationProtocol
+        ),
+        _ => false,
+    }
+}
+
 /// The error of looking up a host name or of connecting, inside the `io::Error` ureq
 /// carries it in, so [`TransportError::from_ureq`] knows that nothing was sent.
 #[cfg(feature = "blocking")]
@@ -594,6 +793,224 @@ mod tests {
         };
         assert!(!error.is_retryable(false));
         assert!(error.is_retryable(true));
+    }
+
+    /// OpenSSL's own words, of 1.1 and 3.
+    #[cfg(feature = "native-tls")]
+    #[test]
+    fn an_openssl_failure_is_permanent_only_when_it_is_known() {
+        for text in [
+            "error:1416F086:SSL routines:tls_process_server_certificate:certificate verify failed:ssl/statem/statem_clnt.c:1919: (self signed certificate)",
+            "error:0A00010B:SSL routines:ssl3_get_record:wrong version number:ssl/record/ssl3_record.c:354:",
+            "error:0A000410:SSL routines:ssl3_read_bytes:sslv3 alert handshake failure:ssl/record/rec_layer_s3.c:1605:SSL alert number 40",
+            "error:0A000410:SSL routines:ssl3_read_bytes:ssl/tls alert handshake failure:ssl/record/rec_layer_s3.c:909:SSL alert number 40",
+            "error:14094458:SSL routines:ssl3_read_bytes:tlsv1 unrecognized name:ssl/record/rec_layer_s3.c:1544:SSL alert number 112",
+        ] {
+            assert!(openssl_failed(text), "{text}");
+        }
+        for text in [
+            "unexpected EOF",
+            "error:0A000126:SSL routines:ssl3_read_n:unexpected eof while reading:ssl/record/rec_layer_s3.c:303:",
+            "the SSL session has been shut down",
+            "error:14094438:SSL routines:ssl3_read_bytes:tlsv1 alert internal error:ssl/record/rec_layer_s3.c:1544:SSL alert number 80",
+            "error:1409445A:SSL routines:ssl3_read_bytes:tlsv1 alert user cancelled:ssl/record/rec_layer_s3.c:1544:SSL alert number 90",
+            "Connection reset by peer (os error 104)",
+            "something new",
+        ] {
+            assert!(!openssl_failed(text), "{text}");
+        }
+    }
+
+    /// The values of `SecureTransport.h`, `SecBase.h` and `winerror.h`.
+    #[cfg(feature = "native-tls")]
+    #[test]
+    fn a_failure_of_the_system_s_tls_is_permanent_only_when_it_is_known() {
+        for code in [
+            -9800,          // errSSLProtocol
+            -9807,          // errSSLXCertChainInvalid
+            -9824,          // errSSLPeerHandshakeFail
+            -9843,          // errSSLHostNameMismatch
+            -9847,          // errSSLPeerRecordOverflow
+            -67_843,        // errSecNotTrusted
+            -2_146_893_048, // SEC_E_INVALID_TOKEN
+            -2_146_893_019, // SEC_E_UNTRUSTED_ROOT
+            -2_146_762_487, // CERT_E_UNTRUSTEDROOT
+        ] {
+            assert!(system_tls_failed(&format!(
+                "Error {{ code: {code}, message: \"x\" }}"
+            )));
+        }
+        for code in [
+            -9805,          // errSSLClosedGraceful
+            -9806,          // errSSLClosedAbort
+            -9816,          // errSSLClosedNoNotify
+            -9838,          // errSSLPeerInternalError
+            -9839,          // errSSLPeerUserCancelled
+            -2_146_893_052, // SEC_E_INTERNAL_ERROR
+            -2_146_893_018, // SEC_E_ILLEGAL_MESSAGE
+            10_054,         // WSAECONNRESET
+        ] {
+            assert!(!system_tls_failed(&format!(
+                "Os {{ code: {code}, kind: Other }}"
+            )));
+        }
+        assert!(!system_tls_failed("Custom { kind: UnexpectedEof }"));
+    }
+
+    /// Real handshakes against a server that reads the `ClientHello` and answers with raw
+    /// bytes, with each TLS library in both HTTP clients.
+    #[cfg(any(feature = "rustls", feature = "native-tls"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_handshake_that_ends_early_is_permanent_only_for_a_reason_that_stays() {
+        use std::io::{Read as _, Write as _};
+
+        // An alert record: its type, the version, the length, the level, the code.
+        let alert = |level, code| Some(vec![21, 3, 3, 0, 2, level, code]);
+        for (what, answer, permanent) in [
+            (
+                "plain HTTP",
+                Some(b"HTTP/1.1 400 Bad Request\r\n\r\n".to_vec()),
+                true,
+            ),
+            ("handshake_failure", alert(2, 40), true),
+            ("internal_error", alert(2, 80), false),
+            ("user_canceled", alert(2, 90), false),
+            ("close_notify", alert(1, 0), false),
+            ("closed", None, false),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("https://{}/", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { return };
+                    let _ = stream.set_read_timeout(Some(core::time::Duration::from_millis(500)));
+                    // All of the hello, so that closing does not reset the connection.
+                    let mut head = [0; 5];
+                    if stream.read_exact(&mut head).is_err() {
+                        continue;
+                    }
+                    let mut hello = vec![0; usize::from(head[3]) << 8 | usize::from(head[4])];
+                    let _ = stream.read_exact(&mut hello);
+                    if let Some(answer) = &answer {
+                        let _ = stream.write_all(answer);
+                    }
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    let _ = stream.read(&mut head);
+                }
+            });
+            let builder = || reqwest::Client::builder().no_proxy();
+            let clients = [
+                #[cfg(feature = "rustls")]
+                ("rustls", builder().tls_backend_rustls()),
+                #[cfg(feature = "native-tls")]
+                ("native-tls", builder().tls_backend_native()),
+            ];
+            // Windows has one code for this alert and for user_canceled.
+            let in_doubt = cfg!(windows) && what == "handshake_failure";
+            for (tls, client) in clients {
+                let permanent = permanent && !(in_doubt && tls == "native-tls");
+                let error = client.build().unwrap().get(&url).send().await.unwrap_err();
+                let error = TransportError::from_reqwest(error);
+                assert_eq!(error.is_permanent(), permanent, "{what}, {tls}: {error:?}");
+            }
+            #[cfg(feature = "blocking")]
+            {
+                use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+                let providers = [
+                    #[cfg(feature = "rustls")]
+                    TlsProvider::Rustls,
+                    #[cfg(feature = "native-tls")]
+                    TlsProvider::NativeTls,
+                ];
+                for provider in providers {
+                    let permanent =
+                        permanent && !(in_doubt && matches!(provider, TlsProvider::NativeTls));
+                    let url = url.clone();
+                    let error = tokio::task::spawn_blocking(move || {
+                        let agent = ureq::Agent::config_builder()
+                            .proxy(None)
+                            .tls_config(
+                                TlsConfig::builder()
+                                    .provider(provider)
+                                    .root_certs(RootCerts::PlatformVerifier)
+                                    .build(),
+                            )
+                            .build()
+                            .new_agent();
+                        agent.get(&url).call().unwrap_err()
+                    })
+                    .await
+                    .unwrap();
+                    let error = TransportError::from_ureq(error);
+                    assert_eq!(
+                        error.is_permanent(),
+                        permanent,
+                        "{what}, {provider:?}: {error:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Each as the two HTTP libraries carry it: inside an `io::Error`.
+    #[cfg(all(feature = "blocking", feature = "rustls"))]
+    #[test]
+    fn a_tls_failure_is_permanent_unless_the_connection_broke() {
+        use rustls::{AlertDescription, CertificateError, Error as Tls, InvalidMessage};
+        use std::io::{Error as Io, ErrorKind};
+        let of = |tls: Tls| {
+            let error = Io::new(ErrorKind::InvalidData, tls);
+            TransportError::from_ureq(ureq::Error::Io(error)).is_permanent()
+        };
+        for tls in [
+            Tls::InvalidCertificate(CertificateError::UnknownIssuer),
+            Tls::InvalidCertificate(CertificateError::Expired),
+            Tls::InvalidMessage(InvalidMessage::InvalidContentType),
+            Tls::AlertReceived(AlertDescription::ProtocolVersion),
+            Tls::AlertReceived(AlertDescription::HandshakeFailure),
+        ] {
+            assert!(of(tls.clone()), "{tls:?}");
+            assert!(TransportError::from_ureq(ureq::Error::Rustls(tls)).is_permanent());
+        }
+        for tls in [
+            Tls::AlertReceived(AlertDescription::InternalError),
+            Tls::DecryptError,
+        ] {
+            assert!(!of(tls.clone()), "{tls:?}");
+        }
+        // The same failure while a body was read: the host was fine before it.
+        let tls = Tls::InvalidMessage(InvalidMessage::InvalidContentType);
+        let body = TransportError::from_ureq_body(Io::new(ErrorKind::InvalidData, tls));
+        assert!(!body.is_permanent());
+    }
+
+    #[cfg(feature = "blocking")]
+    #[test]
+    fn what_may_pass_is_not_permanent_and_what_cannot_be_sent_is() {
+        use std::io::{Error as Io, ErrorKind};
+        let of = |error| TransportError::from_ureq(error).is_permanent();
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionReset,
+            ErrorKind::UnexpectedEof,
+            ErrorKind::TimedOut,
+        ] {
+            assert!(!of(ureq::Error::Io(Io::from(kind))), "{kind:?}");
+            let marked = NotSent::connect(Io::from(kind));
+            assert!(!of(ureq::Error::Io(marked)), "{kind:?}");
+        }
+        assert!(!of(ureq::Error::HostNotFound));
+        assert!(!of(ureq::Error::ConnectionFailed));
+        assert!(!of(ureq::Error::Timeout(ureq::Timeout::Connect)));
+        assert!(of(ureq::Error::BadUri("x".to_owned())));
+        assert!(of(ureq::Error::Tls("not a host name")));
+    }
+
+    #[tokio::test]
+    async fn a_url_that_no_request_can_have_is_permanent() {
+        let error = reqwest::Client::new().get("no url").send().await;
+        let error = TransportError::from_reqwest(error.unwrap_err());
+        assert!(error.is_permanent(), "{error:?}");
     }
 
     #[test]

@@ -328,7 +328,7 @@ async fn cancel_invoice_partial_sends_amount_and_items() {
             FiscalItem::new("Табуретка", Decimal::from(1), 2100, "stool")
                 .split_receiver(SplitReceiverId::new("sr_1")),
         );
-    client.cancel_invoice(&request).await.unwrap();
+    let _ = client.cancel_invoice(&request).await.unwrap();
 
     assert_eq!(
         body(&only_request(&server).await),

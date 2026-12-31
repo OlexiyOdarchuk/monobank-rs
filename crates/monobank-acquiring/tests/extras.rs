@@ -444,7 +444,7 @@ async fn pos_cancel_sends_the_language_and_status_decodes() {
         .pos_cancel(&PosCancelRequest::new(Rrn::new("060189181768"), 4200))
         .await
         .unwrap();
-    client
+    let _ = client
         .pos_cancel(&PosCancelRequest::new(Rrn::new("060189181768"), 100).language(PosLanguage::En))
         .await
         .unwrap();

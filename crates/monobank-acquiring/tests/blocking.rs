@@ -378,12 +378,14 @@ async fn the_cms_headers_go_with_the_same_calls() {
     let request = InvoiceRequest::new(uah(4200));
     async_client.create_invoice(&request).await.unwrap();
     async_client
-        .invoice_status(&InvoiceId::new("i"))
+        .invoice_status(&InvoiceId::new("p2_9ZgpZVsl3"))
         .await
         .unwrap();
     off_runtime(move || {
         client.create_invoice(&request).unwrap();
-        client.invoice_status(&InvoiceId::new("i")).unwrap();
+        client
+            .invoice_status(&InvoiceId::new("p2_9ZgpZVsl3"))
+            .unwrap();
     })
     .await;
     let requests = server.received_requests().await.unwrap();
