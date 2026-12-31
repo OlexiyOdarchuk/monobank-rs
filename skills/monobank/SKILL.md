@@ -84,9 +84,9 @@ goes into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`. More: `references
    account's. See `references/personal.md`.
 4. **Retries.** The SDK repeats only requests that cannot do the work twice (reads, or calls with an
    idempotency key). After a failed payment call, read its state before sending it again. A
-   `Decode` error on a mutating call means it succeeded.
-5. **Verify every webhook** before acting on it, answer `200` fast (the bank waits 5 s, then retries
-   after 60 s and 600 s), and make handling idempotent. Never trust a webhook body without its
+   `Decode` error on a call that changes something does not mean it failed: it may have been done.
+5. **Verify every webhook** before acting on it, answer `200` fast (the personal API waits 5 s, then
+   retries after 60 s and 600 s), and make handling idempotent. Never trust a webhook body without its
    signature. See `references/webhooks.md`.
 6. **Never log tokens or personal data**: tokens, names, IBANs, card numbers, statement
    descriptions and comments. Keep tokens in `Secret` and read them from the environment. Printing

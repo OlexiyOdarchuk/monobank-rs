@@ -37,8 +37,10 @@ counts when it names the item as code or shows an example region that does.
 | `Client::submerchants` | pure, async, blocking | `GET /api/merchant/submerchant/list` | guides/acquiring/merchant, guides/acquiring/testing | guides/acquiring/merchant, guides/acquiring/testing | acquiring_merchant | references/acquiring.md |
 | `Client::create_subscription` | pure, async, blocking | `POST /api/merchant/subscription/create` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
 | `Client::cancel_subscription` | pure, async, blocking | `POST /api/merchant/subscription/edit` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
-| `Client::subscriptions` | pure, async, blocking | `GET /api/merchant/subscription/list` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
-| `Client::subscription_payments` | pure, async, blocking | `GET /api/merchant/subscription/payments` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
+| `Client::subscriptions` | pure, async, blocking | `GET /api/merchant/subscription/list` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | **none** | references/acquiring.md |
+| `Client::subscriptions_stream` | async, blocking | `GET /api/merchant/subscription/list` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
+| `Client::subscription_payments` | pure, async, blocking | `GET /api/merchant/subscription/payments` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | **none** | references/acquiring.md |
+| `Client::subscription_payments_stream` | async, blocking | `GET /api/merchant/subscription/payments` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
 | `Client::remove_subscription` | pure, async, blocking | `POST /api/merchant/subscription/remove` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
 | `Client::subscription_status` | pure, async, blocking | `GET /api/merchant/subscription/status` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
 | `Client::t2p_terminals` | pure, async, blocking | `GET /api/merchant/t2p/terminal/list` | guides/acquiring/merchant | guides/acquiring/merchant | acquiring_merchant | references/acquiring.md |
@@ -86,7 +88,7 @@ counts when it names the item as code or shows an example region that does.
 
 | Call | Forms | Request | Page (uk) | Page (en) | Example | Skill |
 |---|---|---|---|---|---|---|
-| `Client::register` | pure, async, blocking | `POST /personal/auth/registration` | guides/corporate/provider | guides/corporate/provider | corporate_provider | references/corporate.md |
+| `Client::register` | pure, async, blocking | `POST /personal/auth/registration` | guides/corporate/provider | guides/corporate/provider | corporate_provider | references/corporate.md, references/webhooks.md |
 | `Client::cancel_registration` | pure, async, blocking | `POST /personal/auth/registration/cancel` | guides/corporate/provider | guides/corporate/provider | corporate_provider | references/corporate.md |
 | `Client::registration_status` | pure, async, blocking | `POST /personal/auth/registration/status` | guides/corporate/provider | guides/corporate/provider | corporate_provider | references/corporate.md |
 | `Client::access_status` | pure, async, blocking | `GET /personal/auth/request` | guides/corporate/client-access, guides/laravel/corporate-and-openbanking | guides/corporate/client-access, guides/laravel/corporate-and-openbanking | corporate_access, providers_app | references/corporate.md |
@@ -101,14 +103,14 @@ counts when it names the item as code or shows an example region that does.
 | `Client::cancel_rename` | pure, async, blocking | `POST /personal/corp/rename/cancel` | guides/corporate/provider | guides/corporate/provider | corporate_provider | references/corporate.md |
 | `Client::settings` | pure, async, blocking | `GET /personal/corp/settings` | guides/corporate/provider | guides/corporate/provider | corporate_provider | references/corporate.md |
 | `Client::update` | pure, async, blocking | `POST /personal/corp/update` | guides/corporate/provider | guides/corporate/provider | corporate_provider | references/corporate.md |
-| `Client::delete_webhook` | pure, async, blocking | `POST /personal/corp/webhook` | guides/corporate/client-access, guides/corporate/provider | guides/corporate/client-access, guides/corporate/provider | corporate_provider | references/corporate.md |
-| `Client::set_webhook` | pure, async, blocking | `POST /personal/corp/webhook` | guides/corporate/client-access, guides/corporate/provider, start/choosing-an-api | guides/corporate/client-access, guides/corporate/provider, start/choosing-an-api | corporate_provider | references/corporate.md |
+| `Client::delete_webhook` | pure, async, blocking | `POST /personal/corp/webhook` | guides/corporate/client-access, guides/corporate/provider | guides/corporate/client-access, guides/corporate/provider | corporate_provider | references/corporate.md, references/webhooks.md |
+| `Client::set_webhook` | pure, async, blocking | `POST /personal/corp/webhook` | guides/corporate/client-access, guides/corporate/provider, start/choosing-an-api | guides/corporate/client-access, guides/corporate/provider, start/choosing-an-api | corporate_provider | references/corporate.md, references/webhooks.md |
 | `Client::cancel_signature` | pure, async, blocking | `DELETE /personal/signature/cancel` | guides/corporate/signature | guides/corporate/signature | corporate_signature | references/corporate.md |
 | `Client::create_signature` | pure, async, blocking | `POST /personal/signature/create` | guides/corporate/signature | guides/corporate/signature | corporate_signature | SKILL.md, references/corporate.md |
 | `Client::signature_status` | pure, async, blocking | `GET /personal/signature/status` | guides/corporate/signature | guides/corporate/signature | corporate_signature | references/corporate.md |
-| `Client::statement` | pure, async, blocking | `GET /personal/statement/{account}/{from}/{to}` | guides/corporate/client-access | guides/corporate/client-access | corporate_access | SKILL.md, references/corporate.md |
+| `Client::statement` | pure, async, blocking | `GET /personal/statement/{account}/{from}/{to}` | guides/corporate/client-access | guides/corporate/client-access | corporate_access | SKILL.md, references/corporate.md, references/webhooks.md |
 | `Client::statement_iter` | blocking | `GET /personal/statement/{account}/{from}/{to}` | **none** | **none** | **none** | SKILL.md |
-| `Client::statement_stream` | async | `GET /personal/statement/{account}/{from}/{to}` | guides/corporate/client-access | guides/corporate/client-access | corporate_access | SKILL.md, references/corporate.md |
+| `Client::statement_stream` | async | `GET /personal/statement/{account}/{from}/{to}` | guides/corporate/client-access | guides/corporate/client-access | corporate_access | SKILL.md, references/corporate.md, references/webhooks.md |
 
 ### monobank-installment
 
@@ -179,7 +181,7 @@ counts when it names the item as code or shows an example region that does.
 
 | Crate | Calls | On a page | In an example |
 |---|---|---|---|
-| monobank-acquiring | 37 | 37 | 36 |
+| monobank-acquiring | 39 | 39 | 36 |
 | monobank-business | 30 | 30 | 29 |
 | monobank-corporate | 23 | 22 | 20 |
 | monobank-installment | 16 | 13 | 13 |
@@ -194,7 +196,7 @@ counts when it names the item as code or shows an example region that does.
 | monobank-acquiring | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | **none** | SKILL.md |
 | monobank-acquiring | `calls` | start/introduction | start/introduction | **none** | SKILL.md |
 | monobank-acquiring | `error_code` | guides/acquiring/qr-desk, solutions/error-codes | guides/acquiring/qr-desk, solutions/error-codes | errors | references/errors-and-limits.md |
-| monobank-acquiring | `invoice` | guides/acquiring/accept-payment, guides/acquiring/split, guides/acquiring/testing, guides/acquiring/wait-for-status, guides/laravel/acquiring, guides/laravel/monobank-laravel, start/testkit | guides/acquiring/accept-payment, guides/acquiring/split, guides/acquiring/testing, guides/acquiring/wait-for-status, guides/laravel/acquiring, guides/laravel/monobank-laravel, start/testkit | acquiring_app, acquiring_axum, acquiring_by_hand, acquiring_direct, acquiring_hold, acquiring_poll, acquiring_qr, acquiring_reconcile, acquiring_refund, acquiring_split_live, acquiring_wallet, guide, offline, webhooks_actix | **none** |
+| monobank-acquiring | `invoice` | guides/acquiring/accept-payment, guides/acquiring/split, guides/acquiring/testing, guides/acquiring/wait-for-status, guides/laravel/acquiring, start/testkit | guides/acquiring/accept-payment, guides/acquiring/split, guides/acquiring/testing, guides/acquiring/wait-for-status, guides/laravel/acquiring, start/testkit | acquiring_app, acquiring_axum, acquiring_by_hand, acquiring_direct, acquiring_hold, acquiring_poll, acquiring_qr, acquiring_reconcile, acquiring_refund, acquiring_split_live, acquiring_wallet, guide, offline | **none** |
 | monobank-acquiring | `merchant` | guides/acquiring/merchant, guides/acquiring/qr-desk | guides/acquiring/merchant, guides/acquiring/qr-desk | acquiring_qr, acquiring_reconcile, acquiring_wallet | **none** |
 | monobank-acquiring | `monopay` | guides/acquiring/monopay-button, guides/acquiring/receipts | guides/acquiring/monopay-button, guides/acquiring/receipts | acquiring_monopay | **none** |
 | monobank-acquiring | `order` | guides/acquiring/refunds, guides/acquiring/split, guides/acquiring/testing | guides/acquiring/refunds, guides/acquiring/split, guides/acquiring/testing | acquiring_app, acquiring_axum, acquiring_direct, acquiring_hold, acquiring_qr, acquiring_refund, acquiring_split_live, acquiring_wallet, offline | references/acquiring.md |
@@ -217,7 +219,7 @@ counts when it names the item as code or shows an example region that does.
 | monobank-business | `webhook` | guides/business/webhook, guides/laravel/monobank-laravel, guides/laravel/own-services, start/testkit | guides/business/webhook, guides/laravel/monobank-laravel, guides/laravel/own-services, start/testkit | business_app, business_webhook, offline, web_actix, web_axum, webhooks_actix | SKILL.md, references/business.md, references/laravel.md |
 | monobank-business | `webhooks` | guides/business/webhook, guides/laravel/monobank-laravel | guides/business/webhook, guides/laravel/monobank-laravel | business_app | SKILL.md, references/laravel.md |
 | monobank-core | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | blocking | SKILL.md |
-| monobank-core | `report` | guides/business/webhook, guides/personal/client-info, guides/personal/jar-payments, solutions/errors-and-retries | guides/business/webhook, guides/personal/client-info, guides/personal/jar-payments, solutions/errors-and-retries | installment_guarantee, jar_payments | references/webhooks.md |
+| monobank-core | `report` | guides/acquiring/accept-payment, guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/jar-payments, solutions/errors-and-retries | guides/acquiring/accept-payment, guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/jar-payments, solutions/errors-and-retries | acquiring_by_hand, installment_guarantee, jar_payments, webhooks_actix | references/webhooks.md |
 | monobank-core | `serde_helpers` | **none** | **none** | **none** | **none** |
 | monobank-core | `serde_helpers::string_or_number` | **none** | **none** | **none** | **none** |
 | monobank-core | `serde_helpers::string_or_number_option` | **none** | **none** | **none** | **none** |
@@ -229,13 +231,13 @@ counts when it names the item as code or shows an example region that does.
 | monobank-corporate | `blocking` | start/introduction | start/introduction | **none** | SKILL.md |
 | monobank-corporate | `calls` | start/introduction | start/introduction | **none** | SKILL.md |
 | monobank-corporate | `signature` | guides/corporate/signature | guides/corporate/signature | corporate_signature | references/corporate.md |
-| monobank-corporate | `webhook` | guides/corporate/client-access, guides/corporate/provider, guides/laravel/monobank-laravel, guides/laravel/own-services, start/testkit | guides/corporate/client-access, guides/corporate/provider, guides/laravel/monobank-laravel, guides/laravel/own-services, start/testkit | corporate_provider, offline | SKILL.md, references/corporate.md |
+| monobank-corporate | `webhook` | guides/corporate/client-access, guides/corporate/provider, guides/laravel/monobank-laravel, guides/laravel/own-services, start/testkit | guides/corporate/client-access, guides/corporate/provider, guides/laravel/monobank-laravel, guides/laravel/own-services, start/testkit | corporate_provider, offline | SKILL.md, references/corporate.md, references/webhooks.md |
 | monobank-installment | `blocking` | start/introduction | start/introduction | **none** | SKILL.md |
 | monobank-installment | `calls` | start/introduction | start/introduction | **none** | SKILL.md |
 | monobank-installment | `guarantee` | guides/installment/guarantee | guides/installment/guarantee | installment_guarantee | references/installment.md |
 | monobank-installment | `order` | guides/laravel/installment | guides/laravel/installment | installment_app, installment_lifecycle, installment_order, installment_qr_cart, offline | **none** |
 | monobank-installment | `qr` | **none** | **none** | installment_qr_cart | **none** |
-| monobank-installment | `report` | guides/personal/client-info | guides/personal/client-info | installment_guarantee | **none** |
+| monobank-installment | `report` | guides/personal/client-info | guides/personal/client-info | installment_guarantee, webhooks_actix | **none** |
 | monobank-installment | `validate` | **none** | **none** | **none** | **none** |
 | monobank-installment | `webhook` | guides/installment/lifecycle, guides/installment/order, guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, start/testkit | guides/installment/lifecycle, guides/installment/order, guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, start/testkit | installment_by_hand, installment_lifecycle, offline, webhooks_actix | SKILL.md, references/installment.md, references/laravel.md |
 | monobank-laravel | `webhook` | guides/laravel/monobank-laravel, guides/laravel/own-services | guides/laravel/monobank-laravel, guides/laravel/own-services | acquiring_by_hand, business_app, guide, installment_by_hand, own_services, personal_app, personal_by_hand | SKILL.md, references/laravel.md, references/webhooks.md |
@@ -248,7 +250,7 @@ counts when it names the item as code or shows an example region that does.
 | monobank-personal | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | blocking | SKILL.md |
 | monobank-personal | `calls` | start/introduction | start/introduction | relay_pull | SKILL.md |
 | monobank-personal | `jar` | guides/laravel/monobank-laravel, guides/personal/client-info, guides/personal/jar-payments, guides/personal/jars, start/choosing-an-api | guides/laravel/monobank-laravel, guides/personal/client-info, guides/personal/jar-payments, guides/personal/jars, start/choosing-an-api | jar_payments, jar_progress | SKILL.md, references/personal.md |
-| monobank-personal | `payment` | solutions/webhooks-in-production | solutions/webhooks-in-production | personal_payment, web_actix, web_axum | references/webhooks.md |
+| monobank-personal | `payment` | **none** | **none** | personal_payment, web_actix, web_axum | **none** |
 | monobank-personal | `webhook` | guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, guides/personal/webhook-relay, solutions/webhooks-in-production, start/testkit | guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, guides/personal/webhook-relay, solutions/webhooks-in-production, start/testkit | guide, jar_payments, offline, own_services, personal_app, personal_by_hand, personal_webhook, relay_pull, web_actix, web_axum, webhook_dedup, webhook_relay, webhooks_actix | SKILL.md, references/personal.md, references/webhooks.md |
 | monobank-personal | `webhook::relay` | guides/personal/webhook-relay, solutions/web-frameworks | guides/personal/webhook-relay, solutions/web-frameworks | personal_webhook, web_actix, web_axum, webhook_relay | references/webhooks.md |
 | monobank-testkit | `fixtures` | start/testkit | start/testkit | relay_pull | **none** |
