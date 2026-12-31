@@ -5,7 +5,8 @@
   message, and the text says that the return may have been accepted and what to read.
 - **Breaking:** `result_callback` of an installment order and of a QR cart must be an `https`
   URL that a parser reads as written (plain `http` only to this machine); otherwise nothing is
-  sent.
+  sent. `allow_insecure_result_callback(true)` on the request allows plain `http` for
+  development.
 - `confirm_order` and `reject_order` answered with the state of another order are
   `Error::Decode`, whose text says that the action may have been done.
 - **Breaking:** `monobank_installment::BankTime` is `#[non_exhaustive]`.

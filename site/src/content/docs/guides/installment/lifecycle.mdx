@@ -80,6 +80,8 @@ cargo run -p monobank --features installment --example installment_lifecycle -- 
 Адресу задають у `result_callback` під час створення замовлення. Банк надсилає колбек, коли
 покупець прийняв пропозицію і коли замовлення не вдалося; решту станів видно лише опитуванням.
 Адреса має бути `https` (`http` лише для `localhost`), інакше SDK нічого не надсилає.
+Для розробки в запиті є `.allow_insecure_result_callback(true)`: тоді дозволено простий `http` до
+іншої машини, а ідентифікатор замовлення, його стан і підпис ідуть мережею незашифрованими.
 
 <Example example="monobank/installment_lifecycle#callback" />
 

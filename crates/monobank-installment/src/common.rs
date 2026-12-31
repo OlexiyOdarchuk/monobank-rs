@@ -120,11 +120,11 @@ pub(crate) fn require_id(value: &str, what: &'static str) -> Result<()> {
 /// Refuses a `result_callback` before anything is sent, by the rule of the other URLs the
 /// bank calls: `https`, plain `http` only to this machine (for local tests), a host, and
 /// nothing a parser would read another way than it is written, as the bank gets the text.
-/// Messages never quote the URL past its origin.
+/// `allow_insecure` lifts the rule about `https` only. The errors do not hold the URL.
 ///
 /// Without `std` there is no URL parser (url does not build for every chip): only a plain
 /// ASCII host and a possible port pass, and the bank checks the rest.
-pub(crate) fn check_callback_url(url: &str) -> Result<()> {
+pub(crate) fn check_callback_url(url: &str, allow_insecure: bool) -> Result<()> {
     const WHAT: &str = "the result callback URL (result_callback)";
     #[cfg(feature = "std")]
     use monobank_core::ensure_url_as_written as ensure;
@@ -156,13 +156,14 @@ pub(crate) fn check_callback_url(url: &str) -> Result<()> {
     if !scheme.eq_ignore_ascii_case("http") {
         return Err(InvalidRequest::new(format!("{WHAT} must be https")).into());
     }
-    if monobank_core::is_this_machine(host) {
+    if allow_insecure || monobank_core::is_this_machine(host) {
         return Ok(());
     }
-    Err(Error::InsecureUrl(format!(
-        "http://{}",
-        authority.to_ascii_lowercase()
-    )))
+    Err(InvalidRequest::new(format!(
+        "{WHAT} is plain http to another machine: the callbacks would travel unencrypted \
+         (use https, or allow it for development: allow_insecure_result_callback(true))"
+    ))
+    .into())
 }
 
 /// Stands in for personal data in `Debug`.

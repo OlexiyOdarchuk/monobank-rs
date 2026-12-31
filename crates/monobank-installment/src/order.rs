@@ -415,6 +415,8 @@ pub struct CreateOrderRequest {
     products: Vec<Product>,
     #[serde(skip_serializing_if = "Option::is_none")]
     result_callback: Option<String>,
+    #[serde(skip)]
+    allow_insecure_callback: bool,
     #[serde(skip_serializing_if = "CreateAdditionalParams::is_empty")]
     additional_params: CreateAdditionalParams,
     #[serde(skip_serializing_if = "FinancialCompanyMerchantInfo::is_empty")]
@@ -434,6 +436,7 @@ impl fmt::Debug for CreateOrderRequest {
                 "result_callback",
                 &self.result_callback.as_deref().map(UrlOrigin),
             )
+            .field("allow_insecure_callback", &self.allow_insecure_callback)
             .field("additional_params", &self.additional_params)
             .field(
                 "financial_company_merchant_info",
@@ -470,6 +473,7 @@ impl CreateOrderRequest {
             }],
             products: products.into_iter().collect(),
             result_callback: None,
+            allow_insecure_callback: false,
             additional_params: CreateAdditionalParams::default(),
             financial_company_merchant_info: FinancialCompanyMerchantInfo::default(),
         }
@@ -494,6 +498,18 @@ impl CreateOrderRequest {
     )]
     pub fn result_callback(mut self, url: impl Into<String>) -> Self {
         self.result_callback = non_empty(url.into());
+        self
+    }
+
+    /// Lets [`result_callback`](Self::result_callback) be plain `http` to another machine, such as
+    /// `http://dev.lan:8080/callback`. Default: `false`, `https` only; this machine
+    /// (`localhost`, a loopback IP) needs no permission. Every other check of the URL stays.
+    ///
+    /// For development only. The bank's callbacks then cross the network unencrypted: the
+    /// order's id and state, the message about it and the `signature` header can be read on
+    /// the way. The choice is not sent to the bank.
+    pub fn allow_insecure_result_callback(mut self, allow: bool) -> Self {
+        self.allow_insecure_callback = allow;
         self
     }
 
@@ -566,7 +582,7 @@ impl CreateOrderRequest {
             return Err(InvalidRequest::new("the point id must have 1 to 50 characters").into());
         }
         if let Some(url) = &self.result_callback {
-            check_callback_url(url)?;
+            check_callback_url(url, self.allow_insecure_callback)?;
         }
         let [program] = &self.available_programs;
         if program.available_parts_count.is_empty()
@@ -983,10 +999,10 @@ monobank_core::endpoints! {
     ///   sent: the spec gives them no minimum), no products or no numbers of parts, a
     ///   number of parts outside 3 to 25, a source other than `INTERNET` or `STORE`, a
     ///   product with an empty name, count 0 or count over `i32::MAX`, a callback URL
-    ///   that is not `https` with a host or that a URL parser would not read as written, or
+    ///   that is not `https` with a host (plain `http` to another machine needs
+    ///   [`allow_insecure_result_callback`](CreateOrderRequest::allow_insecure_result_callback))
+    ///   or that a URL parser would not read as written, or
     ///   credentials that cannot be sent.
-    /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl), nothing sent: the callback URL is
-    ///   plain `http` to another machine.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the order may exist.
     /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted

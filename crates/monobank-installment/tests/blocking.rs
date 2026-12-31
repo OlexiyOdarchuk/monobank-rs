@@ -162,6 +162,14 @@ same_on_both!(check_paid: "/api/order/check/paid" => 200
     |c| c.check_paid(&order_id()));
 same_on_both!(create_qr_cart: "/api/v1/qr/cart" => 201 &format!(r#"{{"id":"{ORDER}"}}"#),
     |c| c.create_qr_cart(&cart()));
+// Plain `http` to another machine goes only when the request allows it, as it was written;
+// the choice itself is not sent.
+same_on_both!(create_order_with_an_insecure_callback: "/api/order/create"
+    => 201 &format!(r#"{{"order_id":"{ORDER}"}}"#),
+    |c| c.create_order(&insecure_order().allow_insecure_result_callback(true)));
+same_on_both!(create_qr_cart_with_an_insecure_callback: "/api/v1/qr/cart"
+    => 201 &format!(r#"{{"id":"{ORDER}"}}"#),
+    |c| c.create_qr_cart(&insecure_cart().allow_insecure_result_callback(true)));
 same_on_both!(cancel_qr_cart: "/api/v1/qr/cart/cancel" => 200 "",
     |c| c.cancel_qr_cart(&QrId::new("qr-abc-123")));
 same_on_both!(validate_client: "/api/v2/client/validate" => 200 r#"{"found":true}"#,
@@ -276,4 +284,64 @@ async fn a_failed_confirm_says_it_may_be_done() {
             "{error}"
         );
     }
+}
+
+const INSECURE: &str = "http://shop.test:8080/callback";
+
+fn insecure_order() -> CreateOrderRequest {
+    create_request().result_callback(INSECURE)
+}
+
+fn insecure_cart() -> QrCartRequest {
+    QrCartRequest::new(
+        QrId::new("qr-abc-123"),
+        StoreOrderId::new(ORDER),
+        [Product::new("Телевізор", 1, uah(999_999))],
+        INSECURE,
+    )
+}
+
+/// By default, and with the choice taken back, neither client sends such a callback URL.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_insecure_callback_is_refused_by_default() {
+    let (server, client) = setup().await;
+    fn refused(error: &monobank_installment::Error) {
+        assert!(
+            matches!(error, monobank_installment::Error::InvalidRequest(_)),
+            "{error:?}"
+        );
+        let text = format!("{error} {error:?}");
+        assert!(text.contains("allow_insecure_result_callback"), "{text}");
+        assert!(!text.contains("shop.test"), "{text}");
+    }
+    let orders = [
+        insecure_order(),
+        insecure_order()
+            .allow_insecure_result_callback(true)
+            .allow_insecure_result_callback(false),
+    ];
+    let carts = [
+        insecure_cart(),
+        insecure_cart()
+            .allow_insecure_result_callback(true)
+            .allow_insecure_result_callback(false),
+    ];
+    for order in &orders {
+        refused(&client.create_order(order).await.unwrap_err());
+    }
+    for cart in &carts {
+        refused(&client.create_qr_cart(cart).await.unwrap_err());
+    }
+    let blocking = blocking_on(&server);
+    tokio::task::spawn_blocking(move || {
+        for order in &orders {
+            refused(&blocking.create_order(order).unwrap_err());
+        }
+        for cart in &carts {
+            refused(&blocking.create_qr_cart(cart).unwrap_err());
+        }
+    })
+    .await
+    .unwrap();
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

@@ -678,9 +678,14 @@ fn a_callback_url_is_checked_before_sending() {
     ] {
         for result in sent(plain) {
             let error = result.unwrap_err();
-            assert!(matches!(error, Error::InsecureUrl(_)), "{plain}: {error:?}");
-            assert!(error.to_string().contains("shop.example"), "{error}");
-            assert!(!error.to_string().contains("s3cret"), "{error}");
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{plain}: {error:?}"
+            );
+            let text = format!("{error} {error:?}");
+            assert!(text.contains("allow_insecure_result_callback"), "{text}");
+            assert!(!text.contains("shop.example"), "{text}");
+            assert!(!text.contains("s3cret"), "{text}");
         }
     }
     for bad in [
@@ -708,6 +713,10 @@ fn a_callback_url_is_checked_before_sending() {
                 "{bad}: {error:?}"
             );
             assert!(!error.to_string().contains("s3cret"), "{error}");
+            assert!(
+                !format!("{error} {error:?}").contains("shop.example"),
+                "{error}"
+            );
         }
     }
 }
@@ -826,4 +835,53 @@ fn a_row_without_a_readable_sum_is_named_by_its_number() {
     let body = br#"{"total_sum":"many","reverse_list":[{"sum":1}]}"#;
     let text = refused(finish(calls::order_data(&order_id()).unwrap(), 200, body));
     assert!(!text.contains("item"), "{text}");
+}
+
+/// The choice lifts only the rule about `https`; the URL is sent as written, without the
+/// choice, and every other rule stays.
+#[test]
+fn an_allowed_insecure_callback_is_still_checked() {
+    let sent = |url: &str| {
+        let order = create()
+            .result_callback(url)
+            .allow_insecure_result_callback(true);
+        let cart = QrCartRequest::new(
+            QrId::new("P42U3Z"),
+            StoreOrderId::new(ORDER),
+            [Product::new("a", 1, Money::new(100, Currency::UAH))],
+            url,
+        )
+        .allow_insecure_result_callback(true);
+        [
+            calls::create_order(&order).map(|call| call.request().body_bytes().unwrap().to_vec()),
+            calls::create_qr_cart(&cart).map(|call| call.request().body_bytes().unwrap().to_vec()),
+        ]
+    };
+    for good in [
+        "http://shop.test/cb",
+        "HTTP://10.0.0.5:8080/cb?order=1",
+        "http://localhost/cb",
+        "https://shop.example/cb",
+    ] {
+        for body in sent(good) {
+            let body = String::from_utf8(body.unwrap()).unwrap();
+            assert!(
+                body.contains(&format!(r#""result_callback":"{good}""#)),
+                "{body}"
+            );
+            assert!(!body.contains("insecure"), "{body}");
+        }
+    }
+    for bad in [
+        "ftp://shop.test/cb",
+        "http:///cb",
+        "http://user:pw@shop.test/cb",
+        "http://shop.test/a/../cb",
+        "http://shop.test:99999/cb",
+        "http://shop.test/cb#part",
+    ] {
+        for result in sent(bad) {
+            assert!(matches!(result, Err(Error::InvalidRequest(_))), "{bad}");
+        }
+    }
 }

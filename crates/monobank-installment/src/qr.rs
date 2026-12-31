@@ -74,6 +74,8 @@ pub struct QrCartRequest {
     store_order_id: StoreOrderId,
     products: Vec<Product>,
     result_callback: String,
+    #[serde(skip)]
+    allow_insecure_callback: bool,
 }
 
 impl fmt::Debug for QrCartRequest {
@@ -83,6 +85,7 @@ impl fmt::Debug for QrCartRequest {
             .field("store_order_id", &self.store_order_id)
             .field("products", &self.products)
             .field("result_callback", &UrlOrigin(&self.result_callback))
+            .field("allow_insecure_callback", &self.allow_insecure_callback)
             .finish()
     }
 }
@@ -103,7 +106,20 @@ impl QrCartRequest {
             store_order_id,
             products: products.into_iter().collect(),
             result_callback: result_callback.into(),
+            allow_insecure_callback: false,
         }
+    }
+
+    /// Lets `result_callback` be plain `http` to another machine, such as
+    /// `http://dev.lan:8080/callback`. Default: `false`, `https` only; this machine
+    /// (`localhost`, a loopback IP) needs no permission. Every other check of the URL stays.
+    ///
+    /// For development only. The bank's callbacks then cross the network unencrypted: the
+    /// order's id and state, the message about it and the `signature` header can be read on
+    /// the way. The choice is not sent to the bank.
+    pub fn allow_insecure_result_callback(mut self, allow: bool) -> Self {
+        self.allow_insecure_callback = allow;
+        self
     }
 
     fn check(&self) -> Result<()> {
@@ -116,7 +132,7 @@ impl QrCartRequest {
             .into());
         }
         require_id(&self.result_callback, "the result callback URL is empty")?;
-        check_callback_url(&self.result_callback)?;
+        check_callback_url(&self.result_callback, self.allow_insecure_callback)?;
         if self.products.is_empty() {
             return Err(InvalidRequest::new("a QR cart needs at least one product").into());
         }
@@ -189,8 +205,6 @@ monobank_core::endpoints! {
     ///   (`format: uuid`: 8-4-4-4-12 hexadecimal digits, not the nil UUID), no
     ///   products, or a product with an empty name, count 0, count over `i32::MAX` or a
     ///   price that is not a positive number of hryvnias.
-    /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl), nothing sent: the callback URL is
-    ///   plain `http` to another machine.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the cart may exist.
     /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the cart exists

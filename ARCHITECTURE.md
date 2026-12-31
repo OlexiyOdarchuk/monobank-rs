@@ -1428,6 +1428,10 @@ a known error format) and `new-field` (a key the model does not have).
   break or other control character, no `%` without two hex digits after it, no short
   or look-alike host and no dot segments. Without `std` there are no Unicode tables: its
   text part (`ensure_url_text_as_written`) runs, and only plain ASCII hosts pass.
+- Plain `http` for installment's `result_callback` is refused, except to this machine;
+  `allow_insecure_result_callback(true)` on the request (the order's or the QR cart's) allows
+  it for development (the maintainer, 2026-12-31). It lifts only that rule, and the error, an
+  `InvalidRequest`, does not hold the address: `InsecureUrl` would.
 - The SDK's own HTTP client does not follow redirects: a redirect would carry `X-Token`
   and signatures to wherever it points. A 3xx comes back as `ApiError`.
 - Signature checks are mandatory in receivers; HMAC compared in constant time; ECDSA

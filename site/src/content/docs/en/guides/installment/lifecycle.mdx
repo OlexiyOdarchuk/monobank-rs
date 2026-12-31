@@ -83,6 +83,9 @@ and an empty body.
 You give the address as `result_callback` when you create an order. The bank calls it when the
 buyer accepts and when an order fails; other states are seen only by polling. The address must be
 `https` (`http` only for `localhost`), otherwise the SDK sends nothing.
+For development there is `.allow_insecure_result_callback(true)` on the request: plain `http` to
+another machine is then allowed, and the order's id, its state and the signature travel
+unencrypted.
 
 <Example example="monobank/installment_lifecycle#callback" />
 
