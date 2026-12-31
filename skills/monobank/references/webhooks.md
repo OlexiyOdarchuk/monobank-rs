@@ -177,7 +177,9 @@ impl Deduper for TableDeduper {
   `ReceiverBuilder::relay_api` with a `RelayApi` (admin secret: 32 or more visible ASCII
   characters, no space or line break at either end; `account_token_check`,
   `state_file`, `trusted_proxies`), then `Relay::issue_key` with a `KeyRequest` (scope,
-  `max_targets`, `expires_at`) and serve `/relay/v1` with `Relay::serve` or, with the `axum`
+  `max_targets`, `expires_at`); with a `state_file`, build with
+  `ReceiverBuilder::build_async` (one process per file: it waits up to 30 s for the old one,
+  so stop that one first when you deploy); and serve `/relay/v1` with `Relay::serve` or, with the `axum`
   feature, `Receiver::relay_api_router` (with `actix-web`, `Receiver::relay_api_actix_service`
   for `App::default_service`). `relay_api` needs `source(Source::Bank(..))`,
   `relay_accounts` or `relay_any_account`. Programs register targets with the bank's own

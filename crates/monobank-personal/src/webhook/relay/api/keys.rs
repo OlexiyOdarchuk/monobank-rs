@@ -20,6 +20,7 @@ use super::super::filter::{Filter, FilterError};
 use super::super::mailbox::Mailboxes;
 use super::super::notice::Notices;
 use super::super::{Registration, TargetOwner};
+use super::lock::StateLock;
 use super::state::{self, StateKey, StoredTarget, WriteError, Writer};
 use super::targets::TargetRules;
 
@@ -683,6 +684,9 @@ pub(crate) struct KeyStore {
     /// take it, so a slow disk holds up other changes only.
     changing: Arc<tokio::sync::Mutex<()>>,
     pub(super) file: Option<PathBuf>,
+    /// The state file is this relay's while it is here: until `close`, or until the last
+    /// of the tasks that may still save has dropped the store.
+    lock: Mutex<Option<StateLock>>,
     writer: Writer,
     max_keys: usize,
     clock: Clock,
@@ -707,6 +711,7 @@ impl KeyStore {
     pub(super) fn new(
         keys: HashMap<KeyId, StoredKey>,
         file: Option<PathBuf>,
+        lock: Option<StateLock>,
         max_keys: usize,
         clock: Clock,
         rules: TargetRules,
@@ -721,6 +726,7 @@ impl KeyStore {
             }),
             changing: Arc::new(tokio::sync::Mutex::new(())),
             file,
+            lock: Mutex::new(lock),
             writer: state::atomic_writer(),
             max_keys,
             clock,
@@ -742,11 +748,17 @@ impl KeyStore {
     }
 
     /// Waits for the change in progress, then refuses every change: the state file is
-    /// not written again.
+    /// not written again, and another relay may have it.
     pub(super) async fn close(&self) {
         let _guard = self.changing.lock().await;
         // SeqCst: read by each change once it holds the change lock, which orders it.
         self.closed.store(true, Ordering::SeqCst);
+        drop(
+            self.lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
     }
 
     pub(super) fn closed(&self) -> bool {
