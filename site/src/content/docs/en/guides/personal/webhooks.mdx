@@ -78,12 +78,13 @@ webhook off.
 
 <Animation
   name="dedup"
-  alt="Animation: a bank sends the same sealed envelope three times; a line below marks the tries at 0, 60 and 660 seconds. Every time Ferris the crab catches it and checks the seal first. The first time a line is written into an open book and the gopher puts the envelope into a program. The next two times the line is found in the book and the envelope drops into a basket. The first two answers to the bank break off on the way, the third arrives."
+  alt="Animation: a bank sends the same sealed envelope three times; a line below marks the tries at 0, 60 and 660 seconds. Every time Ferris the crab catches it and checks the seal first. The first time a faint line appears in an open book and the envelope goes on to the gopher, who puts it into a program; when a tick shows that he is done, the line turns solid. The next two times the line is found in the book and the envelope drops into a basket. After that Ferris answers the bank with a tick. The first two ticks are struck by a bolt and break on the way, the third arrives."
 >
-  Here two answers get lost, so the bank sends the same event three times: at once, 60 s
-  later and 600 s after that. Each time the receiver checks the signature first, then
-  looks the event up in its memory. Your code gets it once; the repeats are only
-  answered 200. The line below is to scale.
+  Ferris is the SDK, the gopher is your code. Here two answers get lost, so the bank
+  sends the same event three times: at once, 60 s later and 600 s after that (the line
+  below is to scale). Each time the receiver checks the signature, then looks the event
+  up in its memory, the book. An event is remembered once your code succeeds; the
+  repeats are only answered 200.
 </Animation>
 
 - Reply with 200 within **5 seconds**. With no reply, the bank retries after 60 and 600

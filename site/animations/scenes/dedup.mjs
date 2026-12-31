@@ -2,12 +2,13 @@
 // answer; without one it sends the event again after 60 s and once more 600 s after that.
 // Here the first two answers are lost, so the same event comes three times. Every time
 // Ferris checks the signature first and then looks the event up in his book:
-//   not there: he writes it down, and the gopher, your code, gets it;
+//   not there: he writes it down faintly (a claim), and the gopher, your code, gets it; the
+//     line is solid only when the gopher is done, for a failure would take it out again;
 //   there: it goes into the basket, and only the answer is sent.
 // The line below is the bank's time, to scale: 0, 60 and 660 s; one turn of the clock is a
 // minute. The still is the outcome: three deliveries, one line in the book, one event
 // handled.
-import { Scene, at, bare, bolt, dial, envelope, floor, hand, ln, ok, screen, solid } from '../lib.mjs';
+import { READY, Scene, at, bare, dial, envelope, floor, hand, ln, ok, screen, solid } from '../lib.mjs';
 
 const FLOOR = 414;
 const BOOK = [506, 268];
@@ -18,7 +19,7 @@ const START = 132;
 const second = (sec) => START + (sec / 660) * 900;
 
 export default function dedup() {
-  const s = new Scene({ name: 'dedup', viewBox: [0, 84, 1112, 474], duration: 18 });
+  const s = new Scene({ name: 'dedup', viewBox: [0, 84, 1112, 474], duration: 25 });
   s.add(floor(8, 1104, FLOOR));
 
   const event = envelope();
@@ -58,7 +59,7 @@ export default function dedup() {
   const handled = s.mover({ x: APP[0] + 72, y: APP[1] - 52 }, ok());
   const answered = s.mover({ x: bk.sign[0], y: bk.sign[1] }, ok(18));
   const answer = s.mover({ x: f.top[0] - 70, y: f.top[1] + 20, o: 0 }, ok(17));
-  const broken = s.mover({ x: 196, y: 170, o: 0, s: 0.4 }, bolt());
+  const loss = s.loss(196, 180);
 
   // The bank's time.
   s.add(`<path d="M${START} ${TIME}H${second(660)}" ${bare({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`);
@@ -71,11 +72,10 @@ export default function dedup() {
   const minute = s.part({}, hand(32));
   s.add(at(62, TIME, minute.svg));
 
-  // ---- The stage is cleared.
-  for (const p of [handled, answered]) p.to(0.35, 0.6, { s: 0.4, o: 0 }, 'in');
-  for (const p of [...events, ...tries, line]) p.to(0.35, 0.6, { o: 0 });
-  now.to(0.3, 0.8, { x: second(0) });
-  line.set(0.62, { sx: 0 });
+  s.clear([handled, answered], { s: 0.4, o: 0 });
+  s.clear([...events, ...tries]);
+  s.clear([line], { sx: 0, o: 0 });
+  now.set(0.45, { x: second(0) });
 
   // The event comes at `t` and lies in the book's light at the time returned.
   const deliver = (i, t) => {
@@ -102,13 +102,14 @@ export default function dedup() {
       answered.set(t + 0.6, { o: 1, s: 1.3 }).to(t + 0.62, t + 0.9, { s: 1 });
       return;
     }
-    answer.to(t + 0.02, t + 0.3, { x: 196, y: 172 }, 'out').to(t + 0.4, t + 0.8, { y: 300, r: -70, o: 0 }, 'in');
-    broken.to(t + 0.26, t + 0.42, { o: 1, s: 1 }, 'back').to(t + 0.85, t + 1.05, { o: 0, s: 0.4 }, 'in');
+    answer.to(t + 0.02, t + 0.35, { x: 196, y: 180 }, 'out').set(t + 0.65, { o: 0 });
+    loss.strike(t + 0.45);
   };
 
   // ---- 0 s: new. A line in the book, and the gopher gets it.
-  let t = deliver(0, 0.95);
-  line.to(t, t + 0.45, { sx: 1, o: 1 });
+  let t = deliver(0, READY);
+  // Only a claim so far.
+  line.set(t - 0.01, { o: 0.4 }).to(t, t + 0.45, { sx: 1 });
   events[0].to(t + 0.45, t + 0.55, { y: BOOK[1] - 72 }).toss(t + 0.6, t + 1.15, { x: g.pawL[0] - 26, y: g.pawL[1] + 2, r: 4 }, 70);
   g.look.to(t - 0.2, t + 0.1, { x: -7, y: -2 });
   g.armL.to(t + 0.7, t + 1.0, { r: 24 });
@@ -118,9 +119,13 @@ export default function dedup() {
   g.armL.to(t + 1.5, t + 1.8, { r: 0 });
   app.to(t + 1.95, t + 2.05, { y: 6 }, 'out').to(t + 2.05, t + 2.35, { y: 0 }, 'back');
   handled.to(t + 2.05, t + 2.35, { o: 1, s: 1 }, 'back');
-  // Handled, but the bank does not hear of it.
-  reply(t + 2.35, true);
-  t += 3.3;
+  // Your code is done: now it is remembered.
+  g.look.to(t + 2.4, t + 2.6, { x: -7, y: -2 });
+  f.face.to(t + 2.3, t + 2.6, { x: 24, y: -4 }).to(t + 3.1, t + 3.4, { x: 0, y: 0 });
+  line.to(t + 2.6, t + 2.85, { o: 1, s: 1.12 }, 'out').to(t + 2.85, t + 3.1, { s: 1 });
+  // But the bank does not hear of it.
+  reply(t + 3.4, true);
+  t += 5.5;
 
   // ---- 60 s, then 600 s more: known. It goes no further.
   for (const [i, sec, wait] of [[1, 60, 0.7], [2, 660, 1.9]]) {
@@ -132,12 +137,12 @@ export default function dedup() {
     found.to(t, t + 0.12, { o: 1 }).to(t + 0.7, t + 0.9, { o: 0 });
     events[i].to(t + 0.35, t + 0.45, { y: BOOK[1] - 86 }).toss(t + 0.45, t + 0.95, { ...rest[i], s: 0.9 }, 40);
     basket.to(t + 0.93, t + 1.02, { sy: 0.92 }, 'out').to(t + 1.02, t + 1.3, { sy: 1 }, 'back');
-    reply(t + 0.75, i === 1);
+    reply(t + 1.4, i === 1);
     f.face.to(t + 0.9, t + 1.2, { x: 0, y: 0 });
-    t += 1.65;
+    t += i === 1 ? 3.5 : 2.4;
   }
   f.blink(t - 0.3);
   g.look.to(t - 0.3, t, { x: 0, y: 0 });
-  s.cast = { g };
+  s.cast = { g, line, handled, answered, loss, events };
   return s;
 }

@@ -5,7 +5,8 @@
 // The cast is the same everywhere, so what was learned in one scene holds in the next:
 //   the bank      a pediment on columns with a coin; what happens at the bank happens here
 //   Ferris        the SDK at the door: he catches, checks the seal, refuses
-//   the gopher    your side: he asks, carries, does the work
+//   the gopher    your code: he asks, carries, does the work, decides
+// A call goes gopher, Ferris, bank; an answer or an event bank, Ferris, gopher (`way`).
 //   an envelope   a signed event of the bank, solid as the brand card; its wax seal is the
 //                 signature (X-Sign)
 //   a slip        a request or a document, in outline
@@ -164,6 +165,16 @@ export const no = (r = 20) =>
 export const unknown = (r = 20) =>
   `<circle r="${r}" ${solid('card-chip')}/><g transform="scale(${r / 20})"><path d="M-6-4.5a6 6 0 1 1 8.5 5.5q-2.5 1.3-2.5 4.5" fill="none" stroke="#141619" stroke-width="4.5" stroke-linecap="round"/><circle cy="11.5" r="2.8" fill="#141619"/></g>`;
 
+/** A tick in two pieces, the left and the right: an answer that did not arrive. */
+export const halves = (r = 20) => {
+  const [a, b] = [r1(r * 0.3), r1(r * 0.25)];
+  const edge = `L${a} ${-b} ${-a} ${b}Z`;
+  const mark = `fill="none" stroke="var(--on-sign)" stroke-width="${r1(r * 0.27)}" stroke-linecap="round"`;
+  return [
+    `<path d="M0 ${r}A${r} ${r} 0 0 1 0 ${-r}${edge}" ${solid('ok')}/><path d="M${r1(-r * 0.55)} ${r1(r * 0.05)}l${r1(r * 0.25)} ${r1(r * 0.27)}" ${mark}/>`,
+    `<path d="M0 ${-r}A${r} ${r} 0 0 1 0 ${r}L${-a} ${b} ${a} ${-b}Z" ${solid('ok')}/><path d="M${r1(r * 0.35)} ${r1(-r * 0.12)}l${r1(r * 0.2)} ${r1(-r * 0.24)}" ${mark}/>`,
+  ];
+};
 /** The connection breaks here. */
 export const bolt = () => `<path d="M6-26-14 4H0L-6 26 14-6H0Z" ${ln({ fill: 'var(--card-chip)', 'stroke-width': 4 })}/>`;
 
@@ -196,6 +207,11 @@ const whole = (markup, k) => (k > 0.45 ? markup : markup.replace(/-?\d*\.\d+/g, 
 /** How far Ferris turns his claws up to hold an envelope, as the courier holds the card. */
 export const HOLD = 58;
 
+/** When a scene that ends starts over: it is out of sight then, and its things jump to
+ *  where the story begins. Nothing moves before READY. */
+export const CUT = 0.45;
+export const READY = 1.35;
+
 export class Scene {
   /**
    * @param {object} o
@@ -209,6 +225,94 @@ export class Scene {
     this.body = '';
     this.tracks = [];
     this.last = [];
+    // The still is the outcome, the story begins with an empty stage: the picture goes out
+    // and comes back, so that nobody takes the one for the other. The hero has no seam.
+    if (loops !== 'infinite') {
+      this.stage = this.part({}, '');
+      this.stage.to(0.08, 0.38, { o: 0 }).to(0.6, 0.95, { o: 1 });
+    }
+  }
+
+  /** The things of the outcome are put away, or at their start, while nobody sees it. */
+  clear(parts, props = { o: 0 }) {
+    for (const p of parts) p.set(CUT, props);
+  }
+
+  /** An answer that is lost at (x, y): `strike(t)` breaks the tick that has just stopped there. */
+  loss(x, y, r = 17) {
+    const pieces = halves(r).map((half) => this.mover({ x, y, o: 0 }, half));
+    const flash = this.mover({ x: x + 4, y: y - 40, o: 0, s: 0.4 }, bolt());
+    return {
+      flash,
+      pieces,
+      /** From `t` to `t` + 1.5. The caller hides his tick at `t` + 0.2. */
+      strike(t) {
+        flash.to(t + 0.05, t + 0.2, { o: 1, s: 1 }, 'back').to(t + 1.25, t + 1.45, { o: 0, s: 0.4 }, 'in');
+        pieces.forEach((p, i) => {
+          const side = i ? 1 : -1;
+          p.set(t + 0.2, { x, y, r: 0, o: 1 }).to(t + 0.22, t + 0.42, { x: x + 9 * side, r: 14 * side }, 'out');
+          p.to(t + 0.7, t + 1.15, { x: x + 20 * side, y: y + 110, r: 60 * side, o: 0 }, 'in');
+        });
+      },
+    };
+  }
+
+  /**
+   * The way of every call and every answer, for a scene with the gopher on the left, Ferris
+   * in the middle and the bank on the right.
+   */
+  way({ g, f, bk, bankX, lift = 14 }) {
+    const hand = [g.paw[0] + 14, g.paw[1] - 10];
+    const hold = [f.top[0], f.top[1] - lift];
+    const way = {
+      hand,
+      hold,
+      /** He takes `p` out just before `t`. */
+      take: (p, t) => p.set(t - 0.3, { x: hand[0] - 40, y: g.y - 60, s: 0.4, r: 0 }).to(t - 0.28, t, { x: hand[0], y: hand[1], s: 1, o: 1 }, 'out'),
+      /** The gopher throws what he holds: it leaves at `t` + 0.26. */
+      swing(p, t) {
+        g.armR.to(t, t + 0.2, { r: 22 }).to(t + 0.2, t + 0.32, { r: -28 }, 'out').to(t + 0.7, t + 1.0, { r: 0 });
+        g.hop(t + 0.22, 20);
+        p.to(t, t + 0.2, { x: hand[0] - 10, y: hand[1] + 12, r: -8 });
+      },
+      /** From the gopher to Ferris, who has it at the time returned. */
+      give(p, t) {
+        way.take(p, t);
+        way.swing(p, t);
+        p.toss(t + 0.26, t + 0.9, { x: hold[0], y: hold[1], r: 0 }, 70);
+        f.receive(t + 0.9);
+        p.to(t + 0.9, t + 1.0, { y: hold[1] + lift }, 'out').to(t + 1.0, t + 1.3, { y: hold[1] }, 'back');
+        return t + 0.9;
+      },
+      /** From Ferris into the bank, from `t` on; the bank can answer from the time
+       *  returned. */
+      pass(p, t) {
+        f.pass(t);
+        p.toss(t + 0.3, t + 0.9, { x: bankX, y: bk.roof[1] - 20 }, 80).to(t + 0.9, t + 1.05, { y: bk.roof[1] + 95 }, 'in').set(t + 1.06, { o: 0 });
+        bk.land(t + 0.98);
+        return t + 1.6;
+      },
+      /** A call: from the gopher over Ferris into the bank. */
+      call: (p, t) => way.pass(p, way.give(p, t) + 0.5),
+      /** From the bank to Ferris: he has it at the time returned. */
+      arrive(i, p, t) {
+        const c = bk.send(t, i, p, hold, 60, 0.6);
+        f.receive(c);
+        p.to(c, c + 0.1, { y: hold[1] + lift }, 'out').to(c + 0.1, c + 0.42, { y: hold[1] }, 'back');
+        return c;
+      },
+      /** From Ferris on to the gopher, from `t` on: he has it at the time returned. */
+      handOn(p, t, to = hand) {
+        f.pass(t);
+        p.toss(t + 0.3, t + 0.85, { x: to[0], y: to[1], r: 0 }, 60);
+        g.armR.to(t + 0.5, t + 0.8, { r: -20 }).to(t + 1.1, t + 1.4, { r: 0 });
+        g.root.catch(t + 0.85);
+        return t + 0.85;
+      },
+      /** An answer: from the bank over Ferris to the gopher. */
+      answer: (i, p, t, to) => way.handOn(p, way.arrive(i, p, t) + 0.5, to),
+    };
+    return way;
   }
 
   /** Puts markup, or parts, on top of what is there. */
@@ -392,7 +496,7 @@ export class Scene {
       `<svg xmlns="http://www.w3.org/2000/svg" id="still" viewBox="${x} ${y} ${w} ${h}" width="${w}" height="${h}">` +
       `<!-- ${credits} -->` +
       `<style>${style}</style>` +
-      this.body +
+      (this.stage ? this.stage.svg.replace('></g>', `>${this.body}</g>`) : this.body) +
       `</svg>\n`
     );
   }
