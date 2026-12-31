@@ -7,6 +7,7 @@ sidebar:
 ---
 
 import Example from '~/components/Example.astro';
+import Animation from '~/components/Animation.astro';
 
 **The task:** learn about every new transaction within seconds instead of reading the
 statement every minute. The bank sends a `POST` to your address. You need a personal token
@@ -74,6 +75,16 @@ keeping the limit of one call per 60 seconds in mind. `Client::delete_webhook` t
 webhook off.
 
 ## Redeliveries
+
+<Animation
+  name="dedup"
+  alt="Animation: a bank sends the same sealed envelope three times; a line below marks the tries at 0, 60 and 660 seconds. Every time Ferris the crab catches it and checks the seal first. The first time a line is written into an open book and the gopher puts the envelope into a program. The next two times the line is found in the book and the envelope drops into a basket. The first two answers to the bank break off on the way, the third arrives."
+>
+  Here two answers get lost, so the bank sends the same event three times: at once, 60 s
+  later and 600 s after that. Each time the receiver checks the signature first, then
+  looks the event up in its memory. Your code gets it once; the repeats are only
+  answered 200. The line below is to scale.
+</Animation>
 
 - Reply with 200 within **5 seconds**. With no reply, the bank retries after 60 and 600
   seconds and disables the webhook after the third failure. Call `register` to restore it.

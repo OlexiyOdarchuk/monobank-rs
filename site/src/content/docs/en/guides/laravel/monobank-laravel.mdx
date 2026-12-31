@@ -165,12 +165,12 @@ size and repeats, and a new event goes to your listeners.
 
 <Animation
   name="laravel"
-  alt="Animation: a bank sends an acquiring event, a card with a seal, to a door with a keyhole in the app's wall. The card goes through the door to Ferris the crab, the route; a tick appears above him as the check. Ferris puts a job on the queue, and a tick, the answer, flies back to the bank at once. Later the queue's worker takes the job and runs the listener, a gear: it turns, and a tick appears above it."
+  alt="Animation: the app is a house with one door in its wall. A letter without a seal or a key hits the wall and falls, with a cross. The bank's sealed envelope has a key: the door opens, Ferris the crab catches the envelope, and a tick shows that the seal is good. He puts it on a conveyor belt, and a tick flies back to the bank at once. A clock on the wall turns, then the belt takes the envelope into a machine, its gears turn, and a tick appears."
 >
-  An acquiring event comes in through the route whose path ends in a secret segment (the
-  door). The route checks it and puts a `#[listener(queued)]` on the queue as a job, and the
-  bank gets its answer at once. The queue's worker runs the listener later. `PersonalWebhook`
-  cannot be queued.
+  The path of the route ends in a secret segment: a request to any other address gets
+  404. The route checks the signature of the bank's event and gives it to a
+  `#[listener(queued)]`: its job goes on the queue, and the bank gets its 200 at once. A
+  worker runs the listener later.
 </Animation>
 
 ### The corp-api webhook

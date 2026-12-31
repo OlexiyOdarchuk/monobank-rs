@@ -20,11 +20,13 @@ filter. This is the relay of protocol `relay/1`, the same as in go-monobank-sdk.
 
 <Animation
   name="relay"
-  alt="Animation: a bank sends a card marked with a dot to Ferris the crab and the gopher; a tick shows it was checked; three copies fly to three program windows. The first window and the one whose filter shows a dot get it, and the copy for the triangle filter stops with a cross. Then a card marked with a triangle goes the same way and reaches the first and the third window."
+  alt="Animation: a bank throws one sealed envelope marked with a triangle to Ferris the crab, who catches it, and a tick shows that its seal is good. A tick goes back to the bank at once. The gopher puts the envelope on a line that splits in three. The first copy reaches its program. The second stops at a plate with a round hole and a cross appears. The third passes a plate with a triangle, but its program is down: the copy waits in a tray while a clock makes one turn, the program comes back, and the copy arrives."
 >
-  The bank sends an event once, to your receiver. The receiver checks it and passes it on
-  to every target whose filter it passes: the first target has no filter and gets both
-  events, the other two get only their kind.
+  The bank sends an event once, to your receiver. The receiver checks its signature,
+  answers the bank without waiting for the targets, and queues a copy for every target
+  whose filter lets the event through. The first target has no filter. The filter of the
+  second does not match, so it gets nothing. The third is down: its copy waits in the
+  queue and goes out again 60 s later.
 </Animation>
 
 ## Add targets
