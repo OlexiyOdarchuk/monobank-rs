@@ -212,7 +212,7 @@ pub mod write_answers;
 
 pub use call::{Answer, Call};
 #[doc(hidden)]
-pub use call::{decode_json, read_json};
+pub use call::{Object, decode_json, read_json};
 pub use error::{
     ApiError, DecodeError, Error, InvalidRequest, PageOverflow, ResponseTooLarge, Result,
     SignatureError,
@@ -242,6 +242,8 @@ pub use front::{USER_AGENT, ensure_secure_url};
 #[cfg(feature = "std")]
 pub use id::uuid_v4;
 #[doc(hidden)]
+pub use id::{is_same_id, is_uuid};
+#[doc(hidden)]
 pub use retry::{is_retryable_status, retry_after};
 #[doc(hidden)]
 #[cfg(feature = "tokio")]
@@ -250,7 +252,9 @@ pub use transport::{ApiResponse, Transport, TransportBuilder};
 #[doc(hidden)]
 pub use url_text::ensure_url_as_written;
 #[doc(hidden)]
-pub use url_text::{ensure_explicit_host, ensure_url_text_as_written, is_this_machine};
+pub use url_text::{
+    WebUrl, ensure_explicit_host, ensure_url_text_as_written, is_this_machine, web_url_of_text,
+};
 #[doc(hidden)]
 pub use walk::statement_walk_end;
 

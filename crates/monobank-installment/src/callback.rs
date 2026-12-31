@@ -129,11 +129,16 @@ impl Client {
     /// }
     ///
     /// async fn confirm_and_hand_over(client: &Client, order: &OrderId) -> monobank_installment::Result<()> {
-    ///     // The bank, not the callback, says whether the order still waits.
-    ///     if client.order_state(order).await?.is_waiting_for_store_confirm()
-    ///         && client.confirm_order(order).await?.state.is_success()
-    ///     {
-    ///         // Hand over the goods.
+    ///     // The bank, not the callback, says where the order is.
+    ///     let mut state = client.order_state(order).await?;
+    ///     if state.is_waiting_for_store_confirm() {
+    ///         // The docs have the goods handed over now and the order confirmed after;
+    ///         // here it is confirmed first.
+    ///         state = client.confirm_order(order).await?;
+    ///     }
+    ///     // Also true when an earlier confirmation went through and its answer was lost.
+    ///     if state.is_paid() {
+    ///         // Hand over the goods, once per order.
     ///     }
     ///     Ok(())
     /// }
@@ -331,5 +336,45 @@ mod tests {
             fail.order_sub_state,
             Some(OrderSubState::ConfirmTimeExpired)
         );
+    }
+
+    /// A signed callback reaches the application whatever stands in the fields it can do
+    /// without; nothing is guessed from them.
+    #[test]
+    fn odd_optional_fields_do_not_refuse_a_signed_callback() {
+        let client = client();
+        let read = |body: &str| {
+            let signature = crate::sign::sign(client.secret(), body.as_bytes()).unwrap();
+            client.receive_callback(&headers(&signature), body.as_bytes())
+        };
+        for odd in ["5", r#"{"uk":"x"}"#, "[]", "true", "null"] {
+            let state = read(&format!(
+                r#"{{"order_id":"o","state":"SUCCESS","order_sub_state":"ACTIVE","message":{odd}}}"#
+            ))
+            .unwrap();
+            assert_eq!(state.message, None, "{odd}");
+            assert_eq!(state.order_sub_state, Some(OrderSubState::Active));
+            let state = read(&format!(
+                r#"{{"order_id":"o","state":"IN_PROCESS","order_sub_state":{odd},"message":"m"}}"#
+            ))
+            .unwrap();
+            assert_eq!(state.order_sub_state, None, "{odd}");
+            assert_eq!(state.message.as_deref(), Some("m"));
+            assert!(!state.is_waiting_for_store_confirm());
+        }
+        let new = read(r#"{"order_id":"o","state":"FAIL","order_sub_state":"NEW"}"#).unwrap();
+        assert_eq!(new.order_sub_state, Some(OrderSubState::from("NEW")));
+        // What the callback is about stays required, and the signature comes first.
+        for body in [
+            r#"{"state":"FAIL","message":5}"#,
+            r#"{"order_id":5,"state":"FAIL"}"#,
+            r#"{"order_id":"o","message":5}"#,
+            r#"{"order_id":"o","state":5}"#,
+        ] {
+            assert_eq!(read(body).unwrap_err().status(), 400, "{body}");
+        }
+        let odd = br#"{"order_id":"o","state":"FAIL","message":5}"#;
+        let error = client.receive_callback(&headers(SIGNATURE), odd);
+        assert_eq!(error.unwrap_err().status(), 401);
     }
 }

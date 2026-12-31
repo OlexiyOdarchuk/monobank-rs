@@ -22,7 +22,7 @@ use base64::engine::general_purpose::STANDARD;
 use monobank_core::{ApiRequest, Call, InvalidRequest, Result, RetryClass, StatusCode};
 #[cfg(feature = "tokio")]
 use monobank_core::{Transport, TransportBuilder};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[cfg(feature = "blocking")]
 use crate::blocking;
@@ -274,6 +274,20 @@ pub struct CertificateStatus {
     pub reject_reason: Option<String>,
 }
 
+/// The answer of the status call: an approved application must have its certificate.
+struct Answered(CertificateStatus);
+
+impl<'de> Deserialize<'de> for Answered {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
+        let status = CertificateStatus::deserialize(deserializer)?;
+        let certificate = status.certificate.as_deref().unwrap_or_default();
+        if status.status == ApplicationStatus::Approved && certificate.trim().is_empty() {
+            return Err(serde::de::Error::custom("approved without a certificate"));
+        }
+        Ok(Self(status))
+    }
+}
+
 impl fmt::Debug for CertificateStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CertificateStatus")
@@ -404,19 +418,27 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 429 (too many requests:
-    ///   [`ApiError::is_rate_limited`](crate::ApiError::is_rate_limited)), 500.
+    ///   [`ApiError::is_rate_limited`](crate::ApiError::is_rate_limited)), 500. After a
+    ///   408, a 5xx, or a success other than 201, the application may have been made (the
+    ///   error's text says so): check with
+    ///   [`certificate_status`](LinkDesk::certificate_status) before applying again.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: an
     ///   empty field, or one longer than the spec allows.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; check with
     ///   [`certificate_status`](LinkDesk::certificate_status) before applying again.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): made, but the answer
+    ///   cannot be read; check as above.
     #[doc(alias = "/test-integration/cert-request")]
     pub fn request_certificate(&self, request: &CertificateRequest) -> Option<ApplicationStatus> {
         request.check()?;
         let call = ApiRequest::post(CERT_REQUEST)
             .json(request)?
-            .expect(&[StatusCode::CREATED]);
+            .expect(&[StatusCode::CREATED])
+            .changes_state(
+                "the application may have been made: check certificate_status with the same \
+                 CSR before you apply again",
+            );
         Call::<Option<CreatedBody>>::json(call).map(|body| body.and_then(|b| b.status))
     }
 
@@ -431,8 +453,8 @@ monobank_core::endpoints! {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 404 (no application with this CSR),
     ///   500.
+    /// - [`Error::Decode`](crate::Error::Decode): also `approved` without a certificate.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/test-integration/cert-request/status")]
     pub fn certificate_status(&self, csr: &Csr) -> CertificateStatus {
@@ -441,9 +463,10 @@ monobank_core::endpoints! {
             #[serde(rename = "csrPem")]
             csr: &'a str,
         }
-        ApiRequest::post(CERT_REQUEST_STATUS)
+        let request = ApiRequest::post(CERT_REQUEST_STATUS)
             .json(&Body { csr: csr.as_str() })?
-            .retry(RetryClass::Safe)
+            .retry(RetryClass::Safe);
+        Call::json(request).map(|Answered(status)| status)
     }
 }
 

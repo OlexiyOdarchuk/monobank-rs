@@ -34,7 +34,8 @@ use crate::LinkClient as Client;
 use crate::blocking;
 use crate::common::{
     Amount, AuthorisationId, Href, Iban, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
-    UrlOrigin, header_text, max_chars, not_blank, null_as_default, redact_opt, require,
+    UrlOrigin, header_text, lenient_link, lenient_links, max_chars, not_blank, null_as_default,
+    redact_opt, require,
 };
 use crate::consent::{
     ASPSP_SCA_APPROACH, AccountReference, Authorisation, authorisation, with_redirect,
@@ -432,6 +433,7 @@ pub struct PaymentLinks {
     #[serde(
         rename = "startAuthorisation",
         default,
+        deserialize_with = "lenient_link",
         skip_serializing_if = "Option::is_none"
     )]
     pub start_authorisation: Option<Href>,
@@ -448,7 +450,7 @@ pub struct CreatedPayment {
     #[serde(rename = "paymentId", deserialize_with = "not_blank")]
     pub payment_id: PaymentId,
     /// Its links (`_links`).
-    #[serde(rename = "_links", default, deserialize_with = "null_as_default")]
+    #[serde(rename = "_links", default, deserialize_with = "lenient_links")]
     pub links: PaymentLinks,
     /// How the customer will confirm, as the bank chose (the `ASPSP-SCA-Approach`
     /// header).
@@ -663,12 +665,17 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
     ///   nothing sent (the pure form refuses it when the path is built).
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::Decode`](crate::Error::Decode) (also an answer about another payment),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}")]
     #[doc(alias = "getPaymentInformation")]
     pub fn payment(&self, product: PaymentProduct, payment: &PaymentId) -> Payment {
-        by_payment(PAYMENT, product, payment)
+        Call::json_about(
+            by_payment(PAYMENT, product, payment),
+            payment.as_str(),
+            |read: &Payment| read.payment_id.as_str(),
+            "another payment",
+        )
     }
 
     /// Cancels a payment, if the bank still can ([`TransactionStatus::Cancelled`]).
@@ -731,7 +738,10 @@ monobank_core::endpoints! {
     ///   ([`payment_authorisations`](Self::payment_authorisations)) before starting
     ///   another.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): started, but the
+    ///   answer cannot be read (an `scaRedirect` that is no link or has no address
+    ///   too). If it had the
+    ///   authorisation's id, [`DecodeError::id`](crate::DecodeError::id) names it.
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/authorisations")]
     #[doc(alias = "startPaymentAuthorisation")]
     pub fn start_payment_authorisation(
@@ -761,7 +771,7 @@ monobank_core::endpoints! {
             }
             None => call,
         };
-        authorisation(call)
+        authorisation(call).with_answer_id("authorisationId")
     }
 
     /// The ids of the authorisations started for a payment.

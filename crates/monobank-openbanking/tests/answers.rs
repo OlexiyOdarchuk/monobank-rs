@@ -591,3 +591,202 @@ fn an_unknown_outcome_says_what_to_check() {
         "the payment may have been cancelled",
     );
 }
+
+/// `_links` or a link in it that is not what the spec has (`{"href": "..."}`).
+const ODD_LINKS: [&str; 5] = [
+    r#""none""#,
+    "5",
+    r#"{"startAuthorisation":"/v2/x","scaStatus":"/v2/x"}"#,
+    r#"{"startAuthorisation":{"href":5},"scaStatus":{"href":5}}"#,
+    r#"{"startAuthorisation":[],"scaStatus":true}"#,
+];
+
+#[test]
+fn a_link_the_sdk_does_not_need_does_not_lose_what_was_made() {
+    for links in ODD_LINKS {
+        let body = format!(r#"{{"consentId":"c-1","_links":{links}}}"#);
+        let made = created(create_consent(), &body).unwrap();
+        assert_eq!(made.consent_id, consent(), "{links}");
+        assert_eq!(made.links.start_authorisation, None, "{links}");
+
+        let body =
+            format!(r#"{{"paymentId":"pay-1","transactionStatus":"RCVD","_links":{links}}}"#);
+        let made = created(create_payment(), &body).unwrap();
+        assert_eq!(made.payment_id, payment(), "{links}");
+        assert_eq!(made.links.start_authorisation, None, "{links}");
+    }
+    // Of an authorisation, only `scaStatus` is not needed.
+    for link in [r#""/v2/x""#, r#"{"href":5}"#, "[]", "true"] {
+        let body = format!(
+            r#"{{"authorisationId":"a-1","scaStatus":"started",
+                "_links":{{"scaRedirect":{{"href":"https://b.example/1"}},"scaStatus":{link}}}}}"#
+        );
+        for call in [
+            calls::start_consent_authorisation(&consent()),
+            calls::start_payment_authorisation(PRODUCT, &payment(), None),
+        ] {
+            let started = created(call, &body).unwrap();
+            assert_eq!(started.links.sca_status, None, "{link}");
+            assert_eq!(
+                started.links.sca_redirect.unwrap().href,
+                "https://b.example/1"
+            );
+        }
+    }
+}
+
+/// The id in a decode error, whose text must name it and say what to check.
+#[allow(clippy::panic, reason = "the assertion of a test helper")]
+fn named<T: std::fmt::Debug>(result: Result<T, Error>, field: &str, note: &str) -> String {
+    match result {
+        Err(Error::Decode(error)) => {
+            let text = error.to_string();
+            let id = error.id().unwrap_or_else(|| panic!("no id: {text}"));
+            assert!(text.ends_with(&format!("{field} {id}")), "{text}");
+            assert!(text.contains(note), "{text}");
+            id.to_owned()
+        }
+        other => panic!("expected a decode error, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_answer_that_cannot_be_used_still_names_what_was_made() {
+    for body in [
+        r#"{"paymentId":"pay-1"}"#,
+        r#"{"paymentId":"pay-1","transactionStatus":null}"#,
+        r#"{"paymentId":"pay-1","transactionStatus":" "}"#,
+        r#"{"paymentId":"pay-1","transactionStatus":5,"_links":{}}"#,
+    ] {
+        let id = named(
+            created(create_payment(), body),
+            "paymentId",
+            "may have been registered",
+        );
+        assert_eq!(id, "pay-1", "{body}");
+    }
+    for rest in ODD_REDIRECTS {
+        let body = format!(r#"{{"authorisationId":"a-1",{rest}}}"#);
+        let id = named(
+            created(
+                calls::start_payment_authorisation(PRODUCT, &payment(), None),
+                &body,
+            ),
+            "authorisationId",
+            "may have been started",
+        );
+        assert_eq!(id, "a-1", "{rest}");
+    }
+}
+
+/// Without its link the customer cannot be sent to confirm.
+const ODD_REDIRECTS: [&str; 8] = [
+    r#""_links":{}"#,
+    r#""scaStatus":"started","_links":{"scaRedirect":"https://b.example/1"}"#,
+    r#""scaStatus":"started","_links":{"scaRedirect":{"href":5}}"#,
+    r#""scaStatus":"started","_links":"https://b.example/1""#,
+    r#""scaStatus":"started","_links":{"scaRedirect":{}}"#,
+    r#""scaStatus":"started","_links":{"scaRedirect":{"href":null}}"#,
+    r#""scaStatus":"started","_links":{"scaRedirect":{"href":" "}}"#,
+    r#""scaStatus":"started","_links":{"scaRedirect":[]}"#,
+];
+
+/// An authorisation's id is taken for payments only.
+#[test]
+fn the_id_of_an_authorisation_is_taken_for_payments_only() {
+    for rest in ODD_REDIRECTS {
+        let body = format!(r#"{{"authorisationId":"authorisation-1",{rest}}}"#);
+        let result = created(calls::start_consent_authorisation(&consent()), &body);
+        let Err(Error::Decode(error)) = result else {
+            panic!("expected a decode error for {rest}");
+        };
+        assert_eq!(error.id(), None);
+        assert_eq!(error.body(), body);
+        let text = format!("{error} {error:?}");
+        assert!(text.contains("may have been started"), "{text}");
+        assert!(!text.contains("authorisation-1"), "{text}");
+    }
+    let body = r#"{"errCode":"X","authorisationId":"authorisation-1"}"#;
+    let result = created(calls::start_consent_authorisation(&consent()), body);
+    let Err(Error::Api(error)) = result else {
+        panic!("expected an API error");
+    };
+    assert_eq!(error.id(), None);
+    assert!(!format!("{error} {error:?}").contains("authorisation-1"));
+}
+
+#[test]
+fn a_payment_answer_about_another_payment_is_refused() {
+    let answered = |asked: &str, id: &str| {
+        let body = format!(r#"{{"transactionStatus":"ACSC","paymentId":"{id}"}}"#);
+        ok(calls::payment(PRODUCT, &PaymentId::new(asked)), &body)
+    };
+    let uuid = "0b6f4e3a-5c2d-4f8e-9a1b-3c4d5e6f7a8b";
+    answered("pay-1", "pay-1").unwrap();
+    answered(uuid, &uuid.to_ascii_uppercase()).unwrap();
+    for (asked, id) in [("pay-1", "pay-2"), ("pay-1", "PAY-1"), (uuid, "pay-1")] {
+        let error = answered(asked, id).unwrap_err();
+        assert!(matches!(error, Error::Decode(_)), "{error:?}");
+    }
+}
+
+/// A consent's id is in the body only: an error goes into logs.
+#[test]
+fn the_id_of_a_consent_stays_out_of_the_error() {
+    let body = r#"{"consentId":"c-secret","consentStatus":5}"#;
+    let Err(Error::Decode(error)) = created(create_consent(), body) else {
+        panic!("expected a decode error");
+    };
+    assert_eq!(error.id(), None);
+    assert!(
+        !format!("{error} {error:?}").contains("c-secret"),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("may have been created"));
+    assert_eq!(error.body(), body);
+}
+
+/// A lost answer of the desk leaves open whether the application was made.
+#[test]
+fn a_lost_application_says_what_to_check() {
+    let csr = Csr::from_base64("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0KTUlJQgotLS0tLUVORCBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0K").unwrap();
+    let application = CertificateRequest::new("ТОВ", "І", "+380", "a@b.example", "x", "1", &csr);
+    let call = || calls::request_certificate(&application);
+    for status in [408, 500, 503, 200] {
+        let text = finish(call(), status, "").unwrap_err().to_string();
+        assert!(text.contains("may have been made"), "{status}: {text}");
+        assert!(text.contains("certificate_status"), "{status}: {text}");
+    }
+    let text = created(call(), "<html>").unwrap_err().to_string();
+    assert!(text.contains("certificate_status"), "{text}");
+    for status in [400, 429] {
+        let text = finish(call(), status, "").unwrap_err().to_string();
+        assert!(!text.contains("may have"), "{status}: {text}");
+    }
+}
+
+#[test]
+fn an_approved_application_without_its_certificate_is_refused() {
+    let csr = Csr::from_base64("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0KTUlJQgotLS0tLUVORCBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0K").unwrap();
+    for rest in [
+        "",
+        r#","certificate":null"#,
+        r#","certificate":"""#,
+        r#","certificate":" ""#,
+    ] {
+        let body = format!(r#"{{"status":"approved"{rest}}}"#);
+        assert!(
+            matches!(
+                ok(calls::certificate_status(&csr), &body),
+                Err(Error::Decode(_))
+            ),
+            "{body}"
+        );
+        for other in ["pending", "rejected", "new"] {
+            let body = format!(r#"{{"status":"{other}"{rest}}}"#);
+            ok(calls::certificate_status(&csr), &body).unwrap();
+        }
+    }
+    let body = r#"{"status":"approved","certificate":"LS0t"}"#;
+    ok(calls::certificate_status(&csr), body).unwrap();
+}

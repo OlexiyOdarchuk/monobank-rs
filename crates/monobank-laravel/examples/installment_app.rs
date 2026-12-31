@@ -92,13 +92,15 @@ pub async fn installment(event: Event<InstallmentCallback>) -> laravel::Result<(
     // Two workers can take the same callback. What the bank answers a second confirm is not
     // documented, so hold a lock per order (`laravel::cache::lock`) around the check and
     // the confirm when more than one worker runs.
-    let state = mono.order_state(&event.state.order_id).await?;
+    let mut state = mono.order_state(&event.state.order_id).await?;
     if state.is_waiting_for_store_confirm() {
-        // The buyer accepted: confirm, and hand over the goods only on `SUCCESS`.
-        let confirmed = mono.confirm_order(&event.state.order_id).await?;
-        if confirmed.state.is_success() {
-            // Mark the order ready to ship, once: the callback can come again.
-        }
+        // The buyer accepted. The bank's docs have the goods handed over now and the order
+        // confirmed after; here it is confirmed first.
+        state = mono.confirm_order(&event.state.order_id).await?;
+    }
+    // Also true when an earlier confirmation went through and its answer was lost.
+    if state.is_paid() {
+        // Mark the order ready to ship, once: the callback can come again.
     }
     Ok(())
 }
