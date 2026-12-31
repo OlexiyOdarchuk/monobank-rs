@@ -2,11 +2,13 @@
 // stays there, a leg reaches from the hip to the ankle), not from the code's output.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { CASTS } from './lib.mjs';
 import { FOOT, HIPS, LEG, STAND, body, legs } from './legs.mjs';
 import hero from './scenes/hero.mjs';
 import relay from './scenes/relay.mjs';
 import dedup from './scenes/dedup.mjs';
 import acquiring from './scenes/acquiring.mjs';
+import laravel from './scenes/laravel.mjs';
 import testMode from './scenes/test-mode.mjs';
 import statement from './scenes/statement.mjs';
 import lostAnswer from './scenes/lost-answer.mjs';
@@ -78,10 +80,17 @@ test('in the air the feet spread to the sides and turn out', () => {
   assert.ok(air[0].foot.r < -20 && air[1].foot.r > 10);
 });
 
-for (const make of [hero, relay, dedup, acquiring, testMode, statement, lostAnswer]) {
-  test(`${make.name}: while he stands his feet are on the floor, and they do not slide`, () => {
-    const s = make();
-    const { g } = s.cast;
+const scenes = [relay, dedup, acquiring, testMode, statement, lostAnswer];
+const casts = [
+  [hero, 'both sets'],
+  ...scenes.map((scene) => [scene, 'rust']),
+  ...[...scenes, laravel].map((scene) => [scene, 'go']),
+];
+for (const [make, set] of casts) {
+  test(`${set}: ${make.name}: while he stands his feet are on the floor, and they do not slide`, () => {
+    const s = make(CASTS[set]);
+    // In the Go set he is the SDK: he bends and rises on his toes, but never leaves the floor.
+    const g = s.cast.g ?? (set === 'go' ? s.cast.sdk : s.cast.you);
     const air = Array.from({ length: Math.round(s.duration * 60) }, (_, i) => [i / 60, g.root.at(i / 60).y]);
     s.finish();
     const NEAR = 0.7; // what follow() may be off the motion, and the rounding
@@ -95,7 +104,7 @@ for (const make of [hero, relay, dedup, acquiring, testMode, statement, lostAnsw
         near(now.x, legs(state(), g.k)[i].foot.x, NEAR, `foot ${i} at ${t}`);
       });
     }
-    assert.ok(stood > 60 && stood < air.length, `${stood} of ${air.length} frames on the floor`);
+    assert.ok(set === 'go' ? stood === air.length : stood > 60 && stood < air.length, `${stood} of ${air.length} frames on the floor`);
   });
 }
 

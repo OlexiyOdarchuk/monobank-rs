@@ -23,7 +23,9 @@ drawings: Ferris and the gopher of `passing-air-bare.svg`, cut out by
 gopher's arms and pupils turn around their joints, as the claws of the courier pictures
 already do; those shapes are not redrawn. The gopher's legs and feet are: in the drawing
 he is in mid-jump, with nothing to stand on, so `site/animations/lib.mjs` has legs and feet
-of its own for him, made for this project in the drawing's colours and lines. The
+of its own for him, made for this project in the drawing's colours and lines. In
+the Go SDK's set (`build.mjs --cast go`, kept in its repository) he also has eyelids of
+our own, to blink with. The
 coordinates are rounded (whole numbers where a character is small), which changes nothing
 visible. The word "mono" on the hero's card
 is a path of Geologica 600 (`site/animations/word.py`), not text, so it looks the same

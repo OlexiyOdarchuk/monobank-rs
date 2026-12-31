@@ -2,11 +2,14 @@
 // eyes move, the drawings stay as they are), a few pictograms, and the scene that collects
 // them and writes one SVG per theme.
 //
-// The cast is the same everywhere, so what was learned in one scene holds in the next:
+// The roles are the same everywhere, so what was learned in one scene holds in the next:
 //   the bank      a pediment on columns with a coin; what happens at the bank happens here
-//   Ferris        the SDK at the door: he catches, checks the seal, refuses
-//   the gopher    your code: he asks, carries, does the work, decides
-// A call goes gopher, Ferris, bank; an answer or an event bank, Ferris, gopher (`way`).
+//   the SDK       stands at the door: catches, checks the seal, refuses, passes on
+//   your code     asks, carries, does the work, decides
+// A call goes your code, SDK, bank; an answer or an event bank, SDK, your code (`way`).
+// Who plays them is the cast (CASTS): in the docs of the Rust SDK Ferris is the SDK and the
+// gopher your code, in those of the Go SDK it is the other way round. A scene is written
+// once and names only the roles; `sdk()` and `you()` give each character what a role does.
 //   an envelope   a signed event of the bank, solid as the brand card; its wax seal is the
 //                 signature (X-Sign)
 //   a slip        a request or a document, in outline
@@ -18,6 +21,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GRIP, PAWS, SHOULDERS, holding } from './arms.mjs';
 import { LEG, STAND, body, legs } from './legs.mjs';
 import { Track } from './timeline.mjs';
 import { MONO_WORD } from './word.mjs';
@@ -107,6 +111,9 @@ const shin = (width, color) => `<path d="M0 0V${LEG}" fill="none" stroke="${colo
 const SHIN = [shin(16 + 2 * OUTLINE, '#000'), shin(16, SKIN)];
 const foot = (side) =>
   `<path d="M${13 * side} 2C${13 * side}-9 ${5 * side}-13 ${-6 * side}-12.5C${-24 * side}-12 ${-40.6 * side}-11 ${-40.6 * side} 2C${-40.6 * side} 10 ${-37 * side} 14 ${-30 * side} 14H${6 * side}C${11 * side} 14 ${13 * side} 9 ${13 * side} 2Z" fill="${SKIN}" stroke="#000" stroke-width="${OUTLINE}"/>`;
+
+// His closed eyes, over the open ones.
+const LIDS = [[213, 170], [348, 171]].map(([x, y]) => `<ellipse cx="${x}" cy="${y}" rx="36" ry="37" fill="#5de0ee" stroke="#000" stroke-width="${OUTLINE}"/><path d="M${x - 33} ${y + 8}q33 16 66 0" fill="none" stroke="#000" stroke-width="${OUTLINE}"/>`).join('');
 
 /** The card of the pictures, 400 x 252, drawn around its middle, its signal and its flight lines. */
 export const BRAND = (() => {
@@ -204,6 +211,13 @@ export const glass = (r = 21) => `<path d="M${r1(r * 0.72)} ${r1(r * 0.72)}l${r1
 // At less than half of its size, whole numbers draw the same shape.
 const whole = (markup, k) => (k > 0.45 ? markup : markup.replace(/-?\d*\.\d+/g, (n) => String(Math.round(Number(n)))));
 
+/** Where each character's arms turn, where they hold (the gap of a claw, a paw), and the point
+ *  he stands on, or would without legs: all in his drawing, left before right. */
+export const HANDS = {
+  ferris: { joints: [[283, 500], [917, 500]], tips: [[78, 276], [1125, 272]], at: [600, 700] },
+  gopher: { joints: SHOULDERS, tips: PAWS, at: [300, 470] },
+};
+
 /** How far Ferris turns his claws up to hold an envelope, as the courier holds the card. */
 export const HOLD = 58;
 
@@ -211,6 +225,30 @@ export const HOLD = 58;
  *  where the story begins. Nothing moves before READY. */
 export const CUT = 0.45;
 export const READY = 1.35;
+
+/** Who plays the SDK and who your code. */
+export const CASTS = {
+  rust: { sdk: 'ferris', you: 'gopher' },
+  go: { sdk: 'gopher', you: 'ferris' },
+};
+
+/** A line in the SDK's colour: Ferris's orange, and the blue of Go, as dark as a line needs
+ *  on a white page and as light as it needs on a black one. */
+export const COLOR = { ferris: '#F74C00', gopher: '#0A8FB3' };
+
+/** How wide Ferris is as your code. */
+const CRAB = 210;
+
+/** A track whose moves are given in the measure of another character: `by` times as big. */
+const scaled = (track, by) => {
+  const as = {
+    to(t0, t1, props, ease) {
+      track.to(t0, t1, Object.fromEntries(Object.entries(props).map(([k, v]) => [k, v * by])), ease);
+      return as;
+    },
+  };
+  return as;
+};
 
 export class Scene {
   /**
@@ -258,59 +296,59 @@ export class Scene {
   }
 
   /**
-   * The way of every call and every answer, for a scene with the gopher on the left, Ferris
-   * in the middle and the bank on the right.
+   * The way of every call and every answer, for a scene with your code on the left, the SDK
+   * in the middle and the bank on the right. `half` is half the width of the thing.
    */
-  way({ g, f, bk, bankX, lift = 14 }) {
-    const hand = [g.paw[0] + 14, g.paw[1] - 10];
-    const hold = [f.top[0], f.top[1] - lift];
+  way({ you, sdk, bk, bankX, lift = 14 }) {
+    const hand = [you.paw[0] + 14, you.paw[1] - 10];
+    const hold = sdk.hold(lift);
     const way = {
       hand,
       hold,
-      /** He takes `p` out just before `t`. */
-      take: (p, t) => p.set(t - 0.3, { x: hand[0] - 40, y: g.y - 60, s: 0.4, r: 0 }).to(t - 0.28, t, { x: hand[0], y: hand[1], s: 1, o: 1 }, 'out'),
-      /** The gopher throws what he holds: it leaves at `t` + 0.26. */
+      /** Your code takes `p` out just before `t`. */
+      take: (p, t) => p.set(t - 0.3, { x: hand[0] - 40, y: you.y - 60, s: 0.4, r: 0 }).to(t - 0.28, t, { x: hand[0], y: hand[1], s: 1, o: 1 }, 'out'),
+      /** Your code throws what it holds: it leaves at `t` + 0.26. */
       swing(p, t) {
-        g.armR.to(t, t + 0.2, { r: 22 }).to(t + 0.2, t + 0.32, { r: -28 }, 'out').to(t + 0.7, t + 1.0, { r: 0 });
-        g.hop(t + 0.22, 20);
+        you.armR.to(t, t + 0.2, { r: 22 }).to(t + 0.2, t + 0.32, { r: -28 }, 'out').to(t + 0.7, t + 1.0, { r: 0 });
+        you.hop(t + 0.22, 20);
         p.to(t, t + 0.2, { x: hand[0] - 10, y: hand[1] + 12, r: -8 });
       },
-      /** From the gopher to Ferris, who has it at the time returned. */
-      give(p, t) {
+      /** From your code to the SDK, which has it at the time returned. */
+      give(p, t, half) {
         way.take(p, t);
         way.swing(p, t);
         p.toss(t + 0.26, t + 0.9, { x: hold[0], y: hold[1], r: 0 }, 70);
-        f.receive(t + 0.9);
+        sdk.receive(t + 0.9, half);
         p.to(t + 0.9, t + 1.0, { y: hold[1] + lift }, 'out').to(t + 1.0, t + 1.3, { y: hold[1] }, 'back');
         return t + 0.9;
       },
-      /** From Ferris into the bank, from `t` on; the bank can answer from the time
+      /** From the SDK into the bank, from `t` on; the bank can answer from the time
        *  returned. */
       pass(p, t) {
-        f.pass(t);
+        sdk.pass(t);
         p.toss(t + 0.3, t + 0.9, { x: bankX, y: bk.roof[1] - 20 }, 80).to(t + 0.9, t + 1.05, { y: bk.roof[1] + 95 }, 'in').set(t + 1.06, { o: 0 });
         bk.land(t + 0.98);
         return t + 1.6;
       },
-      /** A call: from the gopher over Ferris into the bank. */
-      call: (p, t) => way.pass(p, way.give(p, t) + 0.5),
-      /** From the bank to Ferris: he has it at the time returned. */
-      arrive(i, p, t) {
+      /** A call: from your code over the SDK into the bank. */
+      call: (p, t, half) => way.pass(p, way.give(p, t, half) + 0.5),
+      /** From the bank to the SDK, which has it at the time returned. */
+      arrive(i, p, t, half) {
         const c = bk.send(t, i, p, hold, 60, 0.6);
-        f.receive(c);
+        sdk.receive(c, half);
         p.to(c, c + 0.1, { y: hold[1] + lift }, 'out').to(c + 0.1, c + 0.42, { y: hold[1] }, 'back');
         return c;
       },
-      /** From Ferris on to the gopher, from `t` on: he has it at the time returned. */
+      /** From the SDK on to your code, from `t` on, which has it at the time returned. */
       handOn(p, t, to = hand) {
-        f.pass(t);
+        sdk.pass(t);
         p.toss(t + 0.3, t + 0.85, { x: to[0], y: to[1], r: 0 }, 60);
-        g.armR.to(t + 0.5, t + 0.8, { r: -20 }).to(t + 1.1, t + 1.4, { r: 0 });
-        g.root.catch(t + 0.85);
+        you.armR.to(t + 0.5, t + 0.8, { r: -20 }).to(t + 1.1, t + 1.4, { r: 0 });
+        you.root.catch(t + 0.85);
         return t + 0.85;
       },
-      /** An answer: from the bank over Ferris to the gopher. */
-      answer: (i, p, t, to) => way.handOn(p, way.arrive(i, p, t) + 0.5, to),
+      /** An answer: from the bank over the SDK to your code. */
+      answer: (i, p, t, half, to) => way.handOn(p, way.arrive(i, p, t, half) + 0.5, to),
     };
     return way;
   }
@@ -319,6 +357,15 @@ export class Scene {
   add(...pieces) {
     for (const p of pieces) this.body += typeof p === 'string' ? p : p.svg;
     return this;
+  }
+
+  /** Keeps a place in the scene, under all that comes later, for markup that is known then. */
+  place() {
+    const mark = `<!--${this.body.length}-->`;
+    this.body += mark;
+    return (markup) => {
+      this.body = this.body.replace(mark, () => markup);
+    };
   }
 
   /**
@@ -392,12 +439,14 @@ export class Scene {
   ferris(x, y, w, { up = 0 } = {}) {
     const k = w / 1200;
     const size = 1 + (up / HOLD) * 0.15;
-    const clawL = this.#joint(283, 500, CLAW_L, { r: up, s: size });
-    const clawR = this.#joint(917, 500, CLAW_R, { r: -up, s: size });
+    const [left, right] = HANDS.ferris.joints;
+    const clawL = this.#joint(...left, CLAW_L, { r: up, s: size });
+    const clawR = this.#joint(...right, CLAW_R, { r: -up, s: size });
     const eyes = this.#joint(610, 450, EYE_R + GLINT_R + EYE_L + GLINT_L);
     const face = this.part({}, eyes.svg + MOUTH);
     const f = this.#character(x, y, k, 600, 700, UNDER + SHELL + face.svg, clawL.svg + clawR.svg);
     return Object.assign(f, {
+      hands: HANDS.ferris, arms: [clawL, clawR], x, y, k,
       clawL, clawR, face, eyes,
       /** The middle of an envelope that he holds over his head, his claws turned by HOLD. */
       top: [x, r1(y - 585 * k)],
@@ -422,15 +471,19 @@ export class Scene {
    * The gopher on (x, y), `w` wide; `rest` is his still, such as over the floor in a jump.
    * His `root` says where he is as if he had no legs: `y` is 0 while he stands. finish()
    * puts the body on its legs, and the feet where the floor or the jump has them.
+   * One who `holds` things before his belly has both arms in front, and lids to blink with.
    */
-  gopher(x, y, w, rest) {
+  gopher(x, y, w, rest, { holds = false } = {}) {
     const k = w / 600;
-    const armL = this.#joint(200, 280, GOPHER.armL);
-    const armR = this.#joint(404, 284, GOPHER.armR);
+    const armL = this.#joint(...SHOULDERS[0], GOPHER.armL);
+    const armR = this.#joint(...SHOULDERS[1], GOPHER.armR);
     const look = this.part({}, GOPHER.pupils);
     const shadow = this.part({}, `<ellipse rx="${r1(67 * k)}" ry="${r1(8 * k)}" fill="var(--shadow)" fill-opacity="var(--shadow-opacity)"/>`);
     // The pupils go over the eyes, under nothing else: the end of the body will do.
-    const g = this.#character(x, y, k, 300, 470, armL.svg + GOPHER.body + look.svg, armR.svg, rest);
+    const lids = holds && this.part({ o: 0 }, LIDS);
+    const g = holds
+      ? this.#character(x, y, k, 300, 470, GOPHER.body + look.svg + lids.svg, armL.svg + armR.svg, rest)
+      : this.#character(x, y, k, 300, 470, armL.svg + GOPHER.body + look.svg, armR.svg, rest);
     const pose = legs(g.root.rest, k);
     const draw = (markup) => `<g transform="scale(${Math.round(k * 1000) / 1000})" style="${STYLE}">${markup}</g>`;
     const shins = pose.map((p) => this.part(p.leg, draw(SHIN[0])));
@@ -447,7 +500,8 @@ export class Scene {
       g.root.map((state) => body(state, k));
     });
     return Object.assign(g, {
-      armL, armR, look, shadow, feet, shins, x, y, k,
+      armL, armR, look, lids, shadow, feet, shins, x, y, k,
+      hands: HANDS.gopher, arms: [armL, armR],
       /** The middle of his left paw, in the drawing. */
       grip: [152, 246],
       /** A jump that is over the floor from `t` to `t` + 0.5. */
@@ -463,6 +517,119 @@ export class Scene {
       pawL: [r1(x - 150 * k), r1(y - (230 + STAND) * k)],
       // Under both feet; their middle is a little to the right of his axis.
       shadowSvg: at(x + 15 * k, y + 2, shadow.svg, ' scale(1.3 1)'),
+    });
+  }
+
+  /**
+   * The SDK of a scene, played by the one the `cast` says, on (x, y). `w` is Ferris's width.
+   * Both do the same at the same time, each in his own manner: Ferris holds a thing over his
+   * head between his claws, the gopher before his belly with both paws.
+   *   hold(lift)          the middle of what is held; over Ferris a tall thing stands higher
+   *   receive(t, half)    a thing `half` wide on each side comes down on him
+   *   raise(t0, t1, half) he takes up a thing that nobody sent
+   *   pass(t)             he throws it: it leaves at `t` + 0.3
+   *   look                where he looks, in units of Ferris's face (up to about 26)
+   *   held(n)             where he looks at what he holds: Ferris up, the gopher down
+   *   refuse(t)           he shakes his head, for 0.7 s
+   *   line                where a line begins on which he sends things away: over the letter
+   *                       that Ferris holds, over the gopher's right paw
+   *   shove(t)            he pushes something onto it
+   *   beside(dx, dy)      where a sign starts that he lets go to a side: of Ferris (dx, dy)
+   *                       from the middle, of the gopher his paw of that side
+   *   wave(t, side)       the arm that lets it go
+   *   carry(part)         puts a part into the scene that he can hold, made after him
+   */
+  sdk(cast, x, y, w) {
+    if (cast.sdk === 'ferris') {
+      const f = this.ferris(x, y, w);
+      const { receive } = f;
+      return Object.assign(f, {
+        look: f.face,
+        held: (n) => ({ x: 0, y: -n }),
+        shadowSvg: '',
+        line: [x, Math.round(f.top[1] - 36)],
+        hold: (lift = 0) => [f.top[0], f.top[1] - lift],
+        receive: (t) => receive.call(f, t),
+        raise: (t0, t1) => f.claws(t0, t1, HOLD),
+        refuse: (t) => f.face.to(t, t + 0.15, { x: -26, y: -4 }).to(t + 0.15, t + 0.35, { x: 26 }).to(t + 0.35, t + 0.55, { x: -26 }).to(t + 0.55, t + 0.7, { x: 0 }),
+        shove: (t) => f.clawR.to(t, t + 0.15, { r: -84 }).to(t + 0.15, t + 0.4, { r: -58 }, 'out'),
+        beside: (dx, dy) => [f.top[0] + dx, f.top[1] + dy],
+        wave() {},
+        carry: (part) => this.add(part),
+      });
+    }
+    const g = this.gopher(x, y, w * 0.95, undefined, { holds: true });
+    const { k, armL, armR, look } = g;
+    const top = [r1(x + (GRIP.at[0] - 300) * k), r1(y - (470 - GRIP.at[1] + STAND) * k)];
+    let turned = [0, 0];
+    const grasp = (t0, t1, half) => {
+      turned = holding(half, k);
+      [armL, armR].forEach((arm, i) => arm.to(t0, t1, { r: turned[i], s: GRIP.size }, 'out'));
+    };
+    return Object.assign(g, {
+      top,
+      look: scaled(look, 1 / 3),
+      held: (n) => ({ x: 0, y: 12 + n / 2 }),
+      line: [r1(x + 182 * k), r1(y - 300 * k)],
+      hold: () => top,
+      receive(t, half = 44) {
+        grasp(t - 0.5, t - 0.06, half);
+        g.root.catch(t);
+      },
+      raise: grasp,
+      pass(t) {
+        g.root.throw(t);
+        // On over the top, the way the thing flies, until the circle is full.
+        [armL, armR].forEach((arm, i) => arm.to(t + 0.29, t + 0.62, { r: i ? 360 : -360, s: 1 }, 'out').set(t + 0.64, { r: 0 }));
+      },
+      refuse(t) {
+        look.to(t, t + 0.15, { x: -9, y: -1 }).to(t + 0.15, t + 0.35, { x: 9 }).to(t + 0.35, t + 0.55, { x: -9 }).to(t + 0.55, t + 0.7, { x: 0 });
+        // He has only just caught it (receive).
+        g.root.to(t + 0.07, t + 0.18, { r: -4 }).to(t + 0.18, t + 0.36, { r: 4 }).to(t + 0.36, t + 0.55, { r: -4 }).to(t + 0.55, t + 0.7, { r: 0 });
+      },
+      shove: (t) => armR.to(t, t + 0.2, { r: 360, s: 1 }, 'out').to(t + 0.45, t + 0.8, { r: turned[1], s: GRIP.size }),
+      beside: (dx) => (dx < 0 ? g.pawL : g.paw),
+      wave: (t, side) => (side < 0 ? armL : armR).to(t - 0.25, t - 0.05, { r: -22 * side }).to(t - 0.05, t + 0.1, { r: 28 * side }, 'out').to(t + 0.4, t + 0.7, { r: 0 }),
+      blink: (t) => g.lids.set(t, { o: 1 }).set(t + 0.13, { o: 0 }),
+      carry: (part) => {
+        this.body = this.body.replace(g.front, () => part.svg + g.front);
+      },
+    });
+  }
+
+  /**
+   * Your code, played by the other one, on (x, y). `w` is the gopher's width.
+   *   paw, pawL   beside it he holds a thing: right and left
+   *   armR, armL  the arms; look, where he looks: in the measure of the gopher
+   *   hop(t)      over the floor from `t` to `t` + 0.5
+   *   overhead    where a sign over his head stands
+   *   spot        the place on the floor beside him for a slip that he puts down
+   *   clear       how much higher he holds another one, so that both are seen
+   */
+  you(cast, x, y, w) {
+    if (cast.you === 'gopher') return Object.assign(this.gopher(x, y, w), { overhead: [x + 6, y - 250], spot: x + 118, clear: 26 });
+    // He is wide and low: this is the room there is beside the others.
+    const k = CRAB / 1200;
+    const f = this.ferris(x, y, CRAB);
+    const { root } = f;
+    // The gap of a claw; a thing stands in it.
+    const gap = [525 * k, 428 * k];
+    return Object.assign(f, {
+      shadowSvg: '',
+      look: scaled(f.face, 3),
+      armL: scaled(f.clawL, 0.5),
+      armR: scaled(f.clawR, 0.5),
+      paw: [r1(x + gap[0] - 6), r1(y - gap[1] - 16)],
+      pawL: [r1(x - gap[0] + 14), r1(y - gap[1] - 14)],
+      overhead: [x, r1(y - 610 * k - 60)],
+      spot: x + 168,
+      clear: 10,
+      hop(t, height = 18) {
+        const h = height * 0.7;
+        root.to(t - 0.2, t - 0.06, { sy: 0.88, sx: 1.04 }).to(t - 0.06, t + 0.02, { sy: 1.05, sx: 0.98 }, 'in');
+        root.to(t + 0.02, t + 0.24, { y: -h, sy: 1, sx: 1 }, 'out').to(t + 0.24, t + 0.46, { y: 0 }, 'in');
+        root.to(t + 0.46, t + 0.56, { sy: 0.9, sx: 1.04 }, 'out').to(t + 0.56, t + 0.86, { sy: 1, sx: 1 }, 'back');
+      },
     });
   }
 

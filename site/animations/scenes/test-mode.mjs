@@ -1,12 +1,12 @@
-// The test mode (guides/acquiring/testing, "What Mode::Test does"). Ferris is a client
-// built with Mode::Test: the flask on the post says so. The gopher asks for three things:
+// The test mode (guides/acquiring/testing, "What Mode::Test does"). The SDK is a client
+// built with Mode::Test: the flask on the post says so. Your code asks for three things:
 //   an invoice: passed on to the bank as it is, and the answer comes back;
 //   a split between two receivers: refused before anything is sent. The board says why: a
 //     split may switch the token's split mode on for good (a switch that is on, and a lock).
 //     Nothing of it moves: it is what the bank might have done, and nothing was sent;
 //   a receipt: refused too, a test token has none (an empty outline).
 // The bank never sees the last two. The still is the outcome.
-import { READY, Scene, at, bare, coin, floor, lines, ln, no, ok, slip, solid } from '../lib.mjs';
+import { CASTS, READY, Scene, at, bare, coin, floor, lines, ln, no, ok, slip, solid } from '../lib.mjs';
 
 const FLOOR = 470;
 const BANK = 1000;
@@ -24,11 +24,11 @@ const locked = () =>
 /** No such paper. */
 const none = () => `<path d="${paper}" ${bare({ stroke: 'var(--faint)', 'stroke-dasharray': '7 10' })}/>`;
 
-export default function testMode() {
+export default function testMode(cast = CASTS.rust) {
   const s = new Scene({ name: 'test-mode', viewBox: [0, 0, 1112, 510], duration: 19.5 });
   s.add(floor(8, 1104, FLOOR));
 
-  // Two boards with the reasons, on strings over Ferris; the post with the flask beside him.
+  // Two boards with the reasons, on strings over the SDK; the post with the flask beside him.
   const reasons = [
     [422, split(), locked()],
     [666, receipt(), none()],
@@ -38,17 +38,17 @@ export default function testMode() {
   s.add(at(744, FLOOR, `<path d="M0 0V-150M-26 0H26" ${bare({ 'stroke-width': 7 })}/><circle cy="-186" r="44" ${ln({ 'stroke-width': 6 })}/><path d="M-9-210v15l-17 28a5 5 0 0 0 4 8h44a5 5 0 0 0 4-8L9-195v-15M-14-210h28" ${bare()}/><path d="M-17-176H17l9 13a4 4 0 0 1-4 4H-22a4 4 0 0 1-4-4Z" ${solid('ok')}/>`));
 
   const bk = s.bank(BANK, FLOOR, ok(20));
-  const f = s.ferris(544, FLOOR, 262);
-  const g = s.gopher(118, FLOOR, 236);
-  const way = s.way({ g, f, bk, bankX: BANK });
-  s.add(g.shadowSvg, f.back, g.back);
+  const sdk = s.sdk(cast, 544, FLOOR, 262);
+  const you = s.you(cast, 118, FLOOR, 236);
+  const way = s.way({ you, sdk, bk, bankX: BANK });
+  s.add(you.shadowSvg, sdk.shadowSvg, sdk.back, you.back);
   const inv = s.part({ x: way.hand[0], y: way.hand[1], o: 0 }, invoice());
   const refused = [split(), receipt()].map((what, i) => {
     const cross = s.part({ x: 30, y: -38 }, no());
     const p = s.part({ x: 266 + i * 84, y: FLOOR - 43, r: i ? 4 : -4 }, what + cross.svg);
     return Object.assign(p, { cross });
   });
-  s.add(inv, ...refused, f.front, g.front, bk.back, bk.front);
+  s.add(inv, ...refused, sdk.front, you.front, bk.back, bk.front);
   const passed = s.mover({ x: bk.sign[0], y: bk.sign[1] }, ok());
 
   const answer = s.mover({ x: way.hand[0], y: way.hand[1], o: 0 }, ok());
@@ -59,36 +59,36 @@ export default function testMode() {
   s.clear(reasons, { y: -80 });
 
   const give = (p, t) => {
-    f.face.to(t, t + 0.3, { x: -24, y: -6 }).to(t + 0.9, t + 1.1, { x: 0, y: -16 });
-    return way.give(p, t);
+    sdk.look.to(t, t + 0.3, { x: -24, y: -6 }).to(t + 0.9, t + 1.1, sdk.held(16));
+    return way.give(p, t, 32);
   };
 
   // ---- 1: the invoice goes through, and its answer comes back.
   let t = give(inv, READY);
-  f.blink(t + 0.4);
-  f.face.to(t + 0.6, t + 0.9, { x: 26, y: -10 });
+  sdk.blink(t + 0.4);
+  sdk.look.to(t + 0.6, t + 0.9, { x: 26, y: -10 });
   t = way.pass(inv, t + 0.6);
   passed.to(t - 0.3, t, { o: 1, s: 1 }, 'back');
-  t = way.answer(0, answer, t + 0.4);
+  t = way.answer(0, answer, t + 0.4, 20);
   answer.to(t + 0.7, t + 0.9, { o: 0, s: 0.4 }, 'in');
 
   // ---- 2 and 3: he shakes his head, the reason goes up, the slip comes back.
   t += 1.6;
   refused.forEach((p, i) => {
     t = give(p, t);
-    f.face.to(t + 0.35, t + 0.5, { x: -26, y: -4 }).to(t + 0.5, t + 0.7, { x: 26 }).to(t + 0.7, t + 0.9, { x: -26 }).to(t + 0.9, t + 1.05, { x: 0 });
+    sdk.refuse(t + 0.35);
     p.cross.to(t + 0.55, t + 0.8, { o: 1, s: 1 }, 'back');
     // The reason comes in finished, and there is time to read it.
     reasons[i].to(t + 1.0, t + 1.5, { y: 100 }, 'back');
     if (i === 0) t += 0.7;
-    f.pass(t + 1.9);
+    sdk.pass(t + 1.9);
     p.toss(t + 2.2, t + 2.8, { x: 266 + i * 84, y: FLOOR - 43, r: i ? 4 : -4 }, 50);
     p.to(t + 2.8, t + 2.87, { sy: 0.92 }, 'out').to(t + 2.87, t + 3.1, { sy: 1 }, 'back');
-    g.look.to(t + 2.25, t + 2.55, { x: 7, y: 8 });
+    you.look.to(t + 2.25, t + 2.55, { x: 7, y: 8 });
     t += 3.7;
   });
-  f.face.to(t - 0.8, t - 0.5, { x: 0, y: 0 });
-  g.look.to(t - 0.5, t - 0.2, { x: 0, y: 0 });
-  s.cast = { g, refused, reasons };
+  sdk.look.to(t - 0.8, t - 0.5, { x: 0, y: 0 });
+  you.look.to(t - 0.5, t - 0.2, { x: 0, y: 0 });
+  s.cast = { you, sdk, refused, reasons };
   return s;
 }

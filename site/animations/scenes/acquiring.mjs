@@ -1,18 +1,18 @@
-// Acquiring from the invoice to the refund (guides/acquiring/accept-payment). The gopher
-// is the shop's code, Ferris the SDK, the phone the buyer's. Every call and every answer
-// goes over Ferris; the buyer has nothing to do with him. In order:
+// Acquiring from the invoice to the refund (guides/acquiring/accept-payment). Your code
+// is the shop's, the phone the buyer's. Every call and every answer
+// goes over the SDK; the buyer has nothing to do with him. In order:
 //   1 the invoice goes to the bank                         create_invoice
 //   2 the address of the payment page comes back to the
 //     gopher, and he sends the buyer there                 page_url
 //   3 the buyer pays by card, the money is at the bank
-//   4 the bank's event: Ferris checks its seal, the gopher
+//   4 the bank's event: the SDK checks its seal, your code
 //     gets it, and then the bank has its answer            webhook
 //   5 the status, asked at any time                        invoice_status
 //   6 the refund, only if one is needed: the money goes
 //     back to the buyer                                    cancel_invoice
 // The strip below has a sign for every step that lights when the step begins, the sixth apart from the others, so the still
 // reads as the whole flow.
-import { READY, Scene, at, bare, coin, envelope, floor, glass, lines, ln, ok, slip, solid } from '../lib.mjs';
+import { CASTS, READY, Scene, at, bare, coin, envelope, floor, glass, lines, ln, ok, slip, solid } from '../lib.mjs';
 
 const FLOOR = 420;
 const BANK = 640;
@@ -28,7 +28,7 @@ const refund = () => slip(at(0, -4, `${back}${bare({ 'stroke-width': 5 })}/><pat
 const card = () =>
   `<rect x="-50" y="-32" width="100" height="64" rx="8" ${solid('card-bg')} stroke="var(--card-edge)" stroke-width="3"/><rect x="-39" y="-15" width="24" height="18" rx="4" ${solid('card-chip')}/><path d="M20-10q6 10 0 20M30-14q8 14 0 28" fill="none" stroke="var(--card-fg)" stroke-opacity=".6" stroke-width="4" stroke-linecap="round"/>`;
 
-export default function acquiring() {
+export default function acquiring(cast = CASTS.rust) {
   const s = new Scene({ name: 'acquiring', viewBox: [0, 40, 1112, 530], duration: 32 });
   s.add(floor(8, 1104, FLOOR));
 
@@ -44,11 +44,11 @@ export default function acquiring() {
   const pay = s.part({ y: -30, o: 0 }, card());
   s.add(at(...PHONE, phone.svg + open.svg + press.svg + button.svg + repaid.svg));
 
-  const g = s.gopher(112, FLOOR, 236);
-  const f = s.ferris(352, FLOOR, 250);
-  const way = s.way({ g, f, bk, bankX: BANK });
+  const you = s.you(cast, 112, FLOOR, 236);
+  const sdk = s.sdk(cast, 352, FLOOR, 250);
+  const way = s.way({ you, sdk, bk, bankX: BANK });
   const { hand } = way;
-  s.add(g.shadowSvg, f.back, g.back);
+  s.add(you.shadowSvg, sdk.shadowSvg, sdk.back, you.back);
   const inv = s.part({ x: hand[0], y: hand[1], o: 0 }, invoice());
   const pg = s.part({ x: hand[0], y: hand[1], o: 0 }, page());
   const checked = s.part({ x: 44, y: -30 }, ok());
@@ -56,7 +56,7 @@ export default function acquiring() {
   const ask = s.part({ x: hand[0], y: hand[1], o: 0 }, glass(24));
   const undo = s.part({ x: hand[0], y: hand[1], o: 0 }, refund());
   const money = s.part({ x: PHONE[0], y: PHONE[1] - 40, o: 0 }, coin(24));
-  s.add(inv, pg, ev, ask, undo, bk.back, money, f.front, g.front, bk.front);
+  s.add(inv, pg, ev, ask, undo, bk.back, money, sdk.front, you.front, bk.front);
   s.add(at(...PHONE, pay.svg));
   const status = s.mover({ x: hand[0], y: hand[1], o: 0 }, ok(20));
   const heard = s.mover({ x: bk.sign[0], y: bk.sign[1], o: 0 }, ok(17));
@@ -86,14 +86,14 @@ export default function acquiring() {
 
   // ---- 1: the invoice.
   step(0, READY - 0.2);
-  let t = way.call(inv, READY); // 4.35
+  let t = way.call(inv, READY, 32); // 4.35
 
-  // ---- 2: the address of its page comes back, and the gopher sends the buyer there.
+  // ---- 2: the address of its page comes back, and your code sends the buyer there.
   step(1, t + 0.1);
-  t = way.answer(0, pg, t + 0.1);
+  t = way.answer(0, pg, t + 0.1, 30);
   t += 0.55;
   way.swing(pg, t);
-  g.look.to(t - 0.2, t, { x: 8, y: -6 });
+  you.look.to(t - 0.2, t, { x: 8, y: -6 });
   pg.toss(t + 0.26, t + 1.25, { x: PHONE[0], y: PHONE[1], r: 0, s: 1.3 }, 190, 14).to(t + 1.25, t + 1.45, { s: 1.9, o: 0 }, 'out');
   t += 1.25;
   phone.to(t, t + 0.1, { x: 6 }, 'out').to(t + 0.1, t + 0.4, { x: 0 }, 'back');
@@ -110,36 +110,38 @@ export default function acquiring() {
   money.set(t, { s: 0.6 }).to(t + 0.02, t + 0.25, { o: 1, s: 1, y: PHONE[1] - 150 }, 'out').toss(t + 0.25, t + 0.85, { x: BANK, y: 236 }, 60).to(t + 0.85, t + 1.0, { y: 340 }, 'in').set(t + 1.01, { o: 0 });
   bk.land(t + 0.93);
 
-  // ---- 4: the bank tells the shop: first the seal, then the gopher, then the answer.
+  // ---- 4: the bank tells the shop: first the seal, then your code, then the answer.
   step(3, t + 1.6);
   t = way.arrive(1, ev, t + 1.6);
-  f.face.to(t - 0.5, t - 0.2, { x: 0, y: -14 });
-  f.blink(t + 0.35);
+  sdk.look.to(t - 0.5, t - 0.2, sdk.held(14));
+  sdk.blink(t + 0.35);
   checked.to(t + 0.6, t + 0.9, { o: 1, s: 1 }, 'back');
   t = way.handOn(ev, t + 1.3);
   ev.to(t + 0.7, t + 0.95, { o: 0, s: 0.5 }, 'in');
-  g.hop(t + 1.0, 16);
+  you.hop(t + 1.0, 16);
   t += 1.6;
-  heard.set(t, { x: f.top[0] + 60, y: f.top[1] + 20, o: 1 }).toss(t + 0.02, t + 0.6, { x: bk.sign[0], y: bk.sign[1] }, 50).to(t + 1.2, t + 1.4, { o: 0, s: 0.4 }, 'in');
+  const from = sdk.beside(60, 20);
+  sdk.wave(t, 1);
+  heard.set(t, { x: from[0], y: from[1], o: 1 }).toss(t + 0.02, t + 0.6, { x: bk.sign[0], y: bk.sign[1] }, 50).to(t + 1.2, t + 1.4, { o: 0, s: 0.4 }, 'in');
   heard.set(t + 1.42, { s: 1 });
 
   // ---- 5: the status, and its answer.
   step(4, t + 1.3);
-  t = way.call(ask, t + 1.5);
-  t = way.answer(2, status, t);
+  t = way.call(ask, t + 1.5, 24);
+  t = way.answer(2, status, t, 20);
   status.to(t + 0.7, t + 0.9, { o: 0, s: 0.4 }, 'in');
 
   // ---- 6: the refund, after a while.
   step(5, t + 1.2);
-  t = way.call(undo, t + 1.4);
+  t = way.call(undo, t + 1.4, 32);
   t = bk.send(t, 3, returned, [PHONE[0] - 6, PHONE[1] - 160], 70, 0.65);
   returned.to(t, t + 0.12, { y: PHONE[1] - 144 }, 'in');
   phone.to(t + 0.1, t + 0.2, { y: 5 }, 'out').to(t + 0.2, t + 0.5, { y: 0 }, 'back');
   button.to(t + 0.2, t + 0.45, { o: 0 });
   repaid.to(t + 0.2, t + 0.45, { o: 1 });
-  f.face.to(t, t + 0.3, { x: 0, y: 0 });
-  g.look.to(t, t + 0.3, { x: 0, y: 0 });
-  f.blink(t + 1);
-  s.cast = { g, ev, checked, heard, hand, over: f.top, calls: [inv, ask, undo], answers: [pg, status], done, pay, button, repaid, returned };
+  sdk.look.to(t, t + 0.3, { x: 0, y: 0 });
+  you.look.to(t, t + 0.3, { x: 0, y: 0 });
+  sdk.blink(t + 1);
+  s.cast = { you, sdk, ev, checked, heard, hand, over: sdk.top, calls: [inv, ask, undo], answers: [pg, status], done, pay, button, repaid, returned };
   return s;
 }
