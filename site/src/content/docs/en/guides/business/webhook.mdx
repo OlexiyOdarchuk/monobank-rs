@@ -85,13 +85,20 @@ payments lost in between in the statement.
 
 ## Handle a delivery
 
-`Receiver` checks the Bearer token, the required headers, the HMAC-SHA256 over the
-original request bytes and then a timestamp within ±5 minutes. Synchronise the
-server clock.
+`Receiver` checks the Bearer token, the required headers and a timestamp within ±5
+minutes, and then the HMAC-SHA256 over the original request bytes. The ready axum and
+actix-web routes do the first three before they read the body. Synchronise the server
+clock.
+
+A refusal has the JSON body the spec suggests, `{"error":"…"}`, with a fixed text for each
+cause. In a handler of your own, `webhook::refusal(&error)` makes the same answer.
+
+If your tokens live in a database, build the receiver with `Receiver::builder_async`, whose
+lookup is an async function. It has 3 seconds; after that the bank gets 503.
 
 The bank retries only a timeout or a connection error, a 3xx, a 408, a 429 or a
 5xx; any other 4xx is final. So the receiver answers 503 when the same delivery can
-pass later: your token lookup failed or returned no token, the signature is valid
+pass later: your token lookup failed or returned no token, the token is right
 but the clock is more than 300 seconds off the bank's, or the bank uses a signature
 version this SDK does not know yet (logged as an error: update the SDK). A token
 your service does not know or no longer accepts, or a wrong signature, is answered
@@ -113,7 +120,7 @@ the answer. For manual control, call `receive` and, for a new delivery,
 
 The handler gets a `WebhookEvent`: `Payment` with the payment, or `Unparsed` when
 the bank signed a body the SDK could not read (a field of another JSON type, a
-missing field, an empty id) or an event type it does not know. The bank gets 200 for `Unparsed` too once the handler
+missing field, an empty id, a field that came twice) or an event type it does not know. The bank gets 200 for `Unparsed` too once the handler
 succeeds, so the event is not lost. Store `body()` and alert someone; `report()`
 gives a link to the issue form so the SDK learns the new format. The report holds
 no value from the body. The receiver also logs such a body once at `warn` with that
@@ -130,7 +137,7 @@ for review without crediting funds automatically, and send its `report()`.
 `payment.amount` is an exact decimal in major currency units and `currency_code`
 is the currency as the bank sent it (three ISO letters in the spec). Store the
 payment status in the same transaction as the action it triggers. The key
-`payment.id|status|reverse|X-Bank-Event-Type` filters retries even if both UUIDs
+`business|payment.id|status|reverse|X-Bank-Event-Type` filters retries even if both UUIDs
 change, but lets through a reversal with the same id and status and the incoming
 leg of a transfer between the company's own accounts. For `Unparsed` the key is the
 event type from `X-Bank-Event-Type` and the body's SHA-256. History lives in memory in one process by default. For multiple processes,

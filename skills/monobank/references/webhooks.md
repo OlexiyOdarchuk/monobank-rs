@@ -27,8 +27,9 @@ Rules, whichever framework you use:
    `webHookUrl`, so give new invoices the new URL and keep the old path until the invoices that
    carry it are final. `Debug` of the SDK's types shows only the origin. Never log the URL.
 7. A new event field or status must not crash the handler: unknown values are `Unknown(..)`.
-   A signed personal event the SDK cannot parse at all reaches the handler as
-   `WebhookEvent::Unparsed`: store `body()` and alert, and show the developer `report()` (a message
+   A signed personal, corporate, acquiring or corp-api event the SDK cannot read (no id,
+   status, amount or currency, another type, a field twice) reaches the handler as
+   `WebhookEvent::Unparsed`, never as a payment: store `body()` and alert, and show the developer `report()` (a message
    with a prefilled issue link, no personal data in it). Never drop it in a `_ => Ok(())` arm.
 8. **A signed event is not necessarily about your account.** One key signs every customer's
    events, so a signed event can be about an account that is not yours. An app
@@ -45,9 +46,10 @@ Rules, whichever framework you use:
 | Acquiring | not documented | up to 3 attempts in all, until it gets 200 (the spec is not consistent on this) |
 | corp-api | 15 s, no redirects | after timeout, connection error, 3xx, 408, 429, 5xx; never after another 4xx. Per bank support (2026-12-24): 5 attempts, one every 4 minutes (the spec says about every five minutes, and not to rely on the interval or a fixed number of attempts); `Retry-After` is ignored; `X-Bank-Delivery-Id` is new on every attempt (use the dedup key); changing the receiver's token stops sending; same-company transfers arrive as two events |
 
-Dedup keys: personal and corporate `account|id`; acquiring the whole invoice state
-(`invoiceId|modifiedDate|status|...`); corp-api `payment.id|status|reverse|X-Bank-Event-Type`;
-installment `order_id|state|order_sub_state`. In production implement `Deduper` over a
+Dedup keys: `personal|account|id` and `corporate|account|id`; `acquiring|invoiceId|<SHA-256 of
+the body>`; `business|payment.id|status|reverse|X-Bank-Event-Type`;
+`installment|order_id|state|order_sub_state`. The API's name comes first, so receivers can
+share a store. In production implement `Deduper` over a
 store all instances share: `claim` takes a free key in one step (`Claim::Claimed(token)`,
 `InProgress` answered 503, `Done` answered 200), `confirm` marks it done for the window
 (no token), `release` frees it only if it still holds the claim's token. Tokens:
@@ -203,6 +205,19 @@ impl Deduper for TableDeduper {
   `ReceiverBuilder::on_rejected` sees every error `into_router` or
   `into_actix_resource` answers, the 413 for a body over the limit, the 408 for one that
   broke off or timed out and a panic outside the handler included.
+- `on_notice(|notice: &WebhookNotice| ..)`, on every receiver's builder, hears what went wrong
+  without a refusal: `NotRecorded` (handled, not recorded), `NotReleased` (the handler failed,
+  the event stays held until the lease ends), `Stale` (older than the age limit).
+- The acquiring receiver gives a `WebhookEvent`: `Invoice(invoice)` or `Unparsed(event)`;
+  `as_invoice()` is the invoice, if it is one.
+- The final state of a personal payment made without a `callback_url` comes to the personal
+  webhook as `WebhookEvent::Payment(event)`: `event.amount()`, `event.status()`. Look at the
+  state: a final one may be a failure.
+- The company's receiver is `corporate::webhook::Receiver::builder().corporate()`: 405 to
+  `GET`, keys of its own. Only the personal receiver answers `GET` and `HEAD` with 200.
+- The corp-api receiver checks the token, headers and time before it reads the body, and
+  refuses with `{"error":"…"}`; in a handler of your own use `webhook::refusal(&error)`. Tokens
+  from a database: `Receiver::builder_async`.
 - Every ready axum and actix-web webhook route, business token endpoint and personal
   relay API route allows 10 s to read the entire body from the first read. Set
   `body_timeout(Duration)` on `ReceiverBuilder` or `TokenEndpointBuilder` to change it.

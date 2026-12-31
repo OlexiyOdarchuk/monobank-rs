@@ -1625,7 +1625,7 @@ mod tests {
         let strict = receiver_with(&bank, |b| {
             b.max_age(Duration::from_secs(3600))
                 .on_notice(move |notice| match notice {
-                    WebhookNotice::Stale { age } => hook.lock().unwrap().push(age.as_secs()),
+                    WebhookNotice::Stale { age, .. } => hook.lock().unwrap().push(age.as_secs()),
                     other => panic!("{other:?}"),
                 })
         });

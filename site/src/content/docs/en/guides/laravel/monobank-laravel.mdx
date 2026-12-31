@@ -286,15 +286,16 @@ returns as soon as its job is on the queue, so the bank gets its 200 at once:
 
 - Put listeners in the app's library crate, in a module declared from `src/lib.rs`: one that
   lives only in the binary is not found, and the app does not start.
-- `PersonalWebhook` carries `WebhookEvent::Unparsed` too: an event the SDK could not read, so
-  match it (or keep a `_` arm) and look into it.
+- `PersonalWebhook`, `AcquiringWebhook` and `BusinessWebhook` carry `WebhookEvent::Unparsed`
+  too: an event the SDK could not read, so match it, store its body and look into it. It is
+  never a payment.
 - When the bank does something the SDK does not describe, it is logged once at `warn` with a
   link to a prefilled issue. The package's `autoreport` feature sends such reports by itself,
   names and JSON types only (see
   [Answers the SDK does not describe](/rust/en/solutions/errors-and-retries/#answers-the-sdk-does-not-describe)).
 
 - `PersonalWebhook`, `AcquiringWebhook` and `InstallmentCallback` can go to a queued listener
-  (`#[listener(queued)]`); `BusinessWebhook` cannot. A personal event that the SDK could not
+  (`#[listener(queued)]`); `BusinessWebhook` cannot. An event that the SDK could not
   read travels as base64 of its body and comes out as the same `Unparsed` event; handing it
   to the queue counts as the listener seeing it, so no warning is logged about it. The
   queued job holds the event, with its personal data, in the queue store and in `failed_jobs`:
@@ -313,15 +314,17 @@ actix-web routes.
 
 | Status | When |
 |---|---|
-| 200 | a new event the listeners handled, or a repeat of one already handled; on the personal route also a signed body the SDK cannot parse, which the listeners get as `WebhookEvent::Unparsed` |
-| 400 | a signed body that is not the API's event (acquiring, installment), or a multipart body |
+| 200 | a new event the listeners handled, or a repeat of one already handled; on every route but installment's also a signed body the SDK cannot parse, which the listeners get as `WebhookEvent::Unparsed` |
+| 400 | a signed body that is not an order's state (installment), or a multipart body |
 | 401 | no signature, or not the bank's |
 | 408 | the body did not arrive whole, or took longer than the server's `body_timeout` |
 | 413 | the body is over 1 MiB |
 | 503 | the bank's key could not be fetched, the cache store could not be reached, or another process is handling the event |
 | 500 | a listener returned an error or panicked |
 
-A 4xx answer has a fixed text, and nothing from the request goes back to the sender. After a
+A 4xx answer has a fixed text, and nothing from the request goes back to the sender. On the
+corp-api route it is the JSON the spec suggests, `{"error":"…"}`, and the token, the headers and
+the time are checked before the body is read. After a
 500 the event is released: if the bank sends it again, all the listeners run again, including
 the ones that had succeeded, so make each listener safe to repeat. A queued listener counts
 as done once its job is on the queue: a failure later is handled by the queue's retries and

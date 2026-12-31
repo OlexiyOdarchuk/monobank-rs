@@ -1565,7 +1565,7 @@ mod actix_resource {
             Ok(Bytes::from_static(b"{\"version\":1,")),
             Err(PayloadError::Incomplete(None)),
         ]);
-        let broken: std::pin::Pin<Box<dyn futures_util::Stream<Item = _>>> = Box::pin(broken);
+        let broken: Pin<Box<dyn futures_util::Stream<Item = _>>> = Box::pin(broken);
         let broken = Some(Payload::Stream { payload: broken });
         assert_eq!(status(resource(), post(&h), broken).await, 408);
         let request = post(&h).set_payload(" ".repeat(65));

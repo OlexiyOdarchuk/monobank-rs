@@ -65,9 +65,11 @@ when one of the debits cannot be read.
 confirmed nor paid. Ask `payment_status`.
 
 Instead of polling you can give a `callback_url`: the bank sends the final status there.
-Without one the status goes to the token's webhook, if one is set, where the transaction receiver gets it as
-`Unparsed`. How the bank signs this call is unknown, so give it an address of its own and
-confirm with `payment_status`.
+Without one the status goes to the token's webhook, if one is set, where the receiver of
+transactions gets it as `WebhookEvent::Payment`: `amount()` is the whole sum asked for, and
+`status()` is what `payment_status` returns. It is not a success by itself, look at the state.
+How the bank signs the call to a `callback_url` is unknown, so give it an address of its own
+and confirm with `payment_status`.
 
 ## 3. Cancel
 

@@ -51,16 +51,20 @@ so a connection that drops does not stop it halfway.
 ## The event's key
 
 A deduper recognises a redelivery by a key each API defines, never by the signature
-header: one event can have several valid signatures.
+header: one event can have several valid signatures. Every key begins with the API's name,
+so receivers of several APIs can share one store.
 
 | API | Key |
 |---|---|
-| Personal and corporate | `account\|id` of the transaction |
-| Acquiring | `invoiceId\|modifiedDate\|status\|...`: the whole state of the invoice, refunds included |
-| corp-api | `payment.id\|status\|reverse\|X-Bank-Event-Type` |
-| Installment | `order_id\|state\|order_sub_state` |
+| Personal | `personal\|account\|id` of the transaction; `personal\|payment\|<SHA-256 of the body>` for the final state of a payment |
+| Corporate | `corporate\|account\|id` of the transaction |
+| Acquiring | `acquiring\|invoiceId\|<SHA-256 of the body>`: another state of the invoice, a refund included, is another body |
+| corp-api | `business\|payment.id\|status\|reverse\|X-Bank-Event-Type` |
+| Installment | `installment\|order_id\|state\|order_sub_state` |
 
-An event without a key is always new and never recorded.
+An event the SDK could not read has the SHA-256 of its body in the key. After an update from a
+version whose keys had no API name, a redelivery of an event recorded before the update is
+processed once more.
 
 ## Your own deduper
 
@@ -127,6 +131,11 @@ either, the key is held until the lease runs out. A failed `confirm` is only log
 `warn` and not answered with an error: the event was processed. The receiver remembers the
 last 1024 such events, so their redelivery to the same process does not run the handler.
 
+To hear of that in your alerts, give the builder an `on_notice` hook. It gets a
+`WebhookNotice`: `NotRecorded` (the event was handled and `confirm` failed), `NotReleased` (the
+handler failed and the event stays held until the lease ends) and `Stale` (an event older than
+the age limit you set, answered 200 and set aside). Refusals go to `on_rejected`.
+
 By default a handler has no time limit. `handler_timeout` stops it after the given time,
 releases the event and answers 500: turn it on only if the handler can be cut off at any
 `await`.
@@ -138,10 +147,11 @@ hung up. Once the server has stopped, wait for such handlers:
 | The receiver answers | Because |
 |---|---|
 | 200 | The event was processed, or it is a redelivery, or the test POST without a body |
-| 400 | Signed, but not a webhook the SDK can read (acquiring, installment) |
+| 400 | Signed, but not an order's state the SDK can read (installment) |
 | 401 | The signature (or corp-api's token) is wrong |
+| 405 | Not a `POST`. Only the personal receiver answers `GET` and `HEAD` with 200: the bank may check the address that way |
 | 408 | The body broke off or exceeded `body_timeout` (10 s by default in the ready axum and actix-web routes) |
-| 413 | The body is over the limit |
+| 413 | The body is over the limit; with a `Content-Length` over it, before any of the body is read |
 | 503 | No bank key, another process is handling the event, the deduper's store failed, the receiver is shutting down; for corp-api also no access token to check with, a signed time too far from the server's clock, an unknown signature version |
 | 500 | The handler returned an error |
 
@@ -162,8 +172,10 @@ hung up. Once the server has stopped, wait for such handlers:
 ## What to store
 
 - **The event's body, not only your conclusion.** A signed event the SDK could not read
-  comes as `Unparsed`: store `body()` and send its report, never drop it in a
-  `_ => Ok(())` arm.
+  comes as `Unparsed` (personal, corporate, acquiring, corp-api): store `body()` and send its
+  report, never drop it in a `_ => Ok(())` arm. That is also a body without its id, status,
+  amount or currency, or with one of its fields twice, so such an event never looks like a
+  payment.
 - **The order's state together with its effects**, in one transaction. Events may come out
   of order: for acquiring keep the state with the later `modifiedDate`.
 - **Your own link to the order.** Before handing over goods, match acquiring's

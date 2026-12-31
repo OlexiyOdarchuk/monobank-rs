@@ -98,6 +98,7 @@ pub(crate) enum Signer {
 
 /// What a receiver does with a signed body that is no whole event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // each API's test uses one of the two
 pub(crate) enum Odd {
     /// Hands it on as unparsed, answered 200.
     Unparsed,

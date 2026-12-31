@@ -87,8 +87,13 @@ of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of i
   which also covers receivers with no client of their own); a client whose base URL is overridden (`base-url`,
   `insecure-base-url`: a mock server); a client whose HTTP client the app adjusts
   (`http-client`: its hook may hold a proxy the SDK cannot see). A webhook receiver
-  sends through its client's proxy; the business receiver has no client and sends
-  direct.
+  sends through its client's proxy. Only the bank's own events are reported (#456): personal,
+  corporate and acquiring fetch the bank's key themselves (`GET /bank/sync`,
+  `/api/merchant/pubkey`; there is no other way to give them one, and a relay that forwards
+  events does not change it), so an unchanged client is enough and a changed one is held as
+  above. The business and installment receivers check with a secret the application gives:
+  whoever has it can sign a test event, so their reports are held, with that reason, and
+  logged like any held report.
 
 **How a surprise is noticed.** The fast path does not change: `Transport::execute` still
 decodes with `serde_json::from_slice`. `string_enum!`'s `Deserialize` sets a

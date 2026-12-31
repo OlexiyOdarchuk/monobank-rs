@@ -442,7 +442,7 @@ where
 
 /// A date, or `None` if it is missing or cannot be read: an odd date must not lose an
 /// invoice.
-pub(crate) fn lenient_date<'de, D>(deserializer: D) -> Result<Option<jiff::Timestamp>, D::Error>
+pub(crate) fn lenient_date<'de, D>(deserializer: D) -> Result<Option<Timestamp>, D::Error>
 where
     D: Deserializer<'de>,
 {
