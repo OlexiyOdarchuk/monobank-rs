@@ -11,6 +11,7 @@
 mod support;
 
 use futures_util::StreamExt as _;
+use monobank_core::{Answer, Headers, StatusCode};
 use monobank_corporate::signature::{
     Document, DocumentStatus, DocumentType, HashType, SignatureRequest, SignatureRequestId,
     SignatureStatus,
@@ -318,6 +319,17 @@ async fn client_info_of(body: &Value) -> Result<ClientInfo, Error> {
     )
     .await;
     client.client_info(&RequestId::new("request")).await
+}
+
+/// A refusal sent with a 200 is no answer whose every field is missing.
+#[test]
+fn a_refusal_is_not_an_empty_answer() {
+    let headers = Headers::new();
+    let body = br#"{"errCode":"FORBIDDEN","errText":"no"}"#;
+    let answer = Answer::new(StatusCode::OK, &headers, body);
+    let grant = calls::revoke_grant(&RequestId::new("request")).unwrap();
+    let error = grant.finish(&answer, None).unwrap_err();
+    assert_eq!(error.api_error().unwrap().code(), Some("FORBIDDEN"));
 }
 
 /// One broken character of a text does not lose the answer, nor what it is.

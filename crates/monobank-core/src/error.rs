@@ -447,9 +447,9 @@ impl core::error::Error for DecodeError {}
 /// and discarded the rest (HTTP/1.1 closes the connection, HTTP/2 resets the stream).
 ///
 /// The limit is the builder's `max_response_size` (8 MiB) for a successful answer unless
-/// the call has its own (the endpoints that return documents do), and 64 KiB for an error answer, which is then still
-/// classified by its status as an [`ApiError`] and never gets here. The usual cause is
-/// not the bank: a proxy, a captive portal or a wrong base URL answering with a page
+/// the call has its own (the endpoints that return documents do), and 64 KiB for an
+/// error answer, which is then still classified by its status as an [`ApiError`] and never
+/// gets here. The usual cause is not the bank: a proxy, a captive portal or a wrong base URL answering with a page
 /// that does not end.
 ///
 /// `Display` and `Debug` have the call (method and path template), the status and the
@@ -600,19 +600,30 @@ struct ApiErrorInner {
 }
 
 impl ApiError {
-    /// Whether the `body` of a success status is a refusal: a JSON object with an `errCode`,
-    /// as `send.monobank.ua` sends. `reads_answer` for a call with a model of its answer,
-    /// which may have an `errCode` of its own (an acquiring invoice: why its payment
-    /// failed); there only one with an `errText`, or alone, is a refusal.
+    /// Whether the `body` of a success status is a refusal: a JSON object with an `errCode`
+    /// that is not empty and nothing else that holds something (see [`holds_data`]).
+    /// `reads_answer` is `false` for a call without a model of its answer, and for one whose
+    /// model could not read this body: other keys then change nothing. With a model they do:
+    /// an acquiring invoice has an `errCode` of its own (why its payment failed).
     ///
-    /// The front-ends ask it about a body that broke off, a crate's own step about a whole
-    /// one, so both are judged alike.
+    /// The one rule for every call: [`Call`](crate::Call) asks it about a body that came
+    /// whole, a front-end about one that broke off.
     #[doc(hidden)]
     #[must_use]
     pub fn is_refusal(body: &[u8], reads_answer: bool) -> bool {
+        const CODE: &[u8] = b"\"errCode\"";
+        // Nearly every answer ends here: a good one is not parsed twice.
+        if !body.trim_ascii_start().starts_with(b"{")
+            || !body.windows(CODE.len()).any(|part| part == CODE)
+        {
+            return false;
+        }
         read_json::<serde_json::Map<String, serde_json::Value>>(body).is_ok_and(|map| {
             map.get("errCode").and_then(code_text).is_some()
-                && (!reads_answer || map.len() == 1 || map.contains_key("errText"))
+                && !(reads_answer
+                    && map
+                        .iter()
+                        .any(|(key, value)| !describes_error(key) && holds_data(value)))
         })
     }
 
@@ -998,6 +1009,30 @@ impl ParsedBody {
     }
 }
 
+/// Whether a key of an error body is about the error, not data of the answer: its code, its
+/// text, or a trace id (`traceId`, `trace_id`, `Trace-Id`).
+fn describes_error(key: &str) -> bool {
+    let trace_id = || {
+        key.bytes()
+            .filter(|b| !matches!(b, b'-' | b'_'))
+            .map(|b| b.to_ascii_lowercase())
+            .eq(*b"traceid")
+    };
+    matches!(key, "errCode" | "errText") || trace_id()
+}
+
+/// Whether `value` holds something: not `null`, an empty text, or a list or an object with
+/// nothing but these in it. A number and a bool say something whatever they are.
+fn holds_data(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => true,
+        serde_json::Value::String(text) => !text.trim().is_empty(),
+        serde_json::Value::Array(items) => items.iter().any(holds_data),
+        serde_json::Value::Object(map) => map.values().any(holds_data),
+    }
+}
+
 /// The string, whole: [`ParsedBody::parse`] cuts the description and the code each its
 /// own way, before copying them.
 fn non_empty_str(value: &serde_json::Value) -> Option<&str> {
@@ -1200,8 +1235,8 @@ mod tests {
             &b"{\"errCode\":\"TMR\",\"errText\":\"no \xd0\"}"[..],
             br#"{"errCode":"TMR","errText":"no \ud83d"}"#,
         ] {
-            let answer = Answer::new(crate::StatusCode::BAD_REQUEST, &headers, body);
-            let e = ApiError::from_answer(crate::Method::GET, "/x", "/x", &answer, None);
+            let answer = Answer::new(StatusCode::BAD_REQUEST, &headers, body);
+            let e = ApiError::from_answer(Method::GET, "/x", "/x", &answer, None);
             assert_eq!(e.code(), Some("TMR"));
             assert_eq!(e.description(), Some("no \u{fffd}"));
             assert!(e.is_rate_limited());
@@ -1836,8 +1871,26 @@ mod tests {
             (r#"{"errCode":"X","errText":"no"}"#, true, true),
             (r#"{"errCode":"X"}"#, true, true),
             (r#"{"errCode":1001}"#, true, true),
-            (r#"{"errCode":"X","errText":"no","id":"1"}"#, true, true),
+            // Beside it nothing that holds something.
+            (r#"{"errCode":"X","errText":"no","id":null}"#, true, true),
+            (r#"{"errCode":"X","traceId":"t"}"#, true, true),
+            (
+                r#"{"errCode":"X","Trace-Id":"t","trace_id":"t"}"#,
+                true,
+                true,
+            ),
+            (r#"{"errCode":"X","list":[]}"#, true, true),
+            (
+                r#"{"errCode":"X","status":"","page":{"next":null}}"#,
+                true,
+                true,
+            ),
+            // Data of its own: a model's to read.
+            (r#"{"errCode":"X","errText":"no","id":"1"}"#, false, true),
             (r#"{"errCode":"59","invoiceId":"i"}"#, false, true),
+            (r#"{"errCode":"X","list":[{"id":"1"}]}"#, false, true),
+            (r#"{"errCode":"X","amount":0}"#, false, true),
+            (r#"{"errCode":"X","paid":false}"#, false, true),
             (r#"{"errCode":"","errText":""}"#, false, false),
             (r#"{"errCode":null}"#, false, false),
             (r#"{"errText":"no"}"#, false, false),

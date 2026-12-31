@@ -12,7 +12,7 @@ use tracing::Instrument;
 use url::Url;
 
 use crate::auth::{Authorizer, SignableRequest};
-use crate::call::{Answer, Call, decode_json};
+use crate::call::{Answer, Call, decode_json, read_answer};
 use crate::error::{Error, Result};
 use crate::front::{
     BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat,
@@ -190,7 +190,10 @@ impl Transport {
             &request,
             &response,
             attempt,
-            |answer: &Answer<'_>, _| decode_json::<T>(method, route, answer),
+            |answer: &Answer<'_>, now| {
+                let parse = |answer: &Answer<'_>, _| decode_json::<T>(method, route, answer);
+                read_answer(&request, true, parse, answer, now)
+            },
             Some(report::ModelCheck::of::<T>()),
             lost,
         )?;
@@ -218,10 +221,17 @@ impl Transport {
             .send_attempts(&request, reads_answer, auth, &span)
             .instrument(span.clone())
             .await?;
-        self.decode(&request, &response, attempt, parse, model, lost)
+        self.decode(
+            &request,
+            &response,
+            attempt,
+            |answer: &Answer<'_>, now| read_answer(&request, reads_answer, parse, answer, now),
+            model,
+            lost,
+        )
     }
 
-    /// Reads an answer with an expected status with `parse`, and reports what the
+    /// Reads an answer with an expected status with `read`, and reports what the
     /// model `model` does not read (`crate::report`). `lost` is the error of an answer
     /// whose end was lost ([`Verdict::Expected`]): [`unread`] says when it is
     /// returned, and nothing is reported.
@@ -230,14 +240,14 @@ impl Transport {
         request: &ApiRequest,
         response: &ApiResponse<Bytes>,
         attempt: u32,
-        parse: impl FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T>,
+        read: impl FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T>,
         model: Option<report::ModelCheck>,
         lost: Option<Error>,
     ) -> Result<T> {
         let headers = Headers::from(&response.headers);
         let answer = Answer::new(StatusCode::from(response.status), &headers, &response.body);
         let watch = report::DecodeWatch::start();
-        let decoded = request.noted(parse(&answer, Some(jiff::Timestamp::now())));
+        let decoded = read(&answer, Some(jiff::Timestamp::now()));
         let unknown = watch.saw_unknown();
         drop(watch);
         if let Some(lost) = lost {
@@ -1100,6 +1110,8 @@ mod tests {
             "http://127.0.0.1:9000",
             "http://127.1.2.3",
             "http://[::1]:9000/prefix",
+            // As in Go, whose `IsLoopback` reads a mapped address as its IPv4 one.
+            "http://[::ffff:127.0.0.1]",
         ] {
             assert!(guard(ok, false).is_ok(), "{ok}");
         }
@@ -1108,7 +1120,6 @@ mod tests {
             "http://10.0.0.1",
             "http://localhost.evil.com",
             "http://127.0.0.1.evil.com",
-            "http://[::ffff:127.0.0.1]",
             "http://0.0.0.0",
         ] {
             match guard(bad, false) {

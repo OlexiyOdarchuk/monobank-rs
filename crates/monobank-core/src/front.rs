@@ -5,14 +5,14 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
-use url::{Host, Url};
+use url::Url;
 
 use crate::call::{Answer, read_json};
 use crate::error::{ApiError, Error, Result};
 use crate::request::{ApiRequest, Repeat404, RetryClass};
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
-use crate::url_text::{ensure_explicit_host, has_explicit_host};
+use crate::url_text::{ensure_explicit_host, has_explicit_host, is_this_machine};
 use crate::wire::{HeaderValue, Headers, Method, StatusCode};
 
 /// The SDK's part of the `User-Agent`: the whole header by default, and its end when the
@@ -156,12 +156,12 @@ pub(crate) enum BodyEnd {
 /// [`ApiRequest::read_limit`].
 #[derive(Debug)]
 pub(crate) enum Verdict {
-    /// An expected status with the whole body: the call's step reads it. With an error, the end of a write's answer was lost after
-    /// one complete JSON value: the error stands if the step cannot read that value.
+    /// An expected status with the whole body: the call's step reads it. With an error, the
+    /// end of a write's answer was lost after one complete JSON value: the error stands if
+    /// the step cannot read that value.
     Expected(Option<Error>),
-    /// An expected status whose body broke off. `repeat`
-    /// for a read, which a second request cannot do twice; never for a write, whatever
-    /// its key: the bank handled it.
+    /// An expected status whose body broke off. `repeat` for a read, which a second request
+    /// cannot do twice; never for a write, whatever its key: the bank handled it.
     Broken { error: Error, repeat: bool },
     /// An expected status whose body went past the limit: not repeated.
     TooLarge(Error),
@@ -171,9 +171,9 @@ pub(crate) enum Verdict {
         status: StatusCode,
         hint: Option<Duration>,
     },
-    /// The final answer with a status the request does not expect, or a write's refusal
-    /// sent with one it does. `whole` is false for
-    /// a body cut at the limit or broken off, which is not reported.
+    /// The final answer with a status the request does not expect, or a refusal sent with
+    /// one it does, after which the body broke off. `whole` is false for a body cut at the
+    /// limit or broken off, which is not reported.
     Failed {
         error: ApiError,
         // The async front-end's report reads it; the blocking one has no reports.
@@ -266,9 +266,9 @@ pub(crate) fn judge(
         return match end {
             BodyEnd::Exceeded => Verdict::TooLarge(request.too_large(status)),
             BodyEnd::Broken(error) => {
-                let write = request.is_write();
-                // Only a refusal that came whole is one here: a cut one leaves it open.
-                if write && ApiError::is_refusal(body, reads_answer) {
+                // Only a refusal that came whole is one here: a cut one leaves it open. A
+                // whole body is `call::read_answer`'s, by the same rule.
+                if ApiError::is_refusal(body, reads_answer) {
                     let error = request.error(&answer(status, headers, body), now);
                     return Verdict::Failed {
                         error,
@@ -280,7 +280,8 @@ pub(crate) fn judge(
                     error = error.with_note(note);
                 }
                 let error = Error::Transport(error);
-                let repeat = !write && [Method::GET, Method::HEAD].contains(request.method());
+                let repeat =
+                    !request.is_write() && [Method::GET, Method::HEAD].contains(request.method());
                 if !repeat && is_complete_json(body) {
                     Verdict::Expected(Some(error))
                 } else {
@@ -444,7 +445,7 @@ pub(crate) fn parse_base_url(url: &str) -> Result<Url> {
     Ok(parsed)
 }
 
-/// Refuses plain `http` unless the host is this machine (`localhost`, `127.0.0.0/8`,
+/// Refuses plain `http` unless the host is this machine (`localhost` and names under it, `127.0.0.0/8`,
 /// `::1`) or `allow_insecure` is set. Also for URLs the bank calls back (corporate
 /// callback URL).
 ///
@@ -464,13 +465,7 @@ pub fn ensure_secure_url(url: &Url, allow_insecure: bool) -> Result<()> {
 
 /// Whether `url` names this machine.
 pub(crate) fn is_loopback(url: &Url) -> bool {
-    match url.host() {
-        // The URL parser lowercases domains.
-        Some(Host::Domain(domain)) => domain == "localhost",
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
+    url.host_str().is_some_and(is_this_machine)
 }
 
 /// The answer as the call's step and [`ApiRequest::error`] read it.
@@ -601,7 +596,7 @@ macro_rules! __transport_builder_methods {
         /// A path in the URL is kept as a prefix of every request path. `build` checks
         /// the URL: it must be an absolute `http` or `https` URL without a user name,
         /// password, query or fragment (`Error::InvalidRequest` otherwise), and plain
-        /// `http://` is accepted only for this machine (`localhost`, `127.0.0.0/8`,
+        /// `http://` is accepted only for this machine (`localhost` and names under it, `127.0.0.0/8`,
         /// `::1`), unless [`allow_insecure_base_url`](Self::allow_insecure_base_url) is
         /// set (`Error::InsecureUrl` otherwise), so credentials do not travel
         /// unencrypted by mistake.
@@ -678,7 +673,7 @@ macro_rules! __transport_builder_methods {
         /// name the upper case one is read first, and if it is set, even empty, the
         /// lower case one is not. In a CGI script (`REQUEST_METHOD` is set) none of them
         /// is read: a request header can set `HTTP_PROXY` there. A base URL on this machine
-        /// (`localhost`, `127.0.0.0/8`, `::1`) is called directly, past the environment's
+        /// (`localhost`, a name under it, `127.0.0.0/8`, `::1`) is called directly, past the environment's
         /// proxies.
         ///
         /// The blocking client cannot use a SOCKS proxy: if the environment names one for
@@ -1154,6 +1149,32 @@ mod tests {
             "https://api.example/@v1",
         ] {
             assert!(parse_base_url(url).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn this_machine_has_several_names() {
+        for (url, here) in [
+            ("http://localhost", true),
+            ("http://LOCALHOST.:8080/x", true),
+            ("http://a.localhost", true),
+            ("http://a.b.localhost.", true),
+            ("http://127.0.0.1", true),
+            ("http://127.8.8.8", true),
+            ("http://[::1]:80", true),
+            ("http://[::ffff:127.0.0.1]", true),
+            ("http://[::ffff:127.8.8.8]", true),
+            ("http://localhost.example.com", false),
+            ("http://notlocalhost", false),
+            ("http://127.0.0.1.example.com", false),
+            ("http://128.0.0.1", false),
+            ("http://[::ffff:128.0.0.1]", false),
+            ("http://[::2]", false),
+            ("http://0.0.0.0", false),
+        ] {
+            let parsed = Url::parse(url).unwrap();
+            assert_eq!(is_loopback(&parsed), here, "{url}");
+            assert_eq!(ensure_secure_url(&parsed, false).is_ok(), here, "{url}");
         }
     }
 

@@ -186,8 +186,7 @@ impl TransportError {
         }
     }
 
-    /// The status that arrived before the body broke off, and whether the call may have
-    /// changed something at the bank.
+    /// The status that arrived before the body broke off.
     #[cfg(any(feature = "tokio", feature = "blocking"))]
     pub(crate) fn after_status(mut self, status: StatusCode) -> Self {
         self.status = Some(status);
@@ -468,6 +467,20 @@ impl NotSent {
 
     pub(crate) fn is(error: &std::io::Error) -> bool {
         matches!(error.get_ref(), Some(inner) if inner.is::<Self>())
+    }
+}
+
+/// The error of a connection already made that ureq would take for the end of a body that
+/// has no length (a reset or aborted connection, TLS closed without `close_notify`), under a
+/// kind it does not. The error itself is inside.
+#[cfg(feature = "blocking")]
+pub(crate) fn not_an_end(error: std::io::Error) -> std::io::Error {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof => {
+            std::io::Error::other(error)
+        }
+        _ => error,
     }
 }
 

@@ -5,7 +5,7 @@ use alloc::borrow::Cow;
 #[cfg(feature = "std")]
 use monobank_core::ensure_url_as_written;
 use monobank_core::is_hidden_char;
-use monobank_core::{Error, InvalidRequest, Result, ensure_url_text_as_written};
+use monobank_core::{Error, InvalidRequest, Result, ensure_url_text_as_written, is_this_machine};
 
 use crate::prelude::*;
 
@@ -33,12 +33,7 @@ pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
     }
     // As the transports' `ensure_secure_url`, which needs a front-end: plain `http`
     // only to this machine.
-    let loopback = match parsed.host() {
-        Some(url::Host::Domain(domain)) => domain == "localhost",
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
+    let loopback = parsed.host_str().is_some_and(is_this_machine);
     if parsed.scheme() == "http" && !loopback {
         return Err(Error::InsecureUrl(parsed.origin().ascii_serialization()));
     }
@@ -166,7 +161,7 @@ pub(crate) fn url_text(url: &str, what: &'static str) -> Result<()> {
         }
         return Err(not_a_url());
     }
-    if plain && !is_loopback(host) {
+    if plain && !is_this_machine(host) {
         // As `ensure_secure_url` says it: the origin, never the path.
         return Err(Error::InsecureUrl(format!(
             "http://{}",
@@ -231,24 +226,6 @@ fn host_is_valid(host: &str, literal: bool) -> bool {
                 .get(..4)
                 .is_some_and(|p| p.eq_ignore_ascii_case("xn--"))
     })
-}
-
-/// This machine, as `ensure_secure_url` reads it: `localhost`, `127.0.0.0/8` written
-/// as four decimal numbers, `::1` written so.
-fn is_loopback(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") || host == "::1" {
-        return true;
-    }
-    let mut parts = host.split('.');
-    let first = parts.next();
-    let rest: Vec<&str> = parts.collect();
-    first == Some("127")
-        && rest.len() == 3
-        && rest.iter().all(|part| {
-            !part.is_empty()
-                && part.bytes().all(|b| b.is_ascii_digit())
-                && part.parse::<u8>().is_ok()
-        })
 }
 
 /// The path of a client's base URL, if it was given: none. The signature covers the
@@ -439,6 +416,17 @@ mod tests {
         "-a.com",
         "localhost",
     ];
+    #[test]
+    fn a_callback_may_be_on_this_machine_by_any_of_its_names() {
+        for ok in ["localhost", "a.localhost", "127.0.0.1", "[::1]"] {
+            assert!(url(&format!("http://{ok}:8080/cb"), "u").is_ok(), "{ok}");
+        }
+        for bad in ["localhost.example.com", "notlocalhost", "128.0.0.1"] {
+            let refused = url(&format!("http://{bad}/cb"), "u");
+            assert!(matches!(refused, Err(Error::InsecureUrl(_))), "{bad}");
+        }
+    }
+
     #[cfg(feature = "std")]
     const PORTS: [&str; 7] = ["", ":", ":443", ":65535", ":65536", ":-1", ":0x10"];
     #[cfg(feature = "std")]

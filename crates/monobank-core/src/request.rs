@@ -335,8 +335,9 @@ impl ApiRequest {
     }
 
     /// Raises (or lowers) the most a successful answer may have, in bytes. Without it
-    /// the limit is the client's `max_response_size`, by default 8 MiB, far above the JSON answers known today; an endpoint that
-    /// returns a document (installment PDFs) sets what it needs.
+    /// the limit is the client's `max_response_size`, by default 8 MiB, far above the JSON
+    /// answers known today; an endpoint that returns a document (installment PDFs) sets
+    /// what it needs.
     ///
     /// Past the limit the call fails with [`Error::ResponseTooLarge`], without the
     /// rest of the body being read (HTTP/1.1 closes the connection, HTTP/2 resets the
@@ -557,24 +558,11 @@ impl ApiRequest {
         answer: &crate::call::Answer<'_>,
         now: Option<jiff::Timestamp>,
     ) -> ApiError {
-        self.error_reader()(answer, now)
-    }
-
-    /// [`error`](Self::error) for a step that outlives the request: it keeps what the error
-    /// says of the request, not its body or headers.
-    pub(crate) fn error_reader(
-        &self,
-    ) -> impl Fn(&crate::call::Answer<'_>, Option<jiff::Timestamp>) -> ApiError + Send + Sync + use<>
-    {
-        let (method, route) = (self.method, self.route);
-        let path = self.path().unwrap_or_else(|_| String::from(route));
-        let note = self.unknown_note();
-        move |answer, now| {
-            let error = ApiError::from_answer(method, route, &path, answer, now);
-            match note.filter(|_| may_have_been_done(answer.status())) {
-                Some(note) => error.with_note(note),
-                None => error,
-            }
+        let path = self.path().unwrap_or_else(|_| String::from(self.route));
+        let error = ApiError::from_answer(self.method, self.route, &path, answer, now);
+        match self.note_for(answer.status()) {
+            Some(note) => error.with_note(note),
+            None => error,
         }
     }
 

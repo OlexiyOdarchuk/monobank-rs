@@ -322,15 +322,16 @@ impl<T> Call<T> {
     /// As [`parse`](Self::parse), with the time a front-end read the answer at, for a
     /// parse step of [`new_at`](Self::new_at).
     pub(crate) fn parse_at(self, answer: &Answer<'_>, now: Option<jiff::Timestamp>) -> Result<T> {
-        self.request.noted((self.parse)(answer, now))
+        read_answer(&self.request, self.reads_answer, self.parse, answer, now)
     }
 
-    /// Whether the call reads the body of a success.
+    /// For what a front-end sets on every request.
     #[cfg(feature = "blocking")]
     pub(crate) fn request_mut(&mut self) -> &mut ApiRequest {
         &mut self.request
     }
 
+    /// Whether the call reads the body of a success.
     #[cfg(any(feature = "tokio", feature = "blocking"))]
     pub(crate) fn reads_answer(&self) -> bool {
         self.reads_answer
@@ -368,24 +369,9 @@ impl Call<()> {
     /// # }
     /// ```
     pub fn empty(request: ApiRequest) -> Self {
-        let refused = request.error_reader();
-        Self::new_at(request, move |answer: &Answer<'_>, now| {
-            if ApiError::is_refusal(answer.body(), false) {
-                return Err(Error::Api(refused(answer, now)));
-            }
-            Ok(())
-        })
-        .reads_no_answer()
-    }
-
-    /// The same call for an endpoint whose success has no body, although its step looks at
-    /// what comes, for a refusal
-    /// ([`ApiError::is_refusal`](crate::ApiError::is_refusal)): any `errCode` in a body that
-    /// broke off is then one too, as with [`empty`](Self::empty).
-    #[doc(hidden)]
-    pub fn reads_no_answer(mut self) -> Self {
-        self.reads_answer = false;
-        self
+        let mut call = Self::new(request, |_: &Answer<'_>| Ok(()));
+        call.reads_answer = false;
+        call
     }
 }
 
@@ -412,6 +398,26 @@ impl Call<Vec<u8>> {
     /// A call whose answer is the body as it came (a PDF).
     pub fn bytes(request: ApiRequest) -> Self {
         Self::new(request, |answer: &Answer<'_>| Ok(answer.body().to_vec()))
+    }
+}
+
+/// Reads the answer to `request` with `parse`, a call's step, unless the body is the bank's
+/// refusal sent with a success status ([`ApiError::is_refusal`]). A model that cannot read a
+/// body with an `errCode` says less than the refusal does, so that is the error then too.
+pub(crate) fn read_answer<T>(
+    request: &ApiRequest,
+    reads_answer: bool,
+    parse: impl FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T>,
+    answer: &Answer<'_>,
+    now: Option<jiff::Timestamp>,
+) -> Result<T> {
+    let refusal = || Err(Error::Api(request.error(answer, now)));
+    if ApiError::is_refusal(answer.body(), reads_answer) {
+        return refusal();
+    }
+    match request.noted(parse(answer, now)) {
+        Err(Error::Decode(_)) if ApiError::is_refusal(answer.body(), false) => refusal(),
+        read => read,
     }
 }
 
@@ -987,6 +993,67 @@ mod tests {
             r#"{"errCode":"","errText":""}"#,
         ] {
             assert!(finish(body).is_ok(), "{body}");
+        }
+    }
+
+    // One rule for every model: an `errCode` beside nothing else is the bank's refusal, and
+    // so is one in an answer the model cannot read.
+    #[test]
+    fn a_whole_refusal_in_place_of_an_answer_is_an_api_error() {
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        struct Loose {
+            name: Option<String>,
+            #[serde(default)]
+            list: Vec<Info>,
+        }
+        let h = Headers::new();
+        let requests = || [ApiRequest::get("/x"), ApiRequest::post("/x")];
+        for request in requests() {
+            let loose = |body: &str| {
+                let call: Call<Loose> = Call::json(request.clone());
+                call.finish(&answer(200, &h, body.as_bytes()), None)
+            };
+            let strict = |body: &str| {
+                let call: Call<Info> = Call::json(request.clone());
+                call.finish(&answer(200, &h, body.as_bytes()), None)
+            };
+            let rows = |body: &str| {
+                let call = Call::<Loose>::json(request.clone()).map(|loose| loose.list);
+                call.finish(&answer(200, &h, body.as_bytes()), None)
+            };
+            let bytes = |body: &str| {
+                Call::bytes(request.clone()).finish(&answer(200, &h, body.as_bytes()), None)
+            };
+            for body in [
+                r#"{"errCode":"X","errText":"no"}"#,
+                r#"{"errCode":1001}"#,
+                r#"{"errCode":"X","errText":"no","traceId":"t","name":null}"#,
+                r#"{"errCode":"X","list":[]}"#,
+            ] {
+                let refused = |error: Error| {
+                    let api = error.api_error().unwrap_or_else(|| panic!("{error:?}"));
+                    assert_eq!(api.status(), 200);
+                    assert!(matches!(api.code(), Some("X" | "1001")), "{body}");
+                };
+                refused(loose(body).unwrap_err());
+                refused(strict(body).unwrap_err());
+                refused(rows(body).unwrap_err());
+                refused(bytes(body).unwrap_err());
+            }
+            // Other keys hold something: the model reads it.
+            let own = r#"{"errCode":"59","errText":"declined","name":"A"}"#;
+            assert_eq!(loose(own).unwrap().name.as_deref(), Some("A"));
+            assert_eq!(strict(own).unwrap().name, "A");
+            let listed = r#"{"errCode":"59","list":[{"name":"A"}]}"#;
+            assert_eq!(rows(listed).unwrap().len(), 1);
+            assert_eq!(bytes(own).unwrap(), own.as_bytes());
+            // And if it cannot, the refusal says more than what is wrong with the shape.
+            for body in [r#"{"errCode":"X","id":"1"}"#, r#"{"errCode":"X","name":7}"#] {
+                assert!(matches!(strict(body), Err(Error::Api(_))), "{body}");
+            }
+            // No code: an answer as any other.
+            assert_eq!(loose(r#"{"errCode":null}"#).unwrap(), Loose::default());
+            assert!(matches!(strict("{}"), Err(Error::Decode(_))));
         }
     }
 
