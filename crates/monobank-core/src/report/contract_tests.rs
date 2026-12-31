@@ -1073,6 +1073,87 @@ mod hidden_fields {
         assert_eq!(shape.to_json(), r#"{"?":"string"}"#);
     }
 
+    /// The check before sending, so that a fault in building a report sends nothing.
+    #[test]
+    fn a_report_that_shows_more_than_a_string_may_not_be_sent() {
+        let releasable = |path: &str| {
+            let what = What::UnknownValue {
+                path: path.to_owned(),
+                value: "x".to_owned(),
+            };
+            let empty = HeaderMap::new();
+            let seen = client_info_seen(&empty);
+            let action = Action::DecodedAsUnknown;
+            let mut report = Behaviour::new(go_env(), what, action, &seen, None, false);
+            report.env = Env {
+                sdk: "monobank-rs 1.0.0".to_owned(),
+                os: "linux",
+                arch: "x86_64",
+                date: "2026-12-18".to_owned(),
+            };
+            report.response_body = None;
+            report
+        };
+        let check = |report: &Behaviour| crate::report::validate::check(report);
+        let wrong = [
+            serde_json::json!("integer"),
+            serde_json::json!("null"),
+            serde_json::json!("string|null"),
+            serde_json::json!({}),
+            serde_json::json!({"type":"string"}),
+            serde_json::json!(["string"]),
+        ];
+        for value in &wrong {
+            for body in [
+                serde_json::json!({ "gender": value }),
+                serde_json::json!({"accounts":[{"type":"string","documentType":value}]}),
+                serde_json::json!({"accounts":{"?":{"gender":value}}}),
+            ] {
+                let mut report = releasable("accounts[].type");
+                report.response_body = Some(Shape::described(&body));
+                assert_eq!(check(&report), Err("response"), "{body}");
+                let mut report = releasable("accounts[].type");
+                report.request_body = Some(Shape::described(&body));
+                assert_eq!(check(&report), Err("request"), "{body}");
+            }
+        }
+        let fine = serde_json::json!({"accounts":[{"gender":"string","documentType":"string"}]});
+        let mut report = releasable("accounts[].type");
+        report.response_body = Some(Shape::described(&fine));
+        report.request_body = Some(Shape::described(&fine));
+        assert_eq!(check(&report), Ok(()));
+    }
+
+    #[test]
+    fn a_hidden_field_that_came_as_another_type_may_not_be_sent() {
+        // The paths are replaced by ones of the vocabulary.
+        for (body, field) in [
+            (r#"{"people":[{"gender":17}]}"#, "accounts[].gender"),
+            // The path stops at the map; the report still knows the field.
+            (r#"{"byId":{"k":{"gender":17}}}"#, "accounts"),
+        ] {
+            let (found, _, _) = read::<People>(body);
+            let mut report = report(What::Unparsed(found.mismatch), Shape::default());
+            report.env = Env {
+                sdk: "monobank-rs 1.0.0".to_owned(),
+                os: "linux",
+                arch: "x86_64",
+                date: "2026-12-18".to_owned(),
+            };
+            report.response_body = None;
+            report.request_body = None;
+            field.clone_into(&mut report.path);
+            report.expected = JsonType::STRING;
+            assert_eq!(crate::report::validate::check(&report), Ok(()), "{field}");
+            report.got = JsonType::INTEGER;
+            assert_eq!(
+                crate::report::validate::check(&report),
+                Err("got"),
+                "{field}"
+            );
+        }
+    }
+
     #[test]
     fn a_hidden_field_of_a_request_is_a_string() {
         #[derive(Serialize)]

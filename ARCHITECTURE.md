@@ -1077,6 +1077,12 @@ a known error format) and `new-field` (a key the model does not have).
   last name of the path; the Worker refuses a class or a length for them. A hidden field
   always shows as a string, whatever JSON type it came as: in `got` of every kind and in
   every shape of a body (responses, requests, webhooks), without keys or elements.
+  Before sending, the SDK and the Worker refuse a report whose `got` or body shape shows
+  anything else at a hidden field. They know the field by its name: the key in a shape and
+  the last name of the path. Not covered: a value under `?` (a key the model does not
+  name, a map's key, every key of an error body), whose name the report no longer has, and
+  in the Worker a path cut at a map, which names the map (the SDK still knows the field of
+  an `unparsed` report there).
   A report already given is recognised by its signature and shown value before the
   answer's shape and the payload are built. The reason of an `unparsed` report on a hidden
   field says "was a value, which the SDK could not read". After a failed decode for which

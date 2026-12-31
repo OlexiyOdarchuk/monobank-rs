@@ -364,6 +364,15 @@ impl Behaviour {
         self
     }
 
+    /// Whether the report is about a hidden field, which its path may not say.
+    #[cfg_attr(
+        not(feature = "autoreport"),
+        allow(dead_code, reason = "for the sender's check")
+    )]
+    pub(crate) fn is_hidden(&self) -> bool {
+        self.hidden || vocab::describes_a_person(&self.path)
+    }
+
     #[cfg_attr(
         not(feature = "autoreport"),
         allow(dead_code, reason = "for the sender's check")

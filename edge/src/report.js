@@ -218,6 +218,8 @@ function shape(value, field, depth = 0) {
   } else if (isObject(value)) {
     for (const [key, item] of Object.entries(value)) {
       if (key !== '?' && key !== MARKER_KEY && !(NAME.test(key) && NAMES.has(key))) fail(field);
+      // A hidden field always shows as a string.
+      if (HIDDEN.includes(key) && item !== 'string') fail(field);
       shape(item, field, depth + 1);
     }
   } else {
@@ -327,6 +329,7 @@ export function check(text, now = Date.now()) {
   const told = kind === 'unknown-value' && !describesAPerson(expected.path);
   const got = keys(report.got, 'got', told ? ['type', 'class', 'length'] : ['type']);
   singleType(got.type, 'got');
+  if (describesAPerson(expected.path) && got.type !== 'string') fail('got');
   if (told) {
     oneOf(got.class, ENUM_CLASSES, 'got');
     int(got.length, 0, MAX_ENUM_LENGTH, 'got');

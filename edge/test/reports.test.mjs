@@ -373,6 +373,47 @@ describe('fields that describe a person', () => {
     }
   });
 
+  test('a body that shows more than a string at one is refused with 400', async () => {
+    const { env, github } = setup();
+    const wrong = ['integer', 'null', 'string|null', {}, { type: 'string' }, ['string'], [], null];
+    for (const value of wrong) {
+      for (const body of [
+        { gender: value },
+        { accounts: [{ type: 'string', documentType: value }] },
+        { accounts: { '?': { gender: value } } },
+      ]) {
+        for (const part of ['response', 'request']) {
+          const p = hidden();
+          p[part].body = body;
+          assert.throws(() => check(JSON.stringify(p), NOW), `${part} ${JSON.stringify(body)}`);
+        }
+      }
+    }
+    const told = hidden();
+    told.response.body = { gender: 'integer' };
+    assert.equal((await post(env, told)).status, 400);
+    const fine = hidden();
+    fine.response.body = { accounts: [{ gender: 'string', documentType: 'string' }] };
+    fine.request.body = fine.response.body;
+    assert.doesNotThrow(() => check(JSON.stringify(fine), NOW));
+    assert.equal(github.length, 0);
+  });
+
+  test('another type in got is refused, whatever the kind', () => {
+    for (const kind of ['unparsed', 'unknown-value']) {
+      for (const path of ['gender', 'accounts[].documentType', 'documentType[]']) {
+        for (const type of ['integer', 'object', 'array', 'null']) {
+          const p = kind === 'unparsed' ? payload(kind) : hidden();
+          p.expected = { ...p.expected, path };
+          p.got = { type: 'string' };
+          assert.doesNotThrow(() => check(JSON.stringify(p), NOW), `${kind} ${path}`);
+          p.got = { type };
+          assert.throws(() => check(JSON.stringify(p), NOW), `${kind} ${path} ${type}`);
+        }
+      }
+    }
+  });
+
   test('the issue says only that the value is not one the SDK knows', async () => {
     assert.equal(reason(hidden()), golden('unknown-value-hidden').issue.reason.replace(', which the SDK does not know', ' the SDK does not know'));
     assert.equal(title(hidden()), golden('unknown-value-hidden').issue.title);

@@ -76,6 +76,53 @@ impl Shape {
             && self.elem.as_deref().is_none_or(|e| e.all_keys(ok))
     }
 
+    /// Whether every hidden field, at every depth, shows as a string and nothing more.
+    pub(crate) fn hidden_as_strings(&self) -> bool {
+        self.fields.iter().all(|f| {
+            if describes_a_person(f.name) {
+                f.value.types == JsonType::STRING
+                    && f.value.fields.is_empty()
+                    && f.value.elem.is_none()
+            } else {
+                f.value.hidden_as_strings()
+            }
+        }) && self.elem.as_deref().is_none_or(Self::hidden_as_strings)
+    }
+
+    /// A shape as a faulty build could write it, from its JSON: a leaf names its type.
+    #[cfg(test)]
+    pub(crate) fn described(value: &serde_json::Value) -> Self {
+        let mut shape = Self::default();
+        match value {
+            serde_json::Value::String(name) => {
+                shape.types = match name.as_str() {
+                    "string" => JsonType::STRING,
+                    "integer" => JsonType::INTEGER,
+                    "null" => JsonType::NULL,
+                    _ => JsonType::STRING.union(JsonType::NULL),
+                };
+            }
+            serde_json::Value::Array(items) => {
+                shape.types = JsonType::ARRAY;
+                shape.elem = items.first().map(|item| Box::new(Self::described(item)));
+            }
+            serde_json::Value::Object(entries) => {
+                shape.types = JsonType::OBJECT;
+                shape.fields = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(order, (name, value))| Field {
+                        name: Box::leak(name.clone().into_boxed_str()),
+                        order,
+                        value: Self::described(value),
+                    })
+                    .collect();
+            }
+            _ => {}
+        }
+        shape
+    }
+
     /// How deep the shape nests.
     pub(crate) fn depth(&self) -> usize {
         let fields = self.fields.iter().map(|f| 1 + f.value.depth());
