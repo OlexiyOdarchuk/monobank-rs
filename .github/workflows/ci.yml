@@ -203,6 +203,8 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Which HTTP client each set of features builds: the blocking one without tokio.
+      - run: python3 scripts/test_facade_graph.py
       - run: python3 scripts/facade-features.py
 
   laravel-features:
@@ -268,6 +270,8 @@ jobs:
           for crate in monobank-acquiring monobank-business monobank-corporate monobank-installment monobank-openbanking monobank-personal; do
             cargo build -p "$crate" --no-default-features --target riscv32imc-unknown-none-elf --locked
           done
+          # The facade over them, with every API and no client.
+          cargo build -p monobank --no-default-features --features personal,corporate,acquiring,business,installment,openbanking --target riscv32imc-unknown-none-elf --locked
         env:
           RUSTFLAGS: "-D warnings --cfg portable_atomic_unsafe_assume_single_core"
 

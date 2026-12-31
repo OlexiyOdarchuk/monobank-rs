@@ -29,7 +29,7 @@ cargo test -p monobank --example http_client
 | `connect_timeout` | 10 с | З'єднання разом із рукостисканням TLS |
 | `max_response_size` | 8 МіБ | Найбільша успішна відповідь у байтах; більша дає `Error::ResponseTooLarge`. Документи (PDF) мають власний ліміт. `build` відхиляє 0 |
 | `proxy(url)` | Проксі середовища | `http://` чи `https://`, з `user:password@` за потреби. HTTPS до банку йде тунелем, проксі запитів не бачить |
-| `root_certificate(pem)` | Немає | Додатковий CA для тестового хоста чи проксі, що розшифровує TLS. Банку не потрібен |
+| `root_certificate(pem)` | Немає | Додатковий CA для тестового хоста чи проксі, що розшифровує TLS; у блокувальному клієнті задані корені замінюють системні. Банку не потрібен |
 | `user_agent(app)` | Лише назва SDK | Ваш застосунок перед нею: `myshop/2.1 monobank-rs/<version>`. Видимі символи ASCII та пробіли; рядок іде до банку, тож без секретів і персональних даних |
 | `base_url` | Адреса банку | Тестовий сервер. Простий `http://` лише для цієї машини |
 | `retry`, `rate_limiter` | 3 спроби, без лімітера | Див. [Помилки й повтори](/rust/solutions/errors-and-retries/) і [Ліміти](/rust/solutions/rate-limits/) |
@@ -67,7 +67,7 @@ HTTP-бібліотеки є його `source()`, для журналу.
 платформи, вимкніть типові функції фасаду (`default-features = false`):
 
 ```sh
-cargo add monobank --no-default-features --features personal,native-tls
+cargo add monobank --no-default-features --features personal,tokio,native-tls
 ```
 
 Тоді rustls справді не потрапляє в збірку: кожен крейт SDK має ті самі функції `rustls`

@@ -19,7 +19,8 @@ config and client singletons of `monobank-laravel` (#85), its webhook routes and
 
 ## What this is
 
-An unofficial, async Rust SDK for every public monobank API. It is a rewrite of
+An unofficial Rust SDK for every public monobank API, async with a blocking client
+beside it. It is a rewrite of
 [go-monobank-sdk](https://github.com/OlexiyOdarchuk/go-monobank-sdk) (v2.3.0), not a port:
 the Go code is the source of domain knowledge (what the API really does, where the
 spec is wrong or silent), the Rust code follows Rust idioms. The Go code also has bugs:
@@ -51,7 +52,8 @@ a public layer of calls that build requests and parse answers without I/O. Built
 the calls layer (#162), core's blocking transport (#163), and the calls, blocking
 clients and `no_std` builds of every API crate: personal (#164), acquiring (#165),
 installment (#166), corporate (#167), business (#168) and Open Banking (#174); "Per-API
-notes" says what each has. The device front-end is not built yet. Design:
+notes" says what each has. The facade forwards their `std`, `tokio` and `blocking`
+features (#171; "Crates"). The device front-end is not built yet. Design:
 `plans/embedded-and-blocking.md`.
 
 ### Out of scope (each has an issue for votes and pull requests)
@@ -114,7 +116,14 @@ Rules:
 - The facade has a feature per API (`personal`, `corporate`, `business`, `acquiring`,
   `installment`, `openbanking`), `axum` and `actix-web` for webhook handlers, `rustls` (default) or
   `native-tls`, and `reqwest-0_13` (see "Public dependencies"). Default features:
-  `personal` + `rustls`. Users write
+  `personal` + `tokio` + `rustls`. It passes `std`, `tokio` and `blocking` to core and to
+  the APIs that are on (both clients imply `std`). No other feature chooses a client,
+  except those only the async one has (`axum`, `actix-web`, `reqwest-0_13`,
+  `autoreport`), which turn `tokio` on. So `default-features = false` with
+  `personal,blocking,rustls` builds neither tokio nor reqwest
+  (`scripts/test_facade_graph.py`, run by the `facade-features` CI job), and with only API
+  features the facade is their models and `calls`, `no_std` + `alloc` (built for riscv32imc
+  by the `msrv` job). Users write
   `cargo add monobank --features acquiring` and `use monobank::acquiring::Client`.
   The facade is wired from the start (2026-12-16): a crate's own pull request adds its
   feature and re-export to `crates/monobank/` (and its `rustls`/`native-tls`/`axum`/`actix-web`
