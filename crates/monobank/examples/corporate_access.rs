@@ -43,24 +43,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if std::env::var_os("MONO_CORPORATE_LIST_GRANTS").is_some() {
         // region: grants
-        let mut cursor = None;
-        loop {
-            let page = client.grants(None, cursor.as_ref()).await?;
-            for grant in &page.grants {
-                match &grant.expires_at {
-                    AccessEnd::Never => println!("no end"),
-                    AccessEnd::At(time) => println!("until {time}"),
-                    // Not a permanent access: the end is there, but unreadable.
-                    _ => println!("an end the SDK cannot read"),
-                }
+        // Every page, one after another. The bank allows 10 requests a minute per key:
+        // for more than ten pages give the client a rate limiter of 6 seconds.
+        let mut grants = std::pin::pin!(client.grants_stream(None));
+        while let Some(grant) = grants.try_next().await? {
+            match &grant.expires_at {
+                AccessEnd::Never => println!("no end"),
+                AccessEnd::At(time) => println!("until {time}"),
+                // Not a permanent access: the end is there, but unreadable.
+                _ => println!("an end the SDK cannot read"),
             }
-            // The last page has no cursor; the same one again would never end.
-            if page.next_cursor.is_none() || page.next_cursor == cursor {
-                break;
-            }
-            cursor = page.next_cursor;
-            // The bank allows 10 requests a minute per key.
-            tokio::time::sleep(Duration::from_secs(6)).await;
         }
         // endregion
         return Ok(());

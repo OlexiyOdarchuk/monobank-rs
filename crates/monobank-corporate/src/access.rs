@@ -11,6 +11,7 @@ use crate::check::{self, invalid};
 use crate::permission::{Permission, Permissions};
 use crate::prelude::*;
 use crate::redact::UrlOrigin;
+use crate::wire::not_blank;
 
 monobank_core::id_type! {
     #[no_debug]
@@ -53,7 +54,8 @@ impl fmt::Debug for RequestId {
 /// - [`Permission::Jars`] needs [`send_ids`](Self::send_ids), and send ids need
 ///   [`Permission::Jars`]; each is `jar/...` and given once;
 /// - the [`callback`](Self::callback) URL is `https` (plain `http` only to this
-///   machine), with a host, without user name, password or fragment.
+///   machine), with a host, without user name, password or fragment. It is sent as
+///   written, so spaces, line breaks, backslashes and `https:host` are refused too.
 ///
 /// ```
 /// use monobank_corporate::{AccessRequest, Permission};
@@ -164,7 +166,7 @@ impl AccessRequest {
         }
         for (i, id) in self.send_ids.iter().enumerate() {
             let rest = id.as_str().strip_prefix("jar/").unwrap_or_default();
-            if rest.is_empty() || rest.contains('/') {
+            if monobank_core::is_blank(rest) || rest.contains('/') {
                 return Err(invalid("a sendId must look like jar/XXXXXXXXXX"));
             }
             if self.send_ids.iter().take(i).any(|other| other == id) {
@@ -200,11 +202,12 @@ pub(crate) struct AccessBody<'a> {
 pub struct AccessRequestCreated {
     /// The request's id (`tokenRequestId`): `X-Request-Id` of every call for this
     /// client.
-    #[serde(rename = "tokenRequestId")]
+    #[serde(rename = "tokenRequestId", deserialize_with = "not_blank")]
     pub request_id: RequestId,
     /// The link the client opens on their phone, or scans as a QR code with the
     /// phone's camera (`acceptUrl`); the bank's app asks them to confirm. On iOS a
     /// third-party scanner may open it in the browser instead of the app.
+    #[serde(deserialize_with = "not_blank")]
     pub accept_url: String,
 }
 
@@ -246,6 +249,11 @@ impl AuthStatus {
 pub struct Grant {
     /// When the access ends (`validUntil`). A confirmed access lasts 90 days; a day
     /// before the end the bank offers the client to prolong it.
+    ///
+    /// The spec only describes the missing field, for an access without an end, and says
+    /// nothing of `null`, which the SDK reads the same way, as in the grants list. For a
+    /// grant of that list ([`GrantInfo::expires_at`](crate::GrantInfo::expires_at)) a
+    /// missing `expiresAt` is unknown instead.
     #[serde(default, skip_serializing_if = "AccessEnd::is_never")]
     pub valid_until: AccessEnd,
     /// Whether the bank has offered the client to prolong it (`prolongStatus`).
@@ -287,7 +295,9 @@ monobank_core::string_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum AccessEnd {
-    /// The access has no end: the field is missing or null.
+    /// The access has no end: the field is `null`, or, for `validUntil` only, missing (a
+    /// missing [`GrantInfo::expires_at`](crate::GrantInfo::expires_at) is
+    /// [`Unknown`](Self::Unknown) with no text).
     #[default]
     Never,
     /// The access ends at this time.
@@ -390,7 +400,7 @@ mod tests {
         assert!(!ok(AccessRequest::new()
             .permissions([Permission::Name])
             .send_ids([jar("jar/9FbwRMoYJt")])));
-        for bad in ["9FbwRMoYJt", "jar/", "jar/a/b"] {
+        for bad in ["9FbwRMoYJt", "jar/", "jar/ ", "jar/a/b"] {
             assert!(
                 !ok(AccessRequest::new()
                     .permissions([Permission::Jars])
