@@ -216,6 +216,51 @@ describe('the closed vocabulary', () => {
   });
 });
 
+describe('equal reports at the same moment', () => {
+  // Three at once; the KV writes answer after 20 ms, the first `failing` of them with an error.
+  async function three(failing) {
+    const { env, writes } = setup();
+    const put = env.REPORTS.put;
+    let left = failing;
+    env.REPORTS.put = async (...args) => {
+      const fails = left > 0;
+      left -= 1;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (fails) throw new Error('KV failed');
+      return put(...args);
+    };
+    const answers = await Promise.all([1, 2, 3].map(() => post(env, payload())));
+    return { env, writes, statuses: answers.map((a) => a.status) };
+  }
+
+  test('share a failed write: all are told 503, and a later one is stored', async () => {
+    const { env, writes, statuses } = await three(1);
+    assert.deepEqual(statuses, [503, 503, 503]);
+    assert.equal(writes.length, 0);
+    assert.equal((await post(env, payload())).status, 202);
+    assert.equal(writes.length, 1);
+  });
+
+  test('share one write', async () => {
+    const { writes, statuses } = await three(0);
+    assert.deepEqual(statuses, [202, 202, 202]);
+    assert.equal(writes.length, 1);
+  });
+
+  test('one whose write never ends is not waited for after a minute', async () => {
+    const { env, writes } = setup();
+    const put = env.REPORTS.put;
+    let started;
+    const writing = new Promise((resolve) => { started = resolve; });
+    env.REPORTS.put = () => { started(); return new Promise(() => {}); };
+    post(env, payload());
+    await writing;
+    env.REPORTS.put = put;
+    assert.equal((await post(env, payload(), { now: NOW + 60000 })).status, 202);
+    assert.equal(writes.length, 1);
+  });
+});
+
 describe('issues', () => {
   test('a report is stored; the cron opens one issue for each signature, in the sending SDK\'s repository, with the labels', async () => {
     const { env, github } = setup();

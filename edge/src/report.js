@@ -569,6 +569,11 @@ const known = new Map();
 const KNOWN_LASTS = 10 * MINUTE;
 const MAX_KNOWN = 5000;
 
+// What is being stored right now: equal reports wait for it and get its result. Not for
+// ever: a request that is cancelled may leave its promise unsettled.
+const storing = new Map();
+const STORING_LASTS = MINUTE;
+
 async function record(env, report, now) {
   const sig = await signature(report);
   const repo = REPOS[report.sdk.split(' ')[0]];
@@ -576,15 +581,23 @@ async function record(env, report, now) {
   const today = day(now);
   const memo = `${today}|${key}|${report.sdk}`;
   if (now - known.get(memo) < KNOWN_LASTS) return true;
-  if (known.size >= MAX_KNOWN) known.clear();
-  known.set(memo, now);
-  let kept = false;
-  try {
-    kept = await keep(env, key, sig, repo, report, today);
-  } finally {
-    if (!kept) known.delete(memo);
-  }
-  return kept;
+  const running = storing.get(memo);
+  if (running && now - running.since < STORING_LASTS) return running.kept;
+  const own = { since: now };
+  storing.set(memo, own);
+  own.kept = (async () => {
+    try {
+      const kept = await keep(env, key, sig, repo, report, today);
+      if (kept) {
+        if (known.size >= MAX_KNOWN) known.clear();
+        known.set(memo, now);
+      }
+      return kept;
+    } finally {
+      if (storing.get(memo) === own) storing.delete(memo);
+    }
+  })();
+  return own.kept;
 }
 
 function configured(env) {
@@ -784,6 +797,7 @@ function limited(address, now) {
 export function forget() {
   senders.clear();
   known.clear();
+  storing.clear();
 }
 
 function answer(status, text, extra = {}) {

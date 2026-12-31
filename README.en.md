@@ -216,7 +216,9 @@ your error. Nothing is sent, and the warn says why, from:
 - a client whose base URL is overridden (`base_url`, `allow_insecure_base_url`), as
   against a mock server;
 - a client whose HTTP client the app adjusts (`configure_reqwest_0_13`), as it may hold a
-  proxy the SDK cannot see.
+  proxy the SDK cannot see;
+- business webhooks and installment callbacks: the secret they are checked with comes from
+  the application, so the event may not be the bank's.
 
 This is the whole of what goes out: a `POST` with `Content-Type: application/json`,
 `User-Agent: monobank-rs/<version>` and this body, for a new account type the SDK does

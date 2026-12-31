@@ -1,13 +1,17 @@
 //! Reports of what monobank did that the SDK does not describe or handle: a message for
 //! the developer and a link that opens the SDK's issue form "Undocumented API
 //! behaviour" (`.github/ISSUE_TEMPLATE/undocumented.yml`) with its fields filled in.
-//! Nothing is sent: the issue is created only if someone submits that form.
+//! Without the `autoreport` feature nothing is sent: the issue is created only if someone
+//! submits that form. With it the SDK also sends such a report by itself; the README says
+//! what it holds and when it is not sent.
 //!
 //! Only the async client (`tokio` feature) makes reports; the blocking client does not.
 //!
 //! The SDK's crates make the description (`Undocumented`, internal); it must never hold
 //! a value from a request or an answer (ids, amounts, names, IBANs), because the issue
-//! is public. Apps get the [`Report`], such as from the personal webhook's
+//! is public. The one exception is an unknown enum value: the message and the link show
+//! it when it is a short plain word (letters, digits and `_`, at most 32 bytes, fewer
+//! than 5 digits), otherwise `?`. Apps get the [`Report`], such as from the personal webhook's
 //! `UnparsedEvent::report`.
 
 use std::cell::OnceCell;
@@ -72,15 +76,22 @@ const FORM: &str = "undocumented.yml";
 pub const MAX_ISSUE_URL: usize = 6144;
 
 /// The form's `sdk` for every report: the SDK and its (workspace) version, never a
-/// crate's name.
+/// crate's name. Not part of the API.
+#[doc(hidden)]
 pub const SDK: &str = concat!("monobank-rs ", env!("CARGO_PKG_VERSION"));
 
 /// The form's `kind` for a body the SDK could not parse. The kinds are shared with
-/// go-monobank-sdk; the others will be `unexpected-status` and `new-field` (#127).
+/// go-monobank-sdk; the others are `unexpected-status` and `new-field`. Not part of the
+/// API.
+#[doc(hidden)]
 pub const KIND_UNPARSED: &str = "unparsed";
 
 /// The form's `kind` for a value the SDK does not know, such as a business webhook's
-/// `X-Bank-Event-Type`. The report says how the value is written, never the value.
+/// `X-Bank-Event-Type`. The message and the link show an unknown value only when it is a
+/// short plain word (letters, digits and `_`, at most 32 bytes, fewer than 5 digits),
+/// otherwise `?`; a business webhook's report gives only its class and length. Not part of
+/// the API.
+#[doc(hidden)]
 pub const KIND_UNKNOWN_VALUE: &str = "unknown-value";
 
 /// What the SDK saw, described without a value from it. Internal to the SDK's crates
@@ -91,7 +102,7 @@ pub const KIND_UNKNOWN_VALUE: &str = "unknown-value";
 #[non_exhaustive]
 #[doc(hidden)]
 pub struct Undocumented<'a> {
-    /// What kind of thing it is, the form's `kind`, such as [`KIND_UNPARSED`].
+    /// What kind of thing it is, the form's `kind`, such as `unparsed`.
     pub kind: &'a str,
     /// Where it was seen, the form's `where`, such as `webhook:statement`.
     pub location: &'a str,
@@ -273,8 +284,9 @@ fn percent_encode(text: &str, out: &mut String) {
 }
 
 /// A message for the developer asking to report what the SDK saw, and a link that opens
-/// a prefilled issue. Neither holds a value from the request or the answer. `Display`
-/// is the message.
+/// a prefilled issue. Neither holds a value from the request or the answer, except an
+/// unknown enum value that is a short plain word (letters, digits and `_`, at most 32
+/// bytes, fewer than 5 digits); any other shows as `?`. `Display` is the message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     message: String,
