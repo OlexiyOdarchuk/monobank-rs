@@ -62,7 +62,10 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 ///
 /// **One run at a time.** A repeat of an event that comes while the first delivery is
 /// handled waits for it, as long as its own request lives, and gets its result: 200 if
-/// the handler succeeded, a run of its own if it failed. Different events are handled at the same time, those of one account too.
+/// the handler succeeded, a run of its own if it failed.
+/// A direct [`handle`](Self::handle) or [`receive`](Self::receive) does not see its request
+/// end, so it waits 3 s at most from its start, then returns
+/// [`WebhookError::InProgress`] (503). Different events are handled at the same time, those of one account too.
 /// An event that was handled but that the deduper could not record is
 /// remembered, the last 1024 of them, and not handled again.
 ///
@@ -120,7 +123,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// | The body is an event the SDK can parse; a signed body it cannot parse goes on as [`WebhookEvent::Unparsed`] through the steps below, never 400 | none | |
 /// | With an age check: the event is not older than [`max_event_age`](ReceiverBuilder::max_event_age); otherwise it is answered 200 and nothing else (see below) | none | 200 |
 /// | With [`accounts`](ReceiverBuilder::accounts): the event's account is one of them; otherwise it is answered 200 without the deduper or your handler ([`Delivery::OtherAccount`]), unless relaying it fails, as for any event (the relay row below) | none | 200 |
-/// | No other process is handling the event, and the request did not end while it waited for this one ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
+/// | No other process is handling the event, and the request did not end, nor a direct call's 3 s, while it waited for this one ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | With [relay targets](ReceiverBuilder::relay_to): the event is queued for them (its record in the relay's deduper answers; a tokio runtime is there) | [`WebhookError::Deduper`], [`WebhookError::Handler`] | 503, 500 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
@@ -395,6 +398,10 @@ impl Receiver {
     /// and as `into_router` does, so it finishes. A panic in the handler is not caught
     /// either; `into_router` releases the event then.
     ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled.
+    ///
     /// # Errors
     ///
     /// [`WebhookError`]; its [`status`](WebhookError::status) is the answer. See the
@@ -539,8 +546,16 @@ impl Receiver {
     /// table on [`Receiver`]. [`WebhookError::InProgress`] when another process, or
     /// a `Pending` dropped before its lease ended, holds the claim.
     ///
-    /// While a [`Pending`] lives, other deliveries of the event wait for it: do not call
-    /// `receive` for them in the task that holds it.
+    /// While a [`Pending`] lives, other deliveries of the event
+    /// wait for it, a direct call 3 s at most, and are then answered 503:
+    /// put slow work on a queue and confirm the event at once. It holds them until it is confirmed,
+    /// released or dropped, and no longer than the
+    /// [lease](ReceiverBuilder::dedup_lease), so one that got lost does not block them for
+    /// ever; [`Pending::handle`] holds them for as long as its handler runs.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled.
     ///
     /// # Examples
     ///
@@ -1402,6 +1417,9 @@ impl ReceiverBuilder {
     /// - `dedup_lease` plus [`key_timeout`](Self::key_timeout) is 60 s or more. The
     ///   claim is made after the key, which can take up to `key_timeout`, and must end
     ///   before the bank's redelivery 60 s after the first delivery.
+    ///   The bound does not count what else comes before the claim's end: the wait for
+    ///   another delivery of this process (3 s in a direct call, longer in a ready route)
+    ///   and up to 2 s of the store. Leave room for them if you raise either.
     /// - a relay target's URL is not valid (see [`relay_to`](Self::relay_to)), or its
     ///   filter breaks the protocol's rules (a value out of range, a list with no values,
     ///   `minAmount` above `maxAmount`);
@@ -1547,17 +1565,26 @@ pub(crate) struct Delivered {
 /// Refusals made before `handle`, for a host that reads the body itself.
 impl Receiver {
     /// Waits until no delivery is being handled, for `timeout` at most, and returns how
-    /// many still are: 0 when all are done.
+    /// many did not finish: those that still run, and those that were cut since the
+    /// receiver was built. 0 when every one came to its end.
     ///
     /// The ready routes run each delivery in a task of its own, which goes on when the
-    /// bank hung up, and a server that stopped does not wait for it. Keep a clone of the
-    /// receiver, and call this once the server has stopped (with axum, after
-    /// `with_graceful_shutdown` returned) and before the runtime ends: a handler cut
-    /// short leaves its claim until the lease runs out. A [`Pending`] from
-    /// [`receive`](Self::receive) counts until it is confirmed, released or dropped.
+    /// bank hung up. Keep a clone of the receiver and call this before the runtime ends:
+    ///
+    /// - axum: once the server has stopped (`with_graceful_shutdown` returned). It does
+    ///   not wait for a handler whose sender is gone.
+    /// - actix-web: before the server stops: `handle.pause()`, this, `handle.stop(true)`.
+    ///   A worker without connections ends at once, and the handlers of senders whose
+    ///   connection was reset are cut with it.
+    ///
+    /// A handler that was cut leaves its claim until the lease runs out. Only the ready
+    /// routes can tell that: a direct [`handle`](Self::handle) whose future was dropped is
+    /// not counted. A [`Pending`] from [`receive`](Self::receive) counts until it is
+    /// confirmed, released or dropped.
     ///
     /// Events queued for relay targets are not handlers: end the relay with
-    /// [`Relay::shutdown`], after this.
+    /// [`Relay::shutdown`] first. The receiver then answers new deliveries 503, and a
+    /// waiting pull ends, which the server would otherwise wait for.
     ///
     /// It stops nothing: deliveries that come meanwhile are handled, and waited for.
     ///
@@ -1565,9 +1592,9 @@ impl Receiver {
     /// # use std::time::Duration;
     /// # use monobank_personal::webhook::Receiver;
     /// # async fn stop(receiver: Receiver) {
-    /// let running = receiver.wait_for_handlers(Duration::from_secs(20)).await;
-    /// if running > 0 {
-    ///     tracing::warn!(running, "stopping with webhook handlers still running");
+    /// let left = receiver.wait_for_handlers(Duration::from_secs(20)).await;
+    /// if left > 0 {
+    ///     tracing::warn!(left, "stopping with webhook handlers that did not finish");
     /// }
     /// # }
     /// ```

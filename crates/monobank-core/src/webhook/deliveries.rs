@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{OwnedMutexGuard, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::dedup::Deduper;
 use super::{Delivery, Pending, WebhookError, WebhookNotice, claim_held, key_of};
@@ -30,6 +32,11 @@ const MAX_UNRECORDED: usize = 1024;
 /// What a receiver's `on_notice` keeps.
 #[doc(hidden)]
 pub type NoticeHook = Arc<dyn Fn(&WebhookNotice) + Send + Sync + 'static>;
+
+/// How long a direct `handle` or `receive` waits for another delivery, from its arrival:
+/// with the 2 s its claim in the store may take after that, it answers within the 5 s the
+/// bank waits (personal, the shortest of the APIs). The key fetch is inside it.
+const DIRECT_WAIT: Duration = Duration::from_secs(3);
 
 /// The deliveries of one receiver (its clones share it), with its deduper.
 #[doc(hidden)]
@@ -49,8 +56,15 @@ struct Shared {
     /// One state of a payment, order or invoice at a time, by its serial key.
     objects: KeyLocks,
     unrecorded: Mutex<Unrecorded>,
+    counts: watch::Sender<Counts>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Counts {
     /// How many deliveries run now.
-    running: watch::Sender<usize>,
+    running: usize,
+    /// How many were cut where they waited: the runtime of their task ended.
+    cut: usize,
 }
 
 impl fmt::Debug for Deliveries {
@@ -58,7 +72,7 @@ impl fmt::Debug for Deliveries {
         // The keys are transaction and invoice ids: counts only.
         f.debug_struct("Deliveries")
             .field("dedup_lease", &self.shared.lease)
-            .field("running", &*self.shared.running.borrow())
+            .field("running", &self.shared.counts.borrow().running)
             .finish_non_exhaustive()
     }
 }
@@ -82,7 +96,7 @@ impl Deliveries {
                 events: KeyLocks::default(),
                 objects: KeyLocks::default(),
                 unrecorded: Mutex::default(),
-                running: watch::Sender::new(0),
+                counts: watch::Sender::new(Counts::default()),
             }),
         }
     }
@@ -112,51 +126,58 @@ impl Deliveries {
         self.shared.lease
     }
 
-    /// A delivery handled by a direct call: dropping the call's future is what ends it.
+    /// A delivery handled by a direct call, which has just arrived: dropping the call's
+    /// future is what ends it.
     pub fn direct(&self) -> Origin {
         Origin {
-            running: self.start(),
-            gone: None,
+            running: Some(self.start(false)),
+            wait: Wait::Until(Instant::now() + DIRECT_WAIT),
         }
     }
 
     /// A delivery handled in a task apart from its request. The request keeps the
-    /// sender: dropping it says the request is over.
-    #[cfg(any(feature = "axum", feature = "actix-web"))]
-    pub(super) fn detached(&self) -> (oneshot::Sender<Infallible>, Origin) {
+    /// sender: dropping it says the request is over. The task keeps the [`Detached`].
+    #[cfg(any(test, feature = "axum", feature = "actix-web"))]
+    pub(super) fn detached(&self) -> (oneshot::Sender<Infallible>, Origin, Detached) {
         let (request, gone) = oneshot::channel();
         let origin = Origin {
-            running: self.start(),
-            gone: Some(gone),
+            running: None,
+            wait: Wait::WhileRequested(gone),
         };
-        (request, origin)
+        (request, origin, Detached(self.start(true)))
     }
 
-    fn start(&self) -> Running {
-        self.shared.running.send_modify(|running| *running += 1);
-        Running(self.shared.running.clone())
+    fn start(&self, detached: bool) -> Running {
+        self.shared.counts.send_modify(|counts| counts.running += 1);
+        Running {
+            counts: self.shared.counts.clone(),
+            cut_if_dropped: detached,
+        }
     }
 
-    /// Waits until no delivery runs, `limit` at most; how many still do.
+    /// Waits until no delivery runs, `limit` at most; how many did not finish: those that
+    /// still run, and those that were cut.
     pub async fn wait(&self, limit: Duration) -> usize {
-        let mut running = self.shared.running.subscribe();
+        let mut counts = self.shared.counts.subscribe();
         // The sender lives in `self`, so the only way out besides zero is the limit.
-        let _ = tokio::time::timeout(limit, running.wait_for(|running| *running == 0)).await;
-        *self.shared.running.borrow()
+        let _ = tokio::time::timeout(limit, counts.wait_for(|counts| counts.running == 0)).await;
+        let counts = *self.shared.counts.borrow();
+        counts.running + counts.cut
     }
 
     /// Takes `event` for its handler: waits for a delivery of the same event, then for
     /// another state of the same payment, order or invoice, then claims it in the
     /// deduper.
     ///
-    /// A repeat waits while its request lives: the first delivery's result is its
-    /// answer, and once nobody waits for the answer, the bank sends the event again.
-    /// Another state is an event of its own and waits to the end: the bank may have
-    /// given it its last attempt.
+    /// In a task apart from its request (the ready routes), a repeat waits while its
+    /// request lives: the first delivery's result is its answer, and once nobody waits
+    /// for the answer, the bank sends the event again. Another state is an event of its
+    /// own and waits to the end: the bank may have given it its last attempt. A direct
+    /// call cannot see its request, so either waits [`DIRECT_WAIT`] at most.
     ///
     /// # Errors
-    /// As the public `claim`; [`WebhookError::InProgress`] also for a repeat whose
-    /// request ended while it waited.
+    /// As the public `claim`; [`WebhookError::InProgress`] also for a delivery that
+    /// stopped waiting.
     pub async fn claim<T: DedupKey>(
         &self,
         event: T,
@@ -170,7 +191,7 @@ impl Deliveries {
         let event_lock = match &key {
             Some(key) => Some(
                 origin
-                    .unless_gone(self.shared.events.lock(key))
+                    .repeat(self.shared.events.lock(key))
                     .await
                     .ok_or(WebhookError::InProgress)?,
             ),
@@ -182,13 +203,21 @@ impl Deliveries {
         // Always after the event's own lock, so two deliveries cannot wait for each
         // other.
         let object_lock = match &object {
-            Some(object) => Some(self.shared.objects.lock(object).await),
+            Some(object) => Some(
+                origin
+                    .another_state(self.shared.objects.lock(object))
+                    .await
+                    .ok_or(WebhookError::InProgress)?,
+            ),
             None => None,
         };
         let held = Held {
             deliveries: self.clone(),
-            _event: event_lock,
-            _object: object_lock,
+            locks: Arc::new(Mutex::new(Some(Locks {
+                _event: event_lock,
+                _object: object_lock,
+            }))),
+            expiry: None,
             running: None,
         };
         let dedup = Arc::clone(&self.shared.dedup);
@@ -196,7 +225,9 @@ impl Deliveries {
     }
 
     /// [`claim`](Self::claim) for a caller that processes the event itself: the
-    /// delivery runs until its [`Pending`] is gone.
+    /// delivery runs until its [`Pending`] is gone, and holds its event and object until
+    /// then or until its lease ends. Nothing tells a caller that is slow from one that
+    /// lost the `Pending`, and the claim in the store ends then too.
     ///
     /// # Errors
     /// As [`claim`](Self::claim).
@@ -210,7 +241,8 @@ impl Deliveries {
             held: Some(held), ..
         }) = &mut delivery
         {
-            held.running = Some(origin.running);
+            held.running = origin.running;
+            held.let_go_after(self.shared.lease);
         }
         Ok(delivery)
     }
@@ -282,21 +314,35 @@ where
     }
 }
 
-/// Where a delivery comes from: whether its request still lives, and that it counts as
-/// running until this is dropped.
+/// Where a delivery comes from, and so how long it may wait for another.
 #[doc(hidden)]
 #[must_use]
 pub struct Origin {
-    // Held, never read.
-    running: Running,
-    gone: Option<oneshot::Receiver<Infallible>>,
+    /// A direct call counts as running until this is dropped; `None` for a delivery in a
+    /// task of its own, whose [`Detached`] counts.
+    running: Option<Running>,
+    wait: Wait,
+}
+
+enum Wait {
+    Until(Instant),
+    #[cfg_attr(
+        not(any(test, feature = "axum", feature = "actix-web")),
+        allow(
+            dead_code,
+            reason = "only the ready routes run apart from their request"
+        )
+    )]
+    WhileRequested(oneshot::Receiver<Infallible>),
 }
 
 impl Origin {
-    /// `wait`'s result, or `None` once the request is over.
-    async fn unless_gone<F: Future>(&mut self, wait: F) -> Option<F::Output> {
-        let Some(gone) = &mut self.gone else {
-            return Some(wait.await);
+    /// `wait`'s result, for a repeat, or `None` when it is not worth waiting any more.
+    async fn repeat<F: Future>(&mut self, wait: F) -> Option<F::Output> {
+        let gone = match &mut self.wait {
+            // What is free is taken even if no time is left.
+            Wait::Until(limit) => return tokio::time::timeout_at(*limit, wait).await.ok(),
+            Wait::WhileRequested(gone) => gone,
         };
         let mut wait = std::pin::pin!(wait);
         let mut gone = std::pin::pin!(gone);
@@ -309,30 +355,107 @@ impl Origin {
         })
         .await
     }
+
+    /// `wait`'s result, for another state of an object.
+    async fn another_state<F: Future>(&self, wait: F) -> Option<F::Output> {
+        match &self.wait {
+            Wait::Until(limit) => tokio::time::timeout_at(*limit, wait).await.ok(),
+            Wait::WhileRequested(_) => Some(wait.await),
+        }
+    }
 }
 
 /// One running delivery, while it lives.
-struct Running(watch::Sender<usize>);
+struct Running {
+    counts: watch::Sender<Counts>,
+    /// Whether being dropped means that it was cut. For a direct call it does not: its
+    /// request may have ended, or it finished; the call cannot tell.
+    cut_if_dropped: bool,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0
-            .send_modify(|running| *running = running.saturating_sub(1));
+        // A panic is no cut: the delivery was answered 500.
+        let cut = self.cut_if_dropped && !std::thread::panicking();
+        self.counts.send_modify(|counts| {
+            counts.running = counts.running.saturating_sub(1);
+            counts.cut += usize::from(cut);
+        });
+        if cut {
+            tracing::warn!(
+                "monobank: a webhook delivery was cut before it finished: the runtime of its \
+                 task ended; its event is held until its claim in the deduper runs out"
+            );
+        }
+    }
+}
+
+/// A delivery in a task of its own, kept by that task. Dropped before
+/// [`finished`](Self::finished), the delivery was cut.
+#[cfg(any(test, feature = "axum", feature = "actix-web"))]
+#[cfg_attr(
+    not(any(feature = "axum", feature = "actix-web")),
+    allow(dead_code, reason = "a test of core alone only holds it")
+)]
+pub(super) struct Detached(Running);
+
+#[cfg(any(test, feature = "axum", feature = "actix-web"))]
+#[cfg_attr(
+    not(any(feature = "axum", feature = "actix-web")),
+    allow(dead_code, reason = "a test of core alone only holds it")
+)]
+impl Detached {
+    /// The delivery came to its end, unless its handler's task was cut on the way.
+    pub(super) fn finished(mut self, handler_was_cut: bool) {
+        self.0.cut_if_dropped = handler_was_cut;
     }
 }
 
 /// What a claimed event holds in the process until its [`Pending`] is gone.
 pub(super) struct Held {
     deliveries: Deliveries,
-    _event: Option<KeyLock>,
-    _object: Option<KeyLock>,
+    /// `None` once the lease of a `Pending` given to the caller ended.
+    locks: Arc<Mutex<Option<Locks>>>,
+    /// Takes `locks` when that lease ends.
+    expiry: Option<Expiry>,
     /// Set for a `Pending` given to the caller, which outlives the call that made it.
     running: Option<Running>,
+}
+
+/// The locks of an event and of its object, let go in this order.
+struct Locks {
+    _event: Option<KeyLock>,
+    _object: Option<KeyLock>,
+}
+
+struct Expiry(JoinHandle<()>);
+
+impl Drop for Expiry {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl Held {
     pub(super) fn notify(&self, notice: &WebhookNotice) {
         self.deliveries.notify(notice);
+    }
+
+    /// Lets the locks go once `lease` ends, wherever this is by then.
+    fn let_go_after(&mut self, lease: Duration) {
+        let locks = Arc::downgrade(&self.locks);
+        self.expiry = Some(Expiry(tokio::spawn(async move {
+            tokio::time::sleep(lease).await;
+            if let Some(locks) = locks.upgrade() {
+                let ended = locks.lock().unwrap_or_else(PoisonError::into_inner).take();
+                drop(ended);
+            }
+        })));
+    }
+
+    /// Keeps the locks for as long as this lives: a handler runs, so the event is not lost.
+    pub(super) fn keep(&mut self) {
+        self.expiry = None;
     }
 
     /// Remembers `key`, whose event was handled, unless told that it was recorded: also

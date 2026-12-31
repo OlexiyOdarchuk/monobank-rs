@@ -265,7 +265,10 @@ type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
 ///
 /// **One run at a time.** A repeat of a state that comes while the first delivery is
 /// handled waits for it, as long as its own request lives, and gets its result: 200 if
-/// the handler succeeded, a run of its own if it failed. Two states of one order are handled one after the other, so a handler
+/// the handler succeeded, a run of its own if it failed.
+/// A direct [`handle`](Self::handle) or [`receive`](Self::receive) does not see its request
+/// end, so it waits 3 s at most from its start, then returns
+/// [`WebhookError::InProgress`] (503); another state of the same object, too. Two states of one order are handled one after the other, so a handler
 /// that reads and writes the order does not run twice at once for it; this orders
 /// nothing, the bank may send them in any order.
 /// A state that was handled but that the deduper could not record is
@@ -303,7 +306,7 @@ type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
 /// | `signature` is there, is base64 of 32 bytes, and is the body's HMAC under the store's secret | [`WebhookError::Signature`] | 401 |
 /// | The client's secret is not empty (an empty one would let anyone sign) | [`WebhookError::Handler`] | 500 |
 /// | The body is an order state | [`WebhookError::InvalidBody`] | 400 |
-/// | No other process is handling the state, and the request did not end while it waited for this one ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
+/// | No other process is handling the state, and the request did not end, nor a direct call's 3 s, while it waited for this one ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
 ///
@@ -460,6 +463,10 @@ impl Receiver {
     /// and as `into_router` does, so it finishes. A panic in the handler is not caught
     /// either; `into_router` releases the state then.
     ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled.
+    ///
     /// # Errors
     ///
     /// [`WebhookError`]; its [`status`](WebhookError::status) is the answer. See the
@@ -551,8 +558,16 @@ impl Receiver {
     /// a `Pending` dropped before its lease ended, holds the claim.
     ///
     /// While a [`Pending`] lives, other deliveries of the state, and other states of the
-    /// order, wait for it: do not call
-    /// `receive` for them in the task that holds it.
+    /// order,
+    /// wait for it, a direct call 3 s at most, and are then answered 503:
+    /// put slow work on a queue and confirm the event at once. It holds them until it is confirmed,
+    /// released or dropped, and no longer than the
+    /// [lease](ReceiverBuilder::dedup_lease), so one that got lost does not block them for
+    /// ever; [`Pending::handle`] holds them for as long as its handler runs.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled.
     ///
     /// # Examples
     ///
@@ -595,14 +610,22 @@ impl Receiver {
     }
 
     /// Waits until no delivery is being handled, for `timeout` at most, and returns how
-    /// many still are: 0 when all are done.
+    /// many did not finish: those that still run, and those that were cut since the
+    /// receiver was built. 0 when every one came to its end.
     ///
     /// The ready routes run each delivery in a task of its own, which goes on when the
-    /// bank hung up, and a server that stopped does not wait for it. Keep a clone of the
-    /// receiver, and call this once the server has stopped (with axum, after
-    /// `with_graceful_shutdown` returned) and before the runtime ends: a handler cut
-    /// short leaves its claim until the lease runs out. A [`Pending`] from
-    /// [`receive`](Self::receive) counts until it is confirmed, released or dropped.
+    /// bank hung up. Keep a clone of the receiver and call this before the runtime ends:
+    ///
+    /// - axum: once the server has stopped (`with_graceful_shutdown` returned). It does
+    ///   not wait for a handler whose sender is gone.
+    /// - actix-web: before the server stops: `handle.pause()`, this, `handle.stop(true)`.
+    ///   A worker without connections ends at once, and the handlers of senders whose
+    ///   connection was reset are cut with it.
+    ///
+    /// A handler that was cut leaves its claim until the lease runs out. Only the ready
+    /// routes can tell that: a direct [`handle`](Self::handle) whose future was dropped is
+    /// not counted. A [`Pending`] from [`receive`](Self::receive) counts until it is
+    /// confirmed, released or dropped.
     ///
     /// It stops nothing: deliveries that come meanwhile are handled, and waited for.
     ///
@@ -610,9 +633,9 @@ impl Receiver {
     /// # use std::time::Duration;
     /// # use monobank_installment::webhook::Receiver;
     /// # async fn stop(receiver: Receiver) {
-    /// let running = receiver.wait_for_handlers(Duration::from_secs(20)).await;
-    /// if running > 0 {
-    ///     tracing::warn!(running, "stopping with webhook handlers still running");
+    /// let left = receiver.wait_for_handlers(Duration::from_secs(20)).await;
+    /// if left > 0 {
+    ///     tracing::warn!(left, "stopping with webhook handlers that did not finish");
     /// }
     /// # }
     /// ```

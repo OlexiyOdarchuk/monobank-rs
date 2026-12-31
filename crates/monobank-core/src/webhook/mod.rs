@@ -425,7 +425,9 @@ impl<T, D: Deduper> Pending<T, D> {
     }
 
     /// The event, giving up the claim: it can no longer be confirmed or released, and
-    /// holds until its lease runs out.
+    /// holds until its lease runs out. What a receiver's process holds for the event ends
+    /// here: its repeats no longer wait but get 503 while the claim holds, another state of
+    /// the object may run, and `wait_for_handlers` no longer counts it.
     pub fn into_event(self) -> T {
         self.event
     }
@@ -439,6 +441,10 @@ impl<T, D: Deduper> Pending<T, D> {
     /// receiver remembers the event and answers its repeats as duplicates. Answering 200 is still right: the
     /// event was processed, and an error answer could make the bank deliver it again,
     /// which after the lease would process it a second time.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
     pub async fn confirm(self) {
         if let Some(claim) = &self.claim {
             if claim.since.elapsed() > claim.lease {
@@ -452,6 +458,10 @@ impl<T, D: Deduper> Pending<T, D> {
     /// processing failed, before answering with an error. Frees only this claim: if
     /// the lease ran out and a redelivery claimed the event since, or another delivery
     /// confirmed it, nothing changes.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
     ///
     /// # Errors
     ///
@@ -473,6 +483,10 @@ impl<T, D: Deduper> Pending<T, D> {
     ///
     /// A failed confirm or release is logged and handled as in [`handle_with`].
     ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
+    ///
     /// # Errors
     ///
     /// [`WebhookError::Handler`] with the handler's error.
@@ -486,8 +500,11 @@ impl<T, D: Deduper> Pending<T, D> {
             event,
             claim,
             dedup,
-            held,
+            mut held,
         } = self;
+        if let Some(held) = &mut held {
+            held.keep();
+        }
         let Some(claim) = claim else {
             return handler(event).await.map_err(WebhookError::handler);
         };
@@ -596,6 +613,10 @@ impl fmt::Display for WebhookNotice {
 /// redelivery, so a receiver that waits for the bank's key first also keeps the lease
 /// plus that wait under 60 s.
 ///
+/// # Panics
+///
+/// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
+///
 /// # Errors
 ///
 /// - [`WebhookError::InProgress`] (503) if another delivery holds the event and its
@@ -672,6 +693,10 @@ async fn claim_held<T, D: Deduper>(
 /// could make the bank deliver it again, which after the lease would process it a
 /// second time. If releasing fails, a `warn` event is logged and the result is still
 /// [`WebhookError::Handler`]; the redelivery is processed once the lease runs out.
+///
+/// # Panics
+///
+/// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
 ///
 /// # Errors
 ///

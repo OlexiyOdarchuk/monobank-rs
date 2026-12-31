@@ -8,14 +8,19 @@
 - An event that was handled but that the deduper could not record is remembered (the last
   1024), and its repeats are answered 200 without the handler.
 - `Receiver::wait_for_handlers(timeout)`: waits for the handlers that go on after their
-  sender hung up, and returns how many still run. Call it after the server stopped.
+  sender hung up, and returns how many did not finish, those cut with an actix-web worker
+  too. Call it after an axum server stopped, and before an actix-web one does
+  (`pause`, this, `stop(true)`).
 - `ReceiverBuilder::handler_timeout`: stops a handler after the given time, releases the
   event and answers 500. Off by default.
 - Changed: each call to a `Deduper` has 2 s; a store that stays silent is a failed one.
   `claim`, `handle_with`, `Pending::confirm` and `Pending::release` therefore need a tokio
   runtime with time enabled.
 - Changed: while a `Pending` from `receive` lives, another `receive` of the same event, or of
-  another state of the same object, waits for it instead of failing with `InProgress`.
+  another state of the same object, waits for it for up to 3 s and then fails with
+  `InProgress`; so does a direct `handle`. The `Pending` holds them for its lease at most.
+- The personal relay answers 503 when its record of an event is held by a delivery that did
+  not get to send it, so the event is not lost for the targets.
 - Changed: `MemoryDeduper` holds 100 000 keys by default (was 10 000), forgets the key least
   recently asked about first, and never one whose claim holds. It logs a `warn`, once a
   minute at most, when it forgets keys the bank may still redeliver.

@@ -139,7 +139,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). Also a dev-dependency of the facade, with no features of its own: the HTTP client of the `relay_pull` example, which pulls events from a relay (TLS comes from the SDK's `rustls` or `native-tls` feature). |
 | `ureq` 3 (no default features) | (core: with its `blocking` feature) The blocking client: HTTP/1.1, pooling, TLS, proxies. The environment's proxy is picked by the SDK (`proxy_env`, a port of hyper-util 0.1.22's `Matcher`, which reqwest uses, checked against it in a test: the variable by the base URL's scheme, `ALL_PROXY` when that value is not a proxy, the first name set wins even when empty, nothing at all in a CGI script, `NO_PROXY`; a SOCKS proxy means a direct connection), not by ureq's `Proxy::try_from_env`, which takes the first of `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` for every scheme and panics on every request with a SOCKS one (no `socks-proxy` feature). Chosen over reqwest's blocking client, which runs a tokio runtime on a thread (a crate on ureq with rustls is 21 crates, reqwest's blocking 90). Core's `rustls` turns on ureq's `rustls` (aws-lc-rs, as reqwest's) and `platform-verifier` (the system's roots, as reqwest's rustls backend), `native-tls` its `native-tls-no-default` (the system's roots, no bundled ones). Redirects off, statuses not errors, no gzip. Not public: `blocking::Transport` is hidden and names no ureq type. |
-| `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`; `url` and `tracing` also with `blocking`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. It also takes `net`: the relay resolves a registered target's host itself (`tokio::net::lookup_host`), so that every address is checked before reqwest connects to it. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` or `actix-web` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key); so does `monobank-core` with either feature, for the hidden `run_detached` both routers run a delivery with. Under actix-web the task runs on the worker thread's tokio runtime. The facade's dev-dependency also takes `signal`: the `web_axum` example stops on Ctrl+C and SIGTERM (signal-hook-registry is already in the tree through actix-web). |
+| `tokio` (`time`, `sync`, `rt`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`; `url` and `tracing` also with `blocking`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. It also takes `net`: the relay resolves a registered target's host itself (`tokio::net::lookup_host`), so that every address is checked before reqwest connects to it. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` or `actix-web` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key); `monobank-core` takes it always (reqwest brings it anyway): for the hidden `run_detached` both routers run a delivery with, and for the timer that lets go of a `Pending` from `receive` when its lease ends. Under actix-web the task runs on the worker thread's tokio runtime. The facade's dev-dependency also takes `signal`: the `web_axum` example stops on Ctrl+C and SIGTERM (signal-hook-registry is already in the tree through actix-web). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. The workspace entry of `serde` has no default features, so that `monobank-types` builds `no_std` + `alloc`; the other crates turn on `std`. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. `monobank-personal` and `monobank-acquiring` turn on `float_roundtrip`, so what the SDK writes reads back unchanged: a number in an unknown webhook event's `data` (personal) or in a statement's `metadata` (acquiring), kept as `serde_json::Value`, reads to the same `f64` from the bank's text and from the shortest text of that `f64` the SDK writes; with the default reading an unknown event or a cached statement could come back unequal after a queue or a cache (found by the `personal_parse` fuzz target). Cargo turns features on for the whole build, so every crate of the user's build that reads floats with `serde_json` gets the exact reading too, at a small cost in float parsing speed. The other crates read a `Value` only on the way to a string or a model, never keep one, and leave it off. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. Also a dev-dependency of the facade: today's date in Kyiv in the business, installment and Open Banking examples, with the time-zone database features (`tzdb-zoneinfo`, `tzdb-bundle-platform`, whose crates are already in the tree). The same for `monobank-laravel`, as a dev-dependency of its examples: the installment one dates the order in Kyiv, which needs the time-zone database. |
 | `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
@@ -709,7 +709,8 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   `MIN_LEASE`..=`MAX_LEASE` (1 to 59 s, checked by `check_lease` in `build()`): under
   1 s a store's expiry cannot hold it, at 60 s or more a claim left by a crash still
   blocks the bank's redelivery 60 s later. Since the claim is made after the key fetch,
-  `build()` also refuses `lease + key_timeout >= 60 s` (maintainer, 2026-12-17). The dedup
+  `build()` also refuses `lease + key_timeout >= 60 s` (maintainer, 2026-12-17). The bound
+  leaves out the wait for another delivery in the process and the store's 2 s. The dedup
   window is the deduper's: `MemoryDeduper` is bounded by count (default 100 000 keys,
   maintainer, 2026-12-30, #429; about 200 bytes plus the key each; the key least recently
   asked about evicted first, a claim in force never, so it can go over its capacity while
@@ -787,9 +788,13 @@ acquiring, installment, business and its token endpoint answer them 405 with `Al
 signature covers the body, not its type; on a real socket actix-web's parser (actix-http)
 refuses it with 400 before the receiver sees it, which the SDK cannot change. One difference is the framework's own:
 actix-web does not drop a request whose client closes its side (it notices only when it
-writes), where axum drops it; the task finishes the delivery either way. A stopping server does
-cancel it: at the shutdown timeout each actix-web worker's runtime is dropped with its
-tasks, and the claim stays until its lease runs out. The tests of each axum router run
+writes), where axum drops it; the task finishes the delivery either way. A stopping server
+may cancel it: an actix-web worker ends as soon as it has no connections, and at the shutdown
+timeout in any case, and its runtime is dropped with its tasks. A sender that hung up normally
+keeps its connection there until the answer; one whose connection was reset does not, so its
+handler is cut at once. Hence the order `ServerHandle::pause`, `wait_for_handlers`,
+`ServerHandle::stop(true)` (`crates/monobank/tests/webhook_shutdown.rs`, real servers). axum's
+tasks are on the app's own runtime and outlive the server. The tests of each axum router run
 unchanged against the actix-web resource on a real server (business: in process, as its
 axum tests). Each receiver keeps a private `deliver` the two share, so only the reading of
 the request differs between them.
@@ -802,25 +807,42 @@ both frameworks with a marker in the headers, the body and that error.
 
 **One delivery, one run (#456).** The deduper's claim ends with its lease, so alone it lets
 a repeat start a second run while a slow handler still works. Every receiver therefore
-holds in its process, from after the signature until the event is dealt with:
+holds in its process, from after the signature until the event is dealt with (the count of
+running deliveries alone begins on arrival, before the signature, and holds nothing of the
+request):
 
 - the event, by its dedup key. A repeat waits for it and gets its result: `Duplicate` (200)
   after a success, a run of its own after a failure. It waits as long as its request lives
-  (`run_detached` keeps a sender in the request's future; dropped, the waiting ends with
+  (ready routes: `run_detached` keeps a sender in the request's future; dropped, the waiting ends with
   `InProgress` and nothing is claimed): a repeat nobody waits for is not needed, the bank
   sends another. The claim in the store, and so its lease, starts only when the waiting is
   over.
 - the payment, order or invoice, by `DedupKey::serial_key` (business payment id, installment
   order id, acquiring invoice id; `None` for personal, so transactions of one account run at
-  the same time). Two states of one object run one after the other. A waiting state goes on
-  waiting when its request ends, unlike a repeat: it is another event, and the bank may have
+  the same time). Two states of one object run one after the other. In the ready routes a
+  waiting state goes on waiting when its request ends, unlike a repeat: it is another event, and the bank may have
   spent its last attempt on it (go-monobank-sdk gives it up there). This orders nothing.
 - the last 1024 events that were handled but not recorded (`confirm` failed, timed out,
   panicked or was dropped halfway): their repeats are `Duplicate`. Without it, a repeat after
   the lease would run the handler again.
 - the number of deliveries running: `wait_for_handlers(timeout)` waits for zero and returns
-  how many are left. A detached handler outlives its request, and a stopped axum server does
-  not wait for it. It stops nothing itself: the app stops the server first.
+  how many did not finish: those left, and those cut with the runtime of their task since the
+  receiver was built (with a `warn` each). A detached handler outlives its request, and a
+  stopped axum server does not wait for it. It stops nothing itself. The order of a stop: the
+  relay (its receiver answers 503 from then on, and waiting pulls end), then with axum the
+  server and this, with actix-web `pause`, this and the server.
+
+A direct `handle` or `receive` (a receiver mounted by hand, monobank-laravel's routes) cannot
+see its request end, so there a repeat and another state wait only until 3 s after their own
+arrival, and are then `InProgress` (503; go-monobank-sdk's number too). The fetch of the
+bank's key (`key_timeout`, 3 s) runs inside the same 3 s, so the waits do not add up: with the
+2 s the claim in the store may take, a delivery reaches its handler or its 503 within the 5 s
+the personal API waits, the shortest of the APIs. Two things come on top: a longer
+`key_timeout` set by the app, and, with relay targets, 2 s for the relay's own record when its
+store hangs. While a `Pending` from `receive` is held longer, the bank's few attempts at the
+next state may all get that 503. A `Pending` holds its event and object for its lease at most,
+since nothing tells one that is slow from one that was lost, and the claim in the store ends
+then too; `Pending::handle` holds them for as long as its handler runs.
 
 The event's lock is always taken before the object's, so two deliveries cannot wait for each
 other. None of it is reached before the signature (business: token and HMAC): a forged
@@ -835,9 +857,11 @@ The places where something can stop:
 | The sender hangs up while the handler runs | The handler goes on; its result is recorded | 503 while the lease holds |
 | The sender of a waiting repeat hangs up | The repeat is given up, nothing claimed | - |
 | The handler outlives its lease | Repeats wait, one run; one `warn` when the lease ends | Claims the event: a second run beside the first. Only a longer lease or a shorter handler prevents it |
-| The handler never ends | Repeats and later states of the object wait for ever, unless `handler_timeout` is set (off by default: stopping a handler at an `await` can leave its work half done) | Runs it after the lease |
+| The handler never ends | Repeats and later states of the object wait for ever (a direct call: 503 after 3 s), unless `handler_timeout` is set (off by default: stopping a handler at an `await` can leave its work half done) | Runs it after the lease |
 | The handler fails or panics (ready routes) | Released; a waiting repeat runs it | The next delivery runs it |
 | The future of `handle` is dropped mid-handler (no task of its own) | The hold ends, the claim stays until its lease ends: 503, then a new run | The same |
+| A `Pending` from `receive` is lost | Its event and object are free again when its lease ends | The same |
+| The worker's runtime ends (actix-web) | Its handlers are cut, and `wait_for_handlers` counts them | A run after the lease |
 | The store does not answer a claim (2 s) | 503, no run. If the store did set the key, 503 until its lease ends | The same |
 | The store does not take a confirm (2 s) | Still 200; remembered, so repeats are duplicates | A second run after the lease |
 | The store does not take a release (2 s) | Still 500; 503 until the lease ends, then a run | The same |
@@ -1594,7 +1618,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   of relayed events is a core `Deduper` (default a `MemoryDeduper`; may share the
   receiver's store) claimed with the event's dedup key prefixed `relay|` and confirmed
   once queued, so a redelivery after a failed handler (`handle`, or `receive` +
-  `release`) is processed but not relayed again. With targets or a relay source, an
+  `release`) is processed but not relayed again. While the record is claimed and not
+  confirmed, the delivery is 503: the one that claimed it may have been cut off before it
+  queued anything (the store set the key, and answered past its 2 s). With targets or a relay source, an
   event whose `statementItem.time` is older than `max_event_age` (24 h) is answered
   200 and neither processed nor relayed (`receive` gives `Delivery::Stale` with the
   event; a type the SDK does not know yet is checked by `data.statementItem.time` or

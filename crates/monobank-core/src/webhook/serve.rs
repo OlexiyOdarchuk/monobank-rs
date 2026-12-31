@@ -4,6 +4,8 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::WebhookError;
 use super::deliveries::{Deliveries, Origin};
@@ -27,7 +29,8 @@ pub type DetachedHandler<T> = Box<
 /// receiver releases the claim by its token as for any failure.
 ///
 /// `run` also gets the delivery's [`Origin`]: it counts as running in `deliveries` from
-/// here to its end, and it knows when the request is over.
+/// here to its end, and it knows when the request is over. When the runtime of these tasks
+/// ends first (a worker of a stopped actix-web server), the delivery is counted as cut.
 ///
 /// `Ok` is what `run` returned. `Err` is a panic outside the handler (in a deduper,
 /// say), already made a [`WebhookError::Handler`]: the router reports it, and the
@@ -49,16 +52,29 @@ where
     R: FnOnce(DetachedHandler<T>, Origin) -> RFut,
     RFut: Future<Output = Result<(), WebhookError>> + Send + 'static,
 {
+    // Nobody aborts the handler's task, so only the end of its runtime cancels it. That may
+    // reach the outer task first as an error of the handler.
+    let handler_was_cut = Arc::new(AtomicBool::new(false));
+    let was_cut = Arc::clone(&handler_was_cut);
     let handler: DetachedHandler<T> = Box::new(move |event| {
         Box::pin(async move {
             match tokio::spawn(async move { handler(event).await }).await {
                 Ok(result) => result.map_err(Into::into),
-                Err(join_error) => Err(BoxError::from(join_error)),
+                Err(join_error) => {
+                    was_cut.store(join_error.is_cancelled(), Ordering::Relaxed);
+                    Err(BoxError::from(join_error))
+                }
             }
         })
     });
-    let (request, origin) = deliveries.detached();
-    let outcome = tokio::spawn(run(handler, origin)).await;
+    let (request, origin, delivery) = deliveries.detached();
+    let run = run(handler, origin);
+    let outcome = tokio::spawn(async move {
+        let answer = run.await;
+        delivery.finished(handler_was_cut.load(Ordering::Relaxed));
+        answer
+    })
+    .await;
     // Until here, and dropped earlier with this future: the request is alive.
     drop(request);
     outcome.map_err(WebhookError::handler)
@@ -67,9 +83,6 @@ where
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
-
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     use std::time::Duration;
 
@@ -152,13 +165,53 @@ mod tests {
     #[tokio::test]
     async fn a_panic_outside_the_handler_is_the_outer_error() {
         #[allow(clippy::panic, reason = "the panic is what this test is about")]
+        let deliveries = deliveries();
         let outside = run_detached(
-            &deliveries(),
+            &deliveries,
             |_: u32| async { Ok::<_, std::convert::Infallible>(()) },
             panics_in_the_deduper,
         )
         .await;
         assert!(matches!(outside, Err(WebhookError::Handler(_))));
+        // It was answered: not a delivery that something cut.
+        assert_eq!(deliveries.wait(Duration::ZERO).await, 0);
+    }
+
+    /// A runtime that ends (a worker of actix-web) ends its tasks where they wait.
+    #[test]
+    fn a_delivery_cut_with_its_runtime_is_not_done() {
+        let deliveries = deliveries();
+        for flavor in ["one thread", "many threads"] {
+            let worker = if flavor == "one thread" {
+                tokio::runtime::Builder::new_current_thread().build()
+            } else {
+                tokio::runtime::Builder::new_multi_thread().build()
+            }
+            .unwrap();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let request = deliveries.clone();
+            worker.block_on(async {
+                tokio::spawn(async move {
+                    run_detached(
+                        &request,
+                        move |_: u32| async move {
+                            started_tx.send(()).unwrap();
+                            std::future::pending::<Result<(), std::convert::Infallible>>().await
+                        },
+                        |handler, _| handle(handler, 1),
+                    )
+                    .await
+                });
+                started_rx.await.unwrap();
+            });
+            drop(worker);
+        }
+        let main = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        // At once: nothing runs any more, and two never finished.
+        assert_eq!(main.block_on(deliveries.wait(Duration::from_secs(60))), 2);
     }
 
     #[tokio::test]

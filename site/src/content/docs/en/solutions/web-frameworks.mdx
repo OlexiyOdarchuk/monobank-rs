@@ -143,8 +143,11 @@ connection is refused is delivered again too. So the stop has a time limit, and 
 signal ends it at once.
 
 A webhook handler goes on even when the bank hung up, and an axum server does not wait for
-it. So after the server the app calls `wait_for_handlers`, within the same 30 seconds. An
-actix-web server waits for such handlers itself. Without a relay there is no first step.
+it. So after the server the app calls `wait_for_handlers`, within the same 30 seconds. On
+actix-web that call comes before the server stops: `handle.pause()`, `wait_for_handlers`,
+`handle.stop(true)`. An actix-web worker that has no connections left ends at once, and cuts
+the handler of a sender whose connection was reset. `wait_for_handlers` returns how many
+handlers did not finish, the cut ones too. Without a relay there is no first step.
 actix-web's own signal handling is turned off with `disable_signals()`, so that the
 relay goes first.
 

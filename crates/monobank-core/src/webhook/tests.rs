@@ -1186,7 +1186,9 @@ async fn nothing_is_held_once_everybody_left() {
     for state in ["1", "2"] {
         let waiting = d.receive(State("a", state), d.direct());
         assert!(
-            tokio::time::timeout(LEASE, waiting).await.is_err(),
+            tokio::time::timeout(Duration::from_secs(1), waiting)
+                .await
+                .is_err(),
             "{state}"
         );
     }
@@ -1217,6 +1219,99 @@ async fn a_dropped_or_opened_pending_event_lets_the_next_delivery_ask_the_store(
         assert_eq!(d.keys_in_memory(), 0);
         tokio::time::advance(LEASE).await;
     }
+}
+
+/// A direct call is answered before the bank gives up on it (5 s, personal), whatever
+/// the first delivery does: 3 s from its arrival, then 503.
+#[tokio::test(start_paused = true)]
+async fn a_direct_call_waits_3_seconds_at_most() {
+    let d = deliveries(MemoryDeduper::new());
+    let first = d
+        .receive(State("a", "1"), d.direct())
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    let runs = AtomicUsize::new(0);
+    // A repeat, and another state of the same object.
+    for state in ["1", "2"] {
+        let start = Instant::now();
+        let received = d.receive(State("a", state), d.direct()).await;
+        assert!(matches!(received, Err(WebhookError::InProgress)), "{state}");
+        assert_eq!(start.elapsed().as_secs(), 3, "{state}");
+        let start = Instant::now();
+        let handled = d
+            .handle(State("a", state), d.direct(), |_| async {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, &str>(())
+            })
+            .await;
+        assert!(matches!(handled, Err(WebhookError::InProgress)), "{state}");
+        assert_eq!(start.elapsed().as_secs(), 3, "{state}");
+    }
+    // The time goes from the arrival: what the key fetch took is gone.
+    let origin = d.direct();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let start = Instant::now();
+    let late = d.receive(State("a", "2"), origin).await;
+    assert!(matches!(late, Err(WebhookError::InProgress)));
+    assert_eq!(start.elapsed().as_secs(), 1);
+    // Once it is free, a delivery with no time left takes it all the same.
+    let origin = d.direct();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    first.confirm().await;
+    assert!(
+        d.receive(State("a", "2"), origin)
+            .await
+            .unwrap()
+            .into_new()
+            .is_some()
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert_eq!(d.keys_in_memory(), 0);
+}
+
+/// A `Pending` that is never dropped blocks its event and its object until its lease
+/// ends, as its claim in the store does, and not for the life of the process.
+#[tokio::test(start_paused = true)]
+async fn a_leaked_pending_event_blocks_until_its_lease_ends() {
+    let d = deliveries(MemoryDeduper::new());
+    let leaked = d.receive(State("a", "1"), d.direct()).await.unwrap();
+    std::mem::forget(leaked);
+    tokio::time::sleep(LEASE - Duration::from_secs(1)).await;
+    // Still held: this one waits the last second, and then has its turn.
+    let start = Instant::now();
+    let next = d.receive(State("a", "2"), d.direct()).await.unwrap();
+    assert_eq!(start.elapsed().as_secs(), 1);
+    next.into_new().unwrap().confirm().await;
+    let again = d.receive(State("a", "1"), d.direct()).await.unwrap();
+    again.into_new().unwrap().confirm().await;
+    // Nothing says that the leaked one was dealt with.
+    assert_eq!(d.wait(Duration::ZERO).await, 1);
+    assert_eq!(d.keys_in_memory(), 0);
+}
+
+/// `Pending::handle` runs a handler, which is alive for as long as it runs: its event is
+/// held past the lease, as in a receiver's `handle`.
+#[tokio::test(start_paused = true)]
+async fn a_pending_event_being_handled_is_held_past_its_lease() {
+    let d = deliveries(MemoryDeduper::new());
+    let pending = d
+        .receive(Event(Some("tx1")), d.direct())
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    let handling = tokio::spawn(pending.handle(|_| async {
+        tokio::time::sleep(LEASE * 2).await;
+        Ok::<_, &str>(())
+    }));
+    tokio::time::sleep(LEASE + Duration::from_secs(1)).await;
+    let repeat = d.receive(Event(Some("tx1")), d.direct()).await;
+    assert!(matches!(repeat, Err(WebhookError::InProgress)));
+    handling.await.unwrap().unwrap();
+    let repeat = d.receive(Event(Some("tx1")), d.direct()).await.unwrap();
+    assert!(repeat.is_duplicate());
 }
 
 /// The call that records the event is dropped halfway: it was handled all the same.
@@ -1292,7 +1387,8 @@ async fn many_deliveries_of_a_few_objects_finish() {
             tokio::spawn(async move {
                 let object = n % 2;
                 let state = State(["a", "b"][object], ["1", "2", "3"][n % 3]);
-                let origin = d.direct();
+                // As a ready route: a direct call waits 3 s at most.
+                let (_request, origin, _delivery) = d.detached();
                 d.handle(state, origin, |_| async move {
                     assert_eq!(busy[object].fetch_add(1, Ordering::SeqCst), 0);
                     tokio::time::sleep(LEASE * 2).await;

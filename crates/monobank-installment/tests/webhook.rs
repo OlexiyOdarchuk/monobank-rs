@@ -359,13 +359,10 @@ async fn receive_claims_until_confirm_or_release_or_the_lease_ends() {
     };
     assert_eq!(pending.event().state, OrderState::InProcess);
 
-    // Before confirm: another delivery waits, past the lease too.
+    // Before confirm: another delivery waits 3 s, then is 503.
     let second = receiver.receive(&headers, accepted.as_bytes());
-    assert!(
-        tokio::time::timeout(DEFAULT_LEASE * 2, second)
-            .await
-            .is_err()
-    );
+    let second = tokio::time::timeout(Duration::from_secs(4), second).await;
+    assert!(matches!(second, Ok(Err(WebhookError::InProgress))));
 
     // Released: the next delivery is new again.
     pending.release().await.unwrap();
