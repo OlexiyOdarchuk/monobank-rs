@@ -6,7 +6,10 @@ use core::str::FromStr;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, Call, Error, Result, RetryClass, StatusCode, endpoints, id_type};
+use monobank_core::{
+    ApiRequest, Call, DecodeError, Error, Method, Result, RetryClass, StatusCode, endpoints,
+    id_type,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[cfg(feature = "blocking")]
@@ -15,7 +18,8 @@ use crate::blocking;
 use crate::client::Client;
 use crate::common::empty;
 use crate::common::{
-    invalid, invalid_row, lenient_date, lenient_time, null_as_default, require_text,
+    has_control, has_control_but_lines, invalid, invalid_row, lenient, lenient_date, lenient_time,
+    not_blank, null_as_default, require_text,
 };
 use crate::prelude::*;
 use crate::redact::Redacted;
@@ -191,6 +195,13 @@ impl PayslipAttribute {
         self.attribute_suffix = Some(suffix.into());
         self
     }
+
+    /// The value may have lines and tabs: it is any text the employee reads.
+    fn has_control(&self) -> bool {
+        has_control(&self.attribute_name)
+            || self.attribute_suffix.as_deref().is_some_and(has_control)
+            || has_control_but_lines(&self.value)
+    }
 }
 
 impl fmt::Debug for PayslipAttribute {
@@ -275,6 +286,9 @@ impl PayslipBatch {
             if identification.chars().count() > MAX_IDENTIFICATION_CHARS {
                 return bad("the identification is longer than 50 characters");
             }
+            if has_control(identification) {
+                return bad("the identification has a control character");
+            }
             if employee.attributes.is_empty() {
                 return bad("a payslip needs at least one line");
             }
@@ -285,6 +299,14 @@ impl PayslipBatch {
             {
                 let row = format!("employee {}, line", index + 1);
                 return Err(invalid_row(&row, line, "the name is empty"));
+            }
+            if let Some(line) = employee
+                .attributes
+                .iter()
+                .position(PayslipAttribute::has_control)
+            {
+                let row = format!("employee {}, line", index + 1);
+                return Err(invalid_row(&row, line, "a text has a control character"));
             }
         }
         Ok(())
@@ -369,6 +391,7 @@ pub struct PayslipUpload {
     )]
     pub period: Option<Period>,
     /// Its status (`status`, always `LOADED` here).
+    #[serde(deserialize_with = "not_blank")]
     pub status: ImportStatus,
     /// Counts of this upload (`batchStats`).
     pub batch_stats: BatchStats,
@@ -403,6 +426,7 @@ pub struct PayslipImport {
     /// The month (`period`).
     pub period: Period,
     /// Where it is (`status`).
+    #[serde(deserialize_with = "not_blank")]
     pub status: ImportStatus,
     /// Employees (`totalEmployees`).
     pub total_employees: u32,
@@ -445,10 +469,17 @@ pub struct PayslipsSent {
     )]
     pub period: Option<Period>,
     /// Its status (`status`, `SENT`).
+    #[serde(deserialize_with = "not_blank")]
     pub status: ImportStatus,
     /// To how many employees they were sent (`employeesSent`). The spec does not say
-    /// they were delivered or read.
-    pub employees_sent: u32,
+    /// they were delivered or read. `None` if missing or not a count: the payslips are
+    /// sent by then.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub employees_sent: Option<u32>,
 }
 
 /// The `{"result": ...}` around the payslip answers.
@@ -485,8 +516,9 @@ endpoints! {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`]: no employees or more than 1000, an identification
-    ///   that is empty or longer than 50 characters, a payslip without lines, or a line
-    ///   with an empty name; nothing was sent.
+    ///   that is empty or longer than 50 characters, a payslip without lines, a line
+    ///   with an empty name, or a control character in a text (a line's value may have
+    ///   line breaks and tabs); nothing was sent.
     /// - [`Error::Api`]: 400 for data the bank refuses; 401 for a wrong token (the spec
     ///   says 401 here, not 403); 500.
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
@@ -540,7 +572,8 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `identifications` is empty or has an empty one;
+    /// - [`Error::InvalidRequest`]: `identifications` is empty or has an empty one
+    ///   or one with a control character;
     ///   nothing was sent.
     /// - [`Error::Api`]: 404 for a month with no import; 400, 401, 500 as the spec
     ///   lists them.
@@ -563,6 +596,13 @@ endpoints! {
                 "identification",
                 index,
                 "the identification is empty",
+            ));
+        }
+        if let Some(index) = identifications.iter().position(|id| has_control(id.as_str())) {
+            return Err(invalid_row(
+                "identification",
+                index,
+                "the identification has a control character",
             ));
         }
         #[derive(Serialize)]
@@ -671,9 +711,11 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `identification` is empty; nothing was sent.
+    /// - [`Error::InvalidRequest`]: `identification` is empty or has a control character;
+    ///   nothing was sent.
     /// - [`Error::Api`]: 404 when there is no such payslip; 400, 401, 500 as the spec
     ///   lists them.
+    /// - [`Error::Decode`]: the body does not begin with `%PDF-` (empty, a page, JSON).
     /// - [`Error::Transport`]; [`Error::ResponseTooLarge`] for a document past 8 MiB.
     ///
     /// # Examples
@@ -699,13 +741,28 @@ endpoints! {
     ) -> Vec<u8> {
         require_text(
             identification.as_str(),
-            "the employee's identification is empty",
+            "the employee's identification",
         )?;
         let request = ApiRequest::get(PDF)
             .query("identification", identification.as_str())
             .query("period", period.to_string())
             .header("accept", "application/pdf");
-        Call::bytes(request)
+        // A page or an error in JSON with a 200 must not be saved as a payslip.
+        Call::bytes(request).and_then(|body| {
+            if body.starts_with(b"%PDF-") {
+                return Ok(body);
+            }
+            let source = <serde_json::Error as serde::de::Error>::custom(
+                "expected a PDF document (the body does not begin with %PDF-)",
+            );
+            Err(Error::Decode(DecodeError::new(
+                Method::GET,
+                PDF,
+                StatusCode::OK,
+                source,
+                &body,
+            )))
+        })
     }
 }
 

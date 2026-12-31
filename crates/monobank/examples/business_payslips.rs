@@ -187,7 +187,10 @@ async fn status(client: &Client, period: Period) -> Result<(), Box<dyn Error>> {
 async fn send(client: &Client, period: Period) -> Result<(), Box<dyn Error>> {
     // The employees see the payslips in the app; the month becomes SENT.
     let sent = client.send_payslips(period).await?;
-    println!("{period} sent to {} employees", sent.employees_sent);
+    match sent.employees_sent {
+        Some(count) => println!("{period} sent to {count} employees"),
+        None => println!("{period} sent"),
+    }
     Ok(())
 }
 // endregion

@@ -323,6 +323,13 @@ fn a_pair_says_its_own_problem() {
             format!("{}s", "ї".repeat(15)),
             Some(CredentialsProblem::ShortSecret),
         ),
+        // Blank is empty, as `WebhookSettings` has it.
+        (
+            " \u{a0}",
+            "s".repeat(32),
+            Some(CredentialsProblem::EmptyLogin),
+        ),
+        ("l", " ".repeat(32), Some(CredentialsProblem::EmptySecret)),
         // The login is checked first.
         ("", String::new(), Some(CredentialsProblem::EmptyLogin)),
     ] {

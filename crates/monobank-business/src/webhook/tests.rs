@@ -307,7 +307,7 @@ async fn unparsed_is_answered_once_and_a_failed_handler_gets_500() {
 }
 
 // The spec: "ignore unknown fields" for later compatible versions. Neither the version
-// nor the form of `currencyCode` refuses a payment.
+// nor the form of a `currencyCode` that is not blank refuses a payment.
 #[test]
 fn bodies_the_spec_allows_are_payments() {
     for (body, currency) in [
@@ -1763,7 +1763,7 @@ fn go_fixtures_bodies_that_are_read() {
     bytes[at] = 0xff;
     let h = signed(&bytes, 1000, EVENT, "payment.incoming");
     payment(receiver().verify(&h, &bytes, 1000).unwrap());
-    for code in ["980", "uah", "", "гривня"] {
+    for code in ["980", "uah", "XYZ1", "гривня"] {
         assert_eq!(read(&replace("UAH", code)).currency_code, code);
     }
 }
@@ -1953,7 +1953,20 @@ fn go_fixtures_more_reasons() {
             "payment.amount: expected a number, got a string",
         ),
         ("\"pay\"", r#"" \t\u00a0""#, "payment.id: empty"),
+        ("\"UAH\"", "\"\"", "payment.currencyCode: empty"),
+        ("\"UAH\"", r#"" \t\u00a0""#, "payment.currencyCode: empty"),
         ("\"PENDING\"", r#"" \t""#, "payment.status: empty"),
+        // The id is named first, then the currency, then the status.
+        (
+            r#""id":"pay","time":1789043696,"amount":9007199254740993.00,"currencyCode":"UAH""#,
+            r#""id":"","time":1789043696,"amount":9007199254740993.00,"currencyCode":"""#,
+            "payment.id: empty",
+        ),
+        (
+            r#""UAH","reverse":false,"status":"PENDING""#,
+            r#""","reverse":false,"status":"""#,
+            "payment.currencyCode: empty",
+        ),
         (
             "\"pay\"",
             r#""\ud800""#,

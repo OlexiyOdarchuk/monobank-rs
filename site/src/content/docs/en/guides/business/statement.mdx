@@ -45,7 +45,8 @@ The bank writes a balance as a decimal number (`1234.56`). The SDK keeps its exa
 
 `statement_stream` asks the bank in pages of 500 operations and never skips one: after a
 full page it asks again from the second where the page was cut and drops the operations it
-already gave you. For one page with your own filters there is `Client::statement` with a
+already gave you. If an operation changed meanwhile and a new one with the same `id` and second
+came beside it, both come: the changed one twice, so that the new one is not lost. For one page with your own filters there is `Client::statement` with a
 `StatementQuery`, `GET /ext/v1/statement/{account}/{from}/{to}`.
 
 - The rows keep the raw `amount` in minor units, and `amount()` gives `Money`. It is `None`
