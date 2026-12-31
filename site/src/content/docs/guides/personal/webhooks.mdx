@@ -19,12 +19,15 @@ import Animation from '~/components/Animation.astro';
 
 ```sh
 export MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
-MONO_TOKEN=... cargo run -p monobank --features axum --example personal_webhook -- \
+MONO_TOKEN=... MONO_ALLOW_WEBHOOK=yes-replace-my-webhook \
+    cargo run -p monobank --features axum --example personal_webhook -- \
     https://hooks.example.com
 ```
 
 :::caution
-У токена одна адреса вебхука. Програма **замінює** ту, що була.
+У токена одна адреса вебхука. Програма **замінює** ту, що була, тож працює лише з
+`MONO_ALLOW_WEBHOOK`, рівною `yes-replace-my-webhook`. Без неї програма каже, що змінила б,
+і не робить жодного виклику.
 :::
 
 ## 1. Секретний шлях

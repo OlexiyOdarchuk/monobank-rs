@@ -132,7 +132,9 @@ fn check_request(pem: &[u8]) -> Result<()> {
 /// An application for a test certificate: what
 /// [`CertificateDesk::request_certificate`](LinkDesk::request_certificate) sends.
 ///
-/// A person reads it. `Debug` masks the contact person, phone and e-mail.
+/// A person reads it. The spec requires every field, so each setter must be called:
+/// [`request_certificate`](LinkDesk::request_certificate) refuses an application with an
+/// empty one before sending, and names it. `Debug` masks the contact person, phone and e-mail.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[must_use]
 pub struct CertificateRequest {
@@ -163,28 +165,54 @@ impl fmt::Debug for CertificateRequest {
 }
 
 impl CertificateRequest {
-    /// An application of `organization` (`organization`, at most 500 characters),
-    /// with `contact_person` (`contactPerson`, 200), their `phone` (`phone`, 50) and
-    /// `email` (`email`, 200), what you will do with the API (`description`, 2000), the
-    /// organisation's ЄДРПОУ code (`edrpou`, 10) and the `csr` (`csrPem`).
-    pub fn new(
-        organization: impl Into<String>,
-        contact_person: impl Into<String>,
-        phone: impl Into<String>,
-        email: impl Into<String>,
-        description: impl Into<String>,
-        edrpou: impl Into<String>,
-        csr: &Csr,
-    ) -> Self {
+    /// An application with the `csr` (`csrPem`). The six texts are set by name, as nothing
+    /// else would tell a phone from a code: call every setter.
+    pub fn new(csr: &Csr) -> Self {
         Self {
-            organization: organization.into(),
-            contact_person: contact_person.into(),
-            phone: phone.into(),
-            email: email.into(),
-            description: description.into(),
-            edrpou: edrpou.into(),
+            organization: String::new(),
+            contact_person: String::new(),
+            phone: String::new(),
+            email: String::new(),
+            description: String::new(),
+            edrpou: String::new(),
             csr: csr.0.clone(),
         }
+    }
+
+    /// The organisation (`organization`, at most 500 characters).
+    pub fn organization(mut self, organization: impl Into<String>) -> Self {
+        self.organization = organization.into();
+        self
+    }
+
+    /// The contact person (`contactPerson`, at most 200 characters).
+    pub fn contact_person(mut self, contact_person: impl Into<String>) -> Self {
+        self.contact_person = contact_person.into();
+        self
+    }
+
+    /// The contact person's phone (`phone`, at most 50 characters).
+    pub fn phone(mut self, phone: impl Into<String>) -> Self {
+        self.phone = phone.into();
+        self
+    }
+
+    /// The contact person's e-mail (`email`, at most 200 characters).
+    pub fn email(mut self, email: impl Into<String>) -> Self {
+        self.email = email.into();
+        self
+    }
+
+    /// What you will do with the API (`description`, at most 2000 characters).
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+
+    /// The organisation's ЄДРПОУ code (`edrpou`, at most 10 characters).
+    pub fn edrpou(mut self, edrpou: impl Into<String>) -> Self {
+        self.edrpou = edrpou.into();
+        self
     }
 
     fn check(&self) -> Result<()> {
@@ -329,16 +357,14 @@ impl CertificateStatus {
 /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// let csr = Csr::from_pem(&std::fs::read_to_string("qwac.csr")?)?;
 /// let desk = CertificateDesk::new();
-/// desk.request_certificate(&CertificateRequest::new(
-///     "ТОВ \"Фінтех Сервіс\"",
-///     "Іваненко Іван Іванович",
-///     "+380501234567",
-///     "test@example.com",
-///     "Агрегація рахунків для бухгалтерії",
-///     "12345678",
-///     &csr,
-/// ))
-/// .await?;
+/// let application = CertificateRequest::new(&csr)
+///     .organization("ТОВ \"Фінтех Сервіс\"")
+///     .contact_person("Іваненко Іван Іванович")
+///     .phone("+380501234567")
+///     .email("test@example.com")
+///     .description("Агрегація рахунків для бухгалтерії")
+///     .edrpou("12345678");
+/// desk.request_certificate(&application).await?;
 ///
 /// // Later, with the same CSR:
 /// let status = desk.certificate_status(&csr).await?;
@@ -614,29 +640,49 @@ mod tests {
 
     #[test]
     fn debug_masks_the_contact() {
-        let request = CertificateRequest::new(
-            "ТОВ \"Фінтех Сервіс\"",
-            "Іваненко Іван Іванович",
-            "+380501234567",
-            "ivan@example.com",
-            "Опис",
-            "12345678",
-            &Csr::from_pem(&request_block()).unwrap(),
-        );
+        let request = CertificateRequest::new(&Csr::from_pem(&request_block()).unwrap())
+            .organization("ТОВ \"Фінтех Сервіс\"")
+            .contact_person("Іваненко Іван Іванович")
+            .phone("+380501234567")
+            .email("ivan@example.com")
+            .description("Опис")
+            .edrpou("12345678");
         let debug = format!("{request:?}");
         for hidden in ["Іваненко", "380501234567", "ivan@example.com"] {
             assert!(!debug.contains(hidden), "{debug}");
         }
         assert!(request.check().is_ok());
-        let long = CertificateRequest::new(
-            "o",
-            "c",
-            "p",
-            "e",
-            "d",
-            "12345678901",
-            &Csr::from_pem(&request_block()).unwrap(),
-        );
+        let long = CertificateRequest::new(&Csr::from_pem(&request_block()).unwrap())
+            .organization("o")
+            .contact_person("c")
+            .phone("p")
+            .email("e")
+            .description("d")
+            .edrpou("12345678901");
         assert!(long.check().is_err());
+    }
+
+    /// The spec requires all six: one that was not set is named, and nothing is sent.
+    #[test]
+    fn a_text_that_was_not_set_is_named() {
+        let csr = Csr::from_pem(&request_block()).unwrap();
+        type Set = fn(CertificateRequest) -> CertificateRequest;
+        let setters: [(&str, Set); 6] = [
+            ("the organization is empty", |r| r.organization("o")),
+            ("the contact person is empty", |r| r.contact_person("c")),
+            ("the phone is empty", |r| r.phone("p")),
+            ("the e-mail is empty", |r| r.email("e")),
+            ("the description is empty", |r| r.description("d")),
+            ("the EDRPOU code is empty", |r| r.edrpou("1")),
+        ];
+        for (left_out, (words, _)) in setters.iter().enumerate() {
+            let request = setters
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| *at != left_out)
+                .fold(CertificateRequest::new(&csr), |r, (_, (_, set))| set(r));
+            let error = request.check().unwrap_err();
+            assert!(error.to_string().contains(words), "{words}: {error}");
+        }
     }
 }

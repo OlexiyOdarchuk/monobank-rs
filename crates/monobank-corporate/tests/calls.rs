@@ -84,14 +84,12 @@ fn assert_pubkey(body: &Value) {
 #[test]
 fn registration_calls() {
     let key = key();
-    let registration = Registration::new(
-        "Компанія",
-        "Сервіс обліку персональних фінансів",
-        "Роман Шевченко",
-        "380671234567",
-        "etc@example.com",
-        PNG,
-    );
+    let registration = Registration::new(PNG)
+        .name("Компанія")
+        .description("Сервіс обліку персональних фінансів")
+        .contact_person("Роман Шевченко")
+        .phone("380671234567")
+        .email("etc@example.com");
     let call = calls::register(&registration, &key).unwrap();
     assert_request(
         &call,
@@ -137,7 +135,12 @@ fn registration_calls() {
         assert_eq!(error.api_error().unwrap().code(), Some("X"), "{body}");
         assert_eq!(error.to_string().contains(" may "), open, "{error}");
     }
-    let bad = Registration::new("Компанія", "", "Роман", "+380671234567", "e@x.ua", PNG);
+    let bad = Registration::new(PNG)
+        .name("Компанія")
+        .description("")
+        .contact_person("Роман")
+        .phone("+380671234567")
+        .email("e@x.ua");
     assert!(invalid(&calls::register(&bad, &key)));
 
     let call = calls::registration_status(&key).unwrap();
@@ -480,7 +483,12 @@ fn calls_sign_as_the_crate_signed_before() {
     let key = key();
     let id = RequestId::new(REQUEST_ID);
     let account = AccountId::new("kKGVoZuHWzqVoZuH");
-    let registration = Registration::new("К", "", "Р", "380671234567", "e@x.ua", PNG);
+    let registration = Registration::new(PNG)
+        .name("К")
+        .description("")
+        .contact_person("Р")
+        .phone("380671234567")
+        .email("e@x.ua");
     let cases: Vec<(Call<()>, bool, &str)> = vec![
         (
             calls::settings().unwrap().map(drop),
@@ -862,4 +870,18 @@ fn mono_id_reads_a_numeric_inn() {
     let call = calls::mono_id(&RequestId::new(REQUEST_ID)).unwrap();
     let client = finish_with(call, 200, r#"{"inn":1234567890}"#).unwrap();
     assert_eq!(client.inn.unwrap().as_str(), "1234567890");
+}
+
+/// No body is documented, so a 204 is a success as a 200 is.
+#[test]
+fn the_calls_without_an_answer_take_200_and_204() {
+    for status in [200, 204] {
+        for call in [
+            calls::set_webhook("https://example.com/hook"),
+            calls::delete_webhook(),
+            calls::cancel_signature(&SignatureRequestId::new("s")),
+        ] {
+            finish_with(call.unwrap(), status, "").unwrap();
+        }
+    }
 }

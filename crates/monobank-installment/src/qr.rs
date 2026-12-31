@@ -266,6 +266,8 @@ monobank_core::endpoints! {
         // The spec gives the answer no body, so whatever comes is not read as JSON.
         let request = ApiRequest::post(CANCEL)
             .json(&CancelBody { qr_id: qr })?
+            // So a 204 says as much as a 200.
+            .expect(&[StatusCode::OK, StatusCode::NO_CONTENT])
             .changes_state(
                 "the cart may have been cleared: read order_state by the cart's id to see \
                  whether the buyer has scanned the code, then put a new cart on it (409: the \

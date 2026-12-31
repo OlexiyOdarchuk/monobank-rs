@@ -50,7 +50,9 @@ only, with the same answers and limits. The token address is served the same way
 <Example example="monobank/webhooks_actix#business" />
 
 Register `webhooks::WebhookSettings` with `Client::save_webhook` once both endpoints
-are running. The bank calls the token service immediately. Registering again
+are running. `WebhookSettings::new` takes the login; the two secrets and the two URLs are
+set by name (`token_secret`, `signing_secret`, `token_url`, `hook_url`), and settings without
+one of them are refused before sending. The bank calls the token service immediately. Registering again
 replaces the previous settings.
 
 ### Replace the token secret

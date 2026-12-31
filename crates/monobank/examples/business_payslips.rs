@@ -128,7 +128,7 @@ fn employees(text: &str) -> Result<Vec<PayslipEmployee>, String> {
         // Shown in the order of `sortOrder`, lower first: the order of the file.
         let order =
             u32::try_from(lines.len() + 1).map_err(|_| format!("line {number}: too many lines"))?;
-        let mut attribute = PayslipAttribute::new(name, value, order);
+        let mut attribute = PayslipAttribute::new(name, order).value(value);
         if !unit.is_empty() {
             attribute = attribute.suffix(unit);
         }
@@ -227,13 +227,21 @@ mod tests {
                 PayslipEmployee::new(
                     Identification::new("1111111111"),
                     vec![
-                        PayslipAttribute::new("Базова зарплата", "50000", 1).suffix("грн"),
-                        PayslipAttribute::new("Відпрацьовано", "21", 2).suffix("днів"),
+                        PayslipAttribute::new("Базова зарплата", 1)
+                            .value("50000")
+                            .suffix("грн"),
+                        PayslipAttribute::new("Відпрацьовано", 2)
+                            .value("21")
+                            .suffix("днів"),
                     ],
                 ),
                 PayslipEmployee::new(
                     Identification::new("2222222222"),
-                    vec![PayslipAttribute::new("Базова зарплата", "40000", 1).suffix("грн")],
+                    vec![
+                        PayslipAttribute::new("Базова зарплата", 1)
+                            .value("40000")
+                            .suffix("грн")
+                    ],
                 ),
             ]
         );
@@ -247,8 +255,8 @@ mod tests {
             vec![PayslipEmployee::new(
                 Identification::new("1111111111"),
                 vec![
-                    PayslipAttribute::new("Посада", "Бухгалтер", 1),
-                    PayslipAttribute::new("Премія", "5000", 2),
+                    PayslipAttribute::new("Посада", 1).value("Бухгалтер"),
+                    PayslipAttribute::new("Премія", 2).value("5000"),
                 ],
             )]
         );
@@ -261,7 +269,11 @@ mod tests {
             employees(text).unwrap(),
             vec![PayslipEmployee::new(
                 Identification::new("1111111111"),
-                vec![PayslipAttribute::new("Премія", "5000", 1).suffix("грн")],
+                vec![
+                    PayslipAttribute::new("Премія", 1)
+                        .value("5000")
+                        .suffix("грн")
+                ],
             )]
         );
         assert_eq!(employees("").unwrap(), Vec::new());

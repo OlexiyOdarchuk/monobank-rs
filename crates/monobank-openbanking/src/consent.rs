@@ -46,7 +46,8 @@ const CONSENT_AUTHORISATIONS: &str = "/v2/consents/account-access/{consentId}/au
 const CONSENT_STATUS: &str = "/v2/consents/account-access/{consentId}/status";
 
 const CREATED: &[StatusCode] = &[StatusCode::CREATED];
-const NO_CONTENT: &[StatusCode] = &[StatusCode::NO_CONTENT];
+/// The spec answers a delete with 204; a 200 says as much, as nothing is read from it.
+const DELETED: &[StatusCode] = &[StatusCode::NO_CONTENT, StatusCode::OK];
 
 /// The header of the customer's return URL.
 pub(crate) const TPP_REDIRECT_URI: &str = "TPP-Redirect-URI";
@@ -1025,7 +1026,7 @@ monobank_core::endpoints! {
     pub fn revoke_consent(&self, consent: &ConsentId) -> () {
         let call = ApiRequest::delete(CONSENT)
             .param("consentId", consent.as_str())
-            .expect(NO_CONTENT)
+            .expect(DELETED)
             // Revoking twice ends the same way; a 404 on a repeat means the first
             // attempt revoked it.
             .retry(RetryClass::Safe)

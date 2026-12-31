@@ -3,6 +3,9 @@
 
 #![cfg(feature = "blocking")]
 
+#[path = "support/refusing_port.rs"]
+mod refusing_port;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -584,14 +587,7 @@ async fn a_body_past_the_limit_is_not_read() {
 
 #[test]
 fn a_refused_connection_is_a_connect_error_without_the_url() {
-    // A port that refuses connections: the listener's, after it is gone, while a connection
-    // it accepted is open. No `bind(0)` or `connect` is given the port meanwhile.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let server = listener.accept().unwrap().0;
-    drop(listener);
-    let _held = (client, server);
+    let (port, _held) = refusing_port::refusing_port();
     let client = blocking::Transport::builder("https://api.monobank.ua")
         .base_url(format!("http://127.0.0.1:{port}"))
         .retry(RetryPolicy::none())
@@ -617,9 +613,8 @@ fn a_refused_connection_is_a_connect_error_without_the_url() {
 // again, whether the bank's host or the proxy refused.
 #[test]
 fn a_refused_connection_is_a_connect_error_for_a_write_too() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let (port, _held) = refusing_port::refusing_port();
+    let closed = format!("http://127.0.0.1:{port}");
     let direct = blocking::Transport::builder("https://api.monobank.ua").base_url(closed.clone());
     let proxied = blocking::Transport::builder("https://api.monobank.ua").proxy(closed);
     for builder in [direct, proxied] {
@@ -1748,9 +1743,8 @@ async fn a_refusal_does_not_hide_that_an_earlier_attempt_may_have_arrived() {
 // Nothing was sent by any attempt: no note, whatever the request.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_connection_leaves_no_doubt_about_a_write() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let (port, _held) = refusing_port::refusing_port();
+    let url = format!("http://127.0.0.1:{port}");
     for (request, words) in writes() {
         let timeout = Duration::from_secs(20);
         let (async_client, blocking_client) = both_on(&url, RetryPolicy::none(), timeout);

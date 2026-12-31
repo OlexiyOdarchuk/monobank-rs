@@ -14,7 +14,7 @@ use monobank_openbanking::consent::{
     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest, Recurrence,
 };
 use monobank_openbanking::payment::{
-    CreatePaymentRequest, Creditor, CreditorIdType, Payment, PaymentProduct,
+    CreatePaymentRequest, Creditor, CreditorIdType, Payee, Payment, PaymentProduct,
 };
 use monobank_openbanking::{
     AccountId, Amount, CertificateRequest, ConsentId, Csr, Currency, Error, Iban, Mcc, Money,
@@ -83,8 +83,10 @@ fn create_payment()
         &CreatePaymentRequest::new(
             psu(),
             AccountReference::new(Iban::new(IBAN)),
-            AccountReference::new(Iban::new("UA213223130000026007233566001")),
-            Creditor::new("Отримувач", CreditorIdType::Usrc, "21133352"),
+            Payee::new(
+                AccountReference::new(Iban::new("UA213223130000026007233566001")),
+                Creditor::new("Отримувач", CreditorIdType::Usrc, "21133352"),
+            ),
             Money::new(10_002, Currency::UAH),
         ),
     )
@@ -284,7 +286,13 @@ fn a_blank_status_of_a_certificate_application_is_none() {
         "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
     )
     .unwrap();
-    let request = CertificateRequest::new("a", "b", "c", "d@example.com", "e", "12345678", &csr);
+    let request = CertificateRequest::new(&csr)
+        .organization("a")
+        .contact_person("b")
+        .phone("c")
+        .email("d@example.com")
+        .description("e")
+        .edrpou("12345678");
     for body in [r#"{"status":""}"#, r#"{"status":" "}"#, "{}"] {
         let status = created(calls::request_certificate(&request), body).unwrap();
         assert_eq!(status, None, "{body}");
@@ -750,7 +758,13 @@ fn the_id_of_a_consent_stays_out_of_the_error() {
 #[test]
 fn a_lost_application_says_what_to_check() {
     let csr = Csr::from_base64("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0KTUlJQgotLS0tLUVORCBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0K").unwrap();
-    let application = CertificateRequest::new("ТОВ", "І", "+380", "a@b.example", "x", "1", &csr);
+    let application = CertificateRequest::new(&csr)
+        .organization("ТОВ")
+        .contact_person("І")
+        .phone("+380")
+        .email("a@b.example")
+        .description("x")
+        .edrpou("1");
     let call = || calls::request_certificate(&application);
     for status in [408, 500, 503, 200] {
         let text = finish(call(), status, "").unwrap_err().to_string();
@@ -789,4 +803,25 @@ fn an_approved_application_without_its_certificate_is_refused() {
     }
     let body = r#"{"status":"approved","certificate":"LS0t"}"#;
     ok(calls::certificate_status(&csr), body).unwrap();
+}
+
+/// The spec answers these with 204 and no body; a 200 says as much. A refusal in one is
+/// still an error.
+#[test]
+fn the_calls_without_an_answer_take_200_and_204() {
+    let every = || {
+        [
+            calls::revoke_consent(&consent()),
+            calls::cancel_payment(PRODUCT, &payment()),
+        ]
+    };
+    for status in [200, 204] {
+        for call in every() {
+            finish(call, status, "").unwrap();
+        }
+    }
+    for call in every() {
+        let refused = ok(call, r#"{"errCode":"X"}"#).unwrap_err();
+        assert!(matches!(refused, Error::Api(_)), "{refused:?}");
+    }
 }

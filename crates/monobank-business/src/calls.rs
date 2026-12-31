@@ -21,11 +21,11 @@
 //! and reads their answers, as [`Client::statement_stream`] does.
 //!
 #![cfg_attr(
-    any(feature = "tokio", feature = "blocking"),
+    feature = "tokio",
     doc = "[`Client::statement_stream`]: crate::LinkClient::statement_stream"
 )]
 #![cfg_attr(
-    not(any(feature = "tokio", feature = "blocking")),
+    not(feature = "tokio"),
     doc = concat!(
         "[`Client::statement_stream`]: https://docs.rs/monobank-business/",
         env!("CARGO_PKG_VERSION"),

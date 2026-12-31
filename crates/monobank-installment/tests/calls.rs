@@ -365,3 +365,12 @@ fn an_unexpected_status_is_the_banks_error() {
         other => panic!("{other:?}"),
     }
 }
+
+/// No body is documented, so a 204 is a success as a 200 is.
+#[test]
+fn cancel_qr_cart_takes_200_and_204() {
+    for status in [200, 204] {
+        let call = calls::cancel_qr_cart(&QrId::new("qr")).unwrap();
+        finish_json(call, status, "").unwrap();
+    }
+}

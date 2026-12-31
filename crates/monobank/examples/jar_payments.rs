@@ -14,11 +14,13 @@
 //! With a public `https` address that reaches port 8080 here, the bank's webhook brings
 //! each top-up within seconds. The program serves it at
 //! `/webhooks/monobank/personal/<secret>` and sets the webhook to that path under the
-//! address given, which replaces the webhook address the token had:
+//! address given, which **replaces** the webhook address the token had, so it makes no call
+//! until `MONO_ALLOW_WEBHOOK` has the value below:
 //!
 //! ```sh
 //! export MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
-//! MONO_TOKEN=... cargo run -p monobank --features axum --example jar_payments -- \
+//! MONO_TOKEN=... MONO_ALLOW_WEBHOOK=yes-replace-my-webhook \
+//!     cargo run -p monobank --features axum --example jar_payments -- \
 //!     webhook https://send.monobank.ua/jar/<id> 250 https://tickets.example.com
 //! ```
 //!
@@ -268,6 +270,23 @@ async fn poll(
 }
 // endregion
 
+/// The variable that says the token's webhook may be replaced, and the one value that does.
+const CONSENT_VAR: &str = "MONO_ALLOW_WEBHOOK";
+const CONSENT: &str = "yes-replace-my-webhook";
+
+/// The token. The webhook mode changes something at the bank, so it needs the agreement of
+/// the person running the program first. The error is what to tell them.
+fn token_for(mode: &str, var: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    if mode == "webhook" && var(CONSENT_VAR).as_deref() != Some(CONSENT) {
+        return Err(format!(
+            "The webhook mode replaces the webhook address of MONO_TOKEN: whatever got the \
+             token's events before gets them no more. To go on, set {CONSENT_VAR}={CONSENT} \
+             and run it again."
+        ));
+    }
+    var("MONO_TOKEN").ok_or_else(|| "set MONO_TOKEN".into())
+}
+
 #[cfg(feature = "axum")]
 mod webhook {
     use std::sync::Arc;
@@ -323,6 +342,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         [mode, link, price, ..] => (mode.as_str(), link.as_str(), price.as_str()),
         _ => return Err(usage.into()),
     };
+    let token = token_for(mode, |name| std::env::var(name).ok())?;
 
     // region: link
     let price = Money::parse_major(price, Currency::UAH)?;
@@ -346,7 +366,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("order {code}: pay {price} at {pay}");
     // endregion
 
-    let client = Client::builder(std::env::var("MONO_TOKEN")?)
+    let client = Client::builder(token)
         .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
         .build()?;
     let info = client.client_info().await?;
@@ -406,6 +426,29 @@ mod tests {
 
     fn uah(minor: i64) -> Money {
         Money::new(minor, Currency::UAH)
+    }
+
+    #[test]
+    fn the_webhook_mode_needs_the_exact_value_and_poll_none() {
+        let token = |mode: &str, consent: Option<&str>| {
+            token_for(mode, |name| match name {
+                CONSENT_VAR => consent.map(str::to_owned),
+                "MONO_TOKEN" if mode == "poll" || consent == Some(CONSENT) => Some("t".into()),
+                name => panic!("{name} was read"),
+            })
+        };
+        assert_eq!(token("poll", None).unwrap(), "t");
+        assert_eq!(
+            token("webhook", Some("yes-replace-my-webhook")).unwrap(),
+            "t"
+        );
+        for other in [None, Some(""), Some("yes"), Some("yes-replace-my-webhook ")] {
+            let told = token("webhook", other).unwrap_err();
+            assert!(
+                told.contains("MONO_ALLOW_WEBHOOK=yes-replace-my-webhook"),
+                "{told}"
+            );
+        }
     }
 
     #[test]

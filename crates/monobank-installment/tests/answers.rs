@@ -82,6 +82,7 @@ fn a_report_without_orders_or_an_order_id_is_not_an_empty_day() {
         r#"{"orders":[{"order_id":"","total_sum":1}]}"#,
         r#"{"orders":[{"order_id":"a","total_sum":1},{"order_id":"  ","total_sum":1}]}"#,
         r#"{"orders":[{"order_id":null,"total_sum":1}]}"#,
+        r#"{"orders":[{"order_id":"a","total_sum":1},{"total_sum":10}]}"#,
     ] {
         refused(finish(call(), 200, body.as_bytes()));
     }

@@ -36,7 +36,8 @@ MONO_BUSINESS_TOKEN=... MONO_SENDER_IBAN=UA... MONO_ALLOW_SALARY=yes-change-real
 специфікація не вимагає жодного й не забороняє обидва: `NewSalaryContact::without_person`
 і `SalaryRecipient::without_person`, а тоді `.inn(..)`, `.document(..)` чи обидва. Для
 `OldPassport` і `ForeignPassport` додайте `.series("АБ")`: без серії номер може бути не
-унікальним. Для `IdCard` банк серію ігнорує. Порожній ІПН чи номер документа SDK
+унікальним. Для `IdCard` банк серію ігнорує. Новому контакту потрібні також
+`.last_name(..)` і `.first_name(..)`. Порожній ІПН чи номер документа SDK
 відхиляє до відправлення й називає рядок списку за номером.
 
 ## Типи відомостей
@@ -59,7 +60,9 @@ MONO_BUSINESS_TOKEN=... MONO_SENDER_IBAN=UA... MONO_ALLOW_SALARY=yes-change-real
   сторінка. `Page::new(limit, offset)`, ліміт від 1 до 500; `Page::default()` дає
   100 рядків від початку, як банк за замовчуванням.
 - `Client::salary_contacts_stream`: усі контакти, по 500 за виклик. Список читається
-  за зсувом, тож контакт, доданий чи видалений під час читання, може зсунути решту.
+  за зсувом, тож контакт, доданий чи видалений під час читання, може зсунути решту. У
+  блокувальному клієнті ітератори називаються `salary_contacts_iter` і
+  `search_salary_contacts_iter`.
 - `Client::search_salary_contacts` і `Client::search_salary_contacts_stream`,
   `GET /ext/v1/salary-contacts/search?query=…&limit=…&offset=…`: пошук за ІПН, серією й
   номером документа, повним ім'ям, повним чи частковим номером картки або IBAN. Запит

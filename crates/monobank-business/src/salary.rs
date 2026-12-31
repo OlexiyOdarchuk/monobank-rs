@@ -25,7 +25,7 @@ use crate::common::{
 use crate::pages;
 use crate::payments::{AMOUNT_RULE, is_amount};
 use crate::prelude::*;
-use crate::redact::{Initial, Redacted, initial_opt, redact_opt};
+use crate::redact::{Redacted, initial_opt, redact_opt};
 
 pub(crate) const CONTACTS: &str = "/ext/v1/salary-contacts";
 pub(crate) const CONTACTS_SEARCH: &str = "/ext/v1/salary-contacts/search";
@@ -194,13 +194,19 @@ pub struct SalaryContactPage {
 
 /// A contact to add with [`Client::create_salary_contact`](crate::LinkClient::create_salary_contact) (`SalaryContactRequest`).
 ///
+/// Both names are set by name, so they cannot change places unseen: a contact without
+/// [`last_name`](Self::last_name) or [`first_name`](Self::first_name) is refused before
+/// sending.
+///
 /// `Debug` hides the names, the tax number or document, and the card.
 ///
 /// ```
 /// use monobank_business::salary::NewSalaryContact;
 /// use monobank_business::{Iban, Inn};
 ///
-/// let contact = NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
+/// let contact = NewSalaryContact::new(Inn::new("3096889974").into())
+///     .last_name("Петренко")
+///     .first_name("Петро")
 ///     .middle_name("Петрович")
 ///     .iban(Iban::new("UA293220010000026000000000001"));
 /// # let _ = contact;
@@ -209,8 +215,8 @@ pub struct SalaryContactPage {
 #[must_use]
 #[doc(alias = "SalaryContactRequest")]
 pub struct NewSalaryContact {
-    last_name: String,
-    first_name: String,
+    last_name: Option<String>,
+    first_name: Option<String>,
     middle_name: Option<String>,
     person: Identity,
     iban: Option<Iban>,
@@ -218,30 +224,36 @@ pub struct NewSalaryContact {
 }
 
 impl NewSalaryContact {
-    /// A person by last name (`lastName`), first name (`firstName`) and tax number or
-    /// document.
-    pub fn new(
-        last_name: impl Into<String>,
-        first_name: impl Into<String>,
-        person: PersonId,
-    ) -> Self {
-        let mut contact = Self::without_person(last_name, first_name);
+    /// A person by tax number or document; add both names.
+    pub fn new(person: PersonId) -> Self {
+        let mut contact = Self::without_person();
         contact.person.set(person);
         contact
     }
 
-    /// A person by last name and first name only: the spec requires neither a tax number
-    /// nor a document. Add either with [`inn`](Self::inn) or
-    /// [`document`](Self::document), or both.
-    pub fn without_person(last_name: impl Into<String>, first_name: impl Into<String>) -> Self {
+    /// A person by both names only: the spec requires neither a tax number nor a document.
+    /// Add either with [`inn`](Self::inn) or [`document`](Self::document), or both.
+    pub fn without_person() -> Self {
         Self {
-            last_name: last_name.into(),
-            first_name: first_name.into(),
+            last_name: None,
+            first_name: None,
             middle_name: None,
             person: Identity::default(),
             iban: None,
             pan: None,
         }
+    }
+
+    /// The last name (`lastName`).
+    pub fn last_name(mut self, name: impl Into<String>) -> Self {
+        self.last_name = Some(name.into());
+        self
+    }
+
+    /// The first name (`firstName`).
+    pub fn first_name(mut self, name: impl Into<String>) -> Self {
+        self.first_name = Some(name.into());
+        self
     }
 
     /// The tax number (`inn`).
@@ -275,8 +287,14 @@ impl NewSalaryContact {
     }
 
     fn check(&self) -> Result<()> {
-        no_control(&self.last_name, "the contact's last name (lastName)")?;
-        no_control(&self.first_name, "the contact's first name (firstName)")?;
+        let Some(last_name) = &self.last_name else {
+            return Err(invalid("the contact's last name (lastName) is not set"));
+        };
+        let Some(first_name) = &self.first_name else {
+            return Err(invalid("the contact's first name (firstName) is not set"));
+        };
+        no_control(last_name, "the contact's last name (lastName)")?;
+        no_control(first_name, "the contact's first name (firstName)")?;
         if let Some(name) = &self.middle_name {
             no_control(name, "the contact's patronymic (middleName)")?;
         }
@@ -294,8 +312,8 @@ impl NewSalaryContact {
 impl fmt::Debug for NewSalaryContact {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NewSalaryContact")
-            .field("last_name", &Initial(&self.last_name))
-            .field("first_name", &Initial(&self.first_name))
+            .field("last_name", &initial_opt(self.last_name.as_ref()))
+            .field("first_name", &initial_opt(self.first_name.as_ref()))
             .field("middle_name", &initial_opt(self.middle_name.as_ref()))
             .field("person", &self.person)
             .field("iban", &self.iban)
@@ -309,8 +327,10 @@ impl Serialize for NewSalaryContact {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Wire<'a> {
-            first_name: &'a str,
-            last_name: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            first_name: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            last_name: Option<&'a str>,
             #[serde(skip_serializing_if = "Option::is_none")]
             middle_name: Option<&'a str>,
             #[serde(flatten)]
@@ -321,8 +341,8 @@ impl Serialize for NewSalaryContact {
             pan: Option<&'a CardNumber>,
         }
         Wire {
-            first_name: &self.first_name,
-            last_name: &self.last_name,
+            first_name: self.first_name.as_deref(),
+            last_name: self.last_name.as_deref(),
             middle_name: self.middle_name.as_deref(),
             person: &self.person,
             iban: self.iban.as_ref(),
@@ -1094,11 +1114,11 @@ endpoints! {
     ///
     #[doc(alias = "/ext/v1/salary-contacts")]
     #[cfg_attr(
-        any(feature = "tokio", feature = "blocking"),
+        feature = "tokio",
         doc = "[`salary_contacts_stream`]: crate::LinkClient::salary_contacts_stream"
     )]
     #[cfg_attr(
-        not(any(feature = "tokio", feature = "blocking")),
+        not(feature = "tokio"),
         doc = concat!(
             "[`salary_contacts_stream`]: https://docs.rs/monobank-business/",
             env!("CARGO_PKG_VERSION"),
@@ -1752,7 +1772,9 @@ mod tests {
 
     #[test]
     fn debug_hides_personal_data() {
-        let contact = NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
+        let contact = NewSalaryContact::new(Inn::new("3096889974").into())
+            .last_name("Петренко")
+            .first_name("Петро")
             .middle_name("Петрович")
             .pan(CardNumber::new("4149499324892051"));
         let row = recipient()

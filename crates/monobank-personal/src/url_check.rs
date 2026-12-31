@@ -14,7 +14,7 @@
 //! too (a test holds the two to that), and refuses some that check would accept (an
 //! upper-case or non-ASCII host).
 
-use monobank_core::{Error, InvalidRequest, Result};
+use monobank_core::{Error, InvalidRequest, Result, is_this_machine};
 
 #[cfg(any(not(feature = "std"), test))]
 use crate::prelude::*;
@@ -39,7 +39,7 @@ const WHAT: &str = "the webhook URL";
 
 #[cfg(feature = "std")]
 fn check_parsed(url: &str) -> Result<()> {
-    use url::{Host, Url};
+    use url::Url;
 
     // Before parsing, which would make a host of the path in `https:/path`.
     monobank_core::ensure_url_as_written(url, WHAT)?;
@@ -48,14 +48,7 @@ fn check_parsed(url: &str) -> Result<()> {
         return Err(invalid(NOT_HTTPS));
     }
     // The rule of core's `ensure_secure_url`, which only a front-end builds.
-    let loopback = match parsed.host() {
-        // The URL parser lowercases domains.
-        Some(Host::Domain(domain)) => domain == "localhost",
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    if parsed.scheme() == "http" && !loopback {
+    if parsed.scheme() == "http" && !parsed.host_str().is_some_and(is_this_machine) {
         return Err(Error::InsecureUrl(parsed.origin().ascii_serialization()));
     }
     Ok(())
@@ -85,12 +78,11 @@ fn check_text(url: &str) -> Result<()> {
     let end = rest.find(['/', '?']).unwrap_or(rest.len());
     let authority = rest.get(..end).unwrap_or_default();
     let (host, port) = split_port(authority).ok_or_else(|| invalid(NOT_ABSOLUTE))?;
-    let host = Host::read(host).ok_or_else(|| invalid(NOT_ABSOLUTE))?;
-    let loopback = host.is_loopback();
-    if !https && !loopback {
+    let read = Host::read(host).ok_or_else(|| invalid(NOT_ABSOLUTE))?;
+    if !https && !is_this_machine(host) {
         let origin = match port {
-            Some(port) if port != 80 => format!("http://{host}:{port}"),
-            _ => format!("http://{host}"),
+            Some(port) if port != 80 => format!("http://{read}:{port}"),
+            _ => format!("http://{read}"),
         };
         return Err(Error::InsecureUrl(origin));
     }
@@ -142,14 +134,6 @@ impl<'a> Host<'a> {
             return host.parse().ok().map(Self::V4);
         }
         Some(Self::Domain(host))
-    }
-
-    fn is_loopback(&self) -> bool {
-        match self {
-            Self::Domain(domain) => *domain == "localhost",
-            Self::V4(ip) => ip.is_loopback(),
-            Self::V6(ip) => ip.is_loopback(),
-        }
     }
 }
 
@@ -258,6 +242,8 @@ mod tests {
         "http://127.0.0.1/hook",
         "http://127.10.0.1:3000/hook",
         "http://[::1]:8080/hook",
+        "http://app.localhost:8080/hook",
+        "http://[::ffff:7f00:1]/hook",
         "https://example.com/p%20ath",
         "https://example.com/шлях/секрет",
         "https://example.com:/hook",
@@ -302,6 +288,7 @@ mod tests {
         ("https://example.com/a/../hook", "invalid"),
         ("https://example.com/%2e/hook", "invalid"),
         ("http://example.com/hook", "insecure"),
+        ("http://localhost.example.com/hook", "insecure"),
         ("http://203.0.113.7:8080/hook", "insecure"),
         ("http://[2001:db8::1]/hook", "insecure"),
     ];
@@ -347,6 +334,7 @@ mod tests {
             // Valid punycode, but the text check cannot tell it from invalid.
             "https://xn--80ak6aa92e.com/hook",
             "http://LOCALHOST/hook",
+            "http://localhost./hook",
             "https://example..com/hook",
         ] {
             assert!(check_text(url).is_err(), "text: {url}");
@@ -361,6 +349,7 @@ mod tests {
             Just("http://".to_owned()),
             Just("HTTP://".to_owned()),
             Just("localhost".to_owned()),
+            Just("[::ffff:7f00:1]".to_owned()),
             Just("127.0.0.1".to_owned()),
             Just("[::1]".to_owned()),
             Just("[".to_owned()),

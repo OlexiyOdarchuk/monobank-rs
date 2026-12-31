@@ -41,7 +41,8 @@ const WEBHOOKS: &str = "/ext/v1/webhooks";
 /// Before it saves them the bank calls `token_url` with `login` and `token_secret`
 /// as `client_id` and `client_secret`, and wants a non-empty `access_token` back; it
 /// sends that token as `Authorization: Bearer ...` with every event to `hook_url`,
-/// signed with `signing_secret`.
+/// signed with `signing_secret`. Every setter must be called: settings with a secret or a
+/// URL that was not set are refused before sending, and the error names it.
 ///
 /// `Debug` hides both secrets, the login and the paths of the URLs.
 ///
@@ -49,13 +50,7 @@ const WEBHOOKS: &str = "/ext/v1/webhooks";
 /// use monobank_business::Secret;
 /// use monobank_business::webhooks::WebhookSettings;
 ///
-/// let settings = WebhookSettings::new(
-///     "monobusiness-client-id",
-///     Secret::new(std::env::var("WEBHOOK_TOKEN_SECRET").unwrap_or_default()),
-///     Secret::new(std::env::var("WEBHOOK_SIGNING_SECRET").unwrap_or_default()),
-///     "https://api.company.example/webhooks/token",
-///     "https://api.company.example/webhooks/payments",
-/// );
+/// let settings = WebhookSettings::new("monobusiness-client-id").token_secret(Secret::new(std::env::var("WEBHOOK_TOKEN_SECRET").unwrap_or_default())).signing_secret(Secret::new(std::env::var("WEBHOOK_SIGNING_SECRET").unwrap_or_default())).token_url("https://api.company.example/webhooks/token").hook_url("https://api.company.example/webhooks/payments");
 /// # let _ = settings;
 /// ```
 #[cfg_attr(
@@ -82,29 +77,42 @@ pub struct WebhookSettings {
 }
 
 impl WebhookSettings {
-    /// The settings:
-    ///
-    /// - `login` (`login`): the `client_id` your token endpoint takes;
-    /// - `token_secret` (`tokenSecret`): the `client_secret` it takes;
-    /// - `signing_secret` (`signingSecret`): the key of the events' HMAC-SHA256
-    ///   signature; it must differ from `token_secret`, and the spec recommends at
-    ///   least 32 cryptographically random bytes;
-    /// - `token_url` (`tokenUrl`): the full HTTPS URL of your token endpoint;
-    /// - `hook_url` (`hookUrl`): the full HTTPS URL that takes the events.
-    pub fn new(
-        login: impl Into<String>,
-        token_secret: Secret,
-        signing_secret: Secret,
-        token_url: impl Into<String>,
-        hook_url: impl Into<String>,
-    ) -> Self {
+    /// The settings with the `login` (`login`), the `client_id` your token endpoint takes.
+    /// The two secrets and the two URLs are set by name, as nothing else would tell one from
+    /// the other: call every setter.
+    pub fn new(login: impl Into<String>) -> Self {
         Self {
             login: login.into(),
-            token_secret,
-            signing_secret,
-            token_url: token_url.into(),
-            hook_url: hook_url.into(),
+            token_secret: Secret::new(""),
+            signing_secret: Secret::new(""),
+            token_url: String::new(),
+            hook_url: String::new(),
         }
+    }
+
+    /// The `client_secret` your token endpoint takes (`tokenSecret`).
+    pub fn token_secret(mut self, secret: Secret) -> Self {
+        self.token_secret = secret;
+        self
+    }
+
+    /// The key of the events' HMAC-SHA256 signature (`signingSecret`). It must differ from
+    /// the token secret, and the spec recommends at least 32 cryptographically random bytes.
+    pub fn signing_secret(mut self, secret: Secret) -> Self {
+        self.signing_secret = secret;
+        self
+    }
+
+    /// The full HTTPS URL of your token endpoint (`tokenUrl`).
+    pub fn token_url(mut self, url: impl Into<String>) -> Self {
+        self.token_url = url.into();
+        self
+    }
+
+    /// The full HTTPS URL that takes the events (`hookUrl`).
+    pub fn hook_url(mut self, url: impl Into<String>) -> Self {
+        self.hook_url = url.into();
+        self
     }
 
     fn check(&self) -> Result<()> {
@@ -120,6 +128,8 @@ impl WebhookSettings {
                 "the webhook signing secret must differ from the token secret",
             ));
         }
+        require_text(&self.token_url, "the webhook token URL")?;
+        require_text(&self.hook_url, "the webhook URL of the events")?;
         check_url(&self.token_url, "the webhook token URL")?;
         check_url(&self.hook_url, "the webhook URL")
     }
@@ -190,8 +200,8 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the login or a secret
-    ///   is empty, the two secrets are equal, or a URL is not an `https://` URL or has a
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the login, a secret
+    ///   or a URL is empty or was not set, the two secrets are equal, or a URL is not an `https://` URL or has a
     ///   part the URL parser would correct or drop (a user name or password, a fragment,
     ///   a backslash, a space, a line break or another control character, a `%` without two
     ///   hex digits after it), or a host or path the parser would change (`127.1`, `..`,
@@ -221,13 +231,7 @@ endpoints! {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// // Read the secrets from your configuration, never from code.
     /// # let (token_secret, signing_secret) = ("token-secret", "signing-secret");
-    /// let settings = WebhookSettings::new(
-    ///     "monobusiness-client-id",
-    ///     Secret::new(token_secret),
-    ///     Secret::new(signing_secret),
-    ///     "https://api.company.example/webhooks/token",
-    ///     "https://api.company.example/webhooks/payments",
-    /// );
+    /// let settings = WebhookSettings::new("monobusiness-client-id").token_secret(Secret::new(token_secret)).signing_secret(Secret::new(signing_secret)).token_url("https://api.company.example/webhooks/token").hook_url("https://api.company.example/webhooks/payments");
     /// // The async client: `client.save_webhook(&settings).await?;`.
     /// let call = calls::save_webhook(&settings)?;
     /// assert_eq!(call.request().path_and_query()?, "/ext/v1/webhooks");
@@ -248,13 +252,39 @@ mod tests {
     use super::*;
 
     fn settings(token: &str, signing: &str, url: &str) -> WebhookSettings {
-        WebhookSettings::new(
-            "client-id",
-            Secret::new(token),
-            Secret::new(signing),
-            url,
-            "https://api.company.example/webhooks/payments",
-        )
+        WebhookSettings::new("client-id")
+            .token_secret(Secret::new(token))
+            .signing_secret(Secret::new(signing))
+            .token_url(url)
+            .hook_url("https://api.company.example/webhooks/payments")
+    }
+
+    #[test]
+    fn a_setting_that_was_not_set_is_named() {
+        type Set = fn(WebhookSettings) -> WebhookSettings;
+        let setters: [(&str, Set); 4] = [
+            ("token secret", |s| s.token_secret(Secret::new("a"))),
+            ("signing secret", |s| s.signing_secret(Secret::new("b"))),
+            ("token URL", |s| {
+                s.token_url("https://api.company.example/token")
+            }),
+            ("URL of the events", |s| {
+                s.hook_url("https://api.company.example/hook")
+            }),
+        ];
+        let all = |left_out: usize| {
+            setters
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| *at != left_out)
+                .fold(WebhookSettings::new("login"), |s, (_, (_, set))| set(s))
+        };
+        assert!(all(usize::MAX).check().is_ok());
+        for (left_out, (words, _)) in setters.iter().enumerate() {
+            let error = all(left_out).check().unwrap_err();
+            assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+            assert!(error.to_string().contains(words), "{words}: {error}");
+        }
     }
 
     #[test]
@@ -316,13 +346,11 @@ mod tests {
         ] {
             for settings in [
                 settings("a", "b", url),
-                WebhookSettings::new(
-                    "client-id",
-                    Secret::new("a"),
-                    Secret::new("b"),
-                    "https://api.company.example/token",
-                    url,
-                ),
+                WebhookSettings::new("client-id")
+                    .token_secret(Secret::new("a"))
+                    .signing_secret(Secret::new("b"))
+                    .token_url("https://api.company.example/token")
+                    .hook_url(url),
             ] {
                 let error = settings.check().unwrap_err();
                 assert!(

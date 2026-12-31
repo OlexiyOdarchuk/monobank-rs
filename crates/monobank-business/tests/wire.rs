@@ -151,7 +151,7 @@ async fn changes_and_reads(url: String) {
             Period::new(2026, 1).unwrap(),
             vec![PayslipEmployee::new(
                 Identification::new("3262002039"),
-                vec![PayslipAttribute::new("Базова зарплата", "50000", 1)],
+                vec![PayslipAttribute::new("Базова зарплата", 1).value("50000")],
             )],
         )
     };
@@ -167,16 +167,18 @@ async fn changes_and_reads(url: String) {
 
     // The calls whose answer has no body to read (`empty()`).
     let id = || SalaryContactId::new("123e4567-e89b-12d3-a456-426614174000");
-    let contact = || NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into());
+    let contact = || {
+        NewSalaryContact::new(Inn::new("3096889974").into())
+            .last_name("Петренко")
+            .first_name("Петро")
+    };
     let reference = || RegistryReference::new("salary-2026-09-acme-001");
     let webhook = || {
-        WebhookSettings::new(
-            "monobusiness-client-id",
-            Secret::new("monobusiness-client-secret"),
-            Secret::new("signing-secret"),
-            "https://api.company.example/webhooks/token",
-            "https://api.company.example/webhooks/payments",
-        )
+        WebhookSettings::new("monobusiness-client-id")
+            .token_secret(Secret::new("monobusiness-client-secret"))
+            .signing_secret(Secret::new("signing-secret"))
+            .token_url("https://api.company.example/webhooks/token")
+            .hook_url("https://api.company.example/webhooks/payments")
     };
     let person = || [Identification::new("3262002039")];
     outcome_unknown(client.create_salary_contact(&contact()).await, true);

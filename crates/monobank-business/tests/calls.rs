@@ -265,7 +265,9 @@ fn salary_contact_calls() {
         "/ext/v1/salary-contacts/{id}",
     );
 
-    let contact = NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
+    let contact = NewSalaryContact::new(Inn::new("3096889974").into())
+        .last_name("Петренко")
+        .first_name("Петро")
         .iban(Iban::new("UA213223130000026007233566001"));
     let call = calls::create_salary_contact(&contact).unwrap();
     assert_request(
@@ -404,7 +406,7 @@ fn payslip_calls() {
         january,
         vec![PayslipEmployee::new(
             Identification::new("3262002039"),
-            vec![PayslipAttribute::new("Премія", "10000", 1)],
+            vec![PayslipAttribute::new("Премія", 1).value("10000")],
         )],
     );
     let call = calls::upload_payslips(&batch).unwrap();
@@ -479,13 +481,11 @@ fn payslip_calls() {
 #[test]
 #[cfg(feature = "std")]
 fn save_webhook_call() {
-    let settings = WebhookSettings::new(
-        "client-id",
-        monobank_business::Secret::new("token-secret"),
-        monobank_business::Secret::new("signing-secret"),
-        "https://api.company.example/webhooks/token",
-        "https://api.company.example/webhooks/payments",
-    );
+    let settings = WebhookSettings::new("client-id")
+        .token_secret(monobank_business::Secret::new("token-secret"))
+        .signing_secret(monobank_business::Secret::new("signing-secret"))
+        .token_url("https://api.company.example/webhooks/token")
+        .hook_url("https://api.company.example/webhooks/payments");
     let call = calls::save_webhook(&settings).unwrap();
     assert_request(&call, Method::POST, "/ext/v1/webhooks", "/ext/v1/webhooks");
     assert_eq!(
@@ -565,4 +565,33 @@ fn remaining_is_optional_and_belongs_to_the_successful_answer() {
     ));
     let call = calls::with_metadata(calls::accounts().unwrap());
     assert!(matches!(finish(call, "{"), Err(Error::Decode(_))));
+}
+
+/// No body is documented, so a 204 is a success as a 200 is.
+#[cfg(feature = "std")] // `save_webhook`
+#[test]
+fn the_calls_without_an_answer_take_200_and_204() {
+    let contact = NewSalaryContact::new(Inn::new("3096889974").into())
+        .last_name("Петренко")
+        .first_name("Петро");
+    let id = SalaryContactId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377");
+    let period = Period::new(2026, 1).unwrap();
+    let webhook = WebhookSettings::new("login")
+        .token_secret(monobank_business::Secret::new("token-secret"))
+        .signing_secret(monobank_business::Secret::new("signing-secret"))
+        .token_url("https://example.com/token")
+        .hook_url("https://example.com/hook");
+    for status in [StatusCode::OK, StatusCode::NO_CONTENT] {
+        for call in [
+            calls::create_salary_contact(&contact),
+            calls::delete_salary_contact(&id),
+            calls::delete_salary_contacts(std::slice::from_ref(&id)),
+            calls::finalize_salary_registry(&RegistryReference::new("r")),
+            calls::delete_payslips(period, &[Identification::new("e")]),
+            calls::delete_payslip_import(period),
+            calls::save_webhook(&webhook),
+        ] {
+            finish_with(call.unwrap(), status, "").unwrap();
+        }
+    }
 }

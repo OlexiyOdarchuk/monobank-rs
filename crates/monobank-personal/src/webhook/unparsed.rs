@@ -855,6 +855,8 @@ enum What {
     /// The whole path of a text that must say something.
     Empty(&'static str),
     OutOfRange,
+    /// An integer where one is right, with a value that cannot be (a currency of 1000).
+    IntegerOutOfRange,
     NotUnicode,
     Deep,
     /// A custom deserializer's error: its message may quote the value, so it is dropped.
@@ -872,6 +874,18 @@ impl Mismatch {
             self.path = Some(path.clone());
         }
         self
+    }
+
+    /// [`at`](Self::at) `node`'s path. A custom deserializer's own error about an integer it
+    /// took means a value that cannot be, such as a time past the calendar.
+    fn at_node(mut self, node: &Node<'_>, path: &Path) -> Self {
+        if self.path.is_none()
+            && matches!(self.what, What::Other)
+            && matches!(node, Node::Number(text) if !text.contains(['.', 'e', 'E']))
+        {
+            self.what = What::IntegerOutOfRange;
+        }
+        self.at(path)
     }
 
     /// Says what came was `got` (a fact the visitor could not know).
@@ -911,6 +925,7 @@ impl Mismatch {
             What::Repeated(name) => format!("{}: repeated", field(name)),
             What::Empty(name) => format!("{name}: empty"),
             What::OutOfRange => format!("{path}: a number out of range"),
+            What::IntegerOutOfRange => format!("{path}: an integer out of range"),
             What::NotUnicode => format!("{path}: a string that is not valid Unicode"),
             What::Deep => format!("{path}: nested deeper than {MAX_DEPTH} levels"),
             What::Other => format!("{path}: a value this SDK does not accept"),
@@ -949,8 +964,11 @@ impl de::Error for Mismatch {
     }
 
     fn invalid_value(unexpected: Unexpected<'_>, _expected: &dyn Expected) -> Self {
-        Self::new(What::Value {
-            got: noun(&unexpected),
+        Self::new(match unexpected {
+            Unexpected::Unsigned(_) | Unexpected::Signed(_) => What::IntegerOutOfRange,
+            _ => What::Value {
+                got: noun(&unexpected),
+            },
         })
     }
 
@@ -1077,7 +1095,7 @@ impl<'n, 'a: 'n> Deserializer<'n> for De<'n, 'a> {
             }),
             Node::Deep => Err(Mismatch::new(What::Deep)),
         };
-        result.map_err(|mismatch| mismatch.at(&self.path))
+        result.map_err(|mismatch| mismatch.at_node(self.node, &self.path))
     }
 
     fn deserialize_option<V: Visitor<'n>>(self, visitor: V) -> Result<V::Value, Mismatch> {
@@ -1143,7 +1161,7 @@ impl<'n, 'a: 'n> SeqAccess<'n> for Seq<'n, 'a, '_> {
             path: path.clone(),
         })
         .map(Some)
-        .map_err(|mismatch| mismatch.at(&path))
+        .map_err(|mismatch| mismatch.at_node(node, &path))
     }
 }
 
@@ -1183,7 +1201,7 @@ impl<'n, 'a: 'n> MapAccess<'n> for Map<'n, 'a, '_> {
             node,
             path: path.clone(),
         })
-        .map_err(|mismatch| mismatch.at(&path))
+        .map_err(|mismatch| mismatch.at_node(node, &path))
     }
 }
 
@@ -1268,12 +1286,12 @@ mod tests {
         );
         assert_eq!(
             reason(&item(r#""currencyCode":70000"#)),
-            "data.statementItem.currencyCode: an integer this SDK does not accept"
+            "data.statementItem.currencyCode: an integer out of range"
         );
         for code in ["0", "1000", "-980"] {
             assert_eq!(
                 reason(&item(&format!(r#""currencyCode":{code}"#))),
-                "data.statementItem.currencyCode: an integer this SDK does not accept"
+                "data.statementItem.currencyCode: an integer out of range"
             );
         }
         assert_eq!(
@@ -1283,7 +1301,7 @@ mod tests {
         // Out of jiff's range: jiff's message quotes the number, so it is dropped.
         assert_eq!(
             reason(&item(r#""time":99999999999999"#)),
-            "data.statementItem.time: a value this SDK does not accept"
+            "data.statementItem.time: an integer out of range"
         );
         assert_eq!(
             reason(r#"{"type":"StatementItem","data":{"account":"a"}}"#),

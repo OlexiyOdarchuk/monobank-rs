@@ -357,3 +357,35 @@ async fn a_target_url_the_parser_would_read_otherwise_is_refused_and_held_back()
         assert_eq!(stored_targets(&path)[0]["url"], url, "kept as it was");
     }
 }
+
+/// The whole text, as go-monobank-sdk's relay answers it.
+#[tokio::test]
+async fn a_long_name_and_a_dot_segment_are_refused_in_the_words_of_go() {
+    let clock = TestClock::new();
+    let mut api = api_with(
+        RelayApi::new(INGRESS).admin_secret(ADMIN.into()),
+        None,
+        &clock,
+    );
+    fake_targets(&mut api, Sent::Delivered);
+    let body = format!(r#"{{"name":"{}"}}"#, "x".repeat(257));
+    let answer = call(&api, Method::POST, "/relay/v1/keys", ADMIN, &body).await;
+    assert_eq!(
+        (answer.status, code(&answer), err_text(&answer)),
+        (
+            400,
+            "BAD_REQUEST",
+            "name must be at most 256 bytes of valid UTF-8"
+        )
+    );
+    let key = issue_for_target(&api, 3).await;
+    for path in ["a/../hook", "./hook", "a/%2e%2E", "a/.?b=c"] {
+        let body = format!(r#"{{"webHookUrl":"https://t.example/{path}"}}"#);
+        let answer = call(&api, Method::POST, "/personal/webhook", &key, &body).await;
+        assert_eq!(
+            (answer.status, code(&answer), err_text(&answer)),
+            (400, "BAD_REQUEST", r#"the path has a segment "." or "..""#),
+            "{path}"
+        );
+    }
+}

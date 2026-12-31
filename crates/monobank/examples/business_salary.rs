@@ -132,7 +132,10 @@ async fn add(
     inn: &str,
     iban: &str,
 ) -> Result<(), Box<dyn Error>> {
-    let contact = NewSalaryContact::new(last, first, Inn::new(inn).into()).iban(Iban::new(iban));
+    let contact = NewSalaryContact::new(Inn::new(inn).into())
+        .last_name(last)
+        .first_name(first)
+        .iban(Iban::new(iban));
     // Sent once: a repeat could add the person twice. After a network error, search
     // before you add again.
     client.create_salary_contact(&contact).await?;

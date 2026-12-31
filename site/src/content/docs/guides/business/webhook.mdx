@@ -51,7 +51,9 @@ import Example from '~/components/Example.astro';
 <Example example="monobank/webhooks_actix#business" />
 
 Зареєструйте `webhooks::WebhookSettings` через `Client::save_webhook` лише після
-запуску обох адрес. Банк одразу перевіряє видачу токена. Повторна реєстрація
+запуску обох адрес. `WebhookSettings::new` бере логін, а обидва секрети й обидві адреси
+задаються за назвою (`token_secret`, `signing_secret`, `token_url`, `hook_url`);
+налаштування без котрогось із них SDK відхиляє до надсилання. Банк одразу перевіряє видачу токена. Повторна реєстрація
 замінює попередні налаштування.
 
 ### Замініть секрет токенів

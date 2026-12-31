@@ -145,7 +145,7 @@ fn own_reason(body: &[u8]) -> Option<String> {
     Some(if ccy.is_string() {
         "ccy: expected an integer, got a string".to_owned()
     } else {
-        "ccy: a value of the right type that could not be read".to_owned()
+        "ccy: an integer out of range".to_owned()
     })
 }
 

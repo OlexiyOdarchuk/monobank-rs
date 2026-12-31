@@ -9,7 +9,7 @@ application. There is no test environment. To read only your own accounts, use a
 
 | Task | Call |
 |---|---|
-| Apply to use the API | `Client::register` with `Registration::new(name, description, contact, phone, email, logo)` |
+| Apply to use the API | `Client::register` with `Registration::new(logo)` and every setter: `.name(..)`, `.description(..)`, `.contact_person(..)`, `.phone(..)`, `.email(..)` |
 | Follow the application | `Client::registration_status` (once an hour; stop at `RegistrationStatus::is_final`; `key_id` once `Approved`) |
 | Withdraw an undecided application | `Client::cancel_registration` |
 | Name, permissions, webhook, open requests | `Client::settings` |

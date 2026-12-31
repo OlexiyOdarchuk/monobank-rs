@@ -123,6 +123,8 @@ pub(crate) fn check_target_url(
 ) -> Result<(), UrlRefusal> {
     const NOT_ABSOLUTE: UrlRefusal =
         UrlRefusal::Bad(Cow::Borrowed("it must be an absolute URL with a host"));
+    // What core says of a `.` or `..` segment, which `relay/1` words in its own way.
+    const DOTS: &str = "it must not have `.` or `..` in the path";
     let url = GoUrl::parse(raw).ok_or(NOT_ABSOLUTE)?;
     if url.scheme.is_empty() || url.opaque || url.host.is_empty() {
         return Err(NOT_ABSOLUTE);
@@ -149,6 +151,9 @@ pub(crate) fn check_target_url(
     // Last, so that the ingress has one answer however it is spelled.
     ensure_url_as_written(raw, "it").map_err(|error| {
         UrlRefusal::Bad(match error {
+            Error::InvalidRequest(rule) if rule.message() == DOTS => {
+                Cow::Borrowed(r#"the path has a segment "." or "..""#)
+            }
             Error::InvalidRequest(rule) => Cow::Owned(rule.message().to_owned()),
             _ => Cow::Borrowed("it must be written as a parser reads it"),
         })

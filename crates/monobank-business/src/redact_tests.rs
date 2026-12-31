@@ -49,7 +49,9 @@ fn card_numbers_are_hidden_entirely() {
         &[CARD, BIN, "1111"],
         &["CardNumber(***)"],
     );
-    let contact = NewSalaryContact::new(NAME, "Тарас", Inn::new(INN).into())
+    let contact = NewSalaryContact::new(Inn::new(INN).into())
+        .last_name(NAME)
+        .first_name("Тарас")
         .iban(Iban::new(IBAN))
         .pan(CardNumber::new(CARD));
     check(

@@ -25,10 +25,10 @@ use support::{configure, database};
 
 laravel::db::migrations!(fn migrations = "tests/migrations");
 
-/// The shortest lease a receiver may ask for, and a wait that is surely past it on a store
-/// that keeps whole seconds.
+/// The shortest lease a receiver may ask for, and a step of the app's clock that is past it
+/// on a store that keeps whole seconds.
 const SHORT: Duration = Duration::from_secs(1);
-const PAST_SHORT: Duration = Duration::from_millis(2_100);
+const PAST_SHORT: Duration = Duration::from_secs(2);
 
 /// An app whose default cache store is the database at `url`.
 fn on_database(url: &str) -> ApplicationBuilder {
@@ -67,8 +67,10 @@ async fn claim(deduper: &CacheDeduper, key: &str) -> Claim {
     deduper.claim(key, DEFAULT_LEASE).await.unwrap()
 }
 
-/// Every case of the contract, on whichever store the app's default is.
-async fn contract() {
+/// Every case of the contract, on whichever store the app's default is. The app's clock
+/// stands still, so no lease runs out on a slow machine before the test moves it.
+async fn contract(app: &Application) {
+    app.freeze_time();
     let deduper = deduper();
 
     // One claim at a time, then done, and done does not end with the lease.
@@ -87,7 +89,7 @@ async fn contract() {
 
     // A lease that runs out frees the key, and its late release leaves the new claim.
     let old = take(&deduper, "tx-3", SHORT).await;
-    laravel::task::sleep(PAST_SHORT).await;
+    app.travel(PAST_SHORT);
     let new = take(&deduper, "tx-3", DEFAULT_LEASE).await;
     assert_ne!(old, new);
     deduper.release("tx-3", &old).await.unwrap();
@@ -127,13 +129,13 @@ async fn contract() {
 async fn the_contract_holds_on_the_memory_store() {
     let app = on_memory().create();
     app.boot().await.unwrap();
-    app.scope(contract).await;
+    app.scope(async || contract(&app).await).await;
 }
 
 #[laravel::test]
 async fn the_contract_holds_on_the_database_store() {
     let app = migrated(&database("dedup_contract")).await;
-    app.scope(contract).await;
+    app.scope(async || contract(&app).await).await;
 }
 
 /// Without the tables the store cannot answer: an error, not a claim.

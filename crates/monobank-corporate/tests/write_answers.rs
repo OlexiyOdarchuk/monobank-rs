@@ -20,14 +20,12 @@ async fn every_write_says_whether_it_may_have_been_done() {
     let blocking = monobank_core::__client_of!(bank, blocking::Client::builder(support::key()));
     let id = RequestId::new("request");
     let signing = SignatureRequestId::new("signing");
-    let registration = Registration::new(
-        "name",
-        "description",
-        "person",
-        "380671234567",
-        "a@example.com",
-        support::PNG,
-    );
+    let registration = Registration::new(support::PNG)
+        .name("name")
+        .description("description")
+        .contact_person("person")
+        .phone("380671234567")
+        .email("a@example.com");
     let document = Document::new("n", "a".repeat(64), DocumentType::Pdf);
     let signature = SignatureRequest::new([document]);
     let access = AccessRequest::new();

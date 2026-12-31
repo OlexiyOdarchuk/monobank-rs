@@ -146,11 +146,15 @@ fn look(path: &Path, try_lock: TryLock) -> Result<Option<StateLock>, LockError> 
 }
 
 fn failed(what: &str, error: &io::Error) -> LockError {
-    LockError::Failed(LoadError(format!("it cannot be {what}: {}", error.kind())))
+    // An error of this module says what is wrong itself; the system's may name the path.
+    let why = error
+        .get_ref()
+        .map_or_else(|| error.kind().to_string(), ToString::to_string);
+    LockError::Failed(LoadError(format!("it cannot be {what}: {why}")))
 }
 
-/// Opens the lock file, or creates it readable by its owner only. `None`: it is not
-/// there and may not be created, so no relay can hold it. `NotFound`: neither is its
+/// Opens the lock file, or creates it readable by its owner only. `None`: nothing at all
+/// is there and it may not be created, so no relay can hold it. `NotFound`: neither is its
 /// directory.
 pub(super) fn open(path: &Path) -> io::Result<Option<File>> {
     if let Some(file) = open_existing(path)? {
@@ -165,15 +169,27 @@ pub(super) fn open(path: &Path) -> io::Result<Option<File>> {
     }
     match options.open(path) {
         Ok(file) => Ok(Some(file)),
-        // Another relay may have created it meanwhile.
-        Err(error) if is_denied(&error) => open_existing(path),
+        Err(error) if is_denied(&error) => match std::fs::symlink_metadata(path) {
+            Err(gone) if gone.kind() == ErrorKind::NotFound => Ok(None),
+            Err(unknown) => Err(unknown),
+            // Another relay may have created it meanwhile. A link to nothing is an error: the
+            // file behind it may appear later.
+            Ok(_) => open_existing(path)?.map(Some).ok_or(error),
+        },
         Err(error) => Err(error),
     }
 }
 
 /// Opens the lock file as this user may. Each way is enough for a lock on a local disk;
-/// NFS wants a file opened for writing, so reading only comes last.
+/// NFS wants a file opened for writing, so reading only comes last. Anything but a regular
+/// file is refused before it is opened: opening a pipe for reading waits for a writer.
 fn open_existing(path: &Path) -> io::Result<Option<File>> {
+    if std::fs::metadata(path).is_ok_and(|found| !found.is_file()) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ));
+    }
     let mut denied = None;
     for (read, write) in [(true, true), (false, true), (true, false)] {
         match OpenOptions::new().read(read).write(write).open(path) {

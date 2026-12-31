@@ -46,9 +46,13 @@ MONO_TOKEN=... cargo run -p monobank --example jar_payments -- \
 
 # A public https address that reaches port 8080: the webhook, at a secret path
 export MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
-MONO_TOKEN=... cargo run -p monobank --features axum --example jar_payments -- \
+MONO_TOKEN=... MONO_ALLOW_WEBHOOK=yes-replace-my-webhook \
+    cargo run -p monobank --features axum --example jar_payments -- \
     webhook https://send.monobank.ua/jar/<id> 250 https://tickets.example.com
 ```
+
+The webhook mode **replaces** the webhook address the token had, so it runs only with
+`MONO_ALLOW_WEBHOOK` set to exactly `yes-replace-my-webhook`.
 
 ## 1. The order code
 

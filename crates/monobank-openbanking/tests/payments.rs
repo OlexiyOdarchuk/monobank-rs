@@ -12,7 +12,7 @@ mod support;
 
 use monobank_openbanking::consent::AccountReference;
 use monobank_openbanking::payment::{
-    CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct, TransactionStatus,
+    CreatePaymentRequest, Creditor, CreditorIdType, Payee, PaymentProduct, TransactionStatus,
 };
 use monobank_openbanking::{
     AuthorisationId, Currency, Error, Iban, Money, PaymentId, Psu, RetryPolicy, ScaApproach,
@@ -36,8 +36,10 @@ fn request() -> CreatePaymentRequest {
     CreatePaymentRequest::new(
         Psu::new("::ffff:203.0.113.7".parse().unwrap()).person(Iban::new(DEBTOR)),
         AccountReference::new(Iban::new(DEBTOR)).currency("UAH"),
-        AccountReference::new(Iban::new(CREDITOR)).currency("UAH"),
-        Creditor::new("Іваненко Іван", CreditorIdType::Rnrct, "3096889974"),
+        Payee::new(
+            AccountReference::new(Iban::new(CREDITOR)).currency("UAH"),
+            Creditor::new("Іваненко Іван", CreditorIdType::Rnrct, "3096889974"),
+        ),
         Money::new(10_002, Currency::UAH),
     )
     .remittance_information("Оплата за послуги згідно рахунку 314415")
@@ -111,8 +113,10 @@ async fn create_payment_for_a_legal_entity() {
     let request = CreatePaymentRequest::new(
         Psu::new("203.0.113.7".parse().unwrap()).corporate(Iban::new(DEBTOR)),
         AccountReference::new(Iban::new(DEBTOR)).currency("UAH"),
-        AccountReference::new(Iban::new(CREDITOR)).currency("UAH"),
-        Creditor::new("ТОВ \"Фінтех Сервіс\"", CreditorIdType::Usrc, "21133352"),
+        Payee::new(
+            AccountReference::new(Iban::new(CREDITOR)).currency("UAH"),
+            Creditor::new("ТОВ \"Фінтех Сервіс\"", CreditorIdType::Usrc, "21133352"),
+        ),
         Money::new(10_002, Currency::UAH),
     );
     let created = client
@@ -154,8 +158,10 @@ async fn create_payment_minimal_and_instant() {
     let request = CreatePaymentRequest::new(
         Psu::new("8.8.8.8".parse().unwrap()),
         AccountReference::new(Iban::new(DEBTOR)),
-        AccountReference::new(Iban::new(CREDITOR)),
-        Creditor::new("ТОВ", CreditorIdType::Usrc, "21133352"),
+        Payee::new(
+            AccountReference::new(Iban::new(CREDITOR)),
+            Creditor::new("ТОВ", CreditorIdType::Usrc, "21133352"),
+        ),
         Money::new(1, Currency::USD),
     );
     let created = client
@@ -184,8 +190,7 @@ async fn create_payment_refuses_bad_input_before_sending() {
         CreatePaymentRequest::new(
             psu(),
             account(DEBTOR),
-            account(CREDITOR),
-            creditor(),
+            Payee::new(account(CREDITOR), creditor()),
             amount,
         )
     };
@@ -195,15 +200,16 @@ async fn create_payment_refuses_bad_input_before_sending() {
         CreatePaymentRequest::new(
             psu(),
             account(""),
-            account(CREDITOR),
-            creditor(),
+            Payee::new(account(CREDITOR), creditor()),
             Money::new(1, Currency::UAH),
         ),
         CreatePaymentRequest::new(
             psu(),
             account(DEBTOR),
-            account(CREDITOR),
-            Creditor::new("ТОВ", CreditorIdType::Usrc, "00000000"),
+            Payee::new(
+                account(CREDITOR),
+                Creditor::new("ТОВ", CreditorIdType::Usrc, "00000000"),
+            ),
             Money::new(1, Currency::UAH),
         ),
         with_amount(Money::new(1, Currency::UAH)).remittance_information("x".repeat(421)),
@@ -211,8 +217,7 @@ async fn create_payment_refuses_bad_input_before_sending() {
         CreatePaymentRequest::new(
             Psu::new("2001:db8::1".parse().unwrap()),
             account(DEBTOR),
-            account(CREDITOR),
-            creditor(),
+            Payee::new(account(CREDITOR), creditor()),
             Money::new(1, Currency::UAH),
         ),
         // The spec's amount: at most 3 decimals and 14 integer digits.
@@ -222,15 +227,13 @@ async fn create_payment_refuses_bad_input_before_sending() {
         CreatePaymentRequest::new(
             psu(),
             account(DEBTOR).currency("uah"),
-            account(CREDITOR),
-            creditor(),
+            Payee::new(account(CREDITOR), creditor()),
             Money::new(1, Currency::UAH),
         ),
         CreatePaymentRequest::new(
             psu(),
             account(DEBTOR),
-            account(CREDITOR).currency("UAHX"),
-            creditor(),
+            Payee::new(account(CREDITOR).currency("UAHX"), creditor()),
             Money::new(1, Currency::UAH),
         ),
         // `TPP-Redirect-URI` is `format: uri`.
@@ -242,23 +245,23 @@ async fn create_payment_refuses_bad_input_before_sending() {
         CreatePaymentRequest::new(
             psu(),
             account(DEBTOR),
-            account(CREDITOR),
-            Creditor::new("ТОВ", CreditorIdType::from("FUTURE"), "21133352"),
+            Payee::new(
+                account(CREDITOR),
+                Creditor::new("ТОВ", CreditorIdType::from("FUTURE"), "21133352"),
+            ),
             Money::new(1, Currency::UAH),
         ),
         // `IBAN`: `[A-Z]{2,2}[0-9]{2,2}[a-zA-Z0-9]{1,30}`.
         CreatePaymentRequest::new(
             psu(),
             account(DEBTOR),
-            account("UA21 3223 1300 0002 6007 2335 6600 1"),
-            creditor(),
+            Payee::new(account("UA21 3223 1300 0002 6007 2335 6600 1"), creditor()),
             Money::new(1, Currency::UAH),
         ),
         CreatePaymentRequest::new(
             psu(),
             account("UAXX3220010000026204373247216"),
-            account(CREDITOR),
-            creditor(),
+            Payee::new(account(CREDITOR), creditor()),
             Money::new(1, Currency::UAH),
         ),
     ] {
@@ -625,8 +628,10 @@ fn a_payer_without_an_iban_is_sent_and_a_payee_without_one_is_not() {
             &CreatePaymentRequest::new(
                 Psu::new("8.8.8.8".parse().unwrap()),
                 debtor,
-                creditor,
-                Creditor::new("ТОВ", CreditorIdType::Usrc, "21133352"),
+                Payee::new(
+                    creditor,
+                    Creditor::new("ТОВ", CreditorIdType::Usrc, "21133352"),
+                ),
                 Money::new(1, Currency::UAH),
             ),
         )
@@ -645,4 +650,15 @@ fn a_payer_without_an_iban_is_sent_and_a_payee_without_one_is_not() {
     }
     let result = payment(creditor(), AccountReference::without_iban());
     assert!(matches!(result, Err(Error::InvalidRequest(_))));
+}
+
+/// The payer's account goes to `debtorAccount`, the payee's to `creditorAccount`.
+#[test]
+fn the_payees_account_goes_with_the_payee() {
+    let call =
+        monobank_openbanking::calls::create_payment(PaymentProduct::CreditTransfers, &request())
+            .unwrap();
+    let body: Value = serde_json::from_slice(call.request().body_bytes().unwrap()).unwrap();
+    assert_eq!(body["debtorAccount"]["iban"], DEBTOR);
+    assert_eq!(body["creditorAccount"]["iban"], CREDITOR);
 }

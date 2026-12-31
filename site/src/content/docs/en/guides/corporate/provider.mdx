@@ -20,7 +20,15 @@ export MONO_CORPORATE_KEY_FILE=private.pem
 cargo run -p monobank --example corporate_provider --features corporate -- status
 ```
 
-Every command but `status` and `settings` changes something at the bank. Nothing here
+Every command but `status` and `settings` changes your company's data at the bank, so it
+runs only with `MONO_ALLOW_CORPORATE` set to exactly `yes-change-my-company`:
+
+```sh
+MONO_ALLOW_CORPORATE=yes-change-my-company \
+    cargo run -p monobank --example corporate_provider --features corporate -- cancel-rename
+```
+
+Without it the program says what the command would change and makes no call. Nothing here
 moves money.
 
 ## Apply
@@ -34,11 +42,12 @@ does the same:
 <Example example="monobank/corporate_provider#apply" />
 
 - `Client::register` (`POST /personal/auth/registration`) sends the key's public half
-  itself. `Registration::new` takes every field the spec requires, and the SDK checks the
-  spec's limits before sending: the name 1 to 200 characters, the description at most
-  94, the contact person 1 to 100, the phone 10 or 12 digits without `+` or spaces, the
-  e-mail, and a PNG or JPEG logo of at most 200 KB (`MAX_REGISTRATION_LOGO_BYTES`). That
-  the logo is square within 5 px only the bank checks.
+  itself. `Registration::new` takes the logo, and each text is set by name, so two of them
+  cannot change places unseen. The spec requires them all: the SDK refuses an application
+  with one missing and checks the spec's limits before sending: the name 1 to 200
+  characters, the description at most 94, the contact person 1 to 100, the phone 10 or 12
+  digits without `+` or spaces, the e-mail, and a PNG or JPEG logo of at most 200 KB
+  (`MAX_REGISTRATION_LOGO_BYTES`). That the logo is square within 5 px only the bank checks.
 - The application starts as `Draft`: the monobank client whose phone it names finishes it
   in the cabinet and signs the agreement (as a sole proprietor or a company director).
 - The bank answers an application with a key that already has one with HTTP 200 and

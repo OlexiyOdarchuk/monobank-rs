@@ -16,7 +16,7 @@ examples are `crates/monobank/examples/acquiring_*.rs`.
 | Refund | `cancel_invoice` (`CancelRequest::full`, `CancelRequest::partial`); a POS payment: `pos_cancel`, `pos_cancel_status` |
 | Save a card, charge it, delete it | `SaveCardData`, `Client::wallet`, `wallet_payment`, `delete_card` |
 | Pay with card data your page took (PCI DSS only) | `payment_direct`, `sync_payment` |
-| Recurring payments | `create_subscription`, `subscription_status`, `subscription_payments`, `subscriptions` (all pages: `subscription_payments_stream`, `subscriptions_stream`), `cancel_subscription`, `remove_subscription` |
+| Recurring payments | `create_subscription`, `subscription_status`, `subscription_payments`, `subscriptions` (all pages: `subscription_payments_stream`, `subscriptions_stream`; blocking: `subscription_payments_iter`, `subscriptions_iter`), `cancel_subscription`, `remove_subscription` |
 | QR desk | `qr_list`, `qr_details`, `InvoiceRequest::qr_id`, `qr_reset_amount` |
 | Split payments | `split_receivers`, `BasketItem::split_receiver` |
 | Receipt, fiscal checks | `receipt`, `send_receipt`, `fiscal_checks` |

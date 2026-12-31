@@ -46,9 +46,13 @@ MONO_TOKEN=... cargo run -p monobank --example jar_payments -- \
 
 # З публічною адресою https, що веде на порт 8080: вебхук на секретному шляху
 export MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
-MONO_TOKEN=... cargo run -p monobank --features axum --example jar_payments -- \
+MONO_TOKEN=... MONO_ALLOW_WEBHOOK=yes-replace-my-webhook \
+    cargo run -p monobank --features axum --example jar_payments -- \
     webhook https://send.monobank.ua/jar/<id> 250 https://tickets.example.com
 ```
+
+Режим вебхука **замінює** адресу вебхука, яка була в токена, тож працює лише з
+`MONO_ALLOW_WEBHOOK`, рівною `yes-replace-my-webhook`.
 
 ## 1. Код замовлення
 

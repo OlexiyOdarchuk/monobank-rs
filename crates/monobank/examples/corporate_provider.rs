@@ -9,12 +9,44 @@
 //! The commands: `apply` (with the `MONO_CORPORATE_*` variables of `apply` below),
 //! `status`, `cancel`, `settings`, `email <address>`, `rename <name>`, `cancel-rename`,
 //! `webhook <https url>`, `no-webhook`. Every command but `status` and `settings`
-//! changes something at the bank. `cargo test -p monobank --example corporate_provider
-//! --features corporate` runs the tests of `next_step`.
+//! changes your company's data at the bank, so it runs only with
+//! `MONO_ALLOW_CORPORATE=yes-change-my-company`; without it the program says what the
+//! command would change and makes no call. `cargo test -p monobank --example
+//! corporate_provider --features corporate` runs the tests.
 
 use monobank::corporate::{
     Client, CompanyUpdate, CorporateKey, KeyRefused, Registration, RegistrationStatus,
 };
+
+// region: consent
+/// The variable that says the company's data may be changed, and the one value that does.
+const CONSENT_VAR: &str = "MONO_ALLOW_CORPORATE";
+const CONSENT: &str = "yes-change-my-company";
+
+/// What a command changes at the bank; `None` for one that only reads, or is unknown.
+fn change_of(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "apply" => "applies to use the API in your company's name",
+        "cancel" => "withdraws your company's application",
+        "email" => "replaces your company's contact e-mail",
+        "rename" => "asks the bank to rename your company",
+        "cancel-rename" => "withdraws the request to rename your company",
+        "webhook" => "replaces the webhook address of your company, for all its clients",
+        "no-webhook" => "removes the webhook of your company: the events of all its clients stop",
+        _ => return None,
+    })
+}
+
+/// Whether the command may run. The error is what to tell the person running it.
+fn check_agreed(command: &str, var: impl Fn(&str) -> Option<String>) -> Result<(), String> {
+    match change_of(command) {
+        Some(change) if var(CONSENT_VAR).as_deref() != Some(CONSENT) => Err(format!(
+            "`{command}` {change}. To go on, set {CONSENT_VAR}={CONSENT} and run it again."
+        )),
+        _ => Ok(()),
+    }
+}
+// endregion
 
 // region: next_step
 /// What the applicant does next, for each state of the application.
@@ -50,17 +82,16 @@ fn var(name: &str) -> Result<String, Box<dyn std::error::Error>> {
 /// same and easier. The bank checks the signature with the key's public half, which the
 /// client adds to the application.
 async fn apply(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
-    let registration = Registration::new(
-        var("MONO_CORPORATE_NAME")?,
-        // What the API is for: at most 94 characters.
-        "Budgeting for our customers",
-        var("MONO_CORPORATE_CONTACT")?,
-        // 10 or 12 digits: the monobank client who finishes the application.
-        var("MONO_CORPORATE_PHONE")?,
-        var("MONO_CORPORATE_EMAIL")?,
+    let registration =
         // A square PNG or JPEG of at most 200 KB.
-        std::fs::read(var("MONO_CORPORATE_LOGO_FILE")?)?,
-    );
+        Registration::new(std::fs::read(var("MONO_CORPORATE_LOGO_FILE")?)?)
+            .name(var("MONO_CORPORATE_NAME")?)
+            // What the API is for: at most 94 characters.
+            .description("Budgeting for our customers")
+            .contact_person(var("MONO_CORPORATE_CONTACT")?)
+            // 10 or 12 digits: the monobank client who finishes the application.
+            .phone(var("MONO_CORPORATE_PHONE")?)
+            .email(var("MONO_CORPORATE_EMAIL")?);
     let status = client.register(&registration).await?;
     println!("The application is {status}: {}", next_step(&status));
     Ok(())
@@ -160,10 +191,13 @@ async fn cancel(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let key = CorporateKey::from_pem_file(var("MONO_CORPORATE_KEY_FILE")?)?;
-    let client = Client::new(key);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    check_agreed(args.first().copied().unwrap_or("status"), |name| {
+        std::env::var(name).ok()
+    })?;
+    let key = CorporateKey::from_pem_file(var("MONO_CORPORATE_KEY_FILE")?)?;
+    let client = Client::new(key);
     // region: refused
     let done = match args.as_slice() {
         ["apply"] => apply(&client).await,
@@ -205,6 +239,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_changes_the_company_needs_the_exact_value() {
+        let run = |command: &str, value: Option<&str>| {
+            check_agreed(command, |name| {
+                assert_eq!(name, "MONO_ALLOW_CORPORATE");
+                value.map(str::to_owned)
+            })
+        };
+        for command in [
+            "apply",
+            "cancel",
+            "email",
+            "rename",
+            "cancel-rename",
+            "webhook",
+            "no-webhook",
+        ] {
+            assert_eq!(run(command, Some("yes-change-my-company")), Ok(()));
+            for other in [None, Some(""), Some("yes"), Some("yes-change-my-company ")] {
+                let told = run(command, other).unwrap_err();
+                assert!(
+                    told.contains("MONO_ALLOW_CORPORATE=yes-change-my-company"),
+                    "{told}"
+                );
+            }
+        }
+        for command in ["status", "settings"] {
+            assert_eq!(run(command, None), Ok(()));
+        }
+    }
 
     #[test]
     fn each_state_says_what_to_do() {

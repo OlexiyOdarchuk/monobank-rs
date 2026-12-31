@@ -17,14 +17,12 @@ use support::{
 };
 
 fn registration() -> Registration {
-    Registration::new(
-        "Компанія",
-        "Сервіс обліку персональних фінансів",
-        "Роман Шевченко",
-        "380671234567",
-        "etc@example.com",
-        PNG,
-    )
+    Registration::new(PNG)
+        .name("Компанія")
+        .description("Сервіс обліку персональних фінансів")
+        .contact_person("Роман Шевченко")
+        .phone("380671234567")
+        .email("etc@example.com")
 }
 
 #[tokio::test]
@@ -85,7 +83,12 @@ async fn register_failed_is_an_error() {
 async fn register_checks_before_sending_and_is_not_retried() {
     let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
     mount_error(&server, 503, "unavailable").await;
-    let bad = Registration::new("Компанія", "", "Роман", "+380671234567", "e@x.ua", PNG);
+    let bad = Registration::new(PNG)
+        .name("Компанія")
+        .description("")
+        .contact_person("Роман")
+        .phone("+380671234567")
+        .email("e@x.ua");
     assert!(matches!(
         client.register(&bad).await,
         Err(Error::InvalidRequest(_))

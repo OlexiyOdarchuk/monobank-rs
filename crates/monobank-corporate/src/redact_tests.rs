@@ -30,14 +30,12 @@ fn check<T: fmt::Debug>(value: &T, hidden: &[&str], shown: &[&str]) {
 
 #[test]
 fn company_registration_and_settings_hide_contacts_and_descriptions() {
-    let registration = Registration::new(
-        "Помічник",
-        format!("Бухгалтерія для {NAME}"),
-        NAME,
-        PHONE,
-        EMAIL,
-        vec![0x89, b'P', b'N', b'G'],
-    );
+    let registration = Registration::new(vec![0x89, b'P', b'N', b'G'])
+        .name("Помічник")
+        .description(format!("Бухгалтерія для {NAME}"))
+        .contact_person(NAME)
+        .phone(PHONE)
+        .email(EMAIL);
     check(
         &registration,
         &[NAME, "Тарас", PHONE, EMAIL, "Бухгалтерія", "Помічник"],

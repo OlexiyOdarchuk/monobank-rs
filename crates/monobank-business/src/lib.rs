@@ -123,11 +123,11 @@
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(
-    any(feature = "tokio", feature = "blocking"),
+    feature = "tokio",
     doc = "[`statement_stream`]: crate::LinkClient::statement_stream"
 )]
 #![cfg_attr(
-    not(any(feature = "tokio", feature = "blocking")),
+    not(feature = "tokio"),
     doc = concat!(
         "[`statement_stream`]: https://docs.rs/monobank-business/",
         env!("CARGO_PKG_VERSION"),
@@ -135,11 +135,11 @@
     )
 )]
 #![cfg_attr(
-    any(feature = "tokio", feature = "blocking"),
+    feature = "tokio",
     doc = "[`salary_contacts_stream`]: crate::LinkClient::salary_contacts_stream"
 )]
 #![cfg_attr(
-    not(any(feature = "tokio", feature = "blocking")),
+    not(feature = "tokio"),
     doc = concat!(
         "[`salary_contacts_stream`]: https://docs.rs/monobank-business/",
         env!("CARGO_PKG_VERSION"),
@@ -147,11 +147,11 @@
     )
 )]
 #![cfg_attr(
-    any(feature = "tokio", feature = "blocking"),
+    feature = "tokio",
     doc = "[`search_salary_contacts_stream`]: crate::LinkClient::search_salary_contacts_stream"
 )]
 #![cfg_attr(
-    not(any(feature = "tokio", feature = "blocking")),
+    not(feature = "tokio"),
     doc = concat!(
         "[`search_salary_contacts_stream`]: https://docs.rs/monobank-business/",
         env!("CARGO_PKG_VERSION"),

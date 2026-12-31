@@ -181,7 +181,7 @@ same_on_both!(salary_contact: "GET" format!("/ext/v1/salary-contacts/{ID}") => C
     |c| c.salary_contact(&SalaryContactId::new(ID)));
 same_on_both!(create_salary_contact: "POST" "/ext/v1/salary-contacts" => "{}",
 |c| c.create_salary_contact(
-    &NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
+    &NewSalaryContact::new(Inn::new("3096889974").into()).last_name("Петренко").first_name("Петро")
         .iban(Iban::new("UA213223130000026007233566001")),
 ));
 same_on_both!(delete_salary_contact: "DELETE" format!("/ext/v1/salary-contacts/{ID}") => "",
@@ -243,7 +243,7 @@ r#"{"result": {"period": "2026-01", "status": "LOADED",
     january(),
     vec![PayslipEmployee::new(
         Identification::new("3262002039"),
-        vec![PayslipAttribute::new("Премія", "10000", 1)],
+        vec![PayslipAttribute::new("Премія", 1).value("10000")],
     )],
 )));
 same_on_both!(delete_payslips: "DELETE" "/ext/v1/payslips/batch" => "",
@@ -261,13 +261,7 @@ same_on_both!(payslip_pdf: "GET" "/ext/v1/payslips/pdf" => "%PDF-1.7",
     |c| c.payslip_pdf(&Identification::new("3262002039"), january()));
 
 same_on_both!(save_webhook: "POST" "/ext/v1/webhooks" => "",
-|c| c.save_webhook(&WebhookSettings::new(
-    "client-id",
-    Secret::new("token-secret"),
-    Secret::new("signing-secret"),
-    "https://api.company.example/webhooks/token",
-    "https://api.company.example/webhooks/payments",
-)));
+|c| c.save_webhook(&WebhookSettings::new("client-id").token_secret(Secret::new("token-secret")).signing_secret(Secret::new("signing-secret")).token_url("https://api.company.example/webhooks/token").hook_url("https://api.company.example/webhooks/payments")));
 
 /// The statement walk: the same calls and rows from the async stream and the blocking
 /// iterator.
@@ -293,7 +287,7 @@ async fn statement_stream() {
     let blocking_client = blocking_on(&server);
     let blocking: Vec<_> = tokio::task::spawn_blocking(move || {
         blocking_client
-            .statement_stream(&Iban::new(IBAN), from, Some(to))
+            .statement_iter(&Iban::new(IBAN), from, Some(to))
             .collect::<monobank_business::Result<Vec<_>>>()
     })
     .await
@@ -338,10 +332,10 @@ async fn contact_streams() {
         let blocking: Vec<_> = tokio::task::spawn_blocking(move || {
             let rows: monobank_business::Result<Vec<_>> = if search {
                 blocking_client
-                    .search_salary_contacts_stream("Петренко")
+                    .search_salary_contacts_iter("Петренко")
                     .collect()
             } else {
-                blocking_client.salary_contacts_stream().collect()
+                blocking_client.salary_contacts_iter().collect()
             };
             rows
         })
@@ -493,7 +487,7 @@ async fn statement_walk_over_two_calls_and_an_error_mid_walk() {
         let _guard = mount_bank(&server, fail_after).await;
         let blocking_client = blocking_on(&server);
         let blocking = tokio::task::spawn_blocking(move || {
-            iterator_items(blocking_client.statement_stream(&Iban::new(IBAN), from, Some(to)))
+            iterator_items(blocking_client.statement_iter(&Iban::new(IBAN), from, Some(to)))
         })
         .await
         .unwrap();
@@ -562,7 +556,7 @@ async fn contact_walk_over_two_pages_and_an_error_mid_walk() {
         mount_pages(&server, fail, &second_contact).await;
         let blocking_client = blocking_on(&server);
         let blocking = tokio::task::spawn_blocking(move || {
-            iterator_items(blocking_client.salary_contacts_stream())
+            iterator_items(blocking_client.salary_contacts_iter())
         })
         .await
         .unwrap();
@@ -591,7 +585,7 @@ async fn an_empty_account_is_refused_first() {
     let asynchronous = stream_items(client.statement_stream(&Iban::new(""), from, Some(to))).await;
     let blocking_client = blocking_on(&server);
     let blocking = tokio::task::spawn_blocking(move || {
-        iterator_items(blocking_client.statement_stream(&Iban::new(""), from, Some(to)))
+        iterator_items(blocking_client.statement_iter(&Iban::new(""), from, Some(to)))
     })
     .await
     .unwrap();

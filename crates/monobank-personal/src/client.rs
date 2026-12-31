@@ -413,6 +413,8 @@ fn post_webhook_call<F: Serialize>(url: &str, filter: Option<&F>) -> Result<Call
         web_hook_url: url,
         filter,
     })?;
+    // The spec documents no body, so a 204 says as much as a 200.
+    let request = request.expect(&[StatusCode::OK, StatusCode::NO_CONTENT]);
     Ok(Call::empty(request))
 }
 
