@@ -163,7 +163,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in the facade, the router of the `web_axum` example; in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. The installment signature (with `alloc` only in the `no_std` build). Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
-| `idna`, `icu_normalizer`, `icu_properties` | (core, internal `__url-check`, on with business `std`) The check of a webhook URL sent as written: which characters of an international host name are letters, digits or marks, and whether the URL parser would read the name as written. All three are in the tree through `url`, whose parser is what the check must agree with. Not public. |
+| `idna`, `icu_normalizer`, `icu_properties` | (core, internal `__url-check`, on with the `std` of the crates that send such a URL) The check of a webhook URL sent as written: which characters of an international host name are letters, digits or marks, and whether the URL parser would read the name as written. All three are in the tree through `url`, whose parser is what the check must agree with. Not public. |
 | `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; business, corporate, installment and Open Banking: with `std`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
@@ -1381,7 +1381,8 @@ a known error format) and `new-field` (a key the model does not have).
   and `https:\x` are `InvalidRequest`, unquoted. The parser would read `x` as the host,
   so the token would go there and errors would name it. Base and proxy URLs, webhook and
   callback URLs, relay targets and Laravel's `monobank:webhook` all go through it.
-- A webhook URL of corp-api and of the personal API, and a payment's callback URL, are sent
+- A webhook URL of corp-api and of the personal API, a payment's callback URL and
+  installment's `result_callback` are sent
   to the bank as written, and a relay's target is stored and compared as written, so they
   must also have nothing the parser would correct or drop
   (`ensure_url_as_written`): no user name or password, fragment, backslash, space, line
@@ -2417,9 +2418,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   or 200 (a repeat of a `store_order_id`). What an answer must have, or it is a decode
   error (#446): order ids, states and a return's status, not blank (also in a callback:
   400); `orders` in the daily report (up to 32 MiB) and an id in each row; at least one
-  field of an order in `data` and `info`. A decode error of create, QR cart, confirm,
+  field of an order in `data` and `info`; in the answers of confirm and reject the id of the
+  order asked about. In the report sums and ids are strict; any other field that cannot be
+  read is `None`, a number in a string or the reverse is read. A return whose status is not
+  exactly `OK` is an `ApiError` with status 200 and that status as its `code` (unless the
+  bank sent a code), with the note that it may have been accepted. A decode error of create, QR cart, confirm,
   reject and return says the action may have been done, and so does their `ApiError` for
-  408, a 5xx or an unexpected 2xx (not for any other 4xx, a refusal; a 429 is one). A blank or invalid store id is
+  408, a 5xx or an unexpected 2xx (not for any other 4xx, a refusal; a 429 is one). The QR cart's cancel has a note of its own
+  for the same statuses. `result_callback` follows the rule of the other callback URLs (see
+  "Security rules"). A blank or invalid store id is
   refused by `build()`; an empty `result_callback`, store name or IBAN is not sent.
   Requests are checked before sending (phone `+` and 1 to 15 digits, positive UAH
   amounts, 3 to 25 parts, field lengths of the spec).
@@ -2462,7 +2469,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   which may have reached the bank is success (`gone_if_repeated`; the maintainer,
   2026-12-30). Each create, revoke and
   cancel is marked with core's `changes_state` and a note of its own, so an error that
-  leaves the outcome open says what to check. Account calls give the
+  leaves the outcome open says what to check; so is the desk's application. A link the SDK
+  does not need (`startAuthorisation`, an authorisation's `scaStatus`) is `None` when it
+  cannot be read, so it does not fail a create; `scaRedirect` stays strict, as without it the
+  customer cannot confirm. A decode error of `create_payment` and of a started authorisation
+  names its id (`DecodeError::id`); a consent's id is in the body only. Account calls give the
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
   An amount is a string in the spec; a JSON number is read through `serde_json::Value`, so
   also with `arbitrary_precision` on: a whole one of up to 64 bits exactly, another only

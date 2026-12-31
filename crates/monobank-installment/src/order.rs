@@ -37,7 +37,10 @@
 use core::fmt;
 
 use jiff::civil::{Date, DateTime};
-use monobank_core::{ApiRequest, Call, InvalidRequest, Result, RetryClass, StatusCode};
+use monobank_core::{
+    Answer, ApiRequest, Call, DecodeError, Error, InvalidRequest, Result, RetryClass, StatusCode,
+    decode_json,
+};
 use monobank_types::{Currency, Money};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -53,7 +56,8 @@ use crate::client::Client;
 use crate::LinkClient as Client;
 use crate::common::{
     BankTime, Iban, MaskedCard, OrderId, Phone, Redacted, StoreOrderId, StoreReturnId, UrlOrigin,
-    lenient_civil_time, lenient_date, not_blank, null_as_default, redact_opt, require_id,
+    check_callback_url, lenient_civil_time, lenient_date, not_blank, null_as_default, redact_opt,
+    require_id,
 };
 use crate::money::{uah, uah_option};
 use crate::prelude::*;
@@ -464,8 +468,9 @@ impl CreateOrderRequest {
     }
 
     /// Where the bank posts the order's state when the buyer accepts or the order
-    /// fails (`result_callback`); see [`Client::receive_callback`]. An empty string is
-    /// not sent, here and in the merchant's name and IBAN.
+    /// fails (`result_callback`); see [`Client::receive_callback`]. An `https` URL (plain
+    /// `http` only to this machine), sent as written. An empty string is not sent, here
+    /// and in the merchant's name and IBAN.
     ///
     #[cfg_attr(
         feature = "tokio",
@@ -551,6 +556,9 @@ impl CreateOrderRequest {
             && (point.trim().is_empty() || point.chars().count() > 50)
         {
             return Err(InvalidRequest::new("the point id must have 1 to 50 characters").into());
+        }
+        if let Some(url) = &self.result_callback {
+            check_callback_url(url)?;
         }
         let [program] = &self.available_programs;
         if program.available_parts_count.is_empty()
@@ -692,19 +700,20 @@ impl ReturnRequest {
 }
 
 monobank_core::string_enum! {
-    /// The answer of [`Client::return_order`] (`status`).
+    /// The status in the answer of [`Client::return_order`] (`status`). Another one than
+    /// `OK` is an error of the call.
     pub enum ReturnStatus {
         /// The return was accepted.
         Ok = "OK",
     }
 }
 
-/// What [`Client::return_order`] returns.
+/// What [`Client::return_order`] returns: only for an accepted return.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "ReturnResponse")]
 pub struct ReturnResult {
-    /// `OK`: the return was accepted (`status`).
+    /// Always `OK`: the return was accepted (`status`).
     #[serde(deserialize_with = "not_blank")]
     pub status: ReturnStatus,
 }
@@ -853,6 +862,41 @@ pub(crate) fn acting<T: DeserializeOwned + 'static>(
     Call::json(request.changes_state(note))
 }
 
+/// [`acting`] on `order`, whose new state the answer has: one about another order is
+/// refused, as it says nothing of this one.
+fn acting_on(request: ApiRequest, order: &OrderId, note: &'static str) -> Call<OrderStateInfo> {
+    let (method, route, order) = (*request.method(), request.route(), order.clone());
+    Call::new(request.changes_state(note), move |answer: &Answer<'_>| {
+        let info: OrderStateInfo = decode_json(method, route, answer)?;
+        if info.order_id == order {
+            return Ok(info);
+        }
+        let source = serde::de::Error::custom("the state of another order");
+        let error = DecodeError::new(method, route, answer.status(), source, answer.body());
+        Err(Error::Decode(error))
+    })
+    .with_model_on::<OrderStateInfo>(StatusCode::OK)
+}
+
+/// The call of a return. The spec knows one status, `OK`; any other is the bank's error,
+/// with the status as its code, since a refund that was not made must not look done.
+fn returning(request: ApiRequest) -> Call<ReturnResult> {
+    let request = request.changes_state(
+        "the return may have been accepted: read the order with order_data (its \
+         reverse_list) before sending it again",
+    );
+    let sent = request.clone();
+    Call::new_at(request, move |answer: &Answer<'_>, now| {
+        let result: ReturnResult = decode_json(*sent.method(), sent.route(), answer)?;
+        if result.status == ReturnStatus::Ok {
+            return Ok(result);
+        }
+        let error = sent.error(answer, now).or_code(result.status.as_str());
+        Err(Error::Api(error))
+    })
+    .with_model_on::<ReturnResult>(StatusCode::OK)
+}
+
 /// Whether an order is paid off: the answer of [`Client::check_paid`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -928,8 +972,11 @@ monobank_core::endpoints! {
     ///   hryvnias, a VAT or initial payment that is negative or not in hryvnias (0 is
     ///   sent: the spec gives them no minimum), no products or no numbers of parts, a
     ///   number of parts outside 3 to 25, a source other than `INTERNET` or `STORE`, a
-    ///   product with an empty name, count 0 or count over `i32::MAX`, or credentials
-    ///   that cannot be sent.
+    ///   product with an empty name, count 0 or count over `i32::MAX`, a callback URL
+    ///   that is not `https` with a host or that a URL parser would not read as written, or
+    ///   credentials that cannot be sent.
+    /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl), nothing sent: the callback URL is
+    ///   plain `http` to another machine.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the order may exist.
     /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
@@ -1018,13 +1065,14 @@ monobank_core::endpoints! {
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be confirmed.
     /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
-    ///   it, though the answer cannot be read or has no id or state; read the state, do
-    ///   not repeat.
+    ///   it, though the answer cannot be read, has no id or state, or is about another
+    ///   order; read the state, do not repeat.
     #[doc(alias = "/api/order/confirm")]
     #[doc(alias = "confirm")]
     pub fn confirm_order(&self, order: &OrderId) -> OrderStateInfo {
-        acting(
+        acting_on(
             by_order(CONFIRM, order)?,
+            order,
             "the order may have been confirmed: read its state with order_state",
         )
     }
@@ -1048,13 +1096,14 @@ monobank_core::endpoints! {
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be cancelled.
     /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
-    ///   it, though the answer cannot be read or has no id or state; read the state, do
-    ///   not repeat.
+    ///   it, though the answer cannot be read, has no id or state, or is about another
+    ///   order; read the state, do not repeat.
     #[doc(alias = "/api/order/reject")]
     #[doc(alias = "reject")]
     pub fn reject_order(&self, order: &OrderId) -> OrderStateInfo {
-        acting(
+        acting_on(
             by_order(REJECT, order)?,
+            order,
             "the order may have been rejected: read its state with order_state",
         )
     }
@@ -1079,7 +1128,10 @@ monobank_core::endpoints! {
     ///   401; 404 (no such order); 500. After a 408, a 5xx, or a success other than
     ///   200, the money may have moved (the error's text says so): read
     ///   [`order_data`](crate::LinkClient::order_data) (its `reverse_list`) before
-    ///   sending it again.
+    ///   sending it again. The same holds for a 200 with a status other than `OK`, which is
+    ///   this error too: [`ApiError::code`](crate::ApiError::code) has that status, if the
+    ///   bank sent no code, and [`ApiError::description`](crate::ApiError::description) its
+    ///   message.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
     ///   order id or store return id, a sum below 1 UAH, or a VAT that is negative or
     ///   not in hryvnias.
@@ -1092,11 +1144,7 @@ monobank_core::endpoints! {
     #[doc(alias = "returnOrder")]
     pub fn return_order(&self, request: &ReturnRequest) -> ReturnResult {
         request.check()?;
-        acting(
-            ApiRequest::post(RETURN).json(request)?,
-            "the return may have been accepted: read the order with order_data (its \
-             reverse_list) before sending it again",
-        )
+        returning(ApiRequest::post(RETURN).json(request)?)
     }
 
     /// The order's details: total, invoice, buyer's card and IBAN, and every return.

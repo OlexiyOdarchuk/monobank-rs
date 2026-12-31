@@ -11,7 +11,8 @@ use monobank_core::{Answer, Headers, StatusCode};
 use monobank_installment::calls::{self, Call};
 use monobank_installment::guarantee::{GuaranteeLetter, GuaranteeLetterRequest, extract_pdf};
 use monobank_installment::order::{
-    CreateOrderRequest, OrderInvoice, Product, RefundMethod, ReturnRequest, SalesChannel,
+    CreateOrderRequest, OrderInvoice, Product, RefundMethod, ReturnRequest, ReturnStatus,
+    SalesChannel,
 };
 use monobank_installment::qr::QrCartRequest;
 use monobank_installment::{
@@ -514,5 +515,215 @@ fn debug_of_an_unread_value_masks_what_was_not_a_string() {
     for text in ["15.01.2024", "soon", "2024-01-16T16:49:51Z"] {
         let value: BankTime<jiff::civil::Date> = BankTime::Unread(text.into());
         assert!(format!("{value:?}").contains(text), "{value:?}");
+    }
+}
+
+/// The error of a success the bank did not mean as one: its `Error::Api`.
+#[allow(clippy::panic, reason = "the assertion of a test helper")]
+fn refused_by_status(body: &str) -> monobank_installment::ApiError {
+    match finish(
+        calls::return_order(&refund()).unwrap(),
+        200,
+        body.as_bytes(),
+    ) {
+        Err(Error::Api(error)) => error,
+        other => panic!("expected the bank's error for {body}, got {other:?}"),
+    }
+}
+
+/// The spec: "Статус операції повернення (OK - успішно)", so only `OK` is a success.
+#[test]
+fn a_return_with_another_status_than_ok_is_an_error() {
+    let error = refused_by_status(r#"{"status":"ERROR","message":"Ліміт вичерпано"}"#);
+    assert_eq!(error.status().as_u16(), 200);
+    assert_eq!(error.code(), Some("ERROR"));
+    assert_eq!(error.description(), Some("Ліміт вичерпано"));
+    let text = error.to_string();
+    for part in [
+        "ERROR",
+        "Ліміт вичерпано",
+        "may have been accepted",
+        "order_data",
+        "reverse_list",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    for status in ["ok", "Ok", "OK ", "IN_PROCESS", "FAIL"] {
+        let error = refused_by_status(&format!(r#"{{"status":"{status}"}}"#));
+        assert_eq!(error.code(), Some(status));
+        assert!(
+            error.to_string().contains("may have been accepted"),
+            "{error}"
+        );
+    }
+    // The bank's own code says more than the status.
+    let error = refused_by_status(r#"{"status":"ERROR","errorCode":"E1"}"#);
+    assert_eq!(error.code(), Some("E1"));
+    let call = calls::return_order(&refund()).unwrap();
+    let done = finish(call, 200, br#"{"status":"OK","message":"m"}"#).unwrap();
+    assert_eq!(done.status, ReturnStatus::Ok);
+}
+
+#[test]
+fn confirm_and_reject_refuse_an_answer_about_another_order() {
+    for id in [
+        "00000000-0000-4000-8000-000000000001",
+        // Compared exactly.
+        "FA4A8249-336E-4E6D-9B85-79BC8BE62377",
+        "fa4a8249-336e-4e6d-9b85-79bc8be62377 ",
+    ] {
+        let body = format!(r#"{{"order_id":"{id}","state":"SUCCESS"}}"#);
+        for (call, done) in [
+            (calls::confirm_order(&order_id()), "may have been confirmed"),
+            (calls::reject_order(&order_id()), "may have been rejected"),
+        ] {
+            let error = finish(call.unwrap(), 200, body.as_bytes()).unwrap_err();
+            let Error::Decode(error) = error else {
+                panic!("{id}: expected a decode error, got {error:?}");
+            };
+            let text = error.to_string();
+            assert!(text.contains(done), "{text}");
+            assert!(text.contains("order_state"), "{text}");
+            assert_eq!(error.body(), body);
+        }
+    }
+    let body = format!(r#"{{"order_id":"{ORDER}","state":"SUCCESS"}}"#);
+    for call in [
+        calls::confirm_order(&order_id()),
+        calls::reject_order(&order_id()),
+    ] {
+        let state = finish(call.unwrap(), 200, body.as_bytes()).unwrap();
+        assert_eq!(state.order_id, order_id());
+    }
+}
+
+/// Non-money fields of the report in another form than the spec's (`invoice_number` and
+/// `odb_contract_number` texts, `pay_parts` an integer, `commission_percent` a number).
+#[test]
+fn an_odd_field_that_is_not_money_does_not_lose_the_report() {
+    let day = |row: &str| {
+        let body = format!(r#"{{"orders":[{{"order_id":"a"}},{row}]}}"#);
+        let call = calls::daily_report(date(2024, 1, 15)).unwrap();
+        finish(call, 200, body.as_bytes())
+    };
+    let row = |fields: &str| {
+        let mut rows = day(&format!(r#"{{"order_id":"b",{fields}}}"#)).unwrap();
+        assert_eq!(rows.len(), 2, "{fields}");
+        rows.pop().unwrap()
+    };
+    let read = row(concat!(
+        r#""pay_parts":"10","invoice_number":1234,"commission_percent":"2.5","#,
+        r#""odb_contract_number":123456789012345678901234567890"#,
+    ));
+    assert_eq!(read.pay_parts, Some(10));
+    assert_eq!(read.invoice_number.as_deref(), Some("1234"));
+    assert_eq!(read.commission_percent.unwrap().as_str(), "2.5");
+    // Every digit is kept.
+    assert_eq!(
+        read.odb_contract_number.as_deref(),
+        Some("123456789012345678901234567890")
+    );
+    for odd in ["{}", "[1]", "true", "null"] {
+        let read = row(&format!(
+            r#""pay_parts":{odd},"invoice_number":{odd},"commission_percent":{odd},"odb_contract_number":{odd}"#
+        ));
+        assert_eq!(read.pay_parts, None, "{odd}");
+        assert_eq!(read.invoice_number, None, "{odd}");
+        assert_eq!(read.commission_percent, None, "{odd}");
+        assert_eq!(read.odb_contract_number, None, "{odd}");
+    }
+    for odd in [r#""""#, r#""ten""#, "-1", "2.5", "99999999999"] {
+        assert_eq!(row(&format!(r#""pay_parts":{odd}"#)).pay_parts, None);
+    }
+    // Sums and ids stay strict.
+    for bad in [
+        r#"{"order_id":"b","total_sum":"many"}"#,
+        r#"{"order_id":"b","transferred_sum":{}}"#,
+        r#"{"order_id":"b","commission":1.005}"#,
+        r#"{"order_id":5}"#,
+    ] {
+        refused(day(bad));
+    }
+}
+
+/// `result_callback` follows the rule of the other callback URLs: `https`, plain `http`
+/// only to this machine, and nothing a URL parser would read another way.
+#[test]
+fn a_callback_url_is_checked_before_sending() {
+    let sent = |url: &str| {
+        let order = calls::create_order(&create().result_callback(url)).map(drop);
+        let cart = QrCartRequest::new(
+            QrId::new("P42U3Z"),
+            StoreOrderId::new(ORDER),
+            [Product::new("a", 1, Money::new(100, Currency::UAH))],
+            url,
+        );
+        [order, calls::create_qr_cart(&cart).map(drop)]
+    };
+    for good in [
+        "https://shop.example",
+        "https://shop.example:8443/cb?order=1",
+        "HTTPS://shop.example/cb",
+        "http://localhost:8080/cb",
+        "http://127.0.0.1/cb",
+        "http://[::1]:8080/cb",
+    ] {
+        for result in sent(good) {
+            assert!(result.is_ok(), "{good}: {result:?}");
+        }
+    }
+    for plain in [
+        "http://shop.example/s3cret",
+        "HTTP://shop.example:8080/s3cret",
+    ] {
+        for result in sent(plain) {
+            let error = result.unwrap_err();
+            assert!(matches!(error, Error::InsecureUrl(_)), "{plain}: {error:?}");
+            assert!(error.to_string().contains("shop.example"), "{error}");
+            assert!(!error.to_string().contains("s3cret"), "{error}");
+        }
+    }
+    for bad in [
+        " ",
+        "/s3cret",
+        "shop.example/s3cret",
+        "ftp://shop.example/s3cret",
+        "myshop://s3cret",
+        "https:/shop.example/s3cret",
+        "https:///s3cret",
+        "https://:443/s3cret",
+        "https://user:pw@shop.example/s3cret",
+        "https://shop.example/s3cret#part",
+        "https://shop.example\\s3cret",
+        " https://shop.example/s3cret",
+        "https://shop.example/s3cret\n",
+        "https://shop.example/%zz/s3cret",
+        "https://shop.example/a/../s3cret",
+        "https://shop.example:99999/s3cret",
+    ] {
+        for result in sent(bad) {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{bad}: {error:?}"
+            );
+            assert!(!error.to_string().contains("s3cret"), "{error}");
+        }
+    }
+}
+
+/// A 408, a 5xx or an unexpected success of the cancel leaves open whether the cart is
+/// there, and the error says what to look at.
+#[test]
+fn a_lost_cancel_of_a_cart_says_what_to_check() {
+    let call = || calls::cancel_qr_cart(&QrId::new("P42U3Z")).unwrap();
+    for status in [408, 500, 502, 503, 504, 202] {
+        let text = banks(call(), status);
+        assert!(text.contains("may have been cleared"), "{status}: {text}");
+        assert!(text.contains("order_state"), "{status}: {text}");
+    }
+    for status in [400, 401, 429] {
+        let text = banks(call(), status);
+        assert!(!text.contains("may have"), "{status}: {text}");
     }
 }

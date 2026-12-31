@@ -13,6 +13,9 @@ Installment orders for stores: 3 to 25 monthly parts, the store gets the whole p
   `Error::Decode`, 408, 5xx or an unexpected 2xx (`Error::Api`) of create, confirm, reject,
   return or `create_qr_cart`: the action may have been done (any other 4xx, a 429 too, is a refusal). After the QR cart: cancel it,
   and use a new `store_order_id` for the next one.
+- `return_order` succeeds only with the status `OK`. Any other is `Error::Api` with HTTP 200:
+  `ApiError::code()` is the bank's status. Read `order_data` before sending the return again.
+- `result_callback` must be `https` (plain `http` only to this machine).
 - `guarantee_letter_pdf` gives the bytes as sent: a PDF or a signed one (CMS SignedData);
   `monobank::installment::guarantee::extract_pdf` gives the PDF of either (does not verify
   the signature).
@@ -129,6 +132,8 @@ let request = ReturnRequest::new(
     StoreReturnId::new(format!("return-{}", order)),
     RefundMethod::ToCard,
 );
+// A status other than `OK` is an error, and the return may still have been accepted:
+// read `order_data` before sending it again.
 let result = client.return_order(&request).await?;
 println!("return: {}", result.status);
 ```

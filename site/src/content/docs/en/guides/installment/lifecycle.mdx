@@ -48,7 +48,7 @@ limit.
 <Example example="monobank/installment_lifecycle#reject" />
 
 Both calls are sent once. After `Error::Transport`, `Error::Decode` (an answer without an id
-or a state) or `Error::Api` with 408, 5xx or an unexpected 2xx the action may have been done: read
+or a state, or about another order) or `Error::Api` with 408, 5xx or an unexpected 2xx the action may have been done: read
 `order_state`. Hand over the goods only on `SUCCESS`. The same holds after creating an order
 (send the same request again, then read the state) and after a return (read `reverse_list` of
 `order_data`). Any other 4xx, a 429 too, is a refusal: nothing changed.
@@ -67,6 +67,9 @@ Works only for orders in `SUCCESS`.
   allowed.
 - `RefundMethod::ToCard`: the bank sends the money to the card; `RefundMethod::Cash`: the store
   pays it out.
+- Only the status `OK` is a success. With any other the call returns `Error::Api`: `code()` has
+  the bank's status, `description()` its message. The return may have been accepted, so read
+  `reverse_list` before you send it again.
 - The call is **never repeated**: a repeat could return the money twice. After an error without
   an answer, read `reverse_list` of `order_data` first.
 
@@ -78,7 +81,8 @@ and an empty body.
 ## The callback
 
 You give the address as `result_callback` when you create an order. The bank calls it when the
-buyer accepts and when an order fails; other states are seen only by polling.
+buyer accepts and when an order fails; other states are seen only by polling. The address must be
+`https` (`http` only for `localhost`), otherwise the SDK sends nothing.
 
 <Example example="monobank/installment_lifecycle#callback" />
 
@@ -93,7 +97,9 @@ argument `callback`, port 8080.
 
 | What you see | Cause |
 |---|---|
-| `Error::InvalidRequest` | A blank id or a sum below 1 UAH; nothing is sent |
+| `Error::InvalidRequest` | A blank id, a sum below 1 UAH or an invalid callback address; nothing is sent |
+| `Error::InsecureUrl` | A callback address with plain `http`; nothing is sent |
+| `Error::Api` 200 | A return with a status other than `OK` |
 | `Error::Api` 400 | A wrong field or a return above what is owed; `check_paid` on an order not in `SUCCESS` |
 | `Error::Api` 401 | A wrong signature or store id |
 | `Error::Api` 404 | No such order |

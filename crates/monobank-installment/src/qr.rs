@@ -40,7 +40,9 @@ use crate::client::Client;
 #[cfg(not(feature = "tokio"))]
 #[allow(unused_imports, reason = "only doc links use it")]
 use crate::LinkClient as Client;
-use crate::common::{OrderId, QrId, StoreOrderId, UrlOrigin, not_blank, require_id};
+use crate::common::{
+    OrderId, QrId, StoreOrderId, UrlOrigin, check_callback_url, not_blank, require_id,
+};
 use crate::order::Product;
 use crate::order::acting;
 use crate::prelude::*;
@@ -88,7 +90,8 @@ impl fmt::Debug for QrCartRequest {
 impl QrCartRequest {
     /// Puts `products` (`products`, at least one) behind the QR code `qr` (`qr_id`) as
     /// your order `store_order_id` (`store_order_id`, a UUID, new for every cart); the
-    /// bank posts the order's state to `result_callback` (`result_callback`).
+    /// bank posts the order's state to `result_callback` (`result_callback`), an `https`
+    /// URL (plain `http` only to this machine), sent as written.
     pub fn new(
         qr: QrId,
         store_order_id: StoreOrderId,
@@ -113,6 +116,7 @@ impl QrCartRequest {
             .into());
         }
         require_id(&self.result_callback, "the result callback URL is empty")?;
+        check_callback_url(&self.result_callback)?;
         if self.products.is_empty() {
             return Err(InvalidRequest::new("a QR cart needs at least one product").into());
         }
@@ -178,10 +182,13 @@ monobank_core::endpoints! {
     ///   [`cancel_qr_cart`](crate::LinkClient::cancel_qr_cart) and make a new one with
     ///   a new `store_order_id`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
-    ///   QR id, store order id or callback URL, a store order id that is not a UUID
+    ///   QR id, store order id or callback URL, a callback URL that is not `https` with a
+    ///   host or that a URL parser would not read as written, a store order id that is not a UUID
     ///   (`format: uuid`: 8-4-4-4-12 hexadecimal digits, not the nil UUID), no
     ///   products, or a product with an empty name, count 0, count over `i32::MAX` or a
     ///   price that is not a positive number of hryvnias.
+    /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl), nothing sent: the callback URL is
+    ///   plain `http` to another machine.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the cart may exist.
     /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the cart exists
@@ -234,18 +241,30 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (the QR code is not your store's); 401;
-    ///   500.
+    ///   500. After a 408, a 5xx, or a success other than 200, the cart may be cleared (the
+    ///   error's text says so), see below.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `qr` is blank; nothing
     ///   sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the cart may be
     ///   cleared.
-    /// - [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    /// - [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): it is cleared.
+    ///
+    /// When it may be cleared, read [`order_state`](crate::LinkClient::order_state) by the
+    /// cart's id to see whether the buyer has scanned the code, then put a new cart on it:
+    /// a 409 means that the old one is still there.
     #[doc(alias = "/api/v1/qr/cart/cancel")]
     #[doc(alias = "cancelQrCart")]
     pub fn cancel_qr_cart(&self, qr: &QrId) -> () {
         require_id(qr.as_str(), "the QR id is empty")?;
         // The spec gives the answer no body, so whatever comes is not read as JSON.
-        Call::empty(ApiRequest::post(CANCEL).json(&CancelBody { qr_id: qr })?)
+        let request = ApiRequest::post(CANCEL)
+            .json(&CancelBody { qr_id: qr })?
+            .changes_state(
+                "the cart may have been cleared: read order_state by the cart's id to see \
+                 whether the buyer has scanned the code, then put a new cart on it (409: the \
+                 old one is still there)",
+            );
+        Call::empty(request)
     }
 }
 

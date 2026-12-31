@@ -66,7 +66,7 @@ The buyer accepts the offer in the monobank app. Then the order waits for the st
 ## Callbacks are a hint
 
 With `.result_callback(url)` on the request, the bank posts the order's new state to your
-URL, signed like the requests. `Client::receive_callback` checks the signature and returns
+URL (`https`, or `http` for `localhost`), signed like the requests. `Client::receive_callback` checks the signature and returns
 the state, and the error's `status()` is what to answer.
 
 The signature covers only the body, so a captured callback can be posted again later. Take

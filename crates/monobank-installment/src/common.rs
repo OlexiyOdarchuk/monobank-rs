@@ -2,11 +2,14 @@
 
 use core::fmt;
 
-use monobank_core::{InvalidRequest, Result, id_type};
+use monobank_core::__private::is_probing;
+use monobank_core::{Error, InvalidRequest, Result, id_type};
 use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 #[cfg(feature = "std")]
 use url::Url;
 
+use crate::money::scalar_text;
 use crate::prelude::*;
 
 id_type! {
@@ -107,6 +110,49 @@ pub(crate) fn require_id(value: &str, what: &'static str) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Refuses a `result_callback` before anything is sent, by the rule of the other URLs the
+/// bank calls: `https`, plain `http` only to this machine (for local tests), a host, and
+/// nothing a parser would read another way than it is written, as the bank gets the text.
+/// Messages never quote the URL past its origin.
+///
+/// Without `std` there is no URL parser (url does not build for every chip): only a plain
+/// ASCII host passes, and the bank checks the rest.
+pub(crate) fn check_callback_url(url: &str) -> Result<()> {
+    const WHAT: &str = "the result callback URL (result_callback)";
+    #[cfg(feature = "std")]
+    use monobank_core::ensure_url_as_written as ensure;
+    #[cfg(not(feature = "std"))]
+    use monobank_core::ensure_url_text_as_written as ensure;
+
+    ensure(url, WHAT)?;
+    let invalid = || InvalidRequest::new(format!("{WHAT} is not a valid absolute URL"));
+    // After `ensure` the parser reads the scheme and the host as the text has them.
+    #[cfg(feature = "std")]
+    Url::parse(url).map_err(|_| invalid())?;
+    let (scheme, rest) = url.split_once("://").ok_or_else(invalid)?;
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    let host = match authority.split_once(']') {
+        Some((v6, _)) => v6.trim_start_matches('['),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    if host.is_empty() || (cfg!(not(feature = "std")) && !authority.is_ascii()) {
+        return Err(invalid().into());
+    }
+    if scheme.eq_ignore_ascii_case("https") {
+        return Ok(());
+    }
+    if !scheme.eq_ignore_ascii_case("http") {
+        return Err(InvalidRequest::new(format!("{WHAT} must be https")).into());
+    }
+    if monobank_core::is_this_machine(host) {
+        return Ok(());
+    }
+    Err(Error::InsecureUrl(format!(
+        "http://{}",
+        authority.to_ascii_lowercase()
+    )))
 }
 
 /// Stands in for personal data in `Debug`.
@@ -233,11 +279,12 @@ where
 /// fn day(value: &BankTime<Date>) -> String {
 ///     match value {
 ///         BankTime::Read(date) => date.to_string(),
-///         BankTime::Unread(text) => format!("as sent: {text}"),
+///         other => format!("as sent: {}", other.unread().unwrap_or_default()),
 ///     }
 /// }
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum BankTime<T> {
     /// The value, as the bank wrote it: no time zone is applied.
     Read(T),
@@ -346,6 +393,49 @@ where
     lenient(deserializer, |text| {
         (text.len() == 10).then(|| text.parse().ok()).flatten()
     })
+}
+
+/// A field of an answer that is neither money nor an id, or `None` for one that is missing,
+/// `null` or cannot be read, so that one odd field does not lose a report. A number may
+/// come in a string.
+pub(crate) fn lenient_number<'de, D, T>(
+    deserializer: D,
+) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + core::str::FromStr,
+{
+    if is_probing() {
+        return Option::<T>::deserialize(deserializer);
+    }
+    Ok(scalar(deserializer)?.and_then(|text| text.trim().parse().ok()))
+}
+
+/// [`lenient_number`] for a text (an invoice's number): a JSON number is kept as its
+/// digits, all of them.
+pub(crate) fn lenient_text<'de, D>(
+    deserializer: D,
+) -> core::result::Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    if is_probing() {
+        return Option::<String>::deserialize(deserializer);
+    }
+    scalar(deserializer)
+}
+
+/// The text of a JSON string or number, `None` for anything else.
+fn scalar<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> core::result::Result<Option<String>, D::Error> {
+    let raw = Option::<Box<RawValue>>::deserialize(deserializer)?;
+    Ok(raw
+        .filter(|raw| {
+            raw.get()
+                .starts_with(|c: char| c == '"' || c == '-' || c.is_ascii_digit())
+        })
+        .and_then(|raw| scalar_text(&raw).ok()))
 }
 
 /// An id or a state of an answer, which is no use empty or blank: a decode error then,
