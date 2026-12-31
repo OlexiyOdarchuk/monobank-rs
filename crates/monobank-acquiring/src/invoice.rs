@@ -1780,12 +1780,13 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429 or a 5xx, the invoice may exist. The
-    /// buyer never got its page, so make a new one, with a new `reference`, unless the
-    /// request had a [`qr_id`](InvoiceRequest::qr_id): the buyer at the cash desk may be
-    /// paying that one, so look for its `reference` in the [`statement`](Client::statement)
-    /// first. An id in the error ([`DecodeError::id`](crate::DecodeError::id)) names the
-    /// invoice, to [remove](Client::remove_invoice) or read it. The guide has [the whole
+    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// the invoice may exist. The buyer never got its page, so make a new one, with a new
+    /// `reference`, unless the request had a [`qr_id`](InvoiceRequest::qr_id): the buyer at
+    /// the cash desk may be paying that one, so look for its `reference` in the
+    /// [`statement`](Client::statement) first. An id in the error
+    /// ([`DecodeError::id`](crate::DecodeError::id)) names the invoice, to
+    /// [remove](Client::remove_invoice) or read it. The guide has [the whole
     /// rule](https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt).
     ///
     /// # Errors
@@ -1894,13 +1895,13 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429 or a 5xx, the refund may have been
-    /// accepted. Send no other refund of this invoice, not even a partial one, until
-    /// [`cancel_list`](Invoice::cancel_list) of [`invoice_status`](Client::invoice_status)
-    /// shows this one by its [`ext_ref`](CancelRequest::ext_ref), or a person has checked
-    /// with the bank. Give every attempt a new `ext_ref` and store it before sending: it
-    /// tells the attempts apart, but the bank does not promise to refuse a repeat by it. The
-    /// guide has [the whole
+    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// the refund may have been accepted. Send no other refund of this invoice, not even a
+    /// partial one, until [`cancel_list`](Invoice::cancel_list) of
+    /// [`invoice_status`](Client::invoice_status) shows this one by its
+    /// [`ext_ref`](CancelRequest::ext_ref), or a person has checked with the bank. Give every
+    /// attempt a new `ext_ref` and store it before sending: it tells the attempts apart, but
+    /// the bank does not promise to refuse a repeat by it. The guide has [the whole
     /// rule](https://monobank.ishawyha.dev/rust/en/guides/acquiring/refunds/).
     ///
     /// # Errors
@@ -1943,9 +1944,9 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429 or a 5xx, the hold may have been
-    /// captured: read [`invoice_status`](Client::invoice_status), and repeat the call only
-    /// while it still says `hold`.
+    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// the hold may have been captured: read [`invoice_status`](Client::invoice_status), and
+    /// repeat the call only while it still says `hold`.
     ///
     /// # Errors
     ///
@@ -1979,9 +1980,9 @@ monobank_core::endpoints! {
     ///
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429 or a 5xx, the invoice may be closed or
-    /// not: read [`invoice_status`](Client::invoice_status), and take it for closed only when
-    /// it says so.
+    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// the invoice may be closed or not: read [`invoice_status`](Client::invoice_status), and
+    /// take it for closed only when it says so.
     ///
     /// # Errors
     ///
@@ -2020,11 +2021,11 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429 or a 5xx, the card may have been
-    /// charged: do not call it again. Look for the attempt by its `reference` in the
-    /// [`statement`](Client::statement), and charge again only when it is known to have
-    /// failed. An id in the error ([`DecodeError::id`](crate::DecodeError::id)) names the
-    /// invoice to read instead. The guide has [the whole
+    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// the card may have been charged: do not call it again. Look for the attempt by its
+    /// `reference` in the [`statement`](Client::statement), and charge again only when it is
+    /// known to have failed. An id in the error ([`DecodeError::id`](crate::DecodeError::id))
+    /// names the invoice to read instead. The guide has [the whole
     /// rule](https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt).
     ///
     /// # Errors
@@ -2107,10 +2108,10 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429 or a 5xx, the card may have been
-    /// charged: do not call it again. The request has no `reference`: look for the payment by
-    /// its amount and time in the [`statement`](Client::statement), and let a person check
-    /// before you charge again. An id in the error
+    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// the card may have been charged: do not call it again. The request has no `reference`:
+    /// look for the payment by its amount and time in the [`statement`](Client::statement),
+    /// and let a person check before you charge again. An id in the error
     /// ([`DecodeError::id`](crate::DecodeError::id)) names the invoice to read instead.
     ///
     /// # Errors
@@ -2173,8 +2174,8 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429 or a 5xx, the letter may have been
-    /// sent: a repeat may send it twice.
+    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// the letter may have been sent: a repeat may send it twice.
     ///
     /// # Errors
     ///
