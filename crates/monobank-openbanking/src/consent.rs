@@ -35,7 +35,7 @@ use crate::LinkClient as Client;
 use crate::blocking;
 use crate::common::{
     AuthorisationId, ConsentId, CurrencyCode, Href, Iban, Psu, ScaApproach, ScaStatus, UrlOrigin,
-    blank_as_none, header_text, not_blank, null_as_default, require,
+    blank_as_none, header_text, lenient_link, lenient_links, not_blank, null_as_default, require,
 };
 use crate::prelude::*;
 
@@ -714,6 +714,7 @@ pub struct ConsentLinks {
     #[serde(
         rename = "startAuthorisation",
         default,
+        deserialize_with = "lenient_link",
         skip_serializing_if = "Option::is_none"
     )]
     pub start_authorisation: Option<Href>,
@@ -735,7 +736,7 @@ pub struct CreatedConsent {
     )]
     pub consent_status: Option<ConsentStatus>,
     /// Its links (`_links`).
-    #[serde(rename = "_links", default, deserialize_with = "null_as_default")]
+    #[serde(rename = "_links", default, deserialize_with = "lenient_links")]
     pub links: ConsentLinks,
     /// The URL of the new consent (the `Location` header).
     #[serde(skip)]
@@ -756,7 +757,12 @@ pub struct AuthorisationLinks {
     )]
     pub sca_redirect: Option<Href>,
     /// The authorisation's status (`scaStatus`; payments only).
-    #[serde(rename = "scaStatus", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "scaStatus",
+        default,
+        deserialize_with = "lenient_link",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub sca_status: Option<Href>,
 }
 
@@ -853,7 +859,8 @@ monobank_core::endpoints! {
     ///   the connection in the handshake.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): created, but the
-    ///   answer (its id) cannot be read.
+    ///   answer cannot be read. If it had the consent's id, that is in the body only
+    ///   ([`DecodeError::body`](crate::DecodeError::body)), not in the error's text.
     ///
     /// # Examples
     ///
@@ -905,6 +912,7 @@ monobank_core::endpoints! {
             );
         let call = request.psu.apply(call)?;
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
+        // No `with_decode_id`: the consent's id must not get into a log with the error.
         Call::<CreatedConsent>::json(call).map_with_headers(|mut created, headers| {
             created.location = header_text(headers, "location").map(|href| Href { href });
             created
@@ -929,7 +937,9 @@ monobank_core::endpoints! {
     /// - [`Error::Transport`](crate::Error::Transport): no answer, or one that broke
     ///   off or timed out; read the consent's status before trying again.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): started, but the
+    ///   answer cannot be read (an `scaRedirect` that is no link too). If it had the
+    ///   authorisation's id, [`DecodeError::id`](crate::DecodeError::id) names it.
     #[doc(alias = "/v2/consents/account-access/{consentId}/authorisations")]
     #[doc(alias = "startConsentAuthorisation")]
     pub fn start_consent_authorisation(&self, consent: &ConsentId) -> Authorisation {
@@ -1024,11 +1034,13 @@ monobank_core::endpoints! {
 
 /// The call of a new authorisation: its body, and the data of its headers.
 pub(crate) fn authorisation(request: ApiRequest) -> Call<Authorisation> {
-    Call::<Authorisation>::json(request).map_with_headers(|mut started, headers| {
-        started.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
-        started.location = header_text(headers, "location").map(|href| Href { href });
-        started
-    })
+    Call::<Authorisation>::json(request)
+        .map_with_headers(|mut started, headers| {
+            started.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
+            started.location = header_text(headers, "location").map(|href| Href { href });
+            started
+        })
+        .with_decode_id("authorisationId")
 }
 
 #[cfg(test)]

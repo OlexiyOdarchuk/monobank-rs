@@ -33,7 +33,8 @@ Rules that are easy to get wrong:
 - Nothing that creates is repeated: the API has no idempotency key, so a repeated
   `create_payment` registers a second payment. After `Error::Transport`, a 408 or 5xx, or `Error::Decode` (such as a `201` without an
   id), do not send it again without finding out: there is no id to look it up by (after
-  `Error::Decode`, `DecodeError::body()` may still hold it), and the API
+  `Error::Decode`, `DecodeError::id()` names a payment if the answer had its id; a consent's
+  id is only in `DecodeError::body()`), and the API
   lists neither payments nor consents. For a payment, check the payer's statement if you hold
   a consent of theirs.
 - After any error of `revoke_consent` or `cancel_payment`, read the status: a 400 does not

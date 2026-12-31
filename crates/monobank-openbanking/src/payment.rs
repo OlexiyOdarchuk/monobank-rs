@@ -34,7 +34,8 @@ use crate::LinkClient as Client;
 use crate::blocking;
 use crate::common::{
     Amount, AuthorisationId, Href, Iban, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
-    UrlOrigin, header_text, max_chars, not_blank, null_as_default, redact_opt, require,
+    UrlOrigin, header_text, lenient_link, lenient_links, max_chars, not_blank, null_as_default,
+    redact_opt, require,
 };
 use crate::consent::{
     ASPSP_SCA_APPROACH, AccountReference, Authorisation, authorisation, with_redirect,
@@ -432,6 +433,7 @@ pub struct PaymentLinks {
     #[serde(
         rename = "startAuthorisation",
         default,
+        deserialize_with = "lenient_link",
         skip_serializing_if = "Option::is_none"
     )]
     pub start_authorisation: Option<Href>,
@@ -448,7 +450,7 @@ pub struct CreatedPayment {
     #[serde(rename = "paymentId", deserialize_with = "not_blank")]
     pub payment_id: PaymentId,
     /// Its links (`_links`).
-    #[serde(rename = "_links", default, deserialize_with = "null_as_default")]
+    #[serde(rename = "_links", default, deserialize_with = "lenient_links")]
     pub links: PaymentLinks,
     /// How the customer will confirm, as the bank chose (the `ASPSP-SCA-Approach`
     /// header).
@@ -558,7 +560,9 @@ monobank_core::endpoints! {
     ///   off or timed out; the payment may be registered.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): registered, but
-    ///   the answer (its id) cannot be read.
+    ///   the answer cannot be read. If a decoded answer had the payment's id,
+    ///   [`DecodeError::id`](crate::DecodeError::id) names it: read
+    ///   [`payment_status`](Self::payment_status) by it.
     ///
     /// # Examples
     ///
@@ -614,10 +618,13 @@ monobank_core::endpoints! {
             );
         let call = request.psu.apply(call)?;
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
-        Call::<CreatedPayment>::json(call).map_with_headers(|mut created, headers| {
-            created.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
-            created
-        })
+        Call::<CreatedPayment>::json(call)
+            .map_with_headers(|mut created, headers| {
+                created.sca_approach =
+                    header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
+                created
+            })
+            .with_decode_id("paymentId")
     }
 
     /// Reads only the state of a payment: what to poll while the customer confirms.
@@ -728,7 +735,9 @@ monobank_core::endpoints! {
     ///   ([`payment_authorisations`](Self::payment_authorisations)) before starting
     ///   another.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): started, but the
+    ///   answer cannot be read (an `scaRedirect` that is no link too). If it had the
+    ///   authorisation's id, [`DecodeError::id`](crate::DecodeError::id) names it.
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/authorisations")]
     #[doc(alias = "startPaymentAuthorisation")]
     pub fn start_payment_authorisation(

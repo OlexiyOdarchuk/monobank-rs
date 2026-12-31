@@ -4,9 +4,10 @@
 use core::fmt;
 use core::net::IpAddr;
 
+use monobank_core::__private::is_probing;
 use monobank_core::{ApiError, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
-use serde::de::Error as _;
+use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 #[cfg(feature = "std")]
 use url::Url;
@@ -358,6 +359,36 @@ where
     Ok(Option::<String>::deserialize(deserializer)?
         .filter(|text| !text.trim().is_empty())
         .map(T::from))
+}
+
+/// A link the SDK builds itself or that another call answers: one that cannot be read is
+/// `None`, so it does not cost the caller the id of what was just created.
+pub(crate) fn lenient_link<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> core::result::Result<Option<Href>, D::Error> {
+    lenient(deserializer)
+}
+
+/// `_links` with only such links ([`lenient_link`]): of another shape, they are empty.
+pub(crate) fn lenient_links<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + DeserializeOwned,
+{
+    lenient(deserializer).map(Option::unwrap_or_default)
+}
+
+fn lenient<'de, D, T>(deserializer: D) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    // The report of undocumented behaviour asks which fields the model has.
+    if is_probing() {
+        return Option::<T>::deserialize(deserializer);
+    }
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| T::deserialize(value).ok()))
 }
 
 /// A link of the API's `_links` (`{"href": "..."}`).

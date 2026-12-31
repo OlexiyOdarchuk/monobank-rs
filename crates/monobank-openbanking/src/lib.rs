@@ -106,10 +106,11 @@
 //! When the outcome of a create, a revoke or a cancel is left open (no answer, a lost
 //! or unreadable one, 408, 5xx), the error's text says what to check. A timeout
 //! there can still be [`is_timeout`](TransportError::is_timeout): a general retry of
-//! timeouts must not send a create again. A lost or unreadable answer to a new consent
-//! or payment leaves no id to look it up by (an unreadable one, such as a `201` with a
-//! blank status, may still hold it in [`DecodeError::body`]), and the API lists
-//! neither: for a payment what is left is the payer's statement, if you hold a consent
+//! timeouts must not send a create again. A lost answer to a new consent
+//! or payment leaves no id to look it up by. An unreadable one, such as a `201` with a
+//! blank status, may still have it: [`DecodeError::id`] names a payment or an
+//! authorisation, a consent's id is only in [`DecodeError::body`]. The API lists
+//! neither consents nor payments: for a payment what is left is the payer's statement, if you hold a consent
 //! of theirs.
 //!
 //! A consent's `frequencyPerDay` is your budget of account calls a day; the spec does

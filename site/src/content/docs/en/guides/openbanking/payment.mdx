@@ -49,7 +49,7 @@ production a confirmed payment moves real money**, so the example's `create` als
 - **Sent once.** The API has no idempotency key, so a repeat would register a second
   payment. After `Error::Transport`, a 408 or 5xx, or `Error::Decode` (such as a `201` without an id), the payment may exist: do
   not send it again without finding out. There is no id to look it up by (after
-  `Error::Decode`, `DecodeError::body()` may still hold it) and the API lists no
+  `Error::Decode`, `DecodeError::id()` has it if the answer did: read the status by it) and the API lists no
   payments; without the id you cannot start its confirmation, and what is left to check is the
   payer's statement, if you hold a consent of theirs.
 

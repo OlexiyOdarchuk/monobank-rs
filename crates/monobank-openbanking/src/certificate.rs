@@ -404,19 +404,27 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 429 (too many requests:
-    ///   [`ApiError::is_rate_limited`](crate::ApiError::is_rate_limited)), 500.
+    ///   [`ApiError::is_rate_limited`](crate::ApiError::is_rate_limited)), 500. After a
+    ///   408, a 5xx, or a success other than 201, the application may have been made (the
+    ///   error's text says so): check with
+    ///   [`certificate_status`](LinkDesk::certificate_status) before applying again.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: an
     ///   empty field, or one longer than the spec allows.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; check with
     ///   [`certificate_status`](LinkDesk::certificate_status) before applying again.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): made, but the answer
+    ///   cannot be read; check as above.
     #[doc(alias = "/test-integration/cert-request")]
     pub fn request_certificate(&self, request: &CertificateRequest) -> Option<ApplicationStatus> {
         request.check()?;
         let call = ApiRequest::post(CERT_REQUEST)
             .json(request)?
-            .expect(&[StatusCode::CREATED]);
+            .expect(&[StatusCode::CREATED])
+            .changes_state(
+                "the application may have been made: check certificate_status with the same \
+                 CSR before you apply again",
+            );
         Call::<Option<CreatedBody>>::json(call).map(|body| body.and_then(|b| b.status))
     }
 

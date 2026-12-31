@@ -591,3 +591,133 @@ fn an_unknown_outcome_says_what_to_check() {
         "the payment may have been cancelled",
     );
 }
+
+/// `_links` or a link in it that is not what the spec has (`{"href": "..."}`).
+const ODD_LINKS: [&str; 5] = [
+    r#""none""#,
+    "5",
+    r#"{"startAuthorisation":"/v2/x","scaStatus":"/v2/x"}"#,
+    r#"{"startAuthorisation":{"href":5},"scaStatus":{"href":5}}"#,
+    r#"{"startAuthorisation":[],"scaStatus":true}"#,
+];
+
+#[test]
+fn a_link_the_sdk_does_not_need_does_not_lose_what_was_made() {
+    for links in ODD_LINKS {
+        let body = format!(r#"{{"consentId":"c-1","_links":{links}}}"#);
+        let made = created(create_consent(), &body).unwrap();
+        assert_eq!(made.consent_id, consent(), "{links}");
+        assert_eq!(made.links.start_authorisation, None, "{links}");
+
+        let body =
+            format!(r#"{{"paymentId":"pay-1","transactionStatus":"RCVD","_links":{links}}}"#);
+        let made = created(create_payment(), &body).unwrap();
+        assert_eq!(made.payment_id, payment(), "{links}");
+        assert_eq!(made.links.start_authorisation, None, "{links}");
+    }
+    // Of an authorisation, only `scaStatus` is not needed.
+    for link in [r#""/v2/x""#, r#"{"href":5}"#, "[]", "true"] {
+        let body = format!(
+            r#"{{"authorisationId":"a-1","scaStatus":"started",
+                "_links":{{"scaRedirect":{{"href":"https://b.example/1"}},"scaStatus":{link}}}}}"#
+        );
+        for call in [
+            calls::start_consent_authorisation(&consent()),
+            calls::start_payment_authorisation(PRODUCT, &payment(), None),
+        ] {
+            let started = created(call, &body).unwrap();
+            assert_eq!(started.links.sca_status, None, "{link}");
+            assert_eq!(
+                started.links.sca_redirect.unwrap().href,
+                "https://b.example/1"
+            );
+        }
+    }
+}
+
+/// The id in a decode error, whose text must name it and say what to check.
+#[allow(clippy::panic, reason = "the assertion of a test helper")]
+fn named<T: std::fmt::Debug>(result: Result<T, Error>, field: &str, note: &str) -> String {
+    match result {
+        Err(Error::Decode(error)) => {
+            let text = error.to_string();
+            let id = error.id().unwrap_or_else(|| panic!("no id: {text}"));
+            assert!(text.ends_with(&format!("{field} {id}")), "{text}");
+            assert!(text.contains(note), "{text}");
+            id.to_owned()
+        }
+        other => panic!("expected a decode error, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_answer_that_cannot_be_used_still_names_what_was_made() {
+    for body in [
+        r#"{"paymentId":"pay-1"}"#,
+        r#"{"paymentId":"pay-1","transactionStatus":null}"#,
+        r#"{"paymentId":"pay-1","transactionStatus":" "}"#,
+        r#"{"paymentId":"pay-1","transactionStatus":5,"_links":{}}"#,
+    ] {
+        let id = named(
+            created(create_payment(), body),
+            "paymentId",
+            "may have been registered",
+        );
+        assert_eq!(id, "pay-1", "{body}");
+    }
+    // Without its link the customer cannot be sent to confirm.
+    for rest in [
+        r#""_links":{}"#,
+        r#""scaStatus":"started","_links":{"scaRedirect":"https://b.example/1"}"#,
+        r#""scaStatus":"started","_links":{"scaRedirect":{"href":5}}"#,
+        r#""scaStatus":"started","_links":"https://b.example/1""#,
+    ] {
+        let body = format!(r#"{{"authorisationId":"a-1",{rest}}}"#);
+        for call in [
+            calls::start_consent_authorisation(&consent()),
+            calls::start_payment_authorisation(PRODUCT, &payment(), None),
+        ] {
+            let id = named(
+                created(call, &body),
+                "authorisationId",
+                "may have been started",
+            );
+            assert_eq!(id, "a-1", "{rest}");
+        }
+    }
+}
+
+/// A consent's id is in the body only: an error goes into logs.
+#[test]
+fn the_id_of_a_consent_stays_out_of_the_error() {
+    let body = r#"{"consentId":"c-secret","consentStatus":5}"#;
+    let Err(Error::Decode(error)) = created(create_consent(), body) else {
+        panic!("expected a decode error");
+    };
+    assert_eq!(error.id(), None);
+    assert!(
+        !format!("{error} {error:?}").contains("c-secret"),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("may have been created"));
+    assert_eq!(error.body(), body);
+}
+
+/// A lost answer of the desk leaves open whether the application was made.
+#[test]
+fn a_lost_application_says_what_to_check() {
+    let csr = Csr::from_base64("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0KTUlJQgotLS0tLUVORCBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0K").unwrap();
+    let application = CertificateRequest::new("ТОВ", "І", "+380", "a@b.example", "x", "1", &csr);
+    let call = || calls::request_certificate(&application);
+    for status in [408, 500, 503, 200] {
+        let text = finish(call(), status, "").unwrap_err().to_string();
+        assert!(text.contains("may have been made"), "{status}: {text}");
+        assert!(text.contains("certificate_status"), "{status}: {text}");
+    }
+    let text = created(call(), "<html>").unwrap_err().to_string();
+    assert!(text.contains("certificate_status"), "{text}");
+    for status in [400, 429] {
+        let text = finish(call(), status, "").unwrap_err().to_string();
+        assert!(!text.contains("may have"), "{status}: {text}");
+    }
+}
