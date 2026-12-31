@@ -9,7 +9,7 @@ use url::{Host, Url};
 
 use crate::call::Answer;
 use crate::error::{ApiError, Error, Result};
-use crate::request::{ApiRequest, Repeat404};
+use crate::request::{ApiRequest, Repeat404, RetryClass};
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
 use crate::url_text::{ensure_explicit_host, has_explicit_host};
@@ -188,12 +188,19 @@ pub(crate) fn may_have_arrived(status: StatusCode) -> bool {
     status == StatusCode::REQUEST_TIMEOUT || status.is_server_error()
 }
 
+/// Whether the bank deduplicates `request` by a key.
+fn is_keyed(request: &ApiRequest) -> bool {
+    matches!(request.retry, RetryClass::Idempotent(_))
+}
+
 /// The verdict on an answer with `status` to an attempt of `request`, given that an
 /// earlier one may have reached the bank. For a request whose crate said what that means
 /// ([`ApiRequest::gone_if_repeated`], [`ApiRequest::unknown_if_repeated`]): a 404 with an
-/// empty or JSON body says the object of a single delete is gone; any other 404 may come
+/// empty body or a JSON object says the object of a single delete is gone; any other 404 may come
 /// from a gateway, and any other 4xx may only mean that the earlier attempt worked, so
-/// the error says so. `whole` is `false` for a body cut or lost.
+/// the error says so. A 4xx to a call with an idempotency key says so too: a caller who
+/// reads it as a clean refusal could pay again with a new key. `whole` is `false` for a
+/// body cut or lost.
 pub(crate) fn after_repeat(
     request: &ApiRequest,
     status: StatusCode,
@@ -201,11 +208,12 @@ pub(crate) fn after_repeat(
     whole: bool,
     verdict: Verdict,
 ) -> Verdict {
-    let Some(meaning) = request.repeat_404 else {
-        return verdict;
-    };
-    let note = if status == StatusCode::NOT_FOUND {
-        let banks = whole && (body.trim_ascii().is_empty() || is_complete_json(body));
+    let note = if status == StatusCode::NOT_FOUND
+        && let Some(meaning) = request.repeat_404
+    {
+        // A gateway may answer `null` or `"Not Found"`, so only an object is the bank's.
+        let object = body.trim_ascii_start().starts_with(b"{") && is_complete_json(body);
+        let banks = whole && (body.trim_ascii().is_empty() || object);
         match meaning {
             Repeat404::Gone if banks => return Verdict::Expected(None),
             Repeat404::Gone => {
@@ -214,7 +222,10 @@ pub(crate) fn after_repeat(
             }
             Repeat404::Unknown(note) => note,
         }
-    } else if status.is_client_error() {
+    } else if status.is_client_error() && is_keyed(request) {
+        "an earlier attempt may have been carried out: repeat it only with the same \
+         idempotency key"
+    } else if status.is_client_error() && request.repeat_404.is_some() {
         "an earlier attempt may have been carried out: read the state before you try again"
     } else {
         return verdict;

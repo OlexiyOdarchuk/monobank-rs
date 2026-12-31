@@ -302,7 +302,8 @@ impl ApiRequest {
     /// answer, a timeout after sending, 408 or 5xx. A refused connection and a 429 are
     /// not such attempts.
     ///
-    /// - A repeated 404 with an empty or JSON body means the object is gone: success.
+    /// - A repeated 404 with an empty body or a JSON object means the object is gone:
+    ///   success.
     /// - A repeated 404 with anything else (a gateway's page, a body that breaks off) is
     ///   the 404 error, saying the outcome is unknown.
     /// - Another 4xx on a repeat keeps its status and says the earlier attempt may have
