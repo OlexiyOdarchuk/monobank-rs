@@ -3,6 +3,7 @@
 //! these follow case by case.
 
 mod addresses;
+mod failing;
 mod interop;
 mod parity;
 
@@ -3834,11 +3835,15 @@ async fn registered_targets_get_what_their_filter_and_scope_let_through_until_th
         statement("other", "1", 10), // out of the key's scope
         statement("jar", "2", -10),  // out of the filter
         statement("jar", "3", 1),    // delivered (and refused by the target)
-        statement("jar", "4", 5),    // after the TTL: the failure removes the target
+        statement("jar", "4", 5),    // after the TTL, but only the second to fail
+        statement("jar", "5", 5),    // the third: the failure removes the target
     ];
     for (n, body) in events.iter().enumerate() {
         if n == 3 {
             clock.advance(24 * 60 * 60 + 1);
+        }
+        if n == 4 {
+            assert_eq!(relay.targets().len(), 1, "two events are not enough");
         }
         relay
             .relay(
@@ -3856,7 +3861,7 @@ async fn registered_targets_get_what_their_filter_and_scope_let_through_until_th
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let posted = posts.lock().unwrap().clone();
-    assert_eq!(posted.len(), 2, "events 3 and 4");
+    assert_eq!(posted.len(), 3, "events 3, 4 and 5");
     assert_eq!(posted[0], events[2].as_bytes());
     for _ in 0..50 {
         tokio::task::yield_now().await;
@@ -5289,6 +5294,9 @@ async fn events_during_a_removal_for_failing_whose_save_fails_are_delivered_afte
     let target = held.target();
     // Failing since 1970: past any failure TTL.
     target.set_health(None, Some(0));
+    for event in [b"a", b"b", b"c"] {
+        target.lock().give_up(event);
+    }
     held.hold_the_next_write(true);
     let remove = tokio::spawn(Arc::clone(&held.keys).remove_failing(Arc::clone(&target)));
     held.write_started().await;

@@ -523,7 +523,8 @@ impl KeyStore {
         self.rules.failure_ttl
     }
 
-    /// Removes `target` if it has had no success for the failure TTL.
+    /// Removes `target` if it has had no success for the failure TTL and enough events
+    /// failed.
     pub(crate) async fn remove_failing(self: Arc<Self>, target: Arc<Target>) {
         let host = target.url().host().to_owned();
         let removed = self
@@ -534,7 +535,7 @@ impl KeyStore {
                 let ttl = store.rules.failure_ttl;
                 store.apply_targets(
                     move |store, _map, mut targets| {
-                        let failing = target.failing_longer_than(ttl, store.now());
+                        let failing = target.failed_for_good(ttl, store.now());
                         let before = targets.len();
                         targets.retain(|registration| {
                             !(failing && Arc::ptr_eq(&registration.target, &target))
@@ -550,7 +551,8 @@ impl KeyStore {
             Ok(true) => tracing::warn!(
                 host = host.as_str(),
                 ttl_secs = self.rules.failure_ttl.as_secs(),
-                "monobank relay: a target was removed: every delivery failed for the failure TTL"
+                "monobank relay: a target was removed: every delivery failed for the failure TTL, \
+                 of at least three events"
             ),
             Ok(false) => {}
             Err(error) => warn_unsaved(&error),

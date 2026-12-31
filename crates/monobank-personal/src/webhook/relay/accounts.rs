@@ -1,12 +1,15 @@
 //! Which accounts' events a relay passes on: the owner's, plus those listed.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
-use tokio::time::{Instant, timeout};
+use tokio::sync::OwnedMutexGuard;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, timeout, timeout_at};
 
+use super::notice::Untold;
 use crate::client::Client;
 use crate::client_info::{AccountId, ClientInfo};
 
@@ -17,9 +20,12 @@ const CLIENT_INFO_INTERVAL: Duration = Duration::from_secs(60);
 const ACCOUNTS_WAIT: Duration = Duration::from_secs(3);
 /// How many ids known not to be the owner's are remembered.
 const NOT_OWNER_LIMIT: usize = 1024;
-/// How long the read of the owner's `clientId` for the HTTP API's account check may
-/// take.
-const CLIENT_ID_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a read of client-info may take. It does not end with the event or request
+/// that asked for it.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// With less time left than this, an event starts no read: the answer would come too
+/// late for it, and the next event, which has its 3 s, could not read for a minute.
+const MIN_READ_TIME: Duration = Duration::from_millis(100);
 
 /// The accounts whose events a relay passes on (maintainer, 2026-12-17).
 pub(crate) enum Accounts {
@@ -43,25 +49,36 @@ impl Accounts {
         }
     }
 
-    /// Whether the event's account, its `data.account` as the relay's filters read it,
-    /// is one whose events are passed on. An event without a readable account (a type
-    /// the SDK does not know yet, an `account` missing, repeated, not a string or
-    /// empty) only with [`Accounts::Any`]. `arrived`: when the delivery came in.
-    pub(crate) async fn allow(&self, account: Option<&str>, arrived: Instant) -> bool {
+    /// Whose the event's account is, its `data.account` as the relay's filters read it. An
+    /// event without a readable account (a type the SDK does not know yet, an `account`
+    /// missing, repeated, not a string or empty) is passed on only with
+    /// [`Accounts::Any`]. `arrived`: when the delivery came in.
+    pub(crate) async fn whose(&self, account: Option<&str>, arrived: Instant) -> Whose {
         let Self::Listed { extra, owner } = self else {
-            return true;
+            return Whose::Relayed;
         };
         let Some(account) = account.filter(|account| !account.is_empty()) else {
-            return false;
+            return Whose::Other;
         };
         if extra.contains(account) {
-            return true;
+            return Whose::Relayed;
         }
         match owner {
-            Some(owner) => owner.contains(account, arrived).await,
-            None => false,
+            Some(owner) => owner.whose(account, arrived).await,
+            None => Whose::Other,
         }
     }
+}
+
+/// Whether the events of an account are passed on.
+#[derive(Debug)]
+pub(crate) enum Whose {
+    /// The owner's, or listed.
+    Relayed,
+    /// Someone else's, or there is no account to tell.
+    Other,
+    /// It could not be told in time: not passed on, and the relay says so.
+    Untold(Untold),
 }
 
 /// The owner's account and jar ids from client-info, fetched when an event names an
@@ -70,129 +87,168 @@ impl Accounts {
 /// the same reads, under the same limit of one a minute.
 pub(crate) struct OwnerAccounts {
     client: Client,
-    state: Arc<tokio::sync::Mutex<OwnerState>>,
+    /// Never locked while a read runs, so what is known can be asked at any time.
+    known: Arc<Mutex<Known>>,
+    /// When the last read started. Locked while one runs: one at a time.
+    last_read: Arc<tokio::sync::Mutex<Option<Instant>>>,
 }
 
+/// What the reads of client-info have told.
 #[derive(Default)]
-struct OwnerState {
+struct Known {
     ids: HashSet<String>,
     /// The owner's `clientId`, once a read has succeeded.
     client_id: Option<String>,
     /// Ids a read did not list although it started after their event arrived: an id
     /// never changes owner, so they are not read for again.
     not_owner: Recent,
-    last_attempt: Option<Instant>,
+    /// When the last read that succeeded started.
+    read_at: Option<Instant>,
 }
+
+/// Why a read of client-info told nothing: the error, or no answer in time.
+type ReadFailure = Option<monobank_core::Error>;
 
 impl OwnerAccounts {
     pub(crate) fn new(client: Client) -> Self {
         Self {
             client,
-            state: Arc::new(tokio::sync::Mutex::new(OwnerState::default())),
+            known: Arc::default(),
+            last_read: Arc::default(),
         }
     }
 
     /// The owner's `clientId`, read from client-info when no read has succeeded yet,
     /// under the same limit of one read a minute as the account rule; `None` when it
-    /// could not be read. The read runs in a task of its own with a 5 s timeout: a
-    /// caller that stops waiting does not stop it, because its answer also decides whose
-    /// events are relayed and the next read is a minute away.
+    /// could not be read.
     pub(crate) async fn client_id(&self) -> Option<String> {
-        let mut state = Arc::clone(&self.state).lock_owned().await;
-        if let Some(id) = &state.client_id {
-            return Some(id.clone());
+        let known = || lock(&self.known).client_id.clone();
+        if let Some(id) = known() {
+            return Some(id);
         }
-        let now = Instant::now();
-        if state
-            .last_attempt
-            .is_some_and(|last| now.saturating_duration_since(last) < CLIENT_INFO_INTERVAL)
-        {
+        let last = Arc::clone(&self.last_read).lock_owned().await;
+        if let Some(id) = known() {
+            return Some(id);
+        }
+        if too_soon(*last, Instant::now()) {
             return None;
         }
         let runtime = Handle::try_current().ok()?;
-        state.last_attempt = Some(now);
-        let client = self.client.clone();
-        let read = runtime.spawn(async move {
-            match timeout(CLIENT_ID_TIMEOUT, client.client_info()).await {
-                Ok(Ok(info)) => {
-                    state.remember(&info);
-                    state.client_id.clone()
-                }
-                _ => {
-                    tracing::warn!(
-                        "monobank relay: the owner's clientId could not be read from \
-                         client-info; account tokens cannot be checked until a later read"
-                    );
-                    None
-                }
-            }
+        let read = self.read(&runtime, last, |_failure| {
+            tracing::warn!(
+                "monobank relay: the owner's clientId could not be read from client-info; \
+                 account tokens cannot be checked until a later read"
+            );
         });
-        read.await.ok().flatten()
+        read.await.ok()?.ok()?;
+        known()
     }
 
-    /// Whether `account` is the owner's. When it cannot be told (the list could not be
-    /// fetched, or the last fetch was under 60 s ago), the answer is no: the event is
-    /// processed but not passed on.
-    async fn contains(&self, account: &str, arrived: Instant) -> bool {
-        let deadline = arrived + ACCOUNTS_WAIT;
-        // One fetch at a time; the others wait for its list.
-        let Ok(mut state) = tokio::time::timeout_at(deadline, self.state.lock()).await else {
-            return false;
+    /// Whose `account` is. What is known is asked first, whatever the time and whether or
+    /// not a read is running; for an account not known yet, client-info is read, or the
+    /// read in progress waited for, until [`ACCOUNTS_WAIT`] after the event arrived.
+    async fn whose(&self, account: &str, arrived: Instant) -> Whose {
+        let known = || lock(&self.known).whose(account, arrived);
+        if let Some(whose) = known() {
+            return whose;
+        }
+        let Ok(runtime) = Handle::try_current() else {
+            return Whose::Untold(Untold::ReadFailed(None));
         };
-        if state.ids.contains(account) {
-            return true;
+        let deadline = arrived + ACCOUNTS_WAIT;
+        // One read at a time; the others wait for its list.
+        let last = Arc::clone(&self.last_read).lock_owned();
+        let last = timeout_at(deadline, last).await;
+        // What a read just told counts, also when the time is over.
+        if let Some(whose) = known() {
+            return whose;
         }
-        if state.not_owner.contains(account) {
-            return false;
-        }
+        let Ok(last) = last else {
+            return Whose::Untold(Untold::TimeOver);
+        };
         let now = Instant::now();
-        if state
-            .last_attempt
-            .is_some_and(|last| now.saturating_duration_since(last) < CLIENT_INFO_INTERVAL)
-        {
-            return false;
+        if too_soon(*last, now) {
+            return Whose::Untold(Untold::JustRead);
         }
-        state.last_attempt = Some(now);
-        match timeout(
-            deadline.saturating_duration_since(now),
-            self.client.client_info(),
-        )
-        .await
-        {
-            Ok(Ok(info)) => {
-                state.remember(&info);
-                if state.ids.contains(account) {
-                    return true;
-                }
-                // A read that started before the event arrived may predate a jar made
-                // just now; only a later one tells the id is someone else's.
-                if now >= arrived {
-                    state.not_owner.insert(account);
-                }
-                false
-            }
-            Ok(Err(error)) => {
-                tracing::warn!(
-                    %error,
-                    "monobank relay: the owner's accounts could not be read from client-info; \
-                     events of accounts not known yet are not relayed until a later read"
-                );
-                false
-            }
-            Err(_elapsed) => {
-                tracing::warn!(
-                    "monobank relay: reading the owner's accounts from client-info took too \
-                     long; events of accounts not known yet are not relayed until a later read"
-                );
-                false
-            }
+        if deadline.saturating_duration_since(now) < MIN_READ_TIME {
+            return Whose::Untold(Untold::TimeOver);
         }
+        // The warning about the event says why the read failed. When the event stopped
+        // waiting before that, its warning says so.
+        let read = self.read(&runtime, last, |_failure| {});
+        let read = timeout_at(deadline, read).await;
+        if let Some(whose) = known() {
+            return whose;
+        }
+        Whose::Untold(match read {
+            Err(_elapsed) => Untold::TimeOver,
+            Ok(Ok(Ok(()))) => Untold::JustRead,
+            Ok(Ok(Err(failure))) => Untold::ReadFailed(failure),
+            Ok(Err(_ended)) => Untold::ReadFailed(None),
+        })
+    }
+
+    /// Reads client-info in a task of its own, which gives up after [`READ_TIMEOUT`]: a
+    /// caller that stops waiting does not stop it, because the next read is a minute away
+    /// and its answer decides about the events and tokens that come until then. `last` is
+    /// free again once what it told is known. `failed` runs in the task.
+    fn read(
+        &self,
+        runtime: &Handle,
+        mut last: OwnedMutexGuard<Option<Instant>>,
+        failed: impl FnOnce(&ReadFailure) + Send + 'static,
+    ) -> JoinHandle<Result<(), ReadFailure>> {
+        let started = Instant::now();
+        *last = Some(started);
+        let client = self.client.clone();
+        let known = Arc::clone(&self.known);
+        runtime.spawn(async move {
+            let _one_at_a_time = last;
+            let failure = match timeout(READ_TIMEOUT, client.client_info()).await {
+                Ok(Ok(info)) => {
+                    lock(&known).remember(&info, started);
+                    return Ok(());
+                }
+                Ok(Err(error)) => Some(error),
+                Err(_elapsed) => None,
+            };
+            failed(&failure);
+            Err(failure)
+        })
     }
 }
 
-impl OwnerState {
-    /// Keeps what a read of client-info tells.
-    fn remember(&mut self, info: &ClientInfo) {
+/// Whether a read at `now` would come within the bank's minute after the `last` one.
+fn too_soon(last: Option<Instant>, now: Instant) -> bool {
+    last.is_some_and(|last| now.saturating_duration_since(last) < CLIENT_INFO_INTERVAL)
+}
+
+fn lock(known: &Mutex<Known>) -> MutexGuard<'_, Known> {
+    // Nothing panics while it is held.
+    known.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Known {
+    /// Whose `account` is, of an event that came at `arrived`; `None` when no read has
+    /// told it.
+    fn whose(&mut self, account: &str, arrived: Instant) -> Option<Whose> {
+        if self.ids.contains(account) {
+            return Some(Whose::Relayed);
+        }
+        if self.not_owner.contains(account) {
+            return Some(Whose::Other);
+        }
+        // A read that started before the event arrived may predate a jar made just now;
+        // only a later one tells the id is someone else's.
+        if self.read_at.is_some_and(|read_at| read_at >= arrived) {
+            self.not_owner.insert(account);
+            return Some(Whose::Other);
+        }
+        None
+    }
+
+    /// Keeps what a read of client-info that started at `started` told.
+    fn remember(&mut self, info: &ClientInfo, started: Instant) {
         self.ids = info
             .accounts
             .iter()
@@ -200,6 +256,7 @@ impl OwnerState {
             .chain(info.jars.iter().map(|j| j.id.as_str().to_owned()))
             .collect();
         self.client_id = Some(info.client_id.as_str().to_owned());
+        self.read_at = Some(started);
     }
 }
 
@@ -236,7 +293,7 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{NOT_OWNER_LIMIT, OwnerAccounts, Recent};
+    use super::{NOT_OWNER_LIMIT, OwnerAccounts, Recent, Untold, Whose};
     use crate::client::Client;
 
     #[test]
@@ -289,13 +346,22 @@ mod tests {
     async fn an_id_a_later_read_did_not_list_is_not_read_for_again() {
         let server = bank().await;
         let owner = owner(&server);
-        assert!(!owner.contains("someone", Instant::now()).await);
+        assert!(matches!(
+            owner.whose("someone", Instant::now()).await,
+            Whose::Other
+        ));
         assert_eq!(reads(&server).await, 1);
         // Remembered: no read, even once the bank's minute has passed.
-        owner.state.lock().await.last_attempt = None;
-        assert!(!owner.contains("someone", Instant::now()).await);
+        *owner.last_read.lock().await = None;
+        assert!(matches!(
+            owner.whose("someone", Instant::now()).await,
+            Whose::Other
+        ));
         assert_eq!(reads(&server).await, 1);
-        assert!(owner.contains("mine", Instant::now()).await);
+        assert!(matches!(
+            owner.whose("mine", Instant::now()).await,
+            Whose::Relayed
+        ));
         assert_eq!(reads(&server).await, 1);
     }
 
@@ -305,10 +371,16 @@ mod tests {
         let owner = owner(&server);
         // The event "arrived" after the read started: the jar may be newer than it.
         let later = Instant::now() + Duration::from_secs(1);
-        assert!(!owner.contains("new-jar", later).await);
-        assert!(!owner.state.lock().await.not_owner.contains("new-jar"));
-        owner.state.lock().await.last_attempt = None;
-        assert!(!owner.contains("new-jar", Instant::now()).await);
+        assert!(matches!(
+            owner.whose("new-jar", later).await,
+            Whose::Untold(Untold::JustRead)
+        ));
+        assert!(!super::lock(&owner.known).not_owner.contains("new-jar"));
+        *owner.last_read.lock().await = None;
+        assert!(matches!(
+            owner.whose("new-jar", Instant::now()).await,
+            Whose::Other
+        ));
         assert_eq!(reads(&server).await, 2);
     }
 }

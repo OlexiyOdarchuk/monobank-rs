@@ -18,6 +18,17 @@ pub(crate) enum RefusedBy {
     Key,
 }
 
+/// Why nobody could tell in time whose account an event names.
+#[derive(Debug)]
+pub(crate) enum Untold {
+    /// The time an event may wait for client-info was over.
+    TimeOver,
+    /// Reading client-info failed, with the error unless the read got no answer in time.
+    ReadFailed(Option<monobank_core::Error>),
+    /// The last read, which did not tell, was less than a minute ago.
+    JustRead,
+}
+
 /// One warning: ids, hosts and numbers only, never a URL's path, a body or a key.
 #[derive(Debug)]
 #[must_use = "write it once the locks of deliveries are free"]
@@ -34,6 +45,9 @@ pub(crate) enum Notice {
         by: RefusedBy,
         lost: u64,
     },
+    /// An event that was not relayed because nobody could tell in time whose account it
+    /// names.
+    Untold(Untold),
     /// The oldest delivery pushed out of a full queue.
     QueueFull { host: String },
     /// A release with no hold: a bug in the relay.
@@ -75,6 +89,24 @@ impl Notice {
                 "monobank relay: queued deliveries were dropped: a changed filter or key scope \
                  no longer lets them through"
             ),
+            Self::Untold(why) => {
+                let (reason, error) = match &why {
+                    Untold::TimeOver => {
+                        ("the time an event may wait for client-info was over", None)
+                    }
+                    Untold::ReadFailed(error) => (
+                        "client-info could not be read",
+                        error.as_ref().map(tracing::field::display),
+                    ),
+                    Untold::JustRead => ("client-info was last read under a minute ago", None),
+                };
+                tracing::warn!(
+                    reason,
+                    error,
+                    "monobank relay: an event was processed but not relayed: it could not be \
+                     told in time whose account it names"
+                );
+            }
             Self::QueueFull { host } => tracing::warn!(
                 host,
                 "monobank relay: the queue of a target is full; its oldest delivery was dropped"

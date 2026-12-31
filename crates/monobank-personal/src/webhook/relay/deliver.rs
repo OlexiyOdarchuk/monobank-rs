@@ -453,8 +453,9 @@ fn report_now(since: Option<Instant>, idle: bool, now: Instant) -> bool {
 
 /// Records what came of an attempt: done, queued again for later, or dropped. For a
 /// target registered over HTTP or adopted, also its health: it is removed once every
-/// delivery failed for longer than the failure TTL. Returns whether the job was dropped
-/// because the target was removed or paused, which [`settle`] says in one warning.
+/// attempt failed for longer than the failure TTL and three different events were given
+/// up. Returns whether the job was dropped because the target was removed or paused,
+/// which [`settle`] says in one warning.
 fn finish(
     target: &Arc<Target>,
     registry: Option<&Registry>,
@@ -493,21 +494,13 @@ fn finish(
         }
     };
     let registered = registry.filter(|_| target.is_registered());
-    let (health_changed, remove) = match registered {
-        Some(registry) => {
-            let now = registry.now();
-            let changed = target.note_health(outcome == Outcome::Delivered, now);
-            (
-                changed,
-                target.failing_longer_than(registry.failure_ttl(), now),
-            )
-        }
-        None => (false, false),
-    };
+    let health_changed = registered
+        .is_some_and(|registry| target.note_health(outcome == Outcome::Delivered, registry.now()));
     let mut state = target.lock();
     // The attempt is over: the count is right even if the task ends before its next
     // turn of the loop.
     state.in_flight = state.in_flight.saturating_sub(1);
+    let forward = Arc::clone(&job.forward);
     let (mut gone, mut full) = (false, None);
     let failure = match outcome {
         Outcome::Delivered => {
@@ -534,7 +527,10 @@ fn finish(
         }
         Outcome::Refused(failure) => Some((failure, job.attempts)),
     };
-    state.dropped += u64::from(failure.is_some());
+    if failure.is_some() {
+        state.dropped += 1;
+        state.give_up(&forward.body);
+    }
     drop(state);
     if let Some(full) = full {
         full.write();
@@ -547,6 +543,8 @@ fn finish(
             "monobank relay: an event was dropped for a target"
         );
     }
+    let remove = registered
+        .is_some_and(|registry| target.failed_for_good(registry.failure_ttl(), registry.now()));
     after(target, registered, remove, health_changed);
     gone
 }
