@@ -570,6 +570,7 @@ where
 {
     let text = String::deserialize(deserializer)?;
     if monobank_core::is_blank(&text) {
+        monobank_core::__private::note_missing();
         Err(de::Error::custom("expected a value that is not blank"))
     } else {
         Ok(text.into())
@@ -839,5 +840,22 @@ mod tests {
         assert!(Page::new(500, 0).check().is_ok());
         assert!(Page::new(0, 0).check().is_err());
         assert!(Page::new(501, 0).check().is_err());
+    }
+}
+
+#[cfg(all(test, feature = "tokio"))]
+mod missing_tests {
+    #[derive(serde::Deserialize)]
+    struct Part {
+        #[serde(rename = "status", deserialize_with = "super::not_blank")]
+        _status: String,
+    }
+
+    /// A report has a blank value of a field the call can't do without as one that did
+    /// not come.
+    #[test]
+    fn a_blank_value_did_not_come() {
+        let reason = monobank_core::report::unread_reason::<Part>(br#"{"status":" "}"#);
+        assert_eq!(reason, "status: missing");
     }
 }

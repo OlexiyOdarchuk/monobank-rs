@@ -16,7 +16,12 @@ use super::shape::{self, Shape};
 use super::tree::Node;
 use super::vocab::{Action, JsonType};
 
-const GOLDENS: [(&str, &str); 6] = [
+const GOLDENS: [(&str, &str); 7] = [
+    // Go's sample of a `ccy` that is no code: the spec's type, whatever the SDK reads.
+    (
+        "unparsed-ccy",
+        include_str!("../../tests/fixtures/reports/unparsed-ccy.json"),
+    ),
     // Ours too: a time that came as a number (#457), so `got.type` is not `string`.
     (
         "unknown-value-integer",
@@ -244,6 +249,33 @@ fn get(route: &'static str) -> Place<'static> {
     }
 }
 
+/// A statement as acquiring reads it: its `ccy` tells the probe that the spec types it
+/// as an integer.
+#[derive(Deserialize)]
+#[allow(dead_code, reason = "only decoded")]
+struct CcyList {
+    list: Vec<CcyRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct CcyRow {
+    invoice_id: String,
+    status: String,
+    amount: i64,
+    #[serde(deserialize_with = "text_ccy")]
+    ccy: (),
+}
+
+fn text_ccy<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    if value.is_string() {
+        crate::__private::note_not_integer(&value);
+    }
+    Ok(())
+}
+
 /// One report per kind, as Go's `snapshotReports` builds them.
 fn reports() -> HashMap<&'static str, Behaviour> {
     let options = ["retry", "rate-limiter"];
@@ -321,6 +353,32 @@ fn reports() -> HashMap<&'static str, Behaviour> {
         )
         .came_as(got)
         .without_value(),
+    );
+
+    let (found, body, cut) = read::<CcyList>(concat!(
+        r#"{"list":[{"invoiceId":"a","status":"success","amount":1,"ccy":980},"#,
+        r#"{"invoiceId":"b","status":"success","amount":2,"ccy":"zzz"}]}"#
+    ));
+    out.insert(
+        "unparsed-ccy",
+        Behaviour::new(
+            go_env(),
+            What::Unparsed(found.mismatch),
+            Action::ReturnedDecodeError,
+            &Seen {
+                place: get("/api/merchant/statement"),
+                options: &options,
+                attempt: 1,
+                query: &["from", "to"],
+                request_body: None,
+                status: 200,
+                headers: &personal_headers,
+                answer: 0,
+                via: &Via::DIRECT,
+            },
+            Some(body),
+            cut,
+        ),
     );
 
     let (found, body, cut) = read::<Vec<StatementItem>>(STATEMENT_BODY);

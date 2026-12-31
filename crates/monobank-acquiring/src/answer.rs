@@ -9,7 +9,7 @@
 use core::fmt;
 
 use jiff::Timestamp;
-use monobank_core::__private::{is_probing, note_unknown_unshown};
+use monobank_core::__private::{is_probing, note_missing, note_not_integer, note_unknown_unshown};
 use monobank_core::{ApiRequest, Call};
 use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -129,7 +129,10 @@ where
     D: Deserializer<'de>,
     T: From<String>,
 {
-    text(deserializer)?.ok_or_else(|| D::Error::custom("an id that is missing or not an id"))
+    text(deserializer)?.ok_or_else(|| {
+        note_missing();
+        D::Error::custom("an id that is missing or not an id")
+    })
 }
 
 /// [`not_blank`] for a card's token.
@@ -138,6 +141,7 @@ pub(crate) fn card_token<'de, D: Deserializer<'de>>(
 ) -> Result<CardToken, D::Error> {
     let token = CardToken::deserialize(deserializer)?;
     if monobank_core::is_blank(token.expose_secret()) {
+        note_missing();
         return Err(D::Error::custom("an empty or blank value"));
     }
     Ok(token)
@@ -152,6 +156,7 @@ where
 {
     let value = T::deserialize(deserializer)?;
     if monobank_core::is_blank(&value.to_string()) {
+        note_missing();
         return Err(D::Error::custom("an empty or blank value"));
     }
     Ok(value)
@@ -223,8 +228,13 @@ where
 
 /// The currency of an amount. 0 is no currency.
 pub(crate) fn currency<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Currency, D::Error> {
+    if is_probing() {
+        // 0 keeps the probe walking past a `ccy` that did not fit.
+        let currency = probed_currency(deserializer, true)?;
+        return Ok(currency.unwrap_or(Currency::new(0)));
+    }
     let currency = Currency::deserialize(deserializer)?;
-    if currency.numeric() == 0 && !is_probing() {
+    if currency.numeric() == 0 {
         return Err(D::Error::custom("0 is not a currency"));
     }
     Ok(currency)
@@ -234,6 +244,9 @@ pub(crate) fn currency<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Cur
 pub(crate) fn lenient_currency<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Currency>, D::Error> {
+    if is_probing() {
+        return probed_currency(deserializer, false);
+    }
     let currency: Option<Currency> = lenient(deserializer)?;
     Ok(currency.filter(|currency| currency.numeric() != 0))
 }
@@ -242,8 +255,35 @@ pub(crate) fn lenient_currency<'de, D: Deserializer<'de>>(
 pub(crate) fn optional_currency<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Currency>, D::Error> {
+    if is_probing() {
+        return probed_currency(deserializer, false);
+    }
     let currency: Option<Currency> = optional(deserializer)?;
     Ok(currency.filter(|currency| currency.numeric() != 0))
+}
+
+/// A `ccy` as a report's probe reads it. The spec types it as an integer, whatever other
+/// forms the SDK reads, and a `required` one that is `null`, blank or 0 did not come.
+fn probed_currency<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    required: bool,
+) -> Result<Option<Currency>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    let blank = value
+        .as_ref()
+        .and_then(Value::as_str)
+        .is_some_and(monobank_core::is_blank);
+    let currency = match &value {
+        Some(value) if !blank => Currency::deserialize(value)
+            .inspect_err(|_| note_not_integer(value))
+            .ok(),
+        _ => None,
+    };
+    let none = value.is_none() || blank || currency.is_some_and(|c| c.numeric() == 0);
+    if required && none {
+        note_missing();
+    }
+    Ok(currency)
 }
 
 /// A field of the type `T`, or `None` for a missing, `null`, blank or unreadable one. Not for

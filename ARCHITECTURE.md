@@ -1316,7 +1316,15 @@ a known error format) and `new-field` (a key the model does not have).
   spec says nothing there about mistakes in a request, and that is the ordinary answer
   to one.
   An empty or blank string (white space only) in an enum field (or in a statement event's
-  `type`) is not reported: the bank documents empty fields. One answer or delivery
+  `type`) is not reported: the bank documents empty fields. In a field the call can't do
+  without (an id, a status, a link), a blank one did not come: the warn says it was
+  missing, and nothing is sent, as for a field that is not there.
+  Acquiring's `ccy` is an integer to a report, whatever form the SDK reads: a code as text
+  (`"980"`, `"UAH"`) is read and not reported, anything else that is no code is
+  `unparsed` with that expected type and the JSON type that came. A required `ccy` that is
+  `null`, blank or 0 did not come.
+  An answer to a call with the bank's `errCode` that lacks a field gives the error only,
+  no warn: the code says why. One answer or delivery
   reports at most 4 unknown values, not counting those the process has already reported;
   no more than its first 256 are looked at.
   A value that comes in a header (`ASPSP-SCA-Approach`) has no path and is left out, as

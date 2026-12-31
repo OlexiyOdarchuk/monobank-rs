@@ -400,24 +400,38 @@ impl de::Error for Error {
 
     fn missing_field(field: &'static str) -> Self {
         let recorded = with(|state| {
-            if state.synthetic == 0 && state.found.mismatch.is_none() {
-                let mut path = state.path.clone();
-                path.push(Seg::Name(field));
-                // What is missing inside a hidden field is not named: the field could
-                // not be read.
-                let missing = shown(&path).len() == path.len();
-                let mut missed = mismatch(&path, JsonType::NONE, JsonType::NONE, false);
-                missed.missing = missing;
-                if missing {
-                    missed.got = JsonType::NONE;
-                }
-                state.found.mismatch = Some(missed);
-            }
+            let mut path = state.path.clone();
+            path.push(Seg::Name(field));
+            absent(state, &path);
         });
         Self {
             recorded: recorded.is_some(),
         }
     }
+}
+
+/// Records that the field at `path` did not come, unless something before it did not fit.
+fn absent(state: &mut State, path: &[Seg]) {
+    if state.synthetic > 0 || state.found.mismatch.is_some() {
+        return;
+    }
+    // What is missing inside a hidden field is not named: the field could not be read.
+    let missing = shown(path).len() == path.len();
+    let mut missed = mismatch(path, JsonType::NONE, JsonType::NONE, false);
+    missed.missing = missing;
+    if missing {
+        missed.got = JsonType::NONE;
+    }
+    state.found.mismatch = Some(missed);
+}
+
+/// The field being read, which the call can't do without, did not come in any form that
+/// is one: it was blank, or the value that means none.
+pub(crate) fn note_missing() {
+    let _ = with(|state| {
+        let path = state.path.clone();
+        absent(state, &path);
+    });
 }
 
 /// Records a field that came twice, unless something before it did not fit.
@@ -430,6 +444,11 @@ fn repeated(field: &'static str) {
         path.push(Seg::Name(field));
         state.found.repeated = Some(render(&path).0);
     });
+}
+
+/// A value of the JSON type `got` in a field the spec types as an integer.
+pub(crate) fn note_not_integer(got: JsonType) {
+    record(JsonType::INTEGER, got);
 }
 
 /// Records the first mismatch at the current place.

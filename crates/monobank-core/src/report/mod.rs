@@ -320,6 +320,20 @@ pub fn __is_probing() -> bool {
     probe::is_running()
 }
 
+/// Called by a decoder, on a probe, for a field the call can't do without that came blank
+/// or as the value that means none: it did not come. Not part of the API.
+#[doc(hidden)]
+pub fn __note_missing() {
+    probe::note_missing();
+}
+
+/// Called by a decoder, on a probe, for a value that does not fit a field the spec types
+/// as an integer, which the decoder's own type cannot tell. Not part of the API.
+#[doc(hidden)]
+pub fn __note_not_integer(value: &serde_json::Value) {
+    probe::note_not_integer(json_type(value));
+}
+
 /// Called by `string_enum!` when it kept a value as `Unknown`. Not part of the API.
 #[doc(hidden)]
 pub fn __note_unknown(value: &str) {
@@ -346,13 +360,11 @@ pub fn __note_unknown_unshown(value: &str) {
     probe::note_unknown(value, false);
 }
 
-/// A value the model reads more loosely than its type (a time) and could not read: an
-/// unknown value without its text, with the JSON type it came as. Not part of the API.
-#[doc(hidden)]
-pub fn __note_unreadable(value: &serde_json::Value) {
+/// The JSON type of `value`, as a report names it.
+fn json_type(value: &serde_json::Value) -> vocab::JsonType {
     use serde_json::Value;
 
-    let got = match value {
+    match value {
         Value::Null => vocab::JsonType::NULL,
         Value::Bool(_) => vocab::JsonType::BOOLEAN,
         Value::Number(n) if n.is_f64() => vocab::JsonType::NUMBER,
@@ -360,9 +372,16 @@ pub fn __note_unreadable(value: &serde_json::Value) {
         Value::String(_) => vocab::JsonType::STRING,
         Value::Array(_) => vocab::JsonType::ARRAY,
         Value::Object(_) => vocab::JsonType::OBJECT,
-    };
+    }
+}
+
+/// A value the model reads more loosely than its type (a time) and could not read: an
+/// unknown value without its text, with the JSON type it came as. Not part of the API.
+#[doc(hidden)]
+pub fn __note_unreadable(value: &serde_json::Value) {
+    let got = json_type(value);
     match value {
-        Value::String(text) => probe::note_unknown_as(text, false, got),
+        serde_json::Value::String(text) => probe::note_unknown_as(text, false, got),
         other => probe::note_unknown_as(&other.to_string(), false, got),
     }
 }
@@ -505,6 +524,14 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             return;
         };
         let found = probe::probe::<T>(&tree, known);
+        // An answer with the bank's `errCode` says itself why a field did not come.
+        if matches!(seen.place, Place::Request { .. })
+            && matches!(outcome, Outcome::Failed(_))
+            && found.mismatch.as_ref().is_some_and(|m| m.missing)
+            && tree.has_err_code()
+        {
+            return;
+        }
         // Built for the first report that is new, if any.
         let shape = OnceCell::new();
         let body = || {

@@ -66,8 +66,11 @@ afterEach(() => {
   assert.deepEqual(cloud?.faults ?? [], []);
 });
 
+// The kinds' goldens, and Go's second of an unparsed body.
+const SAMPLES = [...KINDS, 'unparsed-ccy'];
+
 describe('the shared goldens', () => {
-  for (const kind of KINDS) {
+  for (const kind of SAMPLES) {
     test(`${kind}: accepted, with the golden's signature`, async () => {
       assert.doesNotThrow(() => check(JSON.stringify(payload(kind)), NOW));
       assert.doesNotThrow(() => check(JSON.stringify(golden(kind).payload), NOW));
@@ -77,11 +80,11 @@ describe('the shared goldens', () => {
   }
 
   test('the title follows the form', () => {
-    for (const kind of KINDS) assert.equal(title(payload(kind)), golden(kind).issue.title, kind);
+    for (const kind of SAMPLES) assert.equal(title(payload(kind)), golden(kind).issue.title, kind);
   });
 
   test('the reason is the SDKs\' sentence; a value is told by its class and length', () => {
-    for (const kind of ['unparsed', 'unexpected-status', 'new-field']) {
+    for (const kind of ['unparsed', 'unparsed-ccy', 'unexpected-status', 'new-field']) {
       assert.equal(reason(payload(kind)), golden(kind).issue.reason, kind);
     }
     assert.equal(

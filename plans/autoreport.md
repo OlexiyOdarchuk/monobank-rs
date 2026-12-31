@@ -69,6 +69,13 @@ More rules shared with Go (2026-12-31):
 - A body that ends in the middle of a JSON value gives no warn and no report.
 - A hidden field is always shown as a string: the path ends at it, its names are compared
   without letter case, and a mismatch inside it is told as the field itself.
+- A blank value in a field the call can't do without did not come: a warn that names the
+  field as missing, no report.
+- Acquiring's `ccy` (not the T2P status, where it is text): the expected type is always
+  `integer`; codes as text are read and give no report; anything else that is no code is
+  `unparsed` with the JSON type that came. A required one that is missing, `null`, blank
+  or 0 did not come.
+- An answer with `errCode` that lacks a field gives the error only.
 
 ## SDK side (`monobank_core::report`)
 
