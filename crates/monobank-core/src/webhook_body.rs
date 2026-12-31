@@ -25,6 +25,18 @@ pub trait DedupKey {
     /// empty parts such as `"acc|"`: a store would record it once and take every later
     /// event without an id for a duplicate. (An empty key is treated as `None`.)
     fn dedup_key(&self) -> Option<Cow<'_, str>>;
+
+    /// The payment, order or invoice this event is a state of, if the API sends one
+    /// webhook per state: the SDK's receivers handle the states of one object one after
+    /// the other, so a handler that reads what it stored and writes the newer state is
+    /// not run twice at once for it. `None` (the default) for an event that is no state
+    /// of anything, such as a transaction: it waits only for its own repeats.
+    ///
+    /// This holds inside one process, and it orders nothing: the bank may send the
+    /// states in any order. Compare the time or the status with what you stored.
+    fn serial_key(&self) -> Option<Cow<'_, str>> {
+        None
+    }
 }
 
 /// A signed webhook body the SDK cannot read: not JSON, or JSON of another shape.

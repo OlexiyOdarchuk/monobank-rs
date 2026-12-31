@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::permission::Permissions;
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, redact_opt};
+use crate::wire::{null_as_default, tin_from_string_or_number, without_nulls};
 
 monobank_core::string_enum! {
     #[no_report_value]
@@ -157,25 +158,33 @@ pub struct ClientInfo {
     /// a shortened name without it. Personal data.
     ///
     /// [`Permission::Name`]: crate::Permission::Name
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
-    /// The permissions the client gave (`permissions`).
-    #[serde(default)]
-    pub permissions: Permissions,
+    /// The permissions the client gave (`permissions`). `None` when the answer does not
+    /// say, which is not the same as giving none; the rest of the answer is read all
+    /// the same. The spec does not describe the answer to an access with permission
+    /// `c` ([`Permission::Checkbox`](crate::Permission::Checkbox)): it has another
+    /// format, so do not count on any field of this type there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<Permissions>,
     /// Whether the client is 18 or older (`isAdult`): only with
     /// [`Permission::IsAdult`](crate::Permission::IsAdult). `None` says nothing about
     /// the age; `Some(false)` means under 18 or the birth date is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_adult: Option<bool>,
     /// The client's accounts (`accounts`; with `s`, `f`, `S` or `F`). Only open ones.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub accounts: Vec<Account>,
     /// The client's jars (`jars`; with `j`, only those of the request's `sendIds`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub jars: Vec<Jar>,
     /// The clients whose sole proprietor accounts this client keeps as an accountant
     /// (`managedClients`; with `m`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub managed_clients: Vec<ManagedClient>,
 }
 
@@ -238,7 +247,11 @@ pub struct Account {
     pub cashback_type: Option<CashbackType>,
     /// The masked numbers of the account's cards (`maskedPan`; empty for sole
     /// proprietor accounts).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "without_nulls",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub masked_pan: Vec<MaskedPan>,
     /// The account's IBAN (`iban`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,10 +309,10 @@ pub struct ManagedClient {
     )]
     pub tin: Option<Tin>,
     /// The client's name (`name`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
     /// Their sole proprietor accounts (`accounts`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub accounts: Vec<Account>,
 }
 
@@ -312,24 +325,6 @@ impl fmt::Debug for ManagedClient {
             .field("accounts", &self.accounts.len())
             .finish()
     }
-}
-
-/// The same reading as `monobank-personal`'s for its `ManagedClient`.
-fn tin_from_string_or_number<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Tin>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Wire {
-        Text(String),
-        Number(u64),
-    }
-    Ok(
-        Option::<Wire>::deserialize(deserializer)?.map(|wire| match wire {
-            Wire::Text(text) => Tin::new(text),
-            Wire::Number(number) => Tin::new(number.to_string()),
-        }),
-    )
 }
 
 /// An id that may come empty (`sendId` when topping up is not available).
@@ -372,7 +367,8 @@ mod tests {
         assert_eq!(info.is_adult, Some(true));
         assert!(
             info.permissions
-                .contains(Permission::SoleProprietorAccounts)
+                .as_ref()
+                .is_some_and(|given| given.contains(Permission::SoleProprietorAccounts))
         );
         let account = info.account(&AccountId::new("kKGVoZuHWzqVoZuH")).unwrap();
         assert_eq!(

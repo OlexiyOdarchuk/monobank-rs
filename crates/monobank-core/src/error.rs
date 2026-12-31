@@ -292,6 +292,8 @@ struct DecodeErrorInner {
     source: serde_json::Error,
     body: String,
     note: Option<&'static str>,
+    /// The list item that did not decode, counting from 1.
+    item: Option<usize>,
 }
 
 impl DecodeError {
@@ -312,7 +314,17 @@ impl DecodeError {
             source,
             body: truncated_text(body),
             note: None,
+            item: None,
         }))
+    }
+
+    /// Adds which item of the answer's list did not decode, counting from 1, to the
+    /// error's text. A position only: nothing from the body.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_item(mut self, number: usize) -> Self {
+        self.0.item = Some(number);
+        self
     }
 
     /// Whether a note was added.
@@ -400,6 +412,9 @@ impl fmt::Display for DecodeError {
         if self.line() > 0 {
             write!(f, ", at line {}, column {}", self.line(), self.column())?;
         }
+        if let Some(number) = e.item {
+            write!(f, "; item {number} of the list cannot be read")?;
+        }
         if let Some(note) = e.note {
             write!(f, "; {note}")?;
         }
@@ -417,6 +432,7 @@ impl fmt::Debug for DecodeError {
             .field("category", &self.category())
             .field("line", &self.line())
             .field("column", &self.column())
+            .field("item", &e.item)
             .field("body", &Omitted(e.body.len()))
             .field("note", &e.note)
             .finish()
@@ -571,6 +587,9 @@ struct ApiErrorInner {
     trace_id: Option<String>,
     retry_after: Option<Duration>,
     body: String,
+    /// The whole body, when `body` is only its start and it was short of
+    /// [`MAX_ERROR_READ`].
+    long_body: Option<String>,
     html: bool,
     edge_block: bool,
     /// What the SDK knows beyond the answer, added to `Display`.
@@ -613,6 +632,8 @@ impl ApiError {
             trace_id,
             retry_after: retry_after(headers, now),
             body: truncated_text(body),
+            long_body: (body.len() > MAX_ERROR_BODY && body.len() < MAX_ERROR_READ)
+                .then(|| String::from_utf8_lossy(body).into_owned()),
             html,
             edge_block,
             note: None,
@@ -717,6 +738,15 @@ impl ApiError {
     #[must_use]
     pub fn body(&self) -> &str {
         &self.0.body
+    }
+
+    /// All of the body the client read, for the API crates that parse more of it than
+    /// [`body`](Self::body) keeps. A body of 64 KiB or more may have been cut and is
+    /// given as [`body`](Self::body). May hold personal data, as that does.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __whole_body(&self) -> &str {
+        self.0.long_body.as_deref().unwrap_or(&self.0.body)
     }
 
     /// 401: the token (or signature) is missing, wrong or revoked. Retrying does not
