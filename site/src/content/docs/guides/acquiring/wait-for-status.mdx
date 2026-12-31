@@ -50,8 +50,13 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --examp
 
 `poll_invoice` повертає `PollOutcome::Done(invoice)`, коли статус закінчує очікування
 (`success`, `failure`, `reversed`, `expired`, або `hold` зі `stop_on_hold`), і
-`PollOutcome::TimedOut(last)` з останнім прочитаним станом, якщо він був, коли час
-вийшов. Перелік `#[non_exhaustive]`, тож `match` потребує останньої гілки.
+`PollOutcome::TimedOut(seen)`, коли час вийшов: `seen.last` містить останній прочитаний
+стан, якщо він був, а `seen.error` помилку останнього читання, якщо воно не вдалося.
+Перелік `#[non_exhaustive]`, тож `match` потребує останньої гілки.
+
+Помилка, що закінчує опитування, має тип `PollError`: у ній `error` і `last`, стан,
+прочитаний перед нею. `?` перетворює її на `Error` з SDK. Якщо сертифікат сервера
+відхилено, опитування закінчується одразу; тимчасова помилка з'єднання його не закінчує.
 
 <Example example="monobank/acquiring_poll#next" />
 

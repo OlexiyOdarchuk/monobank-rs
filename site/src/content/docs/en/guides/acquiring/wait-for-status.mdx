@@ -49,8 +49,13 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --examp
 
 `poll_invoice` answers `PollOutcome::Done(invoice)` when the status ends the wait
 (`success`, `failure`, `reversed`, `expired`, or `hold` with `stop_on_hold`), and
-`PollOutcome::TimedOut(last)` with the last state it read, if any, when the time ran out.
+`PollOutcome::TimedOut(seen)` when the time ran out: `seen.last` is the last state it read,
+if any, and `seen.error` the error of the last read, if that one failed.
 The enum is `#[non_exhaustive]`, so a `match` needs a last arm.
+
+An error that ends the poll is a `PollError`: its `error`, and the `last` state read before
+it. `?` turns it into the SDK's `Error`. A host whose certificate is refused ends the poll at
+once; a connection that failed for now does not.
 
 <Example example="monobank/acquiring_poll#next" />
 

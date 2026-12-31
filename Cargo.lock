@@ -3084,6 +3084,7 @@ dependencies = [
  "idna",
  "jiff",
  "monobank-core",
+ "native-tls",
  "proptest",
  "reqwest",
  "rustls",

@@ -199,7 +199,7 @@ fn a_payment_keeps_its_id_whatever_the_rest_is() {
 fn an_invoice_and_a_refund_read_without_their_dates() {
     for odd in ODD {
         let body = format!(
-            r#"{{"invoiceId":"p2_x","status":"success","amount":4200,"ccy":980,
+            r#"{{"invoiceId":"p2_9ZgpZVsl3","status":"success","amount":4200,"ccy":980,
                 "createdDate":{odd},"modifiedDate":{odd},"paymentInfo":{odd},"walletData":{odd},
                 "tipsInfo":{odd},"errCode":{odd},"cancelList":[
                 {{"status":"success","amount":100,"ccy":980,"createdDate":{odd},"modifiedDate":{odd}}},
@@ -300,7 +300,7 @@ fn an_array_in_place_of_an_object_is_an_error() {
 fn a_number_where_the_spec_has_a_string_is_read_as_text() {
     let invoice = read(
         calls::invoice_status(&id()),
-        r#"{"invoiceId":"i","status":"failure","amount":1,"ccy":980,"errCode":59,
+        r#"{"invoiceId":"p2_9ZgpZVsl3","status":"failure","amount":1,"ccy":980,"errCode":59,
             "paymentInfo":{"rrn":60189181768,"approvalCode":662476,"tranId":13194036,
             "terminal":12345678,"country":804},
             "cancelList":[{"status":"success","approvalCode":662476,"rrn":60189181768}]}"#,
@@ -701,7 +701,7 @@ fn a_refusal_in_place_of_an_answer_is_an_error() {
         r#"{"errCode":"X","errText":"no","status":"rejected"}"#,
     );
 
-    let failed = r#"{"invoiceId":"p2_x","status":"failure","amount":1,"ccy":980,
+    let failed = r#"{"invoiceId":"p2_9ZgpZVsl3","status":"failure","amount":1,"ccy":980,
         "errCode":"59","errText":"declined"}"#;
     let invoice = read(calls::invoice_status(&id()), failed).unwrap();
     assert_eq!(invoice.err_code.as_deref(), Some("59"));
@@ -750,7 +750,9 @@ fn an_empty_text_and_a_zero_currency_are_no_data() {
     let invoice = |more: &str, ccy: &str| {
         read(
             calls::invoice_status(&id()),
-            &format!(r#"{{"invoiceId":"i","status":"success","amount":1,"ccy":{ccy}{more}}}"#),
+            &format!(
+                r#"{{"invoiceId":"p2_9ZgpZVsl3","status":"success","amount":1,"ccy":{ccy}{more}}}"#
+            ),
         )
     };
     assert!(invoice("", "980").is_ok());
@@ -832,10 +834,13 @@ fn a_date_in_the_year_1_is_no_date() {
 #[cfg(feature = "std")]
 #[test]
 fn paid_rows_dated_in_the_year_1_are_not_merged() {
+    use monobank_acquiring::invoice::InvoiceStatus;
     use monobank_acquiring::reconcile::{LocalPayment, MismatchKind, reconcile};
 
-    let known =
-        std::collections::HashMap::from([(InvoiceId::new("a"), LocalPayment::new(uah(100)))]);
+    let known = std::collections::HashMap::from([(
+        InvoiceId::new("a"),
+        LocalPayment::new(uah(100), InvoiceStatus::Success),
+    )]);
     let kinds = |date: &str| -> Vec<MismatchKind> {
         let row = format!(
             r#"{{"invoiceId":"a","status":"success","amount":100,"ccy":980,"date":"{date}"}}"#

@@ -2,6 +2,8 @@
 //! `expired`, which the bank sends a webhook for in two cases only (a hold not finalized
 //! in time, and an unpaid invoice created with `saveCardData`).
 
+use alloc::boxed::Box;
+use core::fmt;
 use core::time::Duration;
 
 use monobank_core::{Error, Result, StatusCode};
@@ -81,17 +83,72 @@ impl PollOptions {
 }
 
 /// How [`Client::poll_invoice`] ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 #[non_exhaustive]
 #[must_use]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one outcome per poll, matched and moved out at once; a box would only clutter the API"
+)]
 pub enum PollOutcome {
     /// The invoice reached a status that ends the wait: one that
     /// [`is_terminal`](InvoiceStatus::is_terminal) (`success`, `failure`, `reversed`,
     /// `expired`), or `hold` with [`PollOptions::stop_on_hold`].
     Done(Invoice),
-    /// The time ran out first. Holds the last state read, if any was: the invoice may
-    /// still change, read it again later.
-    TimedOut(Option<Invoice>),
+    /// The time ran out first. The invoice may still change: read it again later.
+    TimedOut(PollTimeout),
+}
+
+/// What was known when the time of a poll ran out ([`PollOutcome::TimedOut`]).
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct PollTimeout {
+    /// The last state read, if any was.
+    pub last: Option<Invoice>,
+    /// Why the state is not newer: the error of the last read that ended, one that was
+    /// waited out. `None` if that read gave a state, or if no read ended in time.
+    pub error: Option<Error>,
+}
+
+/// Why a poll ended before its time: an error that waiting would not cure, with the last
+/// state read before it.
+///
+/// `?` turns it into the SDK's [`Error`], which drops that state; `Display` is the error's
+/// own text.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct PollError {
+    /// The last state read, if any was: the invoice may have changed since.
+    pub last: Option<Box<Invoice>>,
+    /// The error of the read that ended the poll.
+    pub error: Error,
+}
+
+impl PollError {
+    fn new(last: Option<Invoice>, error: Error) -> Self {
+        Self {
+            last: last.map(Box::new),
+            error,
+        }
+    }
+}
+
+impl fmt::Display for PollError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl core::error::Error for PollError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        self.error.source()
+    }
+}
+
+impl From<PollError> for Error {
+    fn from(error: PollError) -> Self {
+        error.error
+    }
 }
 
 /// The steps of an invoice poll, without I/O or a clock: what
@@ -132,16 +189,16 @@ pub enum PollOutcome {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 #[must_use]
 pub struct InvoicePoll {
     options: PollOptions,
-    /// The last state read, for [`PollOutcome::TimedOut`].
-    last: Option<Invoice>,
+    /// What [`PollOutcome::TimedOut`] would hold now.
+    seen: PollTimeout,
 }
 
 /// What [`InvoicePoll::take`] says to do next.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 #[non_exhaustive]
 #[must_use]
 #[allow(
@@ -160,7 +217,7 @@ impl InvoicePoll {
     pub fn new(options: PollOptions) -> Self {
         Self {
             options,
-            last: None,
+            seen: PollTimeout::default(),
         }
     }
 
@@ -179,44 +236,69 @@ impl InvoicePoll {
     ///
     /// # Errors
     ///
-    /// The read's error when waiting will not help: [`Error::Api`] with a 4xx other
-    /// than 408 and 429, [`Error::Decode`], [`Error::InvalidRequest`] and the like. A
-    /// 408, a 429, a 5xx and [`Error::Transport`] are waited out instead.
-    pub fn take(&mut self, read: Result<Invoice>, elapsed: Duration) -> Result<PollStep> {
-        let interval = self.options.interval;
+    /// [`PollError`] with the read's error and the last state when waiting will not help:
+    /// [`Error::Api`] with a 4xx other than 408 and 429, [`Error::Decode`],
+    /// [`Error::InvalidRequest`] and the like, and an [`Error::Transport`] for a certificate
+    /// that is refused, a host that does not speak TLS or a request that cannot be built. A
+    /// 408, a 429, a 5xx and any other [`Error::Transport`] are waited out instead.
+    pub fn take(
+        &mut self,
+        read: Result<Invoice>,
+        elapsed: Duration,
+    ) -> core::result::Result<PollStep, PollError> {
         let pause = match read {
             Ok(invoice) if self.options.is_done(&invoice.status) => {
                 return Ok(PollStep::Done(PollOutcome::Done(invoice)));
             }
             Ok(invoice) => {
-                self.last = Some(invoice);
-                interval
+                self.seen = PollTimeout {
+                    last: Some(invoice),
+                    error: None,
+                };
+                self.options.interval
             }
-            // The bank asked for a pause: at least the interval, twice it when it did
-            // not say how long.
-            // A 408 is the bank asking for a later request too.
-            Err(Error::Api(e))
-                if e.is_rate_limited() || e.status() == StatusCode::REQUEST_TIMEOUT =>
-            {
-                e.retry_after()
-                    .unwrap_or_else(|| interval.saturating_mul(2))
-                    .max(interval)
+            Err(error) => {
+                let Some(pause) = self.pause_after(&error) else {
+                    return Err(PollError::new(self.seen.last.take(), error));
+                };
+                self.seen.error = Some(error);
+                pause
             }
-            Err(Error::Api(e)) if e.status().is_server_error() => interval,
-            Err(Error::Transport(_)) => interval,
-            Err(e) => return Err(e),
         };
         // Read again only if the next read starts before the deadline.
         match elapsed.checked_add(pause) {
             Some(next) if next < self.options.timeout => Ok(PollStep::Wait(pause)),
-            _ => Ok(PollStep::Done(PollOutcome::TimedOut(self.last.take()))),
+            _ => Ok(PollStep::Done(PollOutcome::TimedOut(core::mem::take(
+                &mut self.seen,
+            )))),
+        }
+    }
+
+    /// How long to wait after a read that failed; `None` when waiting will not help.
+    fn pause_after(&self, error: &Error) -> Option<Duration> {
+        let interval = self.options.interval;
+        match error {
+            // The bank asked for a pause: at least the interval, twice it when it did
+            // not say how long.
+            // A 408 is the bank asking for a later request too.
+            Error::Api(e) if e.is_rate_limited() || e.status() == StatusCode::REQUEST_TIMEOUT => {
+                let asked = e.retry_after();
+                Some(
+                    asked
+                        .unwrap_or_else(|| interval.saturating_mul(2))
+                        .max(interval),
+                )
+            }
+            Error::Api(e) if e.status().is_server_error() => Some(interval),
+            Error::Transport(e) if !e.is_permanent() => Some(interval),
+            _ => None,
         }
     }
 
     /// The outcome when the time ran out during a read: [`PollOutcome::TimedOut`] with
-    /// the last state read, if any.
+    /// the last state read and the last error, if any.
     pub fn timed_out(self) -> PollOutcome {
-        PollOutcome::TimedOut(self.last)
+        PollOutcome::TimedOut(self.seen)
     }
 }
 
@@ -239,11 +321,11 @@ impl Client {
     ///
     /// Every read goes through the client's rate limiter and retries; waiting for them
     /// counts against the timeout. A 408 or 429 the retries did not get past is waited out
-    /// (its `Retry-After`, or twice the interval) and the poll goes on; so does a
-    /// transport error or a 5xx, after one interval. The poll returns
+    /// (its `Retry-After`, or twice the interval) and the poll goes on; so does a 5xx or a
+    /// transport error that may pass, after one interval. The poll returns
     /// as soon as no further read fits before the deadline, and drops a read still
     /// running at the deadline; it then answers [`PollOutcome::TimedOut`] with the last
-    /// state read, never an error. Nothing runs in the background: dropping the future
+    /// state read and the last error ([`PollTimeout`]). Nothing runs in the background: dropping the future
     /// stops the poll.
     ///
     /// The bank asks not to use the status call as the main way to follow invoices;
@@ -251,12 +333,15 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// The first error of [`invoice_status`](Self::invoice_status) that will not pass by
-    /// waiting ends the poll: [`Error::Api`] with a 4xx other than 408 and 429 (an unknown
-    /// invoice, a bad token), [`Error::Decode`] and the like. [`Error::InvalidRequest`]
+    /// [`PollError`]: the first error of [`invoice_status`](Self::invoice_status) that will
+    /// not pass by waiting, with the last state read before it. That is [`Error::Api`] with a
+    /// 4xx other than 408 and 429 (an unknown invoice, a bad token), [`Error::Decode`] and the
+    /// like, and [`Error::Transport`] when the host's certificate is refused, the host does
+    /// not speak TLS, or the request cannot be built. [`Error::InvalidRequest`]
     /// if `invoice` is blank, before anything is sent. A 408, a 429, a 5xx or
-    /// [`Error::Transport`] is not returned: the poll reads again, and if the time runs
-    /// out first the answer is [`PollOutcome::TimedOut`] with the last state read.
+    /// any other [`Error::Transport`] is not returned: the poll reads again, and if the time
+    /// runs out first the answer is [`PollOutcome::TimedOut`] with it. In a function that
+    /// returns the SDK's `Result`, `?` keeps the error alone.
     ///
     /// # Examples
     ///
@@ -271,7 +356,12 @@ impl Client {
     /// let id = InvoiceId::new("p2_9ZgpZVsl3");
     /// match client.poll_invoice(&id, PollOptions::new(Duration::from_secs(300))).await? {
     ///     PollOutcome::Done(invoice) => println!("{}: {}", invoice.invoice_id, invoice.status),
-    ///     PollOutcome::TimedOut(last) => println!("still open: {:?}", last.map(|i| i.status)),
+    ///     PollOutcome::TimedOut(seen) => {
+    ///         println!("still open: {:?}", seen.last.map(|i| i.status));
+    ///         if let Some(error) = seen.error {
+    ///             println!("the last read failed: {error}");
+    ///         }
+    ///     }
     ///     _ => {}
     /// }
     /// # Ok(())
@@ -283,9 +373,10 @@ impl Client {
         &self,
         invoice: &InvoiceId,
         options: PollOptions,
-    ) -> Result<PollOutcome> {
+    ) -> core::result::Result<PollOutcome, PollError> {
         // A blank id is an error even when there is no time to read.
-        let _checked = crate::calls::invoice_status(invoice)?;
+        let _checked =
+            crate::calls::invoice_status(invoice).map_err(|error| PollError::new(None, error))?;
         poll_with(|| self.invoice_status(invoice), &options).await
     }
 }
@@ -293,7 +384,10 @@ impl Client {
 /// The loop of [`Client::poll_invoice`], over any way to read the invoice: the steps of
 /// [`InvoicePoll`] on tokio's clock, with each read cut at the deadline.
 #[cfg(feature = "tokio")]
-async fn poll_with<F, Fut>(mut read: F, options: &PollOptions) -> Result<PollOutcome>
+async fn poll_with<F, Fut>(
+    mut read: F,
+    options: &PollOptions,
+) -> core::result::Result<PollOutcome, PollError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<Invoice>>,
@@ -357,16 +451,21 @@ impl crate::blocking::Client {
     ///
     /// # Errors
     ///
-    /// As [`Client::poll_invoice`](crate::Client::poll_invoice): the first error of
-    /// `invoice_status` that will not pass by waiting, or
-    /// [`Error::InvalidRequest`] for a blank `invoice`. A 408, a 429, a 5xx or
-    /// [`Error::Transport`] is read again, and if the time runs out first the answer is
-    /// [`PollOutcome::TimedOut`] with the last state read.
+    /// As [`Client::poll_invoice`](crate::Client::poll_invoice): [`PollError`] with the first
+    /// error of `invoice_status` that will not pass by waiting and the last state read, or
+    /// with [`Error::InvalidRequest`] for a blank `invoice`. A 408, a 429, a 5xx or an
+    /// [`Error::Transport`] that may pass is read again, and if the time runs out first the
+    /// answer is [`PollOutcome::TimedOut`] with the last state and the last error.
     #[doc(alias = "/api/merchant/invoice/status")]
     #[doc(alias = "PollInvoice")]
-    pub fn poll_invoice(&self, invoice: &InvoiceId, options: PollOptions) -> Result<PollOutcome> {
+    pub fn poll_invoice(
+        &self,
+        invoice: &InvoiceId,
+        options: PollOptions,
+    ) -> core::result::Result<PollOutcome, PollError> {
         // A blank id is an error even when there is no time to read.
-        let _checked = crate::calls::invoice_status(invoice)?;
+        let _checked =
+            crate::calls::invoice_status(invoice).map_err(|error| PollError::new(None, error))?;
         let started = std::time::Instant::now();
         let mut poll = InvoicePoll::new(options);
         loop {
@@ -394,6 +493,29 @@ mod tests {
 
     use super::*;
     use crate::prelude::*;
+
+    /// An outcome to compare: errors have no `==`.
+    #[derive(Debug, PartialEq)]
+    enum End {
+        Wait(Duration),
+        Done(Invoice),
+        /// The last state, and whether there is an error beside it.
+        TimedOut(Option<Invoice>, bool),
+    }
+
+    fn end(outcome: PollOutcome) -> End {
+        match outcome {
+            PollOutcome::Done(invoice) => End::Done(invoice),
+            PollOutcome::TimedOut(seen) => End::TimedOut(seen.last, seen.error.is_some()),
+        }
+    }
+
+    fn next(step: core::result::Result<PollStep, PollError>) -> End {
+        match step.unwrap() {
+            PollStep::Wait(pause) => End::Wait(pause),
+            PollStep::Done(outcome) => end(outcome),
+        }
+    }
 
     fn invoice(status: &str) -> Invoice {
         serde_json::from_str(&format!(
@@ -429,7 +551,7 @@ mod tests {
         let outcome = poll_with(read, &PollOptions::new(Duration::from_secs(60)))
             .await
             .unwrap();
-        assert_eq!(outcome, PollOutcome::Done(invoice("success")));
+        assert_eq!(end(outcome), End::Done(invoice("success")));
         assert_eq!(reads.load(Ordering::SeqCst), 3);
         assert_eq!(started.elapsed(), 2 * DEFAULT_POLL_INTERVAL);
     }
@@ -441,7 +563,7 @@ mod tests {
         let outcome = poll_with(read, &PollOptions::new(Duration::from_secs(60)))
             .await
             .unwrap();
-        assert_eq!(outcome, PollOutcome::Done(invoice("expired")));
+        assert_eq!(end(outcome), End::Done(invoice("expired")));
     }
 
     #[cfg(feature = "tokio")]
@@ -450,13 +572,13 @@ mod tests {
         let (read, _) = bank(&["processing", "hold", "success"]);
         let options = PollOptions::new(Duration::from_secs(60));
         assert_eq!(
-            poll_with(read, &options.stop_on_hold()).await.unwrap(),
-            PollOutcome::Done(invoice("hold"))
+            end(poll_with(read, &options.stop_on_hold()).await.unwrap()),
+            End::Done(invoice("hold"))
         );
         let (read, _) = bank(&["processing", "hold", "success"]);
         assert_eq!(
-            poll_with(read, &options).await.unwrap(),
-            PollOutcome::Done(invoice("success"))
+            end(poll_with(read, &options).await.unwrap()),
+            End::Done(invoice("success"))
         );
     }
 
@@ -467,7 +589,7 @@ mod tests {
         let started = Instant::now();
         let options = PollOptions::new(Duration::from_secs(10)).interval(Duration::from_secs(3));
         let outcome = poll_with(read, &options).await.unwrap();
-        assert_eq!(outcome, PollOutcome::TimedOut(Some(invoice("created"))));
+        assert_eq!(end(outcome), End::TimedOut(Some(invoice("created")), false));
         // Reads at 0, 3, 6, 9 s; the next would be at 12 s, past the deadline.
         assert_eq!(reads.load(Ordering::SeqCst), 4);
         assert_eq!(started.elapsed(), Duration::from_secs(9));
@@ -493,7 +615,10 @@ mod tests {
         let outcome = poll_with(read, &PollOptions::new(Duration::from_secs(10)))
             .await
             .unwrap();
-        assert_eq!(outcome, PollOutcome::TimedOut(Some(invoice("processing"))));
+        assert_eq!(
+            end(outcome),
+            End::TimedOut(Some(invoice("processing")), false)
+        );
         assert_eq!(started.elapsed(), Duration::from_secs(10));
     }
 
@@ -506,7 +631,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(outcome, PollOutcome::TimedOut(None));
+        assert_eq!(end(outcome), End::TimedOut(None, false));
     }
 
     /// The answer of a call to `invoice/status` with `status`, `headers` and `body`.
@@ -547,14 +672,11 @@ mod tests {
             for (index, start) in expected_starts.iter().enumerate() {
                 assert_eq!(elapsed, Duration::from_millis(*start));
                 elapsed += Duration::from_millis(latency);
-                let step = poll.take(Ok(invoice("processing")), elapsed).unwrap();
+                let step = next(poll.take(Ok(invoice("processing")), elapsed));
                 if index + 1 == expected_starts.len() {
-                    assert_eq!(
-                        step,
-                        PollStep::Done(PollOutcome::TimedOut(Some(invoice("processing"))))
-                    );
+                    assert_eq!(step, End::TimedOut(Some(invoice("processing")), false));
                 } else {
-                    assert_eq!(step, PollStep::Wait(interval));
+                    assert_eq!(step, End::Wait(interval));
                     elapsed += interval;
                 }
             }
@@ -574,29 +696,29 @@ mod tests {
     fn a_status_that_ends_the_wait_is_done_whenever_it_comes() {
         for elapsed in [Duration::ZERO, secs(9), secs(30)] {
             let mut poll = InvoicePoll::new(ten_seconds());
-            let step = poll.take(Ok(invoice("success")), elapsed).unwrap();
-            assert_eq!(step, PollStep::Done(PollOutcome::Done(invoice("success"))));
+            let step = next(poll.take(Ok(invoice("success")), elapsed));
+            assert_eq!(step, End::Done(invoice("success")));
         }
         let mut poll = InvoicePoll::new(ten_seconds().stop_on_hold());
-        let step = poll.take(Ok(invoice("hold")), secs(1)).unwrap();
-        assert_eq!(step, PollStep::Done(PollOutcome::Done(invoice("hold"))));
+        let step = next(poll.take(Ok(invoice("hold")), secs(1)));
+        assert_eq!(step, End::Done(invoice("hold")));
         let mut poll = InvoicePoll::new(ten_seconds());
-        let step = poll.take(Ok(invoice("hold")), secs(1)).unwrap();
-        assert_eq!(step, PollStep::Wait(secs(2)));
+        let step = next(poll.take(Ok(invoice("hold")), secs(1)));
+        assert_eq!(step, End::Wait(secs(2)));
     }
 
     #[test]
     fn an_open_invoice_is_read_again_while_the_next_read_fits() {
         let mut poll = InvoicePoll::new(ten_seconds());
-        let step = poll.take(Ok(invoice("created")), secs(1)).unwrap();
-        assert_eq!(step, PollStep::Wait(secs(2)));
+        let step = next(poll.take(Ok(invoice("created")), secs(1)));
+        assert_eq!(step, End::Wait(secs(2)));
         // 7 + 2 = 9 < 10: one more read fits.
-        let step = poll.take(Ok(invoice("processing")), secs(7)).unwrap();
-        assert_eq!(step, PollStep::Wait(secs(2)));
+        let step = next(poll.take(Ok(invoice("processing")), secs(7)));
+        assert_eq!(step, End::Wait(secs(2)));
         // 8 + 2 = 10: the next read would start at the deadline, so the poll ends.
         assert_eq!(
-            poll.take(Ok(invoice("processing")), secs(8)).unwrap(),
-            PollStep::Done(PollOutcome::TimedOut(Some(invoice("processing"))))
+            next(poll.take(Ok(invoice("processing")), secs(8))),
+            End::TimedOut(Some(invoice("processing")), false)
         );
     }
 
@@ -613,66 +735,99 @@ mod tests {
                 after.map(|a| ("retry-after", a)).into_iter().collect();
             answered(status, &headers, body)
         };
-        let step = poll.take(limited(Some("5")), secs(0)).unwrap();
-        assert_eq!(step, PollStep::Wait(secs(5)));
+        let step = next(poll.take(limited(Some("5")), secs(0)));
+        assert_eq!(step, End::Wait(secs(5)));
         // No Retry-After: twice the interval.
-        let step = poll.take(limited(None), secs(0)).unwrap();
-        assert_eq!(step, PollStep::Wait(secs(4)));
+        let step = next(poll.take(limited(None), secs(0)));
+        assert_eq!(step, End::Wait(secs(4)));
         // Never shorter than the interval.
-        let step = poll.take(limited(Some("1")), secs(0)).unwrap();
-        assert_eq!(step, PollStep::Wait(secs(2)));
+        let step = next(poll.take(limited(Some("1")), secs(0)));
+        assert_eq!(step, End::Wait(secs(2)));
         // Past the deadline, or past anything a Duration holds: the poll ends.
         assert_eq!(
-            poll.take(limited(Some("9")), secs(1)).unwrap(),
-            PollStep::Done(PollOutcome::TimedOut(None))
+            next(poll.take(limited(Some("9")), secs(1))),
+            End::TimedOut(None, true)
         );
         assert_eq!(
-            poll.take(limited(Some("18446744073709551615")), secs(1))
-                .unwrap(),
-            PollStep::Done(PollOutcome::TimedOut(None))
+            next(poll.take(limited(Some("18446744073709551615")), secs(1))),
+            End::TimedOut(None, true)
         );
     }
 
     #[test]
     fn a_server_error_is_read_again_and_keeps_the_last_state() {
         let mut poll = InvoicePoll::new(ten_seconds());
-        let step = poll.take(Ok(invoice("created")), secs(0)).unwrap();
-        assert_eq!(step, PollStep::Wait(secs(2)));
-        let step = poll.take(answered(503, &[], ""), secs(2)).unwrap();
-        assert_eq!(step, PollStep::Wait(secs(2)));
+        let step = next(poll.take(Ok(invoice("created")), secs(0)));
+        assert_eq!(step, End::Wait(secs(2)));
+        let step = next(poll.take(answered(503, &[], ""), secs(2)));
+        assert_eq!(step, End::Wait(secs(2)));
         assert_eq!(
-            poll.take(answered(500, &[], ""), secs(9)).unwrap(),
-            PollStep::Done(PollOutcome::TimedOut(Some(invoice("created"))))
+            next(poll.take(answered(500, &[], ""), secs(9))),
+            End::TimedOut(Some(invoice("created")), true)
         );
     }
 
     #[test]
     fn other_errors_end_the_poll() {
         let mut poll = InvoicePoll::new(ten_seconds());
-        let err = poll
-            .take(answered(404, &[], r#"{"errCode":"NOT_FOUND"}"#), secs(0))
-            .unwrap_err();
+        let refused = Err(Error::from(monobank_core::InvalidRequest::new("blank")));
+        let failed = |read| {
+            InvoicePoll::new(ten_seconds())
+                .take(read, secs(0))
+                .unwrap_err()
+                .error
+        };
+        let err = failed(answered(404, &[], r#"{"errCode":"NOT_FOUND"}"#));
         assert!(
             matches!(&err, Error::Api(e) if e.status() == 404),
             "{err:?}"
         );
-        let err = poll.take(answered(200, &[], "{"), secs(0)).unwrap_err();
-        assert!(matches!(err, Error::Decode(_)), "{err:?}");
-        let refused = Err(Error::from(monobank_core::InvalidRequest::new("blank")));
+        assert!(matches!(failed(answered(200, &[], "{")), Error::Decode(_)));
+        assert!(matches!(failed(refused), Error::InvalidRequest(_)));
+        // An answer about another invoice.
+        let other = r#"{"invoiceId":"other","status":"success","amount":1,"ccy":980}"#;
         assert!(matches!(
-            poll.take(refused, secs(0)),
-            Err(Error::InvalidRequest(_))
+            failed(answered(200, &[], other)),
+            Error::Decode(_)
         ));
+        // Nothing was read before it.
+        let err = poll.take(answered(404, &[], ""), secs(0)).unwrap_err();
+        assert!(err.last.is_none());
     }
 
     #[test]
-    fn timed_out_holds_the_last_state() {
+    fn an_error_that_ends_the_poll_comes_with_the_last_state() {
         let mut poll = InvoicePoll::new(ten_seconds());
-        assert_eq!(poll.clone().timed_out(), PollOutcome::TimedOut(None));
-        let _ = poll.take(Ok(invoice("processing")), secs(0)).unwrap();
+        let _ = next(poll.take(Ok(invoice("processing")), secs(0)));
+        // One that was waited out does not lose it.
+        let _ = next(poll.take(answered(503, &[], ""), secs(2)));
+        let err = poll.take(answered(200, &[], "{"), secs(4)).unwrap_err();
+        assert_eq!(err.last.as_deref(), Some(&invoice("processing")));
+        assert_eq!(err.to_string(), err.error.to_string());
+        assert!(matches!(Error::from(err), Error::Decode(_)));
+    }
+
+    #[test]
+    fn a_timeout_has_the_last_state_and_the_error_of_the_last_read() {
         assert_eq!(
-            poll.timed_out(),
-            PollOutcome::TimedOut(Some(invoice("processing")))
+            end(InvoicePoll::new(ten_seconds()).timed_out()),
+            End::TimedOut(None, false)
+        );
+        let mut poll = InvoicePoll::new(ten_seconds());
+        let _ = next(poll.take(answered(500, &[], ""), secs(0)));
+        let _ = next(poll.take(answered(503, &[], ""), secs(1)));
+        let PollOutcome::TimedOut(seen) = poll.timed_out() else {
+            panic!("a poll that ends by itself")
+        };
+        assert!(seen.last.is_none());
+        assert!(matches!(seen.error, Some(Error::Api(e)) if e.status() == 503));
+        // A state read after the error is the newest there is.
+        let mut poll = InvoicePoll::new(ten_seconds());
+        let _ = next(poll.take(answered(500, &[], ""), secs(0)));
+        let _ = next(poll.take(Ok(invoice("processing")), secs(2)));
+        assert_eq!(
+            end(poll.timed_out()),
+            End::TimedOut(Some(invoice("processing")), false)
         );
     }
 

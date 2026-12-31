@@ -43,7 +43,7 @@ cargo test -p monobank --features acquiring,business --example errors
 | `INVALID_MERCHANT_PAYM_INFO` | `INVALID_MERCHANT_PAYM_INFO` | 400 | Поле `merchantPaymInfo` неправильне |
 | `ORDER_IN_PROGRESS` | `ORDER_IN_PROGRESS` | 400 | Суму на QR-касі вже оплачують, її не можна скинути |
 | `HOLD_INVOICE_NOT_FINALIZED` | `HOLD_INVOICE_NOT_FINALIZED` | 400 | Холд оплачено, але ще не фіналізовано |
-| `WRONG_CANCEL_AMOUNT` | `WRONG_CANCEL_AMOUNT` | 400 | Повернення неправильної суми або вже поверненого платежу |
+| `WRONG_CANCEL_AMOUNT` | `WRONG_CANCEL_AMOUNT` | 400 | Повернення неправильної суми або вже поверненого платежу: що саме, видно з рахунку |
 | `TOKEN_NOT_FOUND` | `TOKEN_NOT_FOUND` | 400 | Токен картки не знайдено |
 | `FORBIDDEN` | `FORBIDDEN` | 403 | Токен (`X-Token`) неправильний |
 | `NOT_FOUND` | `NOT_FOUND` | 404 | Нічого не знайдено за полем запиту |

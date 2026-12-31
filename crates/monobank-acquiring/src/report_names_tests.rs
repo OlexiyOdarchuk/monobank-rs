@@ -34,6 +34,7 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
         crate::merchant::StatementRefund,
         crate::merchant::StatementSplit,
         crate::merchant::StatementItem,
+        crate::merchant::StatementBody,
         crate::merchant::Submerchant,
         crate::merchant::Employee,
         crate::monopay::MonopayKey,

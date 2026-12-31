@@ -3,6 +3,11 @@
 //! And what a list keeps although a field of one row did not come. Read through the pure
 //! calls, which both clients run.
 
+#![allow(
+    clippy::panic,
+    reason = "helpers outside #[test] functions: clippy.toml allows it only inside them"
+)]
+
 use std::fmt::Debug;
 
 use monobank_acquiring::invoice::InvoiceStatus;

@@ -54,7 +54,8 @@ use monobank::acquiring::error_code as acquiring_code;
 enum RefundNext {
     /// No answer: the refund may have reached the bank. Read the invoice before repeating.
     ReadInvoiceFirst,
-    /// A wrong amount, or the payment is refunded already: compare with the invoice.
+    /// A wrong amount, or the payment is refunded already: the code does not say which. Read
+    /// the invoice's `cancel_list`; never take this answer for a refund.
     CheckAmount,
     /// The bank does not refund this payment.
     NotRefundable,

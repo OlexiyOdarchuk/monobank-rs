@@ -51,7 +51,7 @@ fn card(pan: &str, exp: &str, eci: &str) -> SyncCardData {
 
 #[test]
 fn card_data_in_the_wrong_order_is_refused() {
-    direct(PAN, EXP, CVV).unwrap();
+    drop(direct(PAN, EXP, CVV).unwrap());
     // Every other order of the three.
     for (pan, exp, cvv) in [
         (PAN, CVV, EXP),
@@ -71,7 +71,7 @@ fn card_data_in_the_wrong_order_is_refused() {
 fn card_data_has_its_shape() {
     // 12 to 19 digits (ISO/IEC 7812).
     for pan in ["424242424242", "4242424242424242424"] {
-        direct(pan, EXP, CVV).unwrap();
+        drop(direct(pan, EXP, CVV).unwrap());
     }
     for pan in [
         "",
@@ -85,7 +85,7 @@ fn card_data_has_its_shape() {
         assert!(refused(direct(pan, EXP, CVV)).contains("pan"), "{pan:?}");
     }
     for exp in ["0142", "1242"] {
-        direct(PAN, exp, CVV).unwrap();
+        drop(direct(PAN, exp, CVV).unwrap());
     }
     for exp in ["", "0042", "1342", "642", "06/42", "062042", "+642", "ab42"] {
         assert!(refused(direct(PAN, exp, CVV)).contains("exp"), "{exp:?}");
@@ -97,8 +97,8 @@ fn card_data_has_its_shape() {
 
 #[test]
 fn the_data_of_a_sync_payment_has_its_shape() {
-    sync(SyncPaymentSource::Card(card(PAN, EXP, "02"))).unwrap();
-    sync(SyncPaymentSource::Card(card(PAN, EXP, "02").cvv(CVV))).unwrap();
+    drop(sync(SyncPaymentSource::Card(card(PAN, EXP, "02"))).unwrap());
+    drop(sync(SyncPaymentSource::Card(card(PAN, EXP, "02").cvv(CVV))).unwrap());
     for wrong in [
         card(EXP, PAN, "02"),
         card(PAN, "02", EXP),
@@ -110,7 +110,7 @@ fn the_data_of_a_sync_payment_has_its_shape() {
         refused(sync(SyncPaymentSource::Card(wrong)));
     }
     for source in [SyncPaymentSource::ApplePay, SyncPaymentSource::GooglePay] {
-        sync(source(DeviceTokenData::new(PAN, EXP, "02"))).unwrap();
+        drop(sync(source(DeviceTokenData::new(PAN, EXP, "02"))).unwrap());
         for (token, exp, eci) in [
             (EXP, PAN, "02"),
             (PAN, "02", EXP),
@@ -141,8 +141,8 @@ fn the_goods_of_a_refund_and_a_capture_are_checked_as_a_basket_is() {
     };
     // A price of 0 is a gift.
     for good in [goods("Кава", 2, 2100), goods("Кава", 1, 0)] {
-        cancel(good.clone()).unwrap();
-        finalize(good).unwrap();
+        drop(cancel(good.clone()).unwrap());
+        drop(finalize(good).unwrap());
     }
     for wrong in [
         goods("", 1, 100),
@@ -196,7 +196,7 @@ fn the_bank_calls_only_web_addresses() {
         }
     }
     // The buyer's browser may open an app.
-    calls::create_invoice(&InvoiceRequest::new(uah()).redirect_url("myshop://paid")).unwrap();
+    drop(calls::create_invoice(&InvoiceRequest::new(uah()).redirect_url("myshop://paid")).unwrap());
 }
 
 #[test]

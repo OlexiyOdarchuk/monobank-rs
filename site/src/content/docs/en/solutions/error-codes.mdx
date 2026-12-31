@@ -43,7 +43,7 @@ gives it as is. So always keep an arm for the rest in a `match`.
 | `INVALID_MERCHANT_PAYM_INFO` | `INVALID_MERCHANT_PAYM_INFO` | 400 | A field of `merchantPaymInfo` is wrong |
 | `ORDER_IN_PROGRESS` | `ORDER_IN_PROGRESS` | 400 | The amount on a QR cash desk is being paid and cannot be reset |
 | `HOLD_INVOICE_NOT_FINALIZED` | `HOLD_INVOICE_NOT_FINALIZED` | 400 | A hold was paid but not finalized yet |
-| `WRONG_CANCEL_AMOUNT` | `WRONG_CANCEL_AMOUNT` | 400 | A refund of a wrong amount, or of a payment already refunded |
+| `WRONG_CANCEL_AMOUNT` | `WRONG_CANCEL_AMOUNT` | 400 | A refund of a wrong amount, or of a payment already refunded: read the invoice to know which |
 | `TOKEN_NOT_FOUND` | `TOKEN_NOT_FOUND` | 400 | The card token was not found |
 | `FORBIDDEN` | `FORBIDDEN` | 403 | The token (`X-Token`) is wrong |
 | `NOT_FOUND` | `NOT_FOUND` | 404 | Nothing was found by a field of the request |

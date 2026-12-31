@@ -58,10 +58,14 @@ In a shop the webhook with status `hold` says the same; the poll is for the exam
 - Both calls are sent once. After
   [a lost answer](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt),
   read the invoice before trying again: the capture or the release may have been accepted.
+- A read soon after may still say `hold`, which does not mean that the capture was refused.
+  Do not send another one on it: wait for the webhook or poll until the status changes. If
+  it stays `hold`, check the web cabinet or ask the bank's support before capturing again.
+- Look at the `status` of the answer: a release the bank refused is `failure`, not an error.
 
 ## 4. See it done
 
-The answers only say the request was accepted:
+A `success` answer only says the request was accepted:
 
 <Example example="monobank/acquiring_hold#after" />
 

@@ -370,9 +370,9 @@ impl StatementItem {
 /// The statement's `{"list": [...]}`. The list must be there: an answer without it would read
 /// as "no payments". `null` is an empty one, as elsewhere in the bank's answers.
 #[derive(Deserialize)]
-struct StatementBody {
+pub(crate) struct StatementBody {
     #[serde(deserialize_with = "crate::answer::null_as_default")]
-    list: Vec<StatementItem>,
+    pub(crate) list: Vec<StatementItem>,
 }
 
 /// A submerchant's terminal, from [`Client::submerchants`].
