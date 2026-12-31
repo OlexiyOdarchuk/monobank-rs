@@ -219,7 +219,7 @@ function shape(value, field, depth = 0) {
     for (const [key, item] of Object.entries(value)) {
       if (key !== '?' && key !== MARKER_KEY && !(NAME.test(key) && NAMES.has(key))) fail(field);
       // A hidden field always shows as a string.
-      if (HIDDEN.includes(key) && item !== 'string') fail(field);
+      if (isHidden(key) && item !== 'string') fail(field);
       shape(item, field, depth + 1);
     }
   } else {
@@ -339,9 +339,15 @@ export function check(text, now = Date.now()) {
 
 // --- the text of the issue ------------------------------------------------------------------
 
-// Whether `path`, such as `accounts[].gender`, is at or inside a field of report/hidden.json.
+// Whether `name` is one of report/hidden.json, in any letter case.
+function isHidden(name) {
+  const lower = name.toLowerCase();
+  return HIDDEN.some((hidden) => hidden.toLowerCase() === lower);
+}
+
+// Whether `path`, such as `accounts[].gender`, is at or inside a hidden field.
 function describesAPerson(path) {
-  return path.split('.').some((name) => HIDDEN.includes(name.replace(/(\[\])+$/, '')));
+  return path.split('.').some((name) => isHidden(name.replace(/(\[\])+$/, '')));
 }
 
 function canonicalExpected(expected) {

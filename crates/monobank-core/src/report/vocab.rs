@@ -348,8 +348,12 @@ pub(crate) const HIDDEN_VALUE_FIELDS: [&str; 2] = ["documentType", "gender"];
 
 /// Whether `path` (`accounts[].gender`) is at or inside one of [`HIDDEN_VALUE_FIELDS`].
 pub(crate) fn describes_a_person(path: &str) -> bool {
-    path.split('.')
-        .any(|name| HIDDEN_VALUE_FIELDS.contains(&name.trim_end_matches("[]")))
+    path.split('.').any(|name| {
+        let name = name.trim_end_matches("[]");
+        HIDDEN_VALUE_FIELDS
+            .iter()
+            .any(|hidden| hidden.eq_ignore_ascii_case(name))
+    })
 }
 
 /// The statuses a webhook answer may have in a report.

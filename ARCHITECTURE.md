@@ -1259,7 +1259,8 @@ a known error format) and `new-field` (a key the model does not have).
 - Detection. The transport decodes as before, inside a thread-local watch that
   `string_enum!` marks when it makes an `Unknown`. Only when the decode failed, or the
   watch saw an unknown value, or (with `autoreport`) on the first success per endpoint and
-  model in the process (lock-free slots per route: `client_info` and `mono_id` share an
+  model, and again on the first one an hour or more after the last such look, so that a
+  service which runs for weeks notices a field added later (lock-free slots per route: `client_info` and `mono_id` share an
   endpoint and are each checked), the body is read again into a tree and the model's own `Deserialize` is
   driven over it by a probe deserializer, which records the field names the model asks
   for, the first mismatch (path of names, expected and found JSON type), unknown enum
@@ -1287,6 +1288,12 @@ a known error format) and `new-field` (a key the model does not have).
   name, a map's key, every key of an error body), whose name the report no longer has, and
   in the Worker a path cut at a map, which names the map (the SDK still knows the field of
   an `unparsed` report there).
+  The names are compared without letter case. The path ends at a hidden field (with the
+  `[]` of its lists); a decode failure inside one is told as the field itself, with its
+  type in the model.
+  A body that ends in the middle of a JSON value broke off on the way and gives no report.
+  A new key whose value is `null` is not counted, as it has no type to tell; in a list it
+  counts if any row has a value.
   A report already given is recognised by its signature and shown value before the
   answer's shape and the payload are built. The reason of an `unparsed` report on a hidden
   field says "was a value, which the SDK could not read". After a failed decode for which

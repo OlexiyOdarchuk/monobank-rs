@@ -29,7 +29,7 @@ for jars (no spec), an embedded or blocking mode (Rust has none).
 | `unknown-value` | a `string_enum!` decoded into `Unknown(_)` | `{"enum":true,"path":..,"type":"string"}` / `{"class":..,"length":..,"type":..}`: `type` is what the value came as, `string` but for a time that came as something else | `decoded-as-unknown`, `answered-200-to-OnUnknownType` |
 | `unparsed` | a 2xx body or a signed webhook body that does not decode | the first field that does not fit, its expected and actual JSON type | `returned-decode-error`, `answered-200-to-OnUnparsed`, `answered-400`, `answered-500` |
 | `unexpected-status` | a status the spec does not list for the endpoint, or an error body in no known format | `{"path":"","type":"object"}` / the body's JSON type | `returned-api-error` |
-| `new-field` | a key the model does not read; only with `autoreport`, once per endpoint and model per process | `{"path":"a.b.?","type":"object"}` / the new value's type | `decoded-as-unknown` |
+| `new-field` | a key the model does not read; only with `autoreport`, per endpoint and model on the first good answer, then at most once an hour; not a `null` | `{"path":"a.b.?","type":"object"}` / the new value's type | `decoded-as-unknown` |
 
 For the fields that describe a person, `gender` and `documentType`, `got` of
 every kind is `{"type":"string"}` alone (2026-12-30, #457): nothing about their value
@@ -58,6 +58,16 @@ Rules of `unknown-value` shared with Go (2026-12-30):
   not read".
 - A decode error for which no field is named: the body is read for it at most once a
   minute.
+
+More rules shared with Go (2026-12-31):
+
+- New fields are looked for on the first good answer of an endpoint and model, then at
+  most once an hour since the last look; the same report still goes out once per process.
+- A new key whose value is `null` is not counted; in a list it counts if any row has a
+  value, with that value's type.
+- A body that ends in the middle of a JSON value gives no warn and no report.
+- A hidden field is always shown as a string: the path ends at it, its names are compared
+  without letter case, and a mismatch inside it is told as the field itself.
 
 ## SDK side (`monobank_core::report`)
 
@@ -121,7 +131,7 @@ of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of i
 decodes with `serde_json::from_slice`. `string_enum!`'s `Deserialize` sets a
 thread-local flag when it makes `Unknown`. After the decode, the transport looks at the
 flag and at the result; only when something happened (or, with `autoreport`, on the
-first answer of each endpoint and model, for new fields: lock-free slots per vocabulary
+first answer of each endpoint and model and then at most once an hour, for new fields: lock-free slots per vocabulary
 route, so the hot path takes no lock and formats nothing) it reads the body again with the probe
 and builds the reports. `send_attempts` builds the `unexpected-status` report from the
 final error. The request body's shape comes from `ApiRequest::json`, which also writes

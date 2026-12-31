@@ -426,6 +426,17 @@ describe('fields that describe a person', () => {
   });
 });
 
+describe('a hidden name in any letter case', () => {
+  test('is hidden', () => {
+    const p = payload('unparsed');
+    for (const path of ['Gender', 'list[].DOCUMENTTYPE']) {
+      p.expected = { path, type: 'string' };
+      p.got = { type: 'string' };
+      assert.ok(reason(p).includes(`, and ${path} was a value, which the SDK could not read;`), reason(p));
+    }
+  });
+});
+
 describe('a hidden field that did not decode', () => {
   test('the reason names no type', () => {
     const p = payload('unparsed');

@@ -1049,7 +1049,8 @@ mod hidden_fields {
 
     #[test]
     fn a_hidden_field_the_model_lacks_is_a_new_string() {
-        for came in CAME {
+        // A `null` is no new field, hidden or not.
+        for came in CAME.into_iter().filter(|came| *came != "null") {
             for name in ["gender", "documentType"] {
                 let body = format!(r#"{{"id":"x","{name}":{came}}}"#);
                 let (found, tree, _) = read::<Other>(&body);
@@ -1112,11 +1113,9 @@ mod hidden_fields {
             metadata: HashMap<String, Inside>,
         }
         for (body, path) in [
-            (
-                r#"{"documentType":[{"type":"zip"}]}"#,
-                "documentType[].type",
-            ),
+            (r#"{"documentType":[{"type":"zip"}]}"#, "documentType[]"),
             (r#"{"fields":{"gender":"zip"}}"#, "fields.gender"),
+            (r#"{"fields":{"Gender":"zip"}}"#, "fields.gender"),
             (
                 r#"{"metadata":{"gender":{"type":"zip"}}}"#,
                 "metadata.gender",
@@ -1148,6 +1147,31 @@ mod hidden_fields {
             assert!(told.is_hidden(), "{body}");
             only_strings(&told, &["integer"]);
         }
+        // What does not fit inside a hidden field is told as the field itself: its own
+        // type in the model, and no path past it.
+        for (body, path, expected) in [
+            (r#"{"documentType":[{"type":17}]}"#, "documentType", "array"),
+            (r#"{"documentType":[17]}"#, "documentType", "array"),
+            (r#"{"documentType":17}"#, "documentType", "array"),
+        ] {
+            let (found, _, _) = read::<Deep>(body);
+            let mismatch = found.mismatch.unwrap();
+            assert_eq!(mismatch.path, path, "{body}");
+            assert_eq!(mismatch.expected.name(), expected, "{body}");
+            assert_eq!(mismatch.got, JsonType::STRING, "{body}");
+            assert!(!mismatch.missing, "{body}");
+        }
+    }
+
+    /// A hidden name in any letter case.
+    #[test]
+    fn a_hidden_name_is_known_in_any_letter_case() {
+        for path in ["Gender", "list[].DOCUMENTTYPE[]", "a.documenttype.b"] {
+            assert!(crate::report::vocab::describes_a_person(path), "{path}");
+        }
+        let tree = Node::read(br#"{"GENDER":17,"DocumentType":{"zip":1}}"#).unwrap();
+        let (shape, _) = shape::of_tree(&tree, &HashMap::new());
+        assert_eq!(shape.to_json(), r#"{"?":"string"}"#);
     }
 
     #[test]
