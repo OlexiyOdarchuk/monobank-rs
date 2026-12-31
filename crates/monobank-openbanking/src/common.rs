@@ -49,12 +49,24 @@ impl Environment {
 }
 
 id_type! {
+    #[no_debug]
     /// The id of an account-access consent (`consentId`), from
     /// [`Client::create_consent`](crate::Client::create_consent). The account calls send
-    /// it as `Consent-ID`.
+    /// it as `Consent-ID`. `Debug` shows only its last 4 characters.
     #[doc(alias = "consentId")]
     #[doc(alias = "Consent-ID")]
     pub struct ConsentId;
+}
+
+impl fmt::Debug for ConsentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.as_str().chars().count();
+        if count <= 8 {
+            return f.write_str("ConsentId(***)");
+        }
+        let tail: String = self.as_str().chars().skip(count - 4).collect();
+        write!(f, "ConsentId(***{tail})")
+    }
 }
 
 id_type! {

@@ -181,6 +181,8 @@ monobank_core::endpoints! {
     ///   cart may exist (the error's text says so): cancel it with
     ///   [`cancel_qr_cart`](crate::LinkClient::cancel_qr_cart) and make a new one with
     ///   a new `store_order_id`.
+    ///   A 201 with an `errCode` is this error too: the cart may exist, and
+    ///   [`ApiError::id`](crate::ApiError::id) names it if the bank sent its id.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
     ///   QR id, store order id or callback URL, a callback URL that is not `https` with a
     ///   host or that a URL parser would not read as written, a store order id that is not a UUID
@@ -227,6 +229,7 @@ monobank_core::endpoints! {
              id: cancel it with cancel_qr_cart, then make a new one with a new \
              store_order_id",
         )
+        .with_answer_id("id")
     }
 
     /// Clears the cart of a QR code and frees the code for a new cart.

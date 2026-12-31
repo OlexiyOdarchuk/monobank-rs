@@ -144,6 +144,17 @@ fn responses_hide_people_accounts_texts_and_link_paths() {
     );
 }
 
+#[test]
+fn a_consent_id_shows_its_end_only() {
+    let id = ConsentId::new("2409105jHHToBoHe3Lqw");
+    assert_eq!(format!("{id:?}"), "ConsentId(***3Lqw)");
+    // Too short to show a part of.
+    assert_eq!(
+        format!("{:?}", ConsentId::new("12345678")),
+        "ConsentId(***)"
+    );
+}
+
 /// A cursor leads on into a customer's statement, and a one-letter name is the whole
 /// name (#448, item 7).
 #[test]
@@ -152,7 +163,7 @@ fn page_cursors_and_one_letter_names_stay_out() {
     check(&query, &["SECRET-CURSOR"], &["Booked", "Some(***)"]);
     let mut pager =
         TransactionsPager::new(ConsentId::new("c-1"), AccountId::new("a-1"), query, None);
-    check(&pager, &["SECRET-CURSOR"], &["c-1"]);
+    check(&pager, &["SECRET-CURSOR", "c-1"], &[]);
     // With the call made, then with the next page's cursor.
     let _call = pager.next_call();
     check(&pager, &["SECRET-CURSOR"], &[]);

@@ -500,7 +500,11 @@ pub enum Error {
 `ApiError` has status, method, route (the path template, shown by `Display`/`Debug`),
 path (filled in, no query; only through `path()`, as ids can identify a person), `description`
 (`errorDescription` / `errText` / `message`), `code` (`errorCode` / `errCode`),
-`trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, and the raw body
+`trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, `id` (the bank's id
+of what a call made, from a success that is a refusal or has a status the call does not
+expect; only for the calls that name its field with `Call::with_answer_id`, by the rules and
+in the words of `DecodeError::id`; never `tokenRequestId` or monoКЕП's `requestId`, which
+must not get into a log and are in the body only; a consent's id is in the body only too), and the raw body
 truncated to 4 KiB (the error also keeps a longer body short of 64 KiB whole, behind a
 hidden accessor, for Open Banking's `client_messages`). `Display` shows `description`,
 `code` and `trace_id` (at most 128 characters; no other header) with control characters,
@@ -580,8 +584,13 @@ size, and the limit also counts what a user's HTTP client decompresses.
   beside it. The rule is the default, so no new call can forget it: a model whose fields may
   all be missing would read `{"errCode":"X","message":"no"}` as an empty answer, such as an
   access without an end. Only a call whose answer has an `errCode` of its own opts out with
-  `Call::with_code_in_data`: acquiring's invoice (why its payment failed) and the answers
-  to its writes that make something or move money, whose id must not be lost. There it is a refusal if no other
+  `Call::with_code_in_data`: acquiring's `invoice_status`, `sync_payment`, `payment_direct`
+  and `wallet_payment`, whose answers explain a payment by the code (agreed with
+  go-monobank-sdk, 2026-12-31; before that every write that makes something did, and the code
+  beside a readable answer was lost). The other writes keep the id of what was made in the
+  error, `ApiError::id`. An `errCode` in a success to a write leaves open whether it was done, and the
+  text says so, unless the answer itself says that nothing was done
+  (`Call::with_nothing_done`): a company registration with the status `FAILED`. For the four it is a refusal if no other
   key holds something (`errText`, a trace id, `null`, an empty text, list or object hold
   nothing; a number or a bool does) or if the model cannot read the answer and its error
   names no id of what was made (`DecodeError::id`; its text then has the code too). The strict rule is
@@ -627,7 +636,8 @@ size, and the limit also counts what a user's HTTP client decompresses.
 - A 4xx on a repeat of a call with an `Idempotency-Key`, after an attempt that may have
   reached the bank (as below), says that attempt may have been carried out and to repeat
   only with the same key: read as a clean refusal it could be paid again with a new one. A
-  4xx (429 too) on a repeat of any other change says so in the call's own words.
+  4xx (429 too) on a repeat of any other change says so in the call's own words. A 3xx, which
+  is not followed, is told as a 4xx here.
 - What a repeat of such a DELETE is told. An earlier attempt counts if it may have reached
   the bank: a lost or broken answer, a timeout after sending, 408 or 5xx; a refused
   connection and a 429 do not (the SDK does not repeat a 408 itself). After one:
@@ -2250,8 +2260,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   a nested part that is (`paymentInfo`, `summary`, `pagination`) is `None`, so an odd detail
   does not lose the id of a payment. `src/answer.rs` has the readers.
   An `errCode` in a 200 follows core's rule ("Failure behaviour"); the calls that read an
-  answer beside it are `invoice_status` and the writes with an id (`answer::of_write`, the
-  monoPay key import). For a write without an answer a 204 is a success too. An empty text
+  answer beside it are `invoice_status` and the three that charge a card
+  (`answer::of_payment`), whose results have an `err_code`. For a write without an answer a 204 is a success too. An empty text
   is no data, 0 is no currency, and a date in the year 1 is no date (a precaution: some
   servers write "no date" so, the bank was not seen to; two such payments would be one for
   `reconcile`).
@@ -2507,7 +2517,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   does not need (`startAuthorisation`, an authorisation's `scaStatus`) is `None` when it
   cannot be read, so it does not fail a create; `scaRedirect` stays strict, as without it the
   customer cannot confirm. A decode error of `create_payment` and of a started authorisation
-  names its id (`DecodeError::id`); a consent's id is in the body only. Account calls give the
+  names its id (`DecodeError::id`), and so does their `ApiError::id` for an `errCode` in a
+  success; a consent's id is in the body only. Account calls give the
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
   An amount is a string in the spec; a JSON number is read through `serde_json::Value`, so
   also with `arbitrary_precision` on: a whole one of up to 64 bits exactly, another only
@@ -2534,7 +2545,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
 | A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (next row). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
-| A 2xx whose body is a refusal: a non-empty `errCode`, whatever stands beside it; for an acquiring invoice and the writes with an id (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read and that has no id | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
+| A 2xx whose body is a refusal: a non-empty `errCode`, whatever stands beside it; for an acquiring invoice and the three calls that charge a card (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read and that has no id | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
 | The connection is reset, or TLS closed without `close_notify`, in a body | As a body that breaks off, in both clients, also when the body has no length. Except on Windows with `native-tls`: there both take TLS closed without `close_notify` for the end of a body without a length. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |
@@ -2569,6 +2580,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 
 - Unit and property tests in each crate (money, currency, UUID, backoff,
   signatures round-trip).
+- Every call that changes something: `tests/write_answers.rs` of its crate runs it through
+  both clients against each kind of answer and checks the kind of the error, whether it says
+  that the action may have been done, the number of requests and the idempotency key. The
+  rules are written once, in core's hidden `write_answers` (feature `__report-names`); a call
+  of the source that is not in the table or among the reads fails the test.
 - Every endpoint: a `wiremock` test that checks method, path, query, headers, body JSON
   and decoding of the spec's example answer.
 - Cross-language vectors: the Go SDK (available locally) produces signatures, key ids,

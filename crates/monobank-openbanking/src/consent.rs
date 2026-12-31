@@ -859,8 +859,8 @@ monobank_core::endpoints! {
     ///   the connection in the handshake.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): created, but the
-    ///   answer cannot be read. If it had the consent's id, that is in the body only
-    ///   ([`DecodeError::body`](crate::DecodeError::body)), not in the error's text.
+    ///   answer cannot be read. A consent's id is in the body only
+    ///   ([`DecodeError::body`](crate::DecodeError::body)).
     ///
     /// # Examples
     ///
@@ -912,7 +912,7 @@ monobank_core::endpoints! {
             );
         let call = request.psu.apply(call)?;
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
-        // No `with_decode_id`: the consent's id must not get into a log with the error.
+        // No `with_answer_id`: the consent's id must not get into a log with the error.
         Call::<CreatedConsent>::json(call).map_with_headers(|mut created, headers| {
             created.location = header_text(headers, "location").map(|href| Href { href });
             created
@@ -1040,7 +1040,7 @@ pub(crate) fn authorisation(request: ApiRequest) -> Call<Authorisation> {
             started.location = header_text(headers, "location").map(|href| Href { href });
             started
         })
-        .with_decode_id("authorisationId")
+        .with_answer_id("authorisationId")
 }
 
 #[cfg(test)]

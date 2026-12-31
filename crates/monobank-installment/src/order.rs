@@ -970,6 +970,8 @@ monobank_core::endpoints! {
     ///   408, a 5xx, or a success other than 201 or 200, the order may have been
     ///   created (the error's text says so): send the same request again, then read
     ///   [`order_state`](crate::LinkClient::order_state).
+    ///   A success with an `errCode` is this error too: the order may exist, and
+    ///   [`ApiError::id`](crate::ApiError::id) names it if the bank sent its id.
     ///   [`ApiError::description`](crate::ApiError::description) has the bank's
     ///   `message`, [`ApiError::trace_id`](crate::ApiError::trace_id) its `Trace-Id` for
     ///   support.
@@ -1024,6 +1026,7 @@ monobank_core::endpoints! {
             "the order may have been created: send the same request again to get its id, \
              then read its state with order_state",
         )
+        .with_answer_id("order_id")
     }
 
     /// The order's current state.

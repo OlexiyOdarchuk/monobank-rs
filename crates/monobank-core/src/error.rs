@@ -265,6 +265,24 @@ impl From<SignatureError> for Error {
     }
 }
 
+/// The bank's id of what a call made or changed: `field` of `answer`'s top level, or of an
+/// object there (`result.keyId`), if it is there and looks like an id (ASCII letters,
+/// digits, `-`, `_` and `.`, at most 70; a whole number is taken as its digits). It goes into
+/// the texts of errors, so only for the bank's own ids, never for a credential or personal
+/// data.
+fn bank_id(field: &str, answer: &serde_json::Value) -> Option<String> {
+    let id = match field.split('.').try_fold(answer, |at, key| at.get(key))? {
+        serde_json::Value::String(id) => id.clone(),
+        serde_json::Value::Number(id) if id.is_i64() || id.is_u64() => id.to_string(),
+        _ => return None,
+    };
+    let is_id = (1..=70).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    is_id.then_some(id)
+}
+
 /// Prints the size of a body instead of the body.
 struct Omitted(usize);
 
@@ -326,30 +344,13 @@ impl DecodeError {
     }
 
     /// Keeps the id of what the call made or changed, for [`id`](Self::id) and the
-    /// error's text: `field` of the answer's top level, if it is there and looks like an
-    /// id (ASCII letters, digits, `-`, `_` and `.`, at most 64; a whole number is taken as
-    /// its digits). Only for the bank's own ids, never for a credential or personal data.
-    /// An `errCode` beside the id goes into the text too.
+    /// error's text, by the rules of [`bank_id`]. An `errCode` beside the id goes into the
+    /// text too.
     #[doc(hidden)]
     #[must_use]
     pub fn with_id_from(mut self, field: &'static str, body: &[u8]) -> Self {
-        let is_id = |text: &str| {
-            (1..=64).contains(&text.len())
-                && text
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        };
-        let mut answer: serde_json::Map<String, serde_json::Value> =
-            read_json(body).unwrap_or_default();
-        self.0.id = answer
-            .remove(field)
-            .and_then(|id| match id {
-                serde_json::Value::String(id) => Some(id),
-                serde_json::Value::Number(id) if id.is_i64() || id.is_u64() => Some(id.to_string()),
-                _ => None,
-            })
-            .filter(|id| is_id(id))
-            .map(|id| (field, id));
+        let answer = read_json(body).unwrap_or_default();
+        self.0.id = bank_id(field, &answer).map(|id| (field, id));
         self.0.code = answer
             .get("errCode")
             .filter(|_| self.0.id.is_some())
@@ -359,7 +360,8 @@ impl DecodeError {
 
     /// The bank's id of what the call made or changed (an invoice, say), when the answer
     /// had it although the rest could not be read: read its state by this id before you
-    /// repeat the call. Only calls that create something fill it in.
+    /// repeat the call. Only calls whose answer names what they made or changed fill it in,
+    /// and only when the id is no secret.
     #[must_use]
     pub fn id(&self) -> Option<&str> {
         self.0.id.as_ref().map(|(_, id)| id.as_str())
@@ -625,8 +627,9 @@ impl core::error::Error for ResponseTooLarge {}
 ///   user (often in Ukrainian). Programs should branch on [`status`](Self::status) and
 ///   [`code`](Self::code), not on the text.
 /// - **Log?** `Display` and `Debug` are safe to log: status, method, the path
-///   template of the call ([`route`](Self::route), no ids), code, description and
-///   [`trace_id`](Self::trace_id), which the bank's support asks for; no filled path,
+///   template of the call ([`route`](Self::route), no ids), code, description, the
+///   [`id`](Self::id) of what the call made and [`trace_id`](Self::trace_id), which the
+///   bank's support asks for; no filled path,
 ///   query string or body. [`body`](Self::body) is for debugging: it may
 ///   hold personal data.
 #[derive(Clone)]
@@ -650,6 +653,8 @@ struct ApiErrorInner {
     edge_block: bool,
     /// What the SDK knows beyond the answer, added to `Display`.
     note: Option<&'static str>,
+    /// The bank's id of what the call made, with the field it came in.
+    id: Option<(&'static str, String)>,
 }
 
 impl ApiError {
@@ -721,6 +726,7 @@ impl ApiError {
             html,
             edge_block,
             note: None,
+            id: None,
         }))
     }
 
@@ -736,6 +742,14 @@ impl ApiError {
     #[must_use]
     pub fn or_code(mut self, code: &str) -> Self {
         self.0.code.get_or_insert_with(|| cut_code(code));
+        self
+    }
+
+    /// Keeps the id of what the call made or changed, for [`id`](Self::id) and the error's
+    /// text, by the rules of [`bank_id`].
+    pub(crate) fn with_id_from(mut self, field: &'static str, body: &[u8]) -> Self {
+        let answer = read_json(body).unwrap_or_default();
+        self.0.id = bank_id(field, &answer).map(|id| (field, id));
         self
     }
 
@@ -825,6 +839,16 @@ impl ApiError {
     #[must_use]
     pub fn trace_id(&self) -> Option<&str> {
         self.0.trace_id.as_deref()
+    }
+
+    /// The bank's id of what the call made or changed (an invoice, a payment), when the bank refused
+    /// with a success status (`errCode`) but sent the id too, or answered with a success
+    /// status the call does not expect: read its state by this id before you repeat the call.
+    /// Only calls whose answer names it fill it in, and only when the id is no secret.
+    /// `Display` ends with it.
+    #[must_use]
+    pub fn id(&self) -> Option<&str> {
+        self.0.id.as_ref().map(|(_, id)| id.as_str())
     }
 
     /// How long the bank asked to wait before the next request, from `Retry-After` or
@@ -943,6 +967,9 @@ impl fmt::Display for ApiError {
         if let Some(note) = e.note {
             write!(f, "; {note}")?;
         }
+        if let Some((field, id)) = &e.id {
+            write!(f, "; the answer has {field} {id}")?;
+        }
         Ok(())
     }
 }
@@ -1023,6 +1050,7 @@ impl fmt::Debug for ApiError {
             .field("retry_after", &e.retry_after)
             .field("body", &Omitted(e.body.len()))
             .field("note", &e.note)
+            .field("id", &self.id())
             .finish()
     }
 }
@@ -1343,7 +1371,11 @@ mod tests {
             let e = error(&format!(r#"{{"invoiceId":"p2","errCode":{none}}}"#));
             assert!(!e.to_string().contains("errCode"), "{e}");
         }
-        let long = format!(r#"{{"invoiceId":"{}"}}"#, "a".repeat(65));
+        // Open Banking's `paymentId` has up to 70 characters (its spec).
+        let id = "a".repeat(70);
+        let longest = error(&format!(r#"{{"invoiceId":"{id}"}}"#));
+        assert_eq!(longest.id(), Some(id.as_str()));
+        let long = format!(r#"{{"invoiceId":"{}"}}"#, "a".repeat(71));
         for body in [
             "",
             "[]",
@@ -1356,6 +1388,47 @@ mod tests {
             long.as_str(),
         ] {
             assert_eq!(error(body).id(), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn an_api_error_names_the_id_of_what_was_made() {
+        let error = |status: u16, body: &str| {
+            let h = Headers::new();
+            let status = StatusCode::from_u16(status).unwrap();
+            let request = |field| {
+                let call =
+                    crate::Call::<u8>::json(crate::ApiRequest::post("/x")).with_answer_id(field);
+                call.request()
+                    .error(&Answer::new(status, &h, body.as_bytes()), None)
+            };
+            (request("made.id"), request("id"))
+        };
+        let (nested, top) = error(
+            200,
+            r#"{"errCode":"X","id":7,"made":{"id":"m-1"},"name":"Петро"}"#,
+        );
+        assert_eq!((nested.id(), top.id()), (Some("m-1"), Some("7")));
+        assert!(
+            nested.to_string().ends_with(
+                "/x: X; the action may have been done: check before you repeat it; \
+                 the answer has made.id m-1"
+            ),
+            "{nested}"
+        );
+        assert!(!format!("{nested} {nested:?}").contains("Петро"));
+        // What does not look like an id is not shown, and an error status made nothing.
+        for (status, body) in [
+            (
+                200,
+                r#"{"errCode":"X","id":"a b","made":{"id":"4444 1111"}}"#,
+            ),
+            (200, r#"{"errCode":"X","id":{"id":"1"},"made":["id"]}"#),
+            (200, r#"["id"]"#),
+            (400, r#"{"errCode":"X","id":"1","made":{"id":"1"}}"#),
+        ] {
+            let (nested, top) = error(status, body);
+            assert_eq!((nested.id(), top.id()), (None, None), "{body}");
         }
     }
 
