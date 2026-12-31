@@ -23,7 +23,10 @@
 //! # fn run() -> monobank_business::Result<()> {
 //! let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN").unwrap_or_default());
 //! for account in client.accounts()? {
-//!     println!("{:?} {} {}", account.iban, account.balance, account.currency);
+//!     match account.currency {
+//!         Some(currency) => println!("{:?} {} {currency}", account.iban, account.balance),
+//!         None => println!("{:?} {} (unknown currency)", account.iban, account.balance),
+//!     }
 //! }
 //! # Ok(())
 //! # }

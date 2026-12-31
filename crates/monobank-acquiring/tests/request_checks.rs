@@ -211,29 +211,3 @@ fn the_bank_calls_only_web_addresses() {
     // The buyer's browser may open an app.
     drop(calls::create_invoice(&InvoiceRequest::new(uah()).redirect_url("myshop://paid")).unwrap());
 }
-
-#[test]
-fn currency_0_is_refused() {
-    let none = Money::new(4200, Currency::new(0));
-    let card = CardData::new(PAN, EXP, CVV);
-    let token = WalletPaymentSource::Card(CardToken::new("67XZtXdR4NpKU3"));
-    let source = SyncPaymentSource::Card(SyncCardData::new(PAN, CardNumberType::Fpan, EXP, "02"));
-    for text in [
-        refused(calls::create_invoice(&InvoiceRequest::new(none))),
-        refused(calls::payment_direct(&DirectPaymentRequest::new(
-            none, card,
-        ))),
-        refused(calls::sync_payment(&SyncPaymentRequest::new(none, source))),
-        refused(calls::wallet_payment(&WalletPaymentRequest::new(
-            token,
-            none,
-            InitiationKind::Merchant,
-        ))),
-        refused(calls::create_subscription(&SubscriptionRequest::new(
-            none,
-            Interval::days(1),
-        ))),
-    ] {
-        assert!(text.contains("currency"), "{text}");
-    }
-}

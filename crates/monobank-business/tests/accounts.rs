@@ -77,7 +77,7 @@ async fn accounts_decode_the_spec_example() {
     assert_eq!(accounts.len(), 1);
     let account = &accounts[0];
     assert_eq!(account.iban.as_str(), IBAN);
-    assert_eq!(account.currency, Currency::UAH);
+    assert_eq!(account.currency, Some(Currency::UAH));
     assert_eq!(account.balance.as_str(), "42.0");
     assert_eq!(
         account.balance_money().unwrap(),

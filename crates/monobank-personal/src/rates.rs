@@ -429,8 +429,8 @@ mod tests {
 
     fn row(a: u16, b: u16, buy: Option<f64>, sell: Option<f64>, cross: Option<f64>) -> Rate {
         Rate {
-            currency_code_a: Currency::new(a),
-            currency_code_b: Currency::new(b),
+            currency_code_a: Currency::new(a).unwrap(),
+            currency_code_b: Currency::new(b).unwrap(),
             date: Timestamp::from_second(1_552_392_228).ok(),
             rate_buy: buy,
             rate_sell: sell,

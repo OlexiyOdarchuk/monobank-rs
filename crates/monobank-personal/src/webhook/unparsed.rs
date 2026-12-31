@@ -1270,6 +1270,16 @@ mod tests {
             reason(&item(r#""currencyCode":70000"#)),
             "data.statementItem.currencyCode: an integer this SDK does not accept"
         );
+        for code in ["0", "1000", "-980"] {
+            assert_eq!(
+                reason(&item(&format!(r#""currencyCode":{code}"#))),
+                "data.statementItem.currencyCode: an integer this SDK does not accept"
+            );
+        }
+        assert_eq!(
+            reason(&item(r#""currencyCode":"1000""#)),
+            "data.statementItem.currencyCode: a string this SDK does not accept"
+        );
         // Out of jiff's range: jiff's message quotes the number, so it is dropped.
         assert_eq!(
             reason(&item(r#""time":99999999999999"#)),

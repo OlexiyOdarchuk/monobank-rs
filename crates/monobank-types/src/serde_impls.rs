@@ -24,14 +24,16 @@ impl<'de> Deserialize<'de> for Currency {
     /// an alpha-3 code (`"UAH"`) or a number in text (`"980"`), as
     /// [`Currency::from_str`](core::str::FromStr::from_str) reads them.
     ///
-    /// A number that is not in the ISO table is accepted too. A compact binary format
+    /// A number from 1 to 999 that is not in the ISO table is accepted too; 0 and anything
+    /// above 999 are refused, as a number and as text. A compact binary format
     /// (bincode, postcard) gets only the number it was written with: it cannot tell
     /// text from a number, so it is not asked to.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if deserializer.is_human_readable() {
             deserializer.deserialize_any(CurrencyVisitor)
         } else {
-            u16::deserialize(deserializer).map(Currency::new)
+            let code = u16::deserialize(deserializer)?;
+            Currency::try_from(code).map_err(de::Error::custom)
         }
     }
 }
@@ -42,19 +44,21 @@ impl Visitor<'_> for CurrencyVisitor {
     type Value = Currency;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an ISO 4217 currency: a number (980) or text (\"UAH\", \"980\")")
+        f.write_str("an ISO 4217 currency: a number from 1 to 999 (980) or text (\"UAH\", \"980\")")
     }
 
     fn visit_u64<E: de::Error>(self, value: u64) -> Result<Currency, E> {
         u16::try_from(value)
-            .map(Currency::new)
-            .map_err(|_| E::invalid_value(Unexpected::Unsigned(value), &self))
+            .ok()
+            .and_then(Currency::new)
+            .ok_or_else(|| E::invalid_value(Unexpected::Unsigned(value), &self))
     }
 
     fn visit_i64<E: de::Error>(self, value: i64) -> Result<Currency, E> {
         u16::try_from(value)
-            .map(Currency::new)
-            .map_err(|_| E::invalid_value(Unexpected::Signed(value), &self))
+            .ok()
+            .and_then(Currency::new)
+            .ok_or_else(|| E::invalid_value(Unexpected::Signed(value), &self))
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<Currency, E> {
@@ -100,9 +104,9 @@ mod tests {
     fn currency_reads_json_numbers() {
         assert_eq!(currency("980").ok(), Some(Currency::UAH));
         assert_eq!(currency("840").ok(), Some(Currency::USD));
-        assert_eq!(currency("7777").ok(), Some(Currency::new(7777)));
-        assert_eq!(currency("0").ok(), Some(Currency::new(0)));
-        assert_eq!(currency("65535").ok(), Some(Currency::new(65535)));
+        assert_eq!(currency("777").ok(), Currency::new(777));
+        assert_eq!(currency("1").ok(), Currency::new(1));
+        assert_eq!(currency("999").ok(), Some(Currency::XXX));
     }
 
     #[test]
@@ -110,15 +114,24 @@ mod tests {
         assert_eq!(currency(r#""UAH""#).ok(), Some(Currency::UAH));
         assert_eq!(currency(r#""980""#).ok(), Some(Currency::UAH));
         assert_eq!(currency(r#""036""#).ok(), Some(Currency::AUD));
-        assert_eq!(currency(r#""7777""#).ok(), Some(Currency::new(7777)));
+        assert_eq!(currency(r#""36""#).ok(), Some(Currency::AUD));
+        assert_eq!(currency(r#""777""#).ok(), Currency::new(777));
     }
 
     #[test]
     fn currency_rejects_what_is_not_a_currency() {
         for bad in [
+            "0",
+            "-0",
             "-1",
             "-980",
+            "1000",
+            "7777",
+            "65535",
             "65536",
+            // 980 and 1 after a wrap to 16 bits.
+            "66516",
+            "65537",
             "18446744073709551615",
             "980.0",
             "980.5",
@@ -131,6 +144,11 @@ mod tests {
             r#""XYZ""#,
             r#""""#,
             r#""-980""#,
+            r#""0""#,
+            r#""000""#,
+            r#""1000""#,
+            r#""7777""#,
+            r#""980.0""#,
             r#""65536""#,
             r#"" 980""#,
         ] {
@@ -144,7 +162,7 @@ mod tests {
         assert!(
             message.as_deref().is_some_and(|m| m.starts_with(
                 "invalid value: string \"XYZ\", expected an ISO 4217 currency: \
-                 a number (980) or text (\"UAH\", \"980\")"
+                 a number from 1 to 999 (980) or text (\"UAH\", \"980\")"
             )),
             "{message:?}"
         );
@@ -172,8 +190,8 @@ mod tests {
             Some("980")
         );
         assert_eq!(
-            serde_json::to_string(&Currency::new(7777)).ok().as_deref(),
-            Some("7777")
+            serde_json::to_string(&Currency::new(777)).ok().as_deref(),
+            Some("777")
         );
         assert_eq!(
             serde_json::to_string(&Mcc::new(5411)).ok().as_deref(),
@@ -268,21 +286,21 @@ mod tests {
             Currency::deserialize(Compact(980)).ok(),
             Some(Currency::UAH)
         );
-        assert_eq!(
-            Currency::deserialize(Compact(7777)).ok(),
-            Some(Currency::new(7777))
-        );
+        assert_eq!(Currency::deserialize(Compact(777)).ok(), Currency::new(777));
+        for code in [0, 1000, 7777, u16::MAX] {
+            assert!(Currency::deserialize(Compact(code)).is_err(), "{code}");
+        }
         assert_eq!(Mcc::deserialize(Compact(5411)).ok(), Some(Mcc::new(5411)));
     }
 
     proptest! {
         #[test]
         fn any_code_survives_json_and_the_compact_path(code in any::<u16>()) {
+            // `None` for a number that is no code: every way in refuses it alike.
             let currency = Currency::new(code);
-            let json = serde_json::to_string(&currency).expect("serializes");
-            prop_assert_eq!(&json, &code.to_string());
-            prop_assert_eq!(serde_json::from_str::<Currency>(&json).ok(), Some(currency));
-            prop_assert_eq!(Currency::deserialize(Compact(code)).ok(), Some(currency));
+            prop_assert_eq!(serde_json::from_str::<Currency>(&code.to_string()).ok(), currency);
+            prop_assert_eq!(serde_json::from_str::<Currency>(&format!("\"{code}\"")).ok(), currency);
+            prop_assert_eq!(Currency::deserialize(Compact(code)).ok(), currency);
 
             let mcc = Mcc::new(code);
             let json = serde_json::to_string(&mcc).expect("serializes");
@@ -291,10 +309,13 @@ mod tests {
             prop_assert_eq!(Mcc::deserialize(Compact(code)).ok(), Some(mcc));
         }
 
-        // The text form of a code is read as the same currency.
+        // As a number, and as the text of `Display` or of the number.
         #[test]
-        fn any_code_as_json_text_reads_the_same(code in any::<u16>()) {
-            let currency = Currency::new(code);
+        fn what_a_currency_writes_reads_back(code in 1_u16..=999) {
+            let currency = Currency::new(code).expect("a code");
+            let json = serde_json::to_string(&currency).expect("serializes");
+            prop_assert_eq!(&json, &code.to_string());
+            prop_assert_eq!(serde_json::from_str::<Currency>(&json).ok(), Some(currency));
             let as_alpha_or_number = format!("\"{currency}\"");
             let as_number = format!("\"{code}\"");
             prop_assert_eq!(serde_json::from_str::<Currency>(&as_alpha_or_number).ok(), Some(currency));

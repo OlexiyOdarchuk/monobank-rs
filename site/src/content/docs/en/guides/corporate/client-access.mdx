@@ -105,7 +105,8 @@ and 500 rows, so you never write that loop.
 
 A row's `amount` is in the **account's** currency, while its `currency_code` is the
 **operation's**: a payment of 10 USD from a hryvnia card has `amount` in kopecks and
-`currency_code` USD. So `row.amount_in(account.currency_code)` gives the amount as it left
+`currency_code` USD. So `row.amount_in(currency)` with the
+account's own `currency_code` gives the amount as it left
 the account, and `row.operation_amount()` the amount in the operation's currency. Never
 pair `amount` with `currency_code`.
 

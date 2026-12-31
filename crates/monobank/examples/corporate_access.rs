@@ -107,13 +107,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let info = client.client_info(&request_id).await?;
     for account in &info.accounts {
         println!(
-            "{:?} account in {}",
+            "{:?} account in {:?}",
             account.account_type, account.currency_code
         );
     }
     let Some(account) = info.accounts.first() else {
         return Ok(());
     };
+    let currency = account.currency_code.ok_or("the account has no currency")?;
     // Any period: the stream splits it into calls of at most 31 days and 500 rows.
     let from = Timestamp::now() - Duration::from_secs(7 * 24 * 3600);
     let rows = client.statement_stream(&request_id, &account.id, from, None);
@@ -122,7 +123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // `amount` is in the account's currency and `currency_code` is the operation's:
         // `amount_in` pairs the amount with the account's, `operation_amount()` gives
         // the other side.
-        print!("{} {}", row.time, row.amount_in(account.currency_code));
+        print!("{} {}", row.time, row.amount_in(currency));
         match row.operation_amount() {
             Some(operation) => println!(" (operation: {operation})"),
             None => println!(),

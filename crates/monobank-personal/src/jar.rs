@@ -207,9 +207,10 @@ pub struct Jar {
     )]
     pub goal: Option<i64>,
     /// The currency of the jar (`currency`).
+    /// `None` if the answer has none or sends what is no code, such as 0.
     #[serde(
         default,
-        deserialize_with = "crate::wire::readable",
+        deserialize_with = "monobank_core::serde_helpers::readable_or_noted",
         skip_serializing_if = "Option::is_none"
     )]
     pub currency: Option<Currency>,
@@ -288,6 +289,7 @@ pub struct JarPage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jar_goal: Option<i64>,
     /// The currency of the jar (`currency`; this endpoint sends it as text, `"980"`).
+    /// `None` if the answer has none or sends what is no code, such as 0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<Currency>,
     /// Whether the jar takes top-ups (`jarStatus`).
@@ -362,7 +364,10 @@ pub(crate) struct JarPageWire {
     jar_amount: Option<i64>,
     #[serde(default, deserialize_with = "crate::wire::readable")]
     jar_goal: Option<i64>,
-    #[serde(default, deserialize_with = "crate::wire::readable")]
+    #[serde(
+        default,
+        deserialize_with = "monobank_core::serde_helpers::readable_or_noted"
+    )]
     currency: Option<Currency>,
     #[serde(default, deserialize_with = "crate::wire::readable")]
     jar_status: Option<JarStatus>,

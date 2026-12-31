@@ -263,6 +263,18 @@ mod tests {
                 "ccy: a value of the right type that could not be read",
             ),
             (
+                paid_but("980", "1000"),
+                "ccy: a value of the right type that could not be read",
+            ),
+            (
+                paid_but("980", r#""000""#),
+                "ccy: expected an integer, got a string",
+            ),
+            (
+                paid_but("980", r#""1000""#),
+                "ccy: expected an integer, got a string",
+            ),
+            (
                 paid_but(r#""i""#, "[]"),
                 "invoiceId: expected a string, got an array",
             ),
@@ -351,6 +363,7 @@ mod tests {
                 .is_some()
         };
         assert!(read("980"));
+        assert!(!read("1000"));
         assert!(!read("-5"));
         assert!(!read("3000000000"));
     }

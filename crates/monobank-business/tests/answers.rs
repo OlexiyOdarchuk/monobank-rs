@@ -297,9 +297,10 @@ fn a_currency_without_a_minor_unit_gives_no_money() {
     for code in [
         955, 956, 957, 958, 959, 960, 961, 962, 963, 964, 965, 994, 999,
     ] {
+        let currency = Currency::new(code).unwrap();
         assert_eq!(
-            amount.to_money(Currency::new(code)),
-            Err(AmountError::UnknownCurrency(Currency::new(code))),
+            amount.to_money(currency),
+            Err(AmountError::UnknownCurrency(currency)),
             "{code}"
         );
     }

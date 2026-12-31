@@ -508,6 +508,8 @@ mod tests {
                 "amount: expected an integer, got a string",
             ),
             (r#""ccy":980,"#, "", "ccy: missing"),
+            ("980", "0", "ccy: an integer this SDK does not accept"),
+            ("980", "1000", "ccy: an integer this SDK does not accept"),
             (
                 r#""amount":15000"#,
                 r#""amount":15000,"amount":1"#,
