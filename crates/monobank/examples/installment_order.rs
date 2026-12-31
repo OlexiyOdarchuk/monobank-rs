@@ -55,15 +55,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // endregion
 
     // region: confirm
-    // A callback would wake you up; here the state is asked a few times. Hand over the
-    // goods only when the confirmation comes back as SUCCESS.
+    // A callback would wake you up; here the state is asked a few times.
     for _ in 0..10 {
         let state = client.order_state(&created.order_id).await?;
         println!("{}", state.state);
         if state.is_waiting_for_store_confirm() {
+            // The bank's docs have the goods handed over now and the order confirmed after;
+            // here it is confirmed first. If the answer is lost, read the state again.
             let confirmed = client.confirm_order(&created.order_id).await?;
             println!("confirmed: {}", confirmed.state);
-            if confirmed.state.is_success() {
+            if confirmed.is_paid() {
                 println!("Hand over the goods.");
             }
             return Ok(());

@@ -12,16 +12,13 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
+#[path = "support/reports.rs"]
+mod reports;
 mod support;
 
-use std::fmt::{self, Write as _};
-use std::sync::{Arc, Mutex};
-
-use monobank_corporate::{AccessEnd, AuthStatus, Error, RequestId};
+use monobank_corporate::{Error, RequestId};
+use reports::Reports;
 use support::{mount, setup};
-use tracing::field::{Field, Visit};
-use tracing::span::{Attributes, Id, Record};
-use tracing::{Event, Metadata, Subscriber};
 
 /// Every field the spec documents for the two answers, one `{extra}` to report.
 fn answer(extra: &str) -> String {
@@ -33,43 +30,6 @@ fn answer(extra: &str) -> String {
         "gender":"man","inn":"1234567890","passportNumber":"1","passportSeries":"a",
         "phoneNumber":"1","somethingNew":{extra}}}"#
     )
-}
-
-#[derive(Clone, Default)]
-struct Reports(Arc<Mutex<Vec<String>>>);
-
-struct Line(String);
-
-impl Visit for Line {
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        let _ = write!(self.0, " {}={value:?}", field.name());
-    }
-}
-
-impl Subscriber for Reports {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        if event.metadata().target() == "monobank::report" {
-            let mut line = Line(String::new());
-            event.record(&mut line);
-            self.0.lock().unwrap().push(line.0);
-        }
-    }
-
-    fn enter(&self, _: &Id) {}
-
-    fn exit(&self, _: &Id) {}
 }
 
 #[tokio::test]
@@ -106,7 +66,7 @@ async fn client_info_and_mono_id_are_each_checked_without_each_others_fields() {
 }
 
 #[tokio::test]
-async fn an_unreadable_access_end_is_reported_without_its_text() {
+async fn a_status_with_an_unreadable_end_is_reported_without_its_text() {
     let reports = Reports::default();
     let _guard = tracing::subscriber::set_default(reports.clone());
     let (server, client) = setup().await;
@@ -115,23 +75,16 @@ async fn an_unreadable_access_end_is_reported_without_its_text() {
         "GET",
         "/personal/auth/request",
         200,
-        r#"{"validUntil":"soonish"}"#,
+        r#"{"validUntil":"soonish","prolongStatus":"waitDecision"}"#,
     )
     .await;
 
-    let status = client
-        .access_status(&RequestId::new("request"))
-        .await
-        .unwrap();
+    let status = client.access_status(&RequestId::new("request")).await;
 
-    let AuthStatus::Granted(grant) = status else {
-        panic!("{status:?}");
-    };
-    assert_eq!(grant.valid_until, AccessEnd::Unknown("soonish".to_owned()));
+    assert!(matches!(status, Err(Error::Decode(_))), "{status:?}");
     let seen = reports.0.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "{seen:#?}");
     assert!(seen[0].contains("GET /personal/auth/request"), "{seen:?}");
-    assert!(seen[0].contains("validUntil"), "{seen:?}");
     assert!(!seen[0].contains("soonish"), "{seen:?}");
 }
 
@@ -160,28 +113,19 @@ async fn an_unreadable_access_end_leaves_the_next_field_as_it_is() {
     assert!(!seen[0].contains("enum"), "{seen:?}");
 }
 
-/// The warns of reading one page of grants, or the status of one access.
-async fn warns_of(path: &str, body: &str) -> Vec<String> {
+/// The warns of reading one page of grants.
+async fn warns_of_grants(body: &str) -> Vec<String> {
     let reports = Reports::default();
     let _guard = tracing::subscriber::set_default(reports.clone());
     let (server, client) = setup().await;
-    mount(&server, "GET", path, 200, body).await;
-    if path == "/personal/corp/grants" {
-        client.grants(None, None).await.unwrap();
-    } else {
-        client
-            .access_status(&RequestId::new("request"))
-            .await
-            .unwrap();
-    }
+    mount(&server, "GET", "/personal/corp/grants", 200, body).await;
+    client.grants(None, None).await.unwrap();
     reports.0.lock().unwrap().clone()
 }
 
 #[tokio::test]
 async fn an_unreadable_grant_date_is_reported_without_its_text() {
-    let seen = warns_of(
-        "/personal/corp/grants",
-        r#"{"grants":[{"requestIdMask":"a","grantedAt":"yesterday"},{"requestIdMask":"b","grantedAt":null},{"requestIdMask":"c"}]}"#,
+    let seen = warns_of_grants(r#"{"grants":[{"requestIdMask":"a","grantedAt":"yesterday"},{"requestIdMask":"b","grantedAt":null},{"requestIdMask":"c"}]}"#,
     )
     .await;
 
@@ -195,14 +139,11 @@ const NUMBER: &str = "%22got%22%3A%20%7B%22type%22%3A%22integer%22";
 
 #[tokio::test]
 async fn a_number_for_a_time_is_reported_as_a_number() {
-    for (path, body) in [
-        ("/personal/auth/request", r#"{"validUntil":1801389600}"#),
-        (
-            "/personal/corp/grants",
-            r#"{"grants":[{"requestIdMask":"a","grantedAt":1801389601}]}"#,
-        ),
+    for body in [
+        r#"{"grants":[{"requestIdMask":"a","expiresAt":1801389600}]}"#,
+        r#"{"grants":[{"requestIdMask":"a","grantedAt":1801389601}]}"#,
     ] {
-        let seen = warns_of(path, body).await;
+        let seen = warns_of_grants(body).await;
 
         assert_eq!(seen.len(), 1, "{seen:#?}");
         assert!(seen[0].contains(NUMBER), "{seen:?}");

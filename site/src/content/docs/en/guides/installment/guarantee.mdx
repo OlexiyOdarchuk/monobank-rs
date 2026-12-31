@@ -45,9 +45,10 @@ fields does not.
 
 <Example example="monobank/installment_guarantee#totals" />
 
-Amounts are `Money`, so no kopiyka is lost. A row without an amount adds nothing. The answer is
-read up to 32 MiB (about 100 000 operations). An answer without `orders`, or an operation
-without its `order_id`, is `Error::Decode`, not an empty day. A date the SDK cannot read is kept
+Amounts are `Money`, so no kopiyka is lost. A missing amount adds nothing, so the example
+counts the rows that lack one. The answer is read up to 32 MiB (about 100 000 operations). An
+answer without `orders`, or an operation without its `order_id`, without any sum or with a sum
+that cannot be read, is `Error::Decode` for the whole day; the text names the row's number. A date the SDK cannot read is kept
 as text (`BankTime::Unread`).
 
 ## What can go wrong
@@ -56,7 +57,7 @@ as text (`BankTime::Unread`).
 |---|---|
 | `Error::Api` 400 | No letter for this order |
 | `Error::Api` 401 | A wrong signature or store id |
-| `Error::Decode` | Something other than a PDF, such as a proxy's page |
+| `Error::Decode` | Something other than a PDF, such as a proxy's page; for the data, an answer without any field of a letter |
 | The file exists | The program does not overwrite `guarantee-letter.original` or `guarantee.pdf` |
 
 The bank's pages:

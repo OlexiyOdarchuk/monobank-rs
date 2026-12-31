@@ -11,7 +11,7 @@ use monobank_personal::__private::{StatementWalk, check_window};
 use monobank_personal::{AccountId, StatementItem};
 use serde::Serialize;
 
-use crate::access::{AccessRequest, AccessRequestCreated, AuthStatus, Grant, RequestId};
+use crate::access::{AccessEnd, AccessRequest, AccessRequestCreated, AuthStatus, Grant, RequestId};
 use crate::auth::{X_PERMISSIONS, X_REQUEST_ID};
 #[cfg(feature = "blocking")]
 use crate::blocking;
@@ -21,7 +21,7 @@ use crate::client::Client;
 use crate::client_info::{ClientInfo, MonoIdInfo};
 use crate::company::{
     CompanyInfo, CompanyUpdate, GrantRevoked, PubkeyBody, Registration, RegistrationState,
-    RegistrationStatus, Settings, StatusOnly,
+    RegistrationStatus, RenameStatus, Settings, StatusOnly,
 };
 use crate::errors::is_pending;
 use crate::grants::{GrantsAnswer, GrantsShape};
@@ -220,11 +220,14 @@ monobank_core::endpoints! {
     /// - [`Error::Api`]: 400 for an invalid field, an e-mail another application uses,
     ///   or a company not `Approved` or with its key switched off; 403
     ///   ([`KeyRefused`](crate::KeyRefused)); 429.
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::Decode`]: the answer shows nothing of the company. As after the next two,
+    ///   the change may have been made: read [`settings`](Self::settings).
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/corp/update")]
     pub fn update(&self, update: &CompanyUpdate) -> CompanyInfo {
         update.check()?;
-        ApiRequest::post(UPDATE).json(&update.body())?
+        let request = ApiRequest::post(UPDATE).json(&update.body())?;
+        Call::new(request, read_update).with_model_on::<CompanyInfo>(StatusCode::OK)
     }
 
     /// Asks to rename the company. The name is in the agreement, so the owner signs a
@@ -235,6 +238,12 @@ monobank_core::endpoints! {
     /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1rename/post).
     /// Not repeated.
     ///
+    /// `Ok` always has [`CompanyInfo::rename_request`](crate::CompanyInfo::rename_request)
+    /// for `name` with a status: normally [`WaitSign`](crate::RenameStatus::WaitSign) or
+    /// [`Review`](crate::RenameStatus::Review), never a documented one of a refused request,
+    /// whatever its letter case. A status the SDK does not know is
+    /// [`Unknown`](crate::RenameStatus::Unknown), and may be a refusal.
+    ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`]: `name` is empty or longer than 200 characters;
@@ -242,7 +251,14 @@ monobank_core::endpoints! {
     /// - [`Error::Api`]: 400 for a name that is the current one or taken, a rename
     ///   already open, or renaming not available (another client signed the
     ///   agreement); 403 ([`KeyRefused`](crate::KeyRefused)); 429.
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::Decode`]: the answer does not show an open rename request, as the spec says
+    ///   it does. If the request it shows is declined, not signed, cancelled, expired or
+    ///   failed, the error's text says so, and
+    ///   [`Settings::rename_request`](crate::Settings::rename_request) may have the cause.
+    ///   If it shows none, one without a status or one for another name, the request may
+    ///   have been made: read
+    ///   [`settings`](Self::settings).
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`]: it may have been made too.
     #[doc(alias = "/personal/corp/rename")]
     pub fn rename(&self, name: &str) -> CompanyInfo {
         check::text(name, "the company name", 200, true)?;
@@ -250,7 +266,9 @@ monobank_core::endpoints! {
         struct Body<'a> {
             name: &'a str,
         }
-        ApiRequest::post(RENAME).json(&Body { name })?
+        let request = ApiRequest::post(RENAME).json(&Body { name })?;
+        let name = name.to_owned();
+        Call::new(request, move |answer: &Answer<'_>| read_rename(answer, &name)).with_model_on::<CompanyInfo>(StatusCode::OK)
     }
 
     /// Cancels the open rename request, while it waits for the signature or the
@@ -265,10 +283,14 @@ monobank_core::endpoints! {
     ///
     /// - [`Error::Api`]: 400 when there is no rename request to cancel; 403
     ///   ([`KeyRefused`](crate::KeyRefused)).
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::Decode`]: the answer does not show the request as
+    ///   [`Canceled`](crate::RenameStatus::Canceled). As after the next two, it may be
+    ///   cancelled: read [`settings`](Self::settings).
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/corp/rename/cancel")]
     pub fn cancel_rename(&self) -> CompanyInfo {
-        ApiRequest::post(RENAME_CANCEL)
+        Call::new(ApiRequest::post(RENAME_CANCEL), read_rename_cancelled)
+            .with_model_on::<CompanyInfo>(StatusCode::OK)
     }
 
     /// Revokes a client's access: calls with its request id stop working, and its
@@ -286,7 +308,9 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`]: `request_id` is empty or blank; nothing is sent.
     /// - [`Error::Api`]: 400 `grant not found` or `grant is not active`; 403
     ///   ([`KeyRefused`](crate::KeyRefused)); 429.
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::Decode`]: the answer does not name this access. As after the next two, the
+    ///   access may be revoked: ask [`access_status`](Self::access_status).
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/corp/grants/revoke")]
     pub fn revoke_grant(&self, request_id: &RequestId) -> GrantRevoked {
         check_request_id(request_id)?;
@@ -295,9 +319,12 @@ monobank_core::endpoints! {
         struct Body<'a> {
             request_id: &'a str,
         }
-        ApiRequest::post(GRANTS_REVOKE).json(&Body {
+        let request = ApiRequest::post(GRANTS_REVOKE).json(&Body {
             request_id: request_id.as_str(),
-        })?
+        })?;
+        let id = request_id.clone();
+        Call::new(request, move |answer| read_revoked(answer, &id))
+            .with_model_on::<GrantRevoked>(StatusCode::OK)
     }
 
     /// Asks a client for access to their data: returns the link the client opens to
@@ -360,8 +387,9 @@ monobank_core::endpoints! {
     /// text go-monobank-sdk documents from an earlier spec), whatever its case and its
     /// outer or repeated spaces, is [`AuthStatus::Pending`], not an error; every other
     /// 401 is an error, read with [`AccessDenied`](crate::AccessDenied). A 200 is an
-    /// object, `{}` for an access without an end; any other body is
-    /// [`Error::Decode`]. The bank sends no notice when the client
+    /// object with the end, which may have passed (compare it with the current time), or
+    /// `{}` for an access without an end; any other body, and an access status whose fields
+    /// can't be read, is [`Error::Decode`]. The bank sends no notice when the client
     /// declines: polling this is how you learn it. Repeated after a temporary failure.
     ///
     /// # Errors
@@ -369,7 +397,8 @@ monobank_core::endpoints! {
     /// - [`Error::Api`]: 401 `X-Request-Id rejected`, `expired`, `access period
     ///   expired` ([`AccessDenied`](crate::AccessDenied)): ask again with a new request;
     ///   404 `Request not found` (not confirmed within 24 hours, so deleted); 400 when
-    ///   the request belongs to another key; 403 ([`KeyRefused`](crate::KeyRefused)).
+    ///   the request belongs to another key; 403 ([`KeyRefused`](crate::KeyRefused)); a
+    ///   200 with an `errCode` or an `errorDescription`.
     /// - [`Error::InvalidRequest`]: `request_id` is empty or not a valid header.
     /// - [`Error::ResponseTooLarge`]: an answer past 64 KiB, a 401 too (it is read as
     ///   an expected status, to tell the pending one from the others).
@@ -484,12 +513,16 @@ monobank_core::endpoints! {
     ///   control characters; nothing is sent.
     /// - [`Error::Api`]: 404 for an unknown request; 400; 403
     ///   ([`KeyRefused`](crate::KeyRefused)).
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::Decode`], also for an answer with another `requestId`.
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/signature/status")]
     #[doc(alias = "KepSignStatus")]
     pub fn signature_status(&self, request_id: &SignatureRequestId) -> SignatureStatus {
         check_id(request_id.as_str(), "the signing request id")?;
-        ApiRequest::get(SIGNATURE_STATUS).query("requestId", request_id.as_str())
+        let request = ApiRequest::get(SIGNATURE_STATUS).query("requestId", request_id.as_str());
+        let id = request_id.clone();
+        Call::new(request, move |answer| read_signature_status(answer, &id))
+            .with_model_on::<SignatureStatus>(StatusCode::OK)
     }
 
     /// Cancels a signing request: its documents become `canceled` and the deeplink
@@ -530,12 +563,150 @@ fn grants_request(limit: Option<u8>, cursor: Option<&GrantCursor>) -> Result<Api
 
 /// A struct also reads from a list, field by field: an answer whose fields may all be
 /// missing, such as `[]`, would read as an empty one.
-fn require_object(answer: &Answer<'_>, route: &'static str) -> Result<()> {
-    decode_json::<serde_json::Map<String, serde_json::Value>>(Method::GET, route, answer).map(drop)
+fn require_object(method: Method, route: &'static str, answer: &Answer<'_>) -> Result<Object> {
+    decode_json(method, route, answer)
+}
+
+type Object = serde_json::Map<String, serde_json::Value>;
+
+/// The error of an answer that can be read and does not show what the call is for.
+fn unusable(
+    method: Method,
+    route: &'static str,
+    answer: &Answer<'_>,
+    why: &'static str,
+) -> DecodeError {
+    let why = serde::de::Error::custom(why);
+    DecodeError::new(method, route, answer.status(), why, answer.body())
+}
+
+/// The answer of `POST /personal/corp/grants/revoke` about the access `id`.
+fn read_revoked(answer: &Answer<'_>, id: &RequestId) -> Result<GrantRevoked> {
+    require_object(Method::POST, GRANTS_REVOKE, answer)?;
+    let revoked: GrantRevoked = decode_json(Method::POST, GRANTS_REVOKE, answer)?;
+    if revoked.request_id != *id {
+        let why = "the answer is of another access";
+        return Err(unusable(Method::POST, GRANTS_REVOKE, answer, why).into());
+    }
+    Ok(revoked)
+}
+
+/// The answer of `POST /personal/corp/update`: the company, so at least one field of the
+/// spec's `ProviderInfo` that says something.
+fn read_update(answer: &Answer<'_>) -> Result<CompanyInfo> {
+    let fields = require_object(Method::POST, UPDATE, answer)?;
+    let info: CompanyInfo = decode_json(Method::POST, UPDATE, answer)?;
+    // A struct also reads from a list.
+    let object = |name| fields.get(name).is_some_and(serde_json::Value::is_object);
+    let shown = info.status.is_some()
+        || info.description.is_some()
+        || info.contact_person.is_some()
+        || info.phone.is_some()
+        || info.email.is_some()
+        || info.can_rename.is_some()
+        || info.permissions_pending.is_some()
+        || info.permissions_whitelist.is_some()
+        || object("permissionRequest")
+        || object("renameRequest");
+    if !shown {
+        let why = "the answer shows nothing of the company";
+        return Err(unusable(Method::POST, UPDATE, answer, why).into());
+    }
+    Ok(info)
+}
+
+/// The company and the state of its rename request, which the answer must have.
+fn read_rename_request(
+    route: &'static str,
+    answer: &Answer<'_>,
+) -> Result<(CompanyInfo, RenameStatus)> {
+    let fields = require_object(Method::POST, route, answer)?;
+    let info: CompanyInfo = decode_json(Method::POST, route, answer)?;
+    let status = info
+        .rename_request
+        .as_ref()
+        // A struct also reads from a list.
+        .filter(|_| {
+            fields
+                .get("renameRequest")
+                .is_some_and(serde_json::Value::is_object)
+        })
+        .and_then(|request| request.status.clone())
+        .filter(|status| !monobank_core::is_blank(status.as_str()));
+    match status {
+        Some(status) => Ok((info, status)),
+        None => {
+            let why = "the answer shows no rename request with a status";
+            Err(unusable(Method::POST, route, answer, why).into())
+        }
+    }
+}
+
+/// `status` as the spec writes it, whatever the letter case it came in.
+fn rename_state(status: RenameStatus) -> RenameStatus {
+    [
+        RenameStatus::WaitSign,
+        RenameStatus::Review,
+        RenameStatus::SignRejected,
+        RenameStatus::Approved,
+        RenameStatus::Declined,
+        RenameStatus::Canceled,
+        RenameStatus::Expired,
+        RenameStatus::Failed,
+    ]
+    .into_iter()
+    .find(|known| known.as_str().eq_ignore_ascii_case(status.as_str().trim()))
+    .unwrap_or(status)
+}
+
+/// The answer of `POST /personal/corp/rename` to `name`: the company "із відкритим запитом
+/// renameRequest" (with an open one). One that is over without a new name is an error, and
+/// so is one for another name: the field holds the last request, which may be an old one.
+fn read_rename(answer: &Answer<'_>, name: &str) -> Result<CompanyInfo> {
+    let (info, status) = read_rename_request(RENAME, answer)?;
+    let same = info.rename_request.as_ref().is_some_and(|request| {
+        // Spaces the bank may tidy up are not another name.
+        request.name.split_whitespace().eq(name.split_whitespace())
+    });
+    if !same {
+        let why = "the answer does not show a rename request for the name asked for";
+        return Err(unusable(Method::POST, RENAME, answer, why).into());
+    }
+    let note = match rename_state(status) {
+        RenameStatus::Declined => "the bank declined the rename request",
+        RenameStatus::SignRejected => "the owner declined to sign the rename request",
+        RenameStatus::Canceled => "the rename request is cancelled",
+        RenameStatus::Expired => "the rename request expired without a signature",
+        RenameStatus::Failed => "the rename request failed",
+        _ => return Ok(info),
+    };
+    let error = unusable(Method::POST, RENAME, answer, note);
+    Err(error.with_note(note).into())
+}
+
+/// The answer of `POST /personal/corp/rename/cancel`: "renameRequest.status = canceled".
+fn read_rename_cancelled(answer: &Answer<'_>) -> Result<CompanyInfo> {
+    let (info, status) = read_rename_request(RENAME_CANCEL, answer)?;
+    if rename_state(status) != RenameStatus::Canceled {
+        let why = "the answer shows a rename request that is not cancelled";
+        return Err(unusable(Method::POST, RENAME_CANCEL, answer, why).into());
+    }
+    Ok(info)
+}
+
+/// The answer of `GET /personal/signature/status` about the request `id`.
+fn read_signature_status(answer: &Answer<'_>, id: &SignatureRequestId) -> Result<SignatureStatus> {
+    require_object(Method::GET, SIGNATURE_STATUS, answer)?;
+    let status: SignatureStatus = decode_json(Method::GET, SIGNATURE_STATUS, answer)?;
+    if status.request_id != *id {
+        let why = "the answer is of another signing request";
+        return Err(unusable(Method::GET, SIGNATURE_STATUS, answer, why).into());
+    }
+    Ok(status)
 }
 
 fn read_grants_answer(answer: &Answer<'_>) -> Result<GrantsAnswer> {
-    require_object(answer, GRANTS)?;
+    require_object(Method::GET, GRANTS, answer)?;
     decode_json(Method::GET, GRANTS, answer)
 }
 
@@ -581,10 +752,28 @@ fn webhook(url: &str) -> Result<Call<()>> {
 /// texts are [`AuthStatus::Pending`], any other 401 is the error it is.
 fn read_access_status(answer: &Answer<'_>, now: Option<Timestamp>) -> Result<AuthStatus> {
     if answer.status() == StatusCode::OK {
-        // A struct also reads from a list, field by field, and every field of a grant
-        // may be missing: `[]` would be an access without an end.
-        require_object(answer, AUTH_REQUEST)?;
+        let fields = require_object(Method::GET, AUTH_REQUEST, answer)?;
+        let described = match fields.get("errorDescription") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::String(text)) => !monobank_core::is_blank(text),
+            Some(_) => true,
+        };
+        if described {
+            // An error, as with an `errCode`, which every call checks.
+            let error = ApiError::from_answer(Method::GET, AUTH_REQUEST, AUTH_REQUEST, answer, now);
+            return Err(error.into());
+        }
         let grant: Grant = decode_json(Method::GET, AUTH_REQUEST, answer)?;
+        // The spec: `validUntil`, a time, and `prolongStatus`, `waitDecision`; an empty
+        // object for an access without an end (here also with a `null` in their place).
+        let ends = matches!(grant.valid_until, AccessEnd::At(_));
+        let empty = fields.iter().all(|(name, value)| {
+            value.is_null() && matches!(name.as_str(), "validUntil" | "prolongStatus")
+        });
+        if !ends && !empty {
+            let why = "an access status whose fields can't be read";
+            return Err(unusable(Method::GET, AUTH_REQUEST, answer, why).into());
+        }
         return Ok(AuthStatus::Granted(grant));
     }
     let error = ApiError::from_answer(Method::GET, AUTH_REQUEST, AUTH_REQUEST, answer, now);
@@ -615,7 +804,7 @@ fn read_client_info(answer: &Answer<'_>) -> Result<ClientInfo> {
         "passportSeries",
         "phoneNumber",
     ];
-    require_object(answer, CLIENT_INFO)?;
+    require_object(Method::GET, CLIENT_INFO, answer)?;
     let info: ClientInfo = decode_json(Method::GET, CLIENT_INFO, answer)?;
     let empty = info.name.is_empty()
         && info.accounts.is_empty()
@@ -828,6 +1017,9 @@ fn window_request(request_id: &RequestId, account: &AccountId, from: i64, to: i6
 /// When a call fails, send it again (or stop: the rows given out so far are correct):
 /// [`next_call`](Self::next_call) gives the same call until an answer to it is taken.
 ///
+/// A 400 `Value field 'to' out of bounds` to a later call means that the walk reached the
+/// time before the account was opened: there are no older rows, so stop.
+///
 /// ```
 /// use monobank_corporate::{AccountId, RequestId, Timestamp, calls::StatementPager};
 ///
@@ -870,7 +1062,8 @@ impl StatementPager {
     /// # Errors
     ///
     /// [`Error::InvalidRequest`] when `request_id` is empty, has spaces at its ends or
-    /// is not a valid header value; when `to` is before `from`; when `to = None` and
+    /// is not a valid header value; when `from` is at or before 1970-01-01T00:00:00Z; when
+    /// `to` is before `from`; when `to = None` and
     /// `from` is after `now`; or when `from` is more than an hour after `now`.
     pub fn new(
         request_id: &RequestId,

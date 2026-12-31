@@ -1,5 +1,5 @@
 //! The pure `calls` layer: what each call would send, checked against the spec
-//! (`personal.json`, `v250818`), and the spec's examples read by its parse step. No
+//! (`personal.json`, `v261218`), and the spec's examples read by its parse step. No
 //! server: the async client runs the same calls (`tests/personal.rs`, `public.rs`,
 //! `payment.rs` and `jar.rs` check it against a mock server).
 
@@ -174,9 +174,7 @@ fn delete_webhook_posts_an_empty_url() {
 fn create_payment_posts_the_order_and_is_not_retried() {
     let order = PaymentRequest::new(
         ExternalId::new("order-1"),
-        Payee::Card {
-            card: Secret::new(CARD),
-        },
+        Payee::card(Secret::new(CARD)),
         Money::new(15000, Currency::UAH),
         "Оплата",
     );
@@ -202,9 +200,7 @@ fn create_payment_posts_the_order_and_is_not_retried() {
     assert_eq!(created.payment_id.as_str(), "2026121500012345");
     let too_small = PaymentRequest::new(
         ExternalId::new("order-1"),
-        Payee::Card {
-            card: Secret::new(CARD),
-        },
+        Payee::card(Secret::new(CARD)),
         Money::new(99, Currency::UAH),
         "Оплата",
     );

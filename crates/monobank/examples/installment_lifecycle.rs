@@ -135,6 +135,8 @@ async fn sandbox() -> Result<(), Box<dyn std::error::Error>> {
         StoreReturnId::new(format!("return-{}", order)),
         RefundMethod::ToCard,
     );
+    // A status other than `OK` is an error, and the return may still have been accepted:
+    // read `order_data` before sending it again.
     let result = client.return_order(&request).await?;
     println!("return: {}", result.status);
     // endregion
@@ -250,12 +252,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = match command {
         Command::Callback => return serve_callbacks(client).await,
         Command::State(order) => client.order_state(&order).await?,
-        // Confirm only an order that waits for you, and hand over the goods only when
-        // the answer is `SUCCESS`.
+        // Confirm only an order that waits for you: the goods may be handed over before
+        // or right after. After a lost answer read the state.
         Command::Confirm(order) => client.confirm_order(&order).await?,
         Command::Reject(order) => client.reject_order(&order).await?,
-        // Sent once. After an error without an answer, read `order_data` before sending
-        // it again: a repeat could return the money twice.
+        // Sent once. After an error that says the return may have been accepted, read
+        // `order_data` before sending it again: a repeat could return the money twice.
         Command::Return(order, sum, id) => {
             let request = ReturnRequest::new(order, sum, id, RefundMethod::ToCard);
             println!("return: {}", client.return_order(&request).await?.status);
