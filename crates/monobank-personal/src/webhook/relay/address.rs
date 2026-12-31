@@ -160,13 +160,18 @@ pub(crate) fn check_target_url(
 /// have what a target may not: a local address, any port, plain `http`. The caller has
 /// parsed the rest of the URL. The error is the rule, without the URL.
 pub(crate) fn check_ingress_url(raw: &str) -> Result<(), &'static str> {
-    let url = GoUrl::parse(raw).ok_or("it must be an absolute URL with a host")?;
+    const NOT_ABSOLUTE: &str = "it must be an absolute URL with a host";
+    let url = GoUrl::parse(raw).ok_or(NOT_ABSOLUTE)?;
+    if url.scheme.is_empty() || url.opaque || url.host.is_empty() {
+        return Err(NOT_ABSOLUTE);
+    }
     if url.host.ends_with(b":") {
         return Err("the port is empty");
     }
     let (_, port) = split_host_port(&url.host);
-    if port.len() > 1 && port.starts_with(b"0") {
-        return Err("the port must be a number without leading zeros");
+    let number = std::str::from_utf8(port).ok().map(str::parse::<u16>);
+    if !port.is_empty() && (port.starts_with(b"0") || !matches!(number, Some(Ok(_)))) {
+        return Err("the port must be from 1 to 65535, without a leading zero");
     }
     match check_host(&url.host, true) {
         Ok(()) => Ok(()),
@@ -966,6 +971,8 @@ mod tests {
             ("https://example.com:1024/hook", false, Some(false)),
             ("https://example.com:0443/hook", false, Some(false)),
             ("https://example.com:65536/hook", false, Some(false)),
+            ("https://example.com:0/hook", false, Some(false)),
+            ("https://example.com:08443/hook", false, Some(false)),
             ("https://example.com:/hook", false, Some(false)),
             ("https://0x7f.1/hook", false, Some(false)),
             ("https://2130706433/hook", false, Some(false)),
@@ -984,6 +991,9 @@ mod tests {
             ("https://[93.184.216.34]/hook", false, Some(true)),
             ("https://exa_mple.com/hook", false, Some(false)),
             ("https://bücher.example/hook", false, Some(false)),
+            // In lower case these two are ASCII: k and i.
+            ("https://e\u{212a}ample.com/x", false, Some(false)),
+            ("https://\u{130}ngress.example/x", false, Some(false)),
             ("https://%65xample.com/hook", false, Some(true)),
             ("https://-example.com/hook", false, Some(false)),
             ("https://example..com/hook", false, Some(false)),
@@ -1146,42 +1156,61 @@ mod tests {
         )));
     }
 
-    /// NAT64, 6to4 and IPv4-mapped: the same address in another form.
+    /// NAT64, 6to4 and IPv4-mapped: the same address in another form. The rows are those
+    /// of go-monobank-sdk's `TestCheckTargetURL_ingressInAnotherForm`.
     #[test]
     fn the_ingress_is_refused_in_another_form_of_its_address() {
-        const V4: &str = "https://93.184.216.34/hook";
-        for (v6, public) in [
-            ("https://[64:ff9b::5db8:d822]/hook", true),
-            ("https://[2002:5db8:d822::]/hook", true),
-            ("https://[2002:5db8:d822::1]/hook", true),
-            // A target only where private ones are allowed.
-            ("https://[::ffff:93.184.216.34]/hook", false),
-        ] {
-            assert_eq!(check_target_url(v6, "", false).is_ok(), public, "{v6}");
-            for private in [false, true] {
-                let own = |target, ingress| {
-                    let got = check_target_url(target, ingress, private);
-                    got == Err(UrlRefusal::Forbidden("it is the relay's own ingress"))
+        // The host, and whether it may be a target where private ones are not allowed.
+        const SAME: &[(&str, bool)] = &[
+            ("93.184.216.34", true),
+            ("[64:ff9b::5db8:d822]", true), // RFC 6052, section 2.1
+            ("[2002:5db8:d822::]", true),   // RFC 3056, section 2
+            // The rest does not count, as for a forbidden address.
+            ("[2002:5db8:d822:1::1]", true),
+            ("[::ffff:93.184.216.34]", false), // RFC 4291, section 2.5.5.2
+        ];
+        const OTHER: &[&str] = &[
+            "93.184.216.35",
+            "[64:ff9b::5db8:d823]",
+            "[2002:5db8:d823::]",
+            "[::ffff:93.184.216.35]",
+            "[2606:4700::5db8:d822]",
+            "[64:ff9b:1::5db8:d822]",
+            "93-184-216-34.example",
+        ];
+        const OWN: Result<(), UrlRefusal> =
+            Err(UrlRefusal::Forbidden("it is the relay's own ingress"));
+        for (ingress, _) in SAME {
+            let hook = format!("https://{ingress}/mono/hook");
+            for (target, public) in SAME {
+                let check = |rest: &str, private| {
+                    check_target_url(&format!("https://{target}{rest}"), &hook, private)
                 };
-                assert!(own(V4, v6), "{v6} is the ingress, {private}");
-                if public || private {
-                    assert_eq!(check_target_url(v6, "", private), Ok(()), "{v6}");
-                    assert!(own(v6, V4), "{v6} is the target, {private}");
+                assert_eq!(check("/mono/hook", true), OWN, "{target}, {ingress}");
+                assert_eq!(check("/other", true), Ok(()), "{target}, {ingress}");
+                assert_eq!(
+                    check(":8443/mono/hook", true),
+                    Ok(()),
+                    "{target}, {ingress}"
+                );
+                if *public {
+                    assert_eq!(check("/mono/hook", false), OWN, "{target}, {ingress}");
                 }
+                assert_eq!(check("/other", false).is_ok(), *public, "{target}");
             }
-        }
-        for (target, ingress) in [
-            // An ordinary address with the same bits at its end.
-            ("https://[2606:4700::5db8:d822]/hook", V4),
-            (V4, "https://[2606:4700::5db8:d822]/hook"),
-            // Another address, port or path.
-            ("https://[64:ff9b::5db8:d823]/hook", V4),
-            ("https://[2002:5db8:d823::]/hook", V4),
-            ("https://[64:ff9b::5db8:d822]:8443/hook", V4),
-            ("https://[64:ff9b::5db8:d822]/hook2", V4),
-        ] {
-            let got = check_target_url(target, ingress, false);
-            assert_eq!(got, Ok(()), "{target} {ingress}");
+            for other in OTHER {
+                let other = format!("https://{other}/mono/hook");
+                assert_eq!(
+                    check_target_url(&other, &hook, true),
+                    Ok(()),
+                    "{other}, {hook}"
+                );
+                assert_eq!(
+                    check_target_url(&hook, &other, true),
+                    Ok(()),
+                    "{hook}, {other}"
+                );
+            }
         }
     }
 

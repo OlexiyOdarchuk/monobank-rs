@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, header};
-use monobank_core::{Error, InvalidRequest, Result, Secret};
+use monobank_core::{Error, InvalidRequest, Result, Secret, ensure_url_as_written};
 use serde::Serialize;
 use tokio::time::Instant;
 
@@ -331,15 +331,11 @@ impl RelayApi {
         statics: &[Registration],
         clock: Clock,
     ) -> Result<Api> {
-        TargetUrl::parse(&self.ingress_url, true).map_err(|_| {
-            invalid(
-                "relay_api: the ingress URL must be an absolute URL with a host, without a \
-                 user name, password or fragment, and with nothing a parser reads otherwise, \
-                 such as spaces or `..`",
-            )
-        })?;
         check_ingress_url(&self.ingress_url)
             .map_err(|rule| invalid(format!("relay_api: the ingress URL: {rule}")))?;
+        ensure_url_as_written(&self.ingress_url, "relay_api: the ingress URL")?;
+        TargetUrl::parse(&self.ingress_url, true)
+            .map_err(|_| invalid("relay_api: the ingress URL must be an http or https URL"))?;
         if self.max_keys == 0 {
             return Err(invalid("relay_api: max_keys must be at least 1"));
         }

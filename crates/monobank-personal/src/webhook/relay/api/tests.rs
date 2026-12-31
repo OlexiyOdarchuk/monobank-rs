@@ -2,6 +2,7 @@
 //! and the contract agreed with go-monobank-sdk (#231, its "HTTP API" docs), whose tests
 //! these follow case by case.
 
+mod addresses;
 mod interop;
 mod parity;
 

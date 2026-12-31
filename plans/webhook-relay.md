@@ -629,7 +629,7 @@ For targets registered over HTTP and adopted targets, and for their validation `
   in the path. Otherwise `400 BAD_REQUEST`. A stored target that breaks it is held back.
   Static targets and the ingress URL are checked by it when the receiver is built.
 - The ingress URL's host and port are written as for targets added over HTTP: an IP address
-  in canonical form, a name in ASCII or its `xn--` form, a port without leading zeros;
+  in canonical form, a name in ASCII or its `xn--` form, a port from 1 to 65535 without a leading zero;
   otherwise the relay is not built, with an error that names the rule (agreed with
   go-monobank-sdk on 2026-12-31). A local address, any port and `http` are allowed in it.
   An IPv6 address with an IPv4 one in it (NAT64, 6to4, IPv4-mapped) is the same address in
