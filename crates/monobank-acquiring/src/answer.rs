@@ -104,6 +104,16 @@ pub(crate) struct ListBody<T> {
     pub(crate) list: Vec<T>,
 }
 
+/// Refuses a page without `rows` beside an `errCode`: the core's rule
+/// ([`ApiError::is_refusal`](monobank_core::ApiError::is_refusal)) takes the numbers of the
+/// paging for data. As the page is unreadable then, the call ends with the bank's error.
+pub(crate) fn page_of<T>(rows: Vec<T>, err_code: Option<&str>) -> Result<Vec<T>, &'static str> {
+    if rows.is_empty() && err_code.is_some() && !is_probing() {
+        return Err("an error in place of a page");
+    }
+    Ok(rows)
+}
+
 /// A call whose answer is a [`ListBody`].
 pub(crate) fn list<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<Vec<T>> {
     json(request).map(|body: ListBody<T>| body.list)
@@ -154,7 +164,23 @@ where
     Ok(value)
 }
 
-/// An RFC 3339 time, or `None` for a missing, empty or unreadable one.
+/// Whether a date is in the year 1: some servers write "no date" as
+/// `0001-01-01T00:00:00Z`. A precaution, not seen from the bank: read as a date, it would
+/// make two payments one for `reconcile`.
+fn is_no_date(text: &str) -> bool {
+    text.trim_start().starts_with("0001-")
+}
+
+/// [`text`] for a date kept as the bank wrote it; one in the year 1 is `None`.
+pub(crate) fn date_text<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let date: Option<String> = text(deserializer)?;
+    Ok(date.filter(|date| !is_no_date(date)))
+}
+
+/// An RFC 3339 time, or `None` for a missing, empty or unreadable one and for one in the
+/// year 1.
 pub(crate) fn date<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Timestamp>, D::Error> {
@@ -162,7 +188,7 @@ pub(crate) fn date<'de, D: Deserializer<'de>>(
         return Ok(None);
     };
     let text = value.as_str().unwrap_or_default();
-    let time = text.parse().ok();
+    let time = text.parse().ok().filter(|_| !is_no_date(text));
     if time.is_none() && !text.is_empty() {
         // For the report of undocumented behaviour, without the value.
         note_unknown_unshown(text);

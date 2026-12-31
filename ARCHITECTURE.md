@@ -2136,8 +2136,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   a nested part that is (`paymentInfo`, `summary`, `pagination`) is `None`, so an odd detail
   does not lose the id of a payment. `src/answer.rs` has the readers.
   An `errCode` in a 200 follows core's rule ("Failure behaviour"), except that a decode
-  error with the id of what was made keeps it. For a write without an answer a 204 is a
-  success too. An empty text is no data, and 0 is no currency.
+  error with the id of what was made keeps it, and that a page of subscriptions or charges
+  without rows is an error beside a code, whatever its `pagination` says. For a write without an answer a 204 is a
+  success too. An empty text is no data, 0 is no currency, and a date in the
+  year 1 is no date (a precaution: some servers write "no date" so, the bank was not seen
+  to; two such payments would be one for `reconcile`).
   Requests: a basket given without the builder is refused only for a line that
   cannot be right (the bank does not say that it compares the lines with the amount), a `webHookUrl`,
   `chargeUrl` or `statusUrl` goes through `ensure_url_as_written`, and an address the

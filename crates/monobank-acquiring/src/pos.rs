@@ -150,14 +150,14 @@ pub struct PosRefund {
     /// When it was created (`createTime`).
     #[serde(
         default,
-        deserialize_with = "crate::answer::text",
+        deserialize_with = "crate::answer::date_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub create_time: Option<String>,
     /// When it last changed (`modifyTime`).
     #[serde(
         default,
-        deserialize_with = "crate::answer::text",
+        deserialize_with = "crate::answer::date_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub modify_time: Option<String>,

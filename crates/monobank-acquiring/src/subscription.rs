@@ -328,7 +328,7 @@ pub struct Subscription {
     /// The date of the first charge (`startDate`).
     #[serde(
         default,
-        deserialize_with = "crate::answer::text",
+        deserialize_with = "crate::answer::date_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub start_date: Option<String>,
@@ -336,7 +336,7 @@ pub struct Subscription {
     /// and their samples set it on an active subscription.
     #[serde(
         default,
-        deserialize_with = "crate::answer::text",
+        deserialize_with = "crate::answer::date_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub end_date: Option<String>,
@@ -356,7 +356,7 @@ pub struct Subscription {
     /// The date of the next charge (`nextChargeDate`).
     #[serde(
         default,
-        deserialize_with = "crate::answer::text",
+        deserialize_with = "crate::answer::date_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub next_charge_date: Option<String>,
@@ -561,7 +561,7 @@ pub struct SubscriptionPayment {
     /// [`charged_at_timestamp`](Self::charged_at_timestamp).
     #[serde(
         default,
-        deserialize_with = "crate::answer::text",
+        deserialize_with = "crate::answer::date_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub charged_at: Option<String>,
@@ -585,18 +585,36 @@ impl SubscriptionPayment {
 
 /// A page of charges, from [`Client::subscription_payments`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SubscriptionPaymentsBody")]
 #[non_exhaustive]
 pub struct SubscriptionPayments {
     /// The charges (`payments`).
-    #[serde(deserialize_with = "crate::answer::null_as_default")]
     pub payments: Vec<SubscriptionPayment>,
     /// Paging (`pagination`).
-    #[serde(
-        default,
-        deserialize_with = "crate::answer::nested",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pagination: Option<Pagination>,
+}
+
+/// [`SubscriptionPayments`] as the bank sends it, with the code of an error in its place.
+#[derive(Deserialize)]
+struct SubscriptionPaymentsBody {
+    #[serde(deserialize_with = "crate::answer::null_as_default")]
+    payments: Vec<SubscriptionPayment>,
+    #[serde(default, deserialize_with = "crate::answer::nested")]
+    pagination: Option<Pagination>,
+    #[serde(default, rename = "errCode", deserialize_with = "crate::answer::text")]
+    err_code: Option<String>,
+}
+
+impl TryFrom<SubscriptionPaymentsBody> for SubscriptionPayments {
+    type Error = &'static str;
+
+    fn try_from(body: SubscriptionPaymentsBody) -> core::result::Result<Self, Self::Error> {
+        Ok(Self {
+            payments: answer::page_of(body.payments, body.err_code.as_deref())?,
+            pagination: body.pagination,
+        })
+    }
 }
 
 /// Which subscriptions [`Client::subscriptions`] reads.
@@ -667,28 +685,28 @@ pub struct SubscriptionListItem {
     /// When it starts (`startDate`).
     #[serde(
         default,
-        deserialize_with = "crate::answer::text",
+        deserialize_with = "crate::answer::date_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub start_date: Option<String>,
     /// When it was created (`created`).
     #[serde(
         default,
-        deserialize_with = "crate::answer::text",
+        deserialize_with = "crate::answer::date_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub created: Option<String>,
     /// The date of the next charge (`nextChargeDate`).
     #[serde(
         default,
-        deserialize_with = "crate::answer::text",
+        deserialize_with = "crate::answer::date_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub next_charge_date: Option<String>,
     /// When it ends (`endDate`).
     #[serde(
         default,
-        deserialize_with = "crate::answer::text",
+        deserialize_with = "crate::answer::date_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub end_date: Option<String>,
@@ -733,18 +751,36 @@ impl SubscriptionListItem {
 
 /// A page of subscriptions, from [`Client::subscriptions`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SubscriptionListBody")]
 #[non_exhaustive]
 pub struct SubscriptionList {
     /// The subscriptions (`list`).
-    #[serde(default, deserialize_with = "crate::answer::null_as_default")]
     pub list: Vec<SubscriptionListItem>,
     /// Paging (`pagination`).
-    #[serde(
-        default,
-        deserialize_with = "crate::answer::nested",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pagination: Option<Pagination>,
+}
+
+/// [`SubscriptionList`] as the bank sends it, with the code of an error in its place.
+#[derive(Deserialize)]
+struct SubscriptionListBody {
+    #[serde(default, deserialize_with = "crate::answer::null_as_default")]
+    list: Vec<SubscriptionListItem>,
+    #[serde(default, deserialize_with = "crate::answer::nested")]
+    pagination: Option<Pagination>,
+    #[serde(default, rename = "errCode", deserialize_with = "crate::answer::text")]
+    err_code: Option<String>,
+}
+
+impl TryFrom<SubscriptionListBody> for SubscriptionList {
+    type Error = &'static str;
+
+    fn try_from(body: SubscriptionListBody) -> core::result::Result<Self, Self::Error> {
+        Ok(Self {
+            list: answer::page_of(body.list, body.err_code.as_deref())?,
+            pagination: body.pagination,
+        })
+    }
 }
 
 #[derive(Serialize)]

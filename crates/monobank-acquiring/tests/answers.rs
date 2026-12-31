@@ -663,6 +663,29 @@ fn a_refusal_in_place_of_an_answer_is_an_error() {
         calls::t2p_payment_status(&ExternalPaymentId::new("e")),
         r#"{"errCode":"X","status":"","bank":" "}"#,
     );
+    // The numbers of the paging are no data either.
+    for paging in [
+        "null",
+        r#"{"totalPages":0}"#,
+        r#"{"totalPages":3,"totalElements":0}"#,
+    ] {
+        for rows in ["[]", "null"] {
+            empty(
+                calls::subscriptions(&SubscriptionListQuery::new(since())),
+                &format!(r#"{{"errCode":"X","list":{rows},"pagination":{paging}}}"#),
+            );
+            empty(
+                calls::subscription_payments(&charges),
+                &format!(r#"{{"errCode":"X","payments":{rows},"pagination":{paging}}}"#),
+            );
+        }
+    }
+    let page = read(
+        calls::subscriptions(&SubscriptionListQuery::new(since())),
+        r#"{"errCode":"","list":[],"pagination":{"totalPages":0}}"#,
+    )
+    .unwrap();
+    assert!(page.list.is_empty() && page.pagination.is_some());
     // Without a code an empty answer is what it says, and with data it keeps them.
     for body in [r#"{"list":[]}"#, r#"{"errCode":"","list":null}"#] {
         let rows = read(calls::statement(&StatementQuery::since(since())), body).unwrap();
@@ -764,4 +787,64 @@ fn an_empty_text_and_a_zero_currency_are_no_data() {
         calls::fiscal_checks(&id()),
         r#"{"checks":[{"id":"c","type":"sale","status":""}]}"#,
     );
+}
+
+/// Some servers write "no date" as the first day of the year 1. Not seen from the bank: a
+/// precaution.
+#[test]
+fn a_date_in_the_year_1_is_no_date() {
+    let statement = |date: &str| {
+        let row = format!(
+            r#"{{"invoiceId":"a","status":"success","amount":100,"ccy":980,"date":"{date}",
+                "cancelList":[{{"amount":1,"ccy":980,"date":"{date}"}}]}}"#
+        );
+        let body = format!(r#"{{"list":[{row},{row}]}}"#);
+        read(calls::statement(&StatementQuery::since(since())), &body).unwrap()
+    };
+    for date in [
+        "0001-01-01T00:00:00Z",
+        "0001-01-01T00:00:00+02:02",
+        "0001-12-31T23:59:59Z",
+    ] {
+        let rows = statement(date);
+        assert_eq!(rows[0].date, None, "{date}");
+        assert_eq!(rows[0].cancel_list[0].date, None, "{date}");
+    }
+    let rows = statement("2026-01-01T00:00:00Z");
+    assert_eq!(rows[0].date, Some(since()));
+
+    // The dates kept as text too.
+    let page = read(
+        calls::subscriptions(&SubscriptionListQuery::new(since())),
+        r#"{"list":[{"subscriptionId":"s","status":"active","amount":1,"ccy":980,
+            "startDate":"2026-01-01","endDate":"0001-01-01T00:00:00Z","nextChargeDate":"0001-01-01"}]}"#,
+    )
+    .unwrap();
+    let item = &page.list[0];
+    assert_eq!(item.start_date.as_deref(), Some("2026-01-01"));
+    assert_eq!((&item.end_date, &item.next_charge_date), (&None, &None));
+}
+
+/// Else two such payments would be one, read twice.
+#[cfg(feature = "std")]
+#[test]
+fn paid_rows_dated_in_the_year_1_are_not_merged() {
+    use monobank_acquiring::reconcile::{LocalPayment, MismatchKind, reconcile};
+
+    let known =
+        std::collections::HashMap::from([(InvoiceId::new("a"), LocalPayment::new(uah(100)))]);
+    let kinds = |date: &str| -> Vec<MismatchKind> {
+        let row = format!(
+            r#"{{"invoiceId":"a","status":"success","amount":100,"ccy":980,"date":"{date}"}}"#
+        );
+        let body = format!(r#"{{"list":[{row},{row}]}}"#);
+        let rows = read(calls::statement(&StatementQuery::since(since())), &body).unwrap();
+        let found = reconcile(&rows, &known).mismatches;
+        found.into_iter().map(|m| m.kind).collect()
+    };
+    assert_eq!(
+        kinds("0001-01-01T00:00:00Z"),
+        [MismatchKind::Extra { remote: uah(100) }]
+    );
+    assert_eq!(kinds("2026-01-01T00:00:00Z"), []);
 }

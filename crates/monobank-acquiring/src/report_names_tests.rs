@@ -59,6 +59,8 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
         crate::wallet::WalletBody,
         // Not `webhook::key::PubKeyAnswer`: its one field is a PEM key, which no
         // candidate value is, and there is nothing after or inside it to walk.
+        // Not `subscription::SubscriptionPaymentsBody`, `subscription::SubscriptionListBody`:
+        // the two pages above are read through them.
     );
     assert!(
         outside.is_empty(),

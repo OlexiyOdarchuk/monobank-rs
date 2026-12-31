@@ -16,6 +16,8 @@
   ones and older holds, a second paid row is `MismatchKind::Extra`, and a refund that stands
   only on an explained row is a mismatch. The order of the rows does not matter.
   Rows without a date are never taken for copies of one row.
+- A date in the year 1 (`0001-01-01T00:00:00Z`, how some servers write "no date") in an
+  acquiring answer is `None`. A precaution: the bank was not seen to send it.
 - `create_invoice`, `payment_direct` and `wallet_payment` refuse a basket line that cannot
   be right, also in a basket given without `Basket`: no name, a quantity of 0, a negative
   price, a `total` that is not quantity times price. Only `Basket::build` checks that the
@@ -24,7 +26,7 @@
   address that a URL parser reads another way than it is written.
 - An `errCode` in a 200 answer of acquiring is `Error::Api`, also for the calls without an
   answer body (`remove_invoice`, `delete_card`, `cancel_subscription` and the like), which
-  took it for a success, and beside an empty or missing list, which read as "no rows". For
+  took it for a success, and beside an empty or missing list (with paging too), which read as "no rows". For
   these calls and `pos_cancel` a 204 is a success too.
 - An empty text in an acquiring answer is `None`, and so is a currency of 0; where the
   currency is required, 0 is a decode error. A `fee` or `agentFee` that cannot be read no
