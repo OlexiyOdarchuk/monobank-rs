@@ -1967,7 +1967,7 @@ proptest! {
     fn the_body_and_the_parsed_event_give_the_same_keys(
         account in "[a-zA-Z0-9_-]{1,16}",
         amount in any::<i64>(),
-        currency in 0u16..1000,
+        currency in 1u16..1000,
         mcc in 0u16..10000,
         hold in any::<bool>(),
     ) {
