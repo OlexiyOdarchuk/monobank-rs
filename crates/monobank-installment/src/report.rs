@@ -30,9 +30,9 @@ const MAX_REPORT_BYTES: usize = 32 * 1024 * 1024;
 
 /// One operation of the daily report (`orders[]`).
 ///
-/// A sum or an id that cannot be read, or a row with none of the three sums, fails the report. Any other field that cannot be read
-/// is `None` (a date keeps its text), so one odd field does not lose the day; a number in a
-/// string and a text sent as a number are read.
+/// A sum or an id that cannot be read, or a row with none of the three sums, fails the
+/// report. Any other field that cannot be read is `None` (a date keeps its text), so one odd
+/// field does not lose the day; a number in a string and a text sent as a number are read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ReportOrder {
@@ -143,9 +143,9 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the credentials cannot
     ///   be sent; nothing sent.
     /// - [`Error::Decode`](crate::Error::Decode): also an answer without `orders`, or an
-    ///   operation without its `order_id` without any sum or with a sum
-    ///   that cannot be read (the text names the row's number); the list is then unusable, which does not
-    ///   mean that the day had none. A day without operations is expected to come as
+    ///   operation without its `order_id`, without any sum or with a sum that cannot be
+    ///   read (the text names the row's number); the list is then unusable, which does
+    ///   not mean that the day had none. A day without operations is expected to come as
     ///   `"orders":[]`; the bank's real answer for such a day has not been seen.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).

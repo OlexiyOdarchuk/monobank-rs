@@ -248,7 +248,7 @@ for row in &rows {
 }
 let totals = totals(&rows)?;
 println!(
-    "{} operations, transferred {}, commission {}",
-    totals.rows, totals.transferred, totals.commission
+    "{} operations ({} without an amount), transferred {}, commission {}",
+    totals.rows, totals.incomplete, totals.transferred, totals.commission
 );
 ```
