@@ -362,6 +362,8 @@ endpoints! {
     ///   [`description`](crate::ApiError::description) says why); 403 for a wrong
     ///   token or a token without the right to pay; 406. A 5xx: the bank may have the
     ///   payment, see above.
+    ///   A 200 with an `errCode` is this error too: the payment may exist, and
+    ///   [`ApiError::id`](crate::ApiError::id) names it if the bank sent its id.
     /// - [`Error::Decode`](crate::Error::Decode): the answer has no payment id, or a
     ///   blank one (an empty body included). The bank may have the payment: see above.
     /// - [`Error::Transport`](crate::Error::Transport),
@@ -442,7 +444,7 @@ endpoints! {
         let request = ApiRequest::post(PREPARE)
             .json(payment)?
             .idempotency_key(key.clone());
-        Call::json(request)
+        Call::json(request).with_answer_id("id")
     }
 
     /// The state of a prepared payment, by the bank's id.

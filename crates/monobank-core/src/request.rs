@@ -125,6 +125,9 @@ pub struct ApiRequest {
     /// The call's own words for an outcome left unknown.
     change_note: Option<&'static str>,
     pub(crate) repeat_404: Option<Repeat404>,
+    /// Where a success has the bank's id of what the call made
+    /// ([`Call::with_answer_id`](crate::Call::with_answer_id)).
+    pub(crate) answer_id: Option<&'static str>,
 }
 
 impl fmt::Debug for ApiRequest {
@@ -173,6 +176,7 @@ impl ApiRequest {
             changes: false,
             change_note: None,
             repeat_404: None,
+            answer_id: None,
         }
     }
 
@@ -559,7 +563,12 @@ impl ApiRequest {
         now: Option<jiff::Timestamp>,
     ) -> ApiError {
         let path = self.path().unwrap_or_else(|_| String::from(self.route));
-        let error = ApiError::from_answer(self.method, self.route, &path, answer, now);
+        let mut error = ApiError::from_answer(self.method, self.route, &path, answer, now);
+        if let Some(field) = self.answer_id
+            && answer.status().is_success()
+        {
+            error = error.with_id_from(field, answer.body());
+        }
         match self.note_for(answer.status()) {
             Some(note) => error.with_note(note),
             None => error,

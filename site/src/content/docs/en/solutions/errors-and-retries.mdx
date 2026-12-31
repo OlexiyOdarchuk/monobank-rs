@@ -51,6 +51,7 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `is_edge_block()` | HTTP 403 with a page instead of an API answer: `Content-Type: text/html`, or a body that is neither empty nor JSON. Repeated requests can extend an IP block that typically lasts about a day. Stop calls from this address. One corp-api developer also reported a 403 HTML page with a missing `User-Agent`. Check that proxies preserve the SDK's `monobank-rs/<version>` header. |
 | `is_vpn_blocked()` | HTTP 400 with `VPN_BLOCKED`. Developers reported this on personal and acquiring calls from hosts the bank treated as proxies or hosting platforms, including Apps Script, Cloudflare Workers and Hetzner. Stop retries and try another network. The SDK never retries either block. |
 | `retry_after()` | How long the bank asked you to wait, at most 24 hours (a longer wait is shown as 24 hours). |
+| `id()` | The id of what the call made, when the bank refused with a success status but sent the id too. See [below](#reading-a-transporterror). |
 | `trace_id()` | Installment sends one; give it to the bank's support. The error's text has it too. |
 
 Which code each API sends, the tables of acquiring's and corp-api's codes, and the
@@ -79,9 +80,15 @@ succeeds with an empty body, but not when the body broke off before a complete J
 what is lost may be a refusal, so the error is `Transport` with `is_body()`.
 
 The bank can also refuse with a success status and an `errCode`. That is `Error::Api` with
-that status, whatever else the answer has. Only acquiring's invoices and the answers to
-its calls that create something or move money may have an `errCode` beside their data: a
-failed invoice says so why it failed.
+that status, whatever else the answer has. Only acquiring's `invoice_status`,
+`sync_payment`, `payment_direct` and `wallet_payment` read an `errCode` beside their data,
+into `err_code`: a failed payment says so why it failed.
+
+Such a refusal of a call that creates something does not prove that nothing was made. If the
+bank sent an id beside the code (of an invoice, a payment, a salary registry, an installment
+order), `ApiError::id()` has it: read the state by it before you repeat the call. The SDK
+keeps the ids of an access request (`tokenRequestId`) and of a monoКЕП signing request
+(`requestId`) out of the error's text; they are only in `ApiError::body()`, so do not log it.
 
 Timeouts and the proxy are settings of the client builder: `timeout` (one attempt, 60 s by
 default), `connect_timeout` (10 s), `proxy("http://host:port")` (without it the

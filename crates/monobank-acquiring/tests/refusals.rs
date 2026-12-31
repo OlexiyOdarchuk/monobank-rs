@@ -4,7 +4,8 @@
 #![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
-    reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
+    clippy::panic,
+    reason = "helpers outside #[test] functions: clippy.toml allows these only inside them"
 )]
 
 use jiff::Timestamp;
@@ -141,62 +142,86 @@ fn a_failed_payment_with_a_code_is_read() {
     }
 }
 
-/// The writes that make something, or move money: beside a code the answer is read, so what
-/// was made is not lost, and an answer without its data is still the refusal.
+/// The calls that charge a card explain a payment by its code: beside a code the answer is
+/// read, and an answer without its data is still the refusal.
 #[test]
-fn a_write_with_a_code_keeps_the_id_of_what_was_made() {
-    fn check<T: std::fmt::Debug>(call: impl Fn() -> Result<Call<T>>, id: &str) {
+fn a_charge_with_a_code_is_read() {
+    fn check<T: std::fmt::Debug>(call: impl Fn() -> Result<Call<T>>) {
         for body in [
             r#"{"errCode":"X","message":"no"}"#,
             r#"{"errCode":"X","message":"no","statusCode":400}"#,
         ] {
             let result = finish(call(), body);
             assert!(
-                matches!(&result, Err(Error::Api(e)) if e.code() == Some("X")),
+                matches!(&result, Err(Error::Api(e)) if e.code() == Some("X") && e.id().is_none()),
                 "{body}: {result:?}"
             );
         }
-        let body = format!(r#"{{"errCode":"X","message":"no","{id}":"made-1"}}"#);
-        let result = finish(call(), &body);
+        let body = r#"{"errCode":"X","message":"no","invoiceId":"made-1"}"#;
+        let result = finish(call(), body);
         assert!(
             matches!(&result, Err(Error::Decode(e)) if e.id() == Some("made-1")),
             "{body}: {result:?}"
         );
     }
-    let invoice = InvoiceId::new("i");
-    check(
-        || calls::create_invoice(&InvoiceRequest::new(uah(4200))),
-        "invoiceId",
-    );
-    check(
-        || calls::cancel_invoice(&CancelRequest::full(invoice.clone())),
-        "invoiceId",
-    );
-    check(
-        || calls::finalize_invoice(&FinalizeRequest::new(invoice.clone(), 3000)),
-        "invoiceId",
-    );
-    check(|| calls::payment_direct(&direct()), "invoiceId");
-    check(|| calls::sync_payment(&sync()), "invoiceId");
-    check(|| calls::wallet_payment(&wallet_payment()), "invoiceId");
-    let subscription = SubscriptionRequest::new(uah(9900), Interval::months(1));
-    check(
-        || calls::create_subscription(&subscription),
-        "subscriptionId",
-    );
+    check(|| calls::payment_direct(&direct()));
+    check(|| calls::sync_payment(&sync()));
+    check(|| calls::wallet_payment(&wallet_payment()));
 
-    // Whole answers.
+    let body = r#"{"errCode":59,"invoiceId":"made-1","status":"failure"}"#;
+    for call in [
+        calls::payment_direct(&direct()),
+        calls::wallet_payment(&wallet_payment()),
+    ] {
+        let result = finish(call, body).unwrap();
+        assert_eq!(result.err_code.as_deref(), Some("59"));
+        assert!(format!("{result:?}").contains(r#"err_code: Some("59")"#));
+    }
+}
+
+/// Every other call that makes something or moves money: a code is a refusal, also beside a
+/// whole answer, and the error names what was made.
+#[test]
+fn a_refused_write_names_what_was_made() {
+    fn check<T: std::fmt::Debug>(call: impl Fn() -> Result<Call<T>>, field: &str, data: &str) {
+        let refusal = finish(
+            call(),
+            &format!(r#"{{"errCode":"X","errText":"no",{data}}}"#),
+        );
+        let Err(Error::Api(e)) = refusal else {
+            panic!("{data}: {refusal:?}");
+        };
+        assert_eq!((e.code(), e.id()), (Some("X"), Some("made-1")), "{data}");
+        let text = e.to_string();
+        let end = format!("; the answer has {field} made-1");
+        assert!(text.contains(" may ") && text.ends_with(&end), "{text}");
+
+        // The same answer without a code is one, or names what was made too.
+        match finish(call(), &format!("{{{data}}}")) {
+            Ok(_) => {}
+            Err(Error::Decode(e)) => assert_eq!(e.id(), Some("made-1"), "{data}"),
+            Err(e) => panic!("{data}: {e:?}"),
+        }
+    }
+    let invoice = InvoiceId::new("i");
     let page = r#""pageUrl":"https://pay.mbnk.biz/x""#;
-    let body = format!(r#"{{"errCode":"X","invoiceId":"made-1",{page}}}"#);
-    let created = finish(
-        calls::create_invoice(&InvoiceRequest::new(uah(4200))),
-        &body,
-    );
-    assert_eq!(created.unwrap().invoice_id.as_str(), "made-1");
-    let body = format!(r#"{{"errCode":"X","subscriptionId":"made-1",{page}}}"#);
-    let created = finish(calls::create_subscription(&subscription), &body);
-    assert_eq!(created.unwrap().subscription_id.as_str(), "made-1");
-    let key = || calls::monopay_import_key(&MonopayKeyImport::new("LS0t").name("shop"));
-    let body = r#"{"errCode":"X","result":{"keyId":"made-1"}}"#;
-    assert_eq!(finish(key(), body).unwrap().as_str(), "made-1");
+    let subscription = SubscriptionRequest::new(uah(9900), Interval::months(1));
+    let id = r#""invoiceId":"made-1""#;
+    for data in [id, &format!("{id},{page}")] {
+        let create = || calls::create_invoice(&InvoiceRequest::new(uah(4200)));
+        check(create, "invoiceId", data);
+    }
+    for data in [id, &format!(r#"{id},"status":"processing""#)] {
+        let cancel = || calls::cancel_invoice(&CancelRequest::full(invoice.clone()));
+        check(cancel, "invoiceId", data);
+        let finalize = || calls::finalize_invoice(&FinalizeRequest::new(invoice.clone(), 3000));
+        check(finalize, "invoiceId", data);
+    }
+    let id = r#""subscriptionId":"made-1""#;
+    for data in [id, &format!("{id},{page}")] {
+        let create = || calls::create_subscription(&subscription);
+        check(create, "subscriptionId", data);
+    }
+    let import = || calls::monopay_import_key(&MonopayKeyImport::new("LS0t").name("shop"));
+    check(import, "result.keyId", r#""result":{"keyId":"made-1"}"#);
 }

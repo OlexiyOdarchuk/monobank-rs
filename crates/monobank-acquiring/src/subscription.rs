@@ -784,7 +784,8 @@ monobank_core::endpoints! {
     /// the subscription may exist: look for it in the list
     /// ([`subscriptions`](Client::subscriptions)) before you make another. The buyer never got
     /// its page, so it charges nobody; [remove](Client::remove_subscription) it. An id in the
-    /// error ([`DecodeError::id`](crate::DecodeError::id)) names it.
+    /// error ([`DecodeError::id`](crate::DecodeError::id), [`ApiError::id`](crate::ApiError::id))
+    /// names it.
     ///
     /// # Errors
     ///
