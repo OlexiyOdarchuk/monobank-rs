@@ -264,6 +264,10 @@ impl Client {
     /// by more than the hour, newer rows are left out without an error. Nothing is
     /// fetched until it is polled, and dropping it stops it.
     ///
+    /// To go on later, start the next stream at `to`, or at the time just before the
+    /// first poll if that is earlier or `to` is `None`; not at the second after it, as a
+    /// row may still come in that second. Skip the rows you already have.
+    ///
     /// # Errors
     ///
     /// An error is the stream's last item; the rows before it are correct.
@@ -286,7 +290,7 @@ impl Client {
     /// let rows = client.statement_stream(&id, &AccountId::default_account(), from, None);
     /// let mut rows = std::pin::pin!(rows);
     /// while let Some(row) = rows.try_next().await? {
-    ///     println!("{} {}", row.time, row.operation_amount());
+    ///     println!("{} {}", row.time, row.amount);
     /// }
     /// # Ok(())
     /// # }

@@ -134,9 +134,11 @@ fn sent(request: &Request) -> (String, String, Vec<(String, String)>, Vec<u8>) {
 
 /// One test per method: `$async` (on the async clients `$a`) and `$blocking` (on the
 /// blocking ones `$b`), against `$verb $route` on the server `$on` (`api` or `send`),
-/// answering `$answer`: the same requests, the same result.
+/// answering `$answer`: the same requests, the same result (an error after `fails`).
 macro_rules! same_on_both {
-    ($name:ident: $on:ident $verb:literal $route:literal => $answer:expr,
+    (fails $name:ident: $($rest:tt)*) => { same_on_both!(@ is_err, $name: $($rest)*); };
+    ($name:ident: $($rest:tt)*) => { same_on_both!(@ is_ok, $name: $($rest)*); };
+    (@ $is:ident, $name:ident: $on:ident $verb:literal $route:literal => $answer:expr,
      |$a:ident| $async:expr, |$b:ident| $blocking:expr) => {
         #[tokio::test(flavor = "multi_thread")]
         async fn $name() {
@@ -165,7 +167,7 @@ macro_rules! same_on_both {
             })
             .await
             .unwrap();
-            assert!(asynchronous.is_ok(), "{asynchronous:?}");
+            assert!(asynchronous.$is(), "{asynchronous:?}");
             assert_eq!(format!("{asynchronous:?}"), format!("{blocking:?}"));
             let requests = target.received_requests().await.unwrap();
             assert_eq!(requests.len(), 2, "{requests:?}");
@@ -202,6 +204,24 @@ same_on_both!(by_long_id: api "GET" "^/bank/jar/2zQL6sqnKgTYi7e69271YYWKTXTfMK8g
 same_on_both!(by_short_id: send "POST" "^/api/handler$" => PAGE,
     |c| c.jar.by_short_id(&ShortJarId::new("3KnuZcZuKz")),
     |c| c.blocking_jar.by_short_id(&ShortJarId::new("3KnuZcZuKz")));
+
+// The odd answers of `tests/odd_answers.rs`, one of each kind.
+same_on_both!(create_payment_with_odd_fields: api "POST" "^/personal/payment/create$" =>
+    r#"{"paymentId":"2026121500012345","expiresAt":"","payer":5}"#,
+    |c| c.client.create_payment(&order()), |c| c.blocking.create_payment(&order()));
+same_on_both!(fails create_payment_without_an_id: api "POST" "^/personal/payment/create$" =>
+    r#"{"paymentId":" ","status":"awaiting_confirmation"}"#,
+    |c| c.client.create_payment(&order()), |c| c.blocking.create_payment(&order()));
+same_on_both!(rates_without_a_date: api "GET" "^/bank/currency$" =>
+    r#"[{"currencyCodeA":840,"currencyCodeB":980,"rateBuy":41.5}]"#,
+    |c| c.public.rates(), |c| c.blocking_public.rates());
+same_on_both!(fails a_jar_error_with_200: api "GET" "^/bank/jar/a$" =>
+    r#"{"errCode":"TMR","errText":"Too many requests"}"#,
+    |c| c.jar.by_long_id(&LongJarId::new("a")),
+    |c| c.blocking_jar.by_long_id(&LongJarId::new("a")));
+same_on_both!(fails a_page_without_a_jar: send "POST" "^/api/handler$" => "{}",
+    |c| c.jar.by_short_id(&ShortJarId::new("a")),
+    |c| c.blocking_jar.by_short_id(&ShortJarId::new("a")));
 
 /// The same checks before sending: a refused argument is the same error, and nothing is
 /// sent.

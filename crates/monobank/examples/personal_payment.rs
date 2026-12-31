@@ -90,9 +90,8 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     );
     let created = client.create_payment(&request).await?;
     println!(
-        "payment {}: {}, confirm it in the app",
-        created.payment_id.as_str(),
-        created.status
+        "payment {}: confirm it in the app",
+        created.payment_id.as_str()
     );
     // endregion
 

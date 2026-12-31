@@ -314,6 +314,19 @@ pub fn __note_unknown(value: &str) {
     probe::note_unknown(value, true);
 }
 
+/// Whether a probe reads the body now. Not part of the API.
+#[doc(hidden)]
+#[must_use]
+pub fn __probing() -> bool {
+    probe::probing()
+}
+
+/// Reads a field that may be of any form. Not part of the API.
+#[doc(hidden)]
+pub fn __leniently<R>(read: impl FnOnce() -> R) -> R {
+    probe::leniently(read)
+}
+
 /// As [`__note_unknown`], for an enum whose values a report leaves out. Not part of the
 /// API.
 #[doc(hidden)]

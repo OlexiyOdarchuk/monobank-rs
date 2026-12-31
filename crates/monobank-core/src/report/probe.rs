@@ -90,6 +90,9 @@ struct State {
     /// Above zero while a made-up value is fed to the model: what it does then is not
     /// the body's.
     synthetic: u32,
+    /// Above zero while the model reads a field that may be of any form: what does not
+    /// fit there does not fail the body.
+    lenient: u32,
     /// `string_enum!` is about to read the next leaf.
     next_is_enum: bool,
     /// The last leaf read was made up: an `Unknown` made of it is not the body's.
@@ -142,6 +145,24 @@ pub(crate) fn note_unknown(value: &str, shown: bool) {
             }
         });
     }
+}
+
+/// Whether this thread's decode is a probe's.
+pub(crate) fn probing() -> bool {
+    with(|_| ()).is_some()
+}
+
+/// Runs `read`, which reads a field that may be of any form: a probe then looks inside it
+/// for unknown values and new fields, but does not take what does not fit for the reason
+/// that the body does not decode.
+pub(crate) fn leniently<R>(read: impl FnOnce() -> R) -> R {
+    let _ = with(|state| state.lenient += 1);
+    let out = read();
+    let _ = with(|state| {
+        state.lenient = state.lenient.saturating_sub(1);
+        state.next_is_enum = false;
+    });
+    out
 }
 
 /// Watches a decode on the fast path for `Unknown` values: [`Watch::saw_unknown`] says
@@ -267,7 +288,7 @@ impl de::Error for Error {
 
     fn missing_field(field: &'static str) -> Self {
         let recorded = with(|state| {
-            if state.synthetic == 0 && state.found.mismatch.is_none() {
+            if state.synthetic == 0 && state.lenient == 0 && state.found.mismatch.is_none() {
                 let mut path = state.path.clone();
                 path.push(Seg::Name(field));
                 let (path, in_map) = render(&path);
@@ -291,7 +312,7 @@ impl de::Error for Error {
 fn record(expected: JsonType, got: JsonType) {
     let _ = with(|state| {
         let is_enum = std::mem::take(&mut state.next_is_enum);
-        if state.synthetic > 0 || state.found.mismatch.is_some() {
+        if state.synthetic > 0 || state.lenient > 0 || state.found.mismatch.is_some() {
             return;
         }
         let (path, in_map) = render(&state.path);
@@ -667,6 +688,8 @@ impl<'de> MapAccess<'de> for Map<'_> {
         push(seg);
         let out = seed.deserialize(De { node });
         pop();
+        // An enum read from a copy of the value took no leaf here: the next field is none.
+        take_enum();
         out
     }
 

@@ -274,6 +274,10 @@ impl Client {
     /// `to = None` means the moment of the first call to `next`. A `to` more than an
     /// hour after it is cut to that hour.
     ///
+    /// To go on later, start the next walk at `to`, or at the time just before the first
+    /// `next` if that is earlier or `to` is `None`; not at the second after it, as a row
+    /// may still come in that second. Skip the rows you already have.
+    ///
     /// # Errors
     ///
     /// An error is the iterator's last item; the rows before it are correct.
@@ -294,7 +298,7 @@ impl Client {
     /// let from = Timestamp::from_second(1_764_633_600)?;
     /// for row in client.statement_iter(&id, &AccountId::default_account(), from, None) {
     ///     let row = row?;
-    ///     println!("{} {}", row.time, row.operation_amount());
+    ///     println!("{} {}", row.time, row.amount);
     /// }
     /// # Ok(())
     /// # }
