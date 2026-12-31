@@ -468,6 +468,32 @@ async fn an_event_the_sdk_cannot_parse_still_reaches_the_targets_whose_filter_ma
     assert_eq!(posts(&accounts).await.len(), 1);
 }
 
+/// The handler gets it as `Unparsed`, the relay passes on the bank's bytes.
+#[tokio::test]
+async fn a_body_with_a_repeated_key_is_relayed_byte_for_byte() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let receiver = Receiver::builder()
+        .relay_accounts([ACCOUNT])
+        .key_client(key_client(&bank))
+        .relay_to(target.uri(), Filter::default().accounts([ACCOUNT]))
+        .build()
+        .unwrap();
+    let body = body("r1", -100).replacen('{', r#"{ "new" : 1, "new" :2,"#, 1);
+    receiver
+        .handle(&signed(&body), body.as_bytes(), |event| async move {
+            assert!(matches!(event, WebhookEvent::Unparsed(_)), "{event:?}");
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(settled(&receiver).await.delivered, 1);
+    let relayed = posts(&target).await;
+    assert_eq!(relayed.len(), 1);
+    assert_eq!(relayed[0].body, body.as_bytes());
+    assert_eq!(relayed[0].headers["x-sign"], signed(&body)["x-sign"]);
+}
+
 /// A relay record whose claim takes 200 ms, to put `shutdown` in the middle of a
 /// delivery.
 struct SlowRecord(MemoryDeduper);

@@ -147,6 +147,19 @@ pub(crate) trait Subject {
     }
 }
 
+/// A whole event with a key twice where the SDK reads none: at the top, deeper, in an
+/// array, and written with an escape.
+fn with_a_repeated_key<S: Subject>() -> impl Iterator<Item = String> {
+    [
+        r#""new":1,"new":1"#,
+        r#""new":{"a":{"b":1,"c":2,"b":1}}"#,
+        r#""new":[0,{"a":1,"a":2}]"#,
+        r#""new":1,"\u006eew":2"#,
+    ]
+    .into_iter()
+    .map(|member| S::body(Event::First).replacen('{', &format!("{{{member},"), 1))
+}
+
 fn genuine<S: Subject + ?Sized>(body: String) -> (HeaderMap, String) {
     (S::sign(Signer::Bank, &body), body)
 }
@@ -667,8 +680,9 @@ pub(crate) async fn a_forged_delivery_leaves_no_trace<S: Subject>(on: Framework)
 /// the API has no such event; it never reaches the handler as a payment. Forged, it is
 /// refused like any other delivery and leaves no trace.
 pub(crate) async fn an_odd_body_is_no_payment<S: Subject>(on: Framework) {
-    let bodies = S::odd_bodies();
+    let mut bodies = S::odd_bodies();
     assert!(bodies.len() >= 5, "the usual ways to be odd");
+    bodies.extend(with_a_repeated_key::<S>());
     let Bench {
         route,
         store,
@@ -699,8 +713,9 @@ pub(crate) async fn an_odd_body_is_no_payment<S: Subject>(on: Framework) {
         assert_eq!(script.runs() - before, runs, "{body}");
     }
     assert_eq!(script.whole.load(Ordering::SeqCst), 0);
-    // Whole events are told from them.
-    assert_eq!(route.send(S::signed(Event::First)).await, 200);
+    // Whole events are told from them, one with new keys that differ, too.
+    let new = S::body(Event::First).replacen('{', r#"{"new":[{"a":1,"A":"{\"a\":1"},{"a":1}],"#, 1);
+    assert_eq!(route.send(genuine::<S>(new)).await, 200);
     assert_eq!(script.whole.load(Ordering::SeqCst), 1);
 }
 

@@ -171,7 +171,8 @@
 //! guides have the rules in full, for
 //! [payments](https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt)
 //! and [refunds](https://monobank.ishawyha.dev/rust/en/guides/acquiring/refunds/).
-//! [`DecodeError::id`] names the invoice or subscription whose answer could not be read.
+//! [`DecodeError::id`] and [`ApiError::id`] name the invoice, subscription or key that was made
+//! although the answer could not be read or has an `errCode`.
 //!
 //! # Private data
 //!

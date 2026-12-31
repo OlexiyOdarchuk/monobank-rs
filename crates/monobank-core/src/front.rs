@@ -194,7 +194,7 @@ fn is_keyed(request: &ApiRequest) -> bool {
 /// from a gateway, and any other 4xx may only mean that the earlier attempt worked, so
 /// the error says so. A 4xx to a call with an idempotency key says so too: a caller who
 /// reads it as a clean refusal could pay again with a new key. So does a 4xx to any other
-/// change, in the call's words. `whole` is `false` for a
+/// change, in the call's words, and a 3xx as a 4xx. `whole` is `false` for a
 /// body cut or lost.
 pub(crate) fn after_repeat(
     request: &ApiRequest,
@@ -203,6 +203,8 @@ pub(crate) fn after_repeat(
     whole: bool,
     verdict: Verdict,
 ) -> Verdict {
+    // A redirect is not followed, so it is no answer to the earlier attempt either.
+    let refused = status.is_client_error() || status.is_redirection();
     let note = if status == StatusCode::NOT_FOUND
         && let Some(meaning) = request.repeat_404
     {
@@ -217,14 +219,12 @@ pub(crate) fn after_repeat(
             }
             Repeat404::Unknown(note) => note,
         }
-    } else if status.is_client_error() && is_keyed(request) {
+    } else if refused && is_keyed(request) {
         "an earlier attempt may have been carried out: repeat it only with the same \
          idempotency key"
-    } else if status.is_client_error() && request.repeat_404.is_some() {
+    } else if refused && request.repeat_404.is_some() {
         "an earlier attempt may have been carried out: read the state before you try again"
-    } else if status.is_client_error()
-        && let Some(note) = request.unknown_note()
-    {
+    } else if refused && let Some(note) = request.unknown_note() {
         note
     } else {
         return verdict;
