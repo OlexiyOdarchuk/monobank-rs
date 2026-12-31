@@ -665,7 +665,7 @@ fn webhook_unknown_type(
     value: &str,
 ) {
     // An empty field is no news, as in an enum field of a model.
-    if value.is_empty() {
+    if value.trim().is_empty() {
         return;
     }
     state::guard(|| {

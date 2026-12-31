@@ -3,3 +3,4 @@
 - A new field that is `null` is not reported.
 - An answer that breaks off gives no report of undocumented behaviour.
 - A hidden field is always shown as a string.
+- An enum value of white space only is not reported, as an empty one is not.

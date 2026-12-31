@@ -1308,8 +1308,8 @@ a known error format) and `new-field` (a key the model does not have).
   error format on a route whose list has no 4xx at all (the same rule in Go, #457): the
   spec says nothing there about mistakes in a request, and that is the ordinary answer
   to one.
-  An empty string in an enum field (or in a statement event's `type`) is not reported:
-  the bank documents empty fields; a blank one is reported. One answer or delivery
+  An empty or blank string (white space only) in an enum field (or in a statement event's
+  `type`) is not reported: the bank documents empty fields. One answer or delivery
   reports at most 4 unknown values, not counting those the process has already reported;
   no more than its first 256 are looked at.
   A value that comes in a header (`ASPSP-SCA-Approach`) has no path and is left out, as

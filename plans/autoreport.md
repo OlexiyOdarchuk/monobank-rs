@@ -43,8 +43,9 @@ Nor a 400 with a known error format on a route whose list has no 4xx at all (202
 
 Rules of `unknown-value` shared with Go (2026-12-30):
 
-- An empty string in an enum field is not reported (the bank documents empty fields, in
-  monoID for one); the value stays `Unknown("")`, and a string of spaces is reported.
+- An empty or blank (white space only) string in an enum field is not reported (the bank
+  documents empty fields, in monoID for one); the value stays `Unknown(..)` with the text
+  as it came.
 - No more than the first 256 unknown values of an answer are looked at.
 - At most 4 unknown values per answer or delivery, counted after leaving out those the
   process has already reported. The limits of the process (1024 seen, 20 sent an hour)

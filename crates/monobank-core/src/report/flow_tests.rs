@@ -601,17 +601,25 @@ async fn shades(route: &'static str, body: &str, place: &str) -> Vec<String> {
         .collect()
 }
 
-/// The bank documents empty fields (monoID's, for one), so an empty string is no news;
-/// a blank one is.
+/// The bank documents empty fields (monoID's, for one), so an empty string is no news,
+/// and neither is one of white space only.
 #[tokio::test]
 async fn an_empty_enum_value_is_not_reported() {
     let route = "/api/merchant/submerchant/list";
     let place = "GET /api/merchant/submerchant/list";
     let seen = shades(route, r#"{"type":["",""]}"#, place).await;
     assert!(seen.is_empty(), "{seen:?}");
-    let seen = shades(route, r#"{"type":[""," "]}"#, place).await;
-    assert_eq!(seen.len(), 1, "{seen:?}");
+    let seen = shades(route, r#"{"type":[""," ","\t \n","\u00a0"]}"#, place).await;
+    assert!(seen.is_empty(), "{seen:?}");
 
+    super::webhook_unknown_type(
+        "webhook:business",
+        &super::Via::DIRECT,
+        &http::HeaderMap::new(),
+        br#"{"type":" "}"#,
+        "type",
+        " ",
+    );
     super::webhook_unknown_type(
         "webhook:business",
         &super::Via::DIRECT,
@@ -622,7 +630,7 @@ async fn an_empty_enum_value_is_not_reported() {
     );
     let empty = noticed("webhook:business", "unknown-value")
         .iter()
-        .filter(|report| payload(report)["got"]["length"] == 0)
+        .filter(|report| payload(report)["got"]["length"].as_u64() <= Some(1))
         .count();
     assert_eq!(empty, 0);
 }
