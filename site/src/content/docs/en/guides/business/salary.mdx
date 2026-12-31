@@ -109,16 +109,24 @@ program reads the list from a file, one person per line:
   an `Idempotency-Key` header. The first batch with a new `RegistryReference` creates the
   registry in the state `API_LOADING`. Later batches add to it and must repeat its name,
   the sender's IBAN, the type and the period; otherwise the bank refuses the batch and
-  keeps none of it.
+  keeps none of it. If an answer has an `id` and no state, `state` is `None`: the batch is
+  taken, so read `Client::salary_registry_status` before you go on.
 - `Client::finalize_salary_registry`, `POST /ext/v2/payments/salary/registries/finalize`
   with `{"registryReference": ...}`: every batch is sent. The registry becomes `ADDED`
   once the bank has processed every batch. Sent once: the spec does not say what a repeat
-  does.
+  does. If the answer was lost, read `Client::salary_registry_status` with the `id` from a
+  batch's answer. `ADDED` means the call was carried out, and any other state but
+  `API_LOADING` most likely does too: the spec describes no other way out of it. `API_LOADING` itself proves nothing: a
+  finalized registry stays there too while the bank processes the batches, and no answer says
+  whether it was finalized or how long to wait. Wait and read the state again. If it does not
+  change, a second call is your decision (the spec does not say whether it is safe), or ask
+  the bank's support. A 400 on a repeat may be the trace of your own first call.
 
 The key must be a UUID (`IdempotencyKey::new()`), one per batch. A repeat of a batch with
 the same key does not add it twice, so the SDK repeats the call itself after a network
 error or a 5xx. If the error stays, send **the same batch with the same key**: a new key
-may add the batch twice. So the example prints the registry's reference and each batch's key
+may add the batch twice. Never give one key to two different batches: to the bank the
+second is a repeat of the first, and its people will not be in the registry. So the example prints the registry's reference and each batch's key
 before sending. After a failure, `registry <file> <type> <YYYY-MM> <reference> <batch> <key>`
 continues the same registry: it skips the batches before `<batch>`, sends that one with
 its printed key, and the rest with new keys. Without the reference a re-run would start a
@@ -175,9 +183,10 @@ number for check.gov.ua, comes only with `DONE` and `REVERSED`, and not at once.
 ## Amounts and errors
 
 Registry amounts are in hryvnias only, 0.01 to 100 000 000.00 UAH per person; the bank
-gets them in kopiyky. Another currency, an empty IBAN or registry type, an empty name or
-recipient's full name in a registry made in one call, a `to` before `from`, or a key that
-is not a UUID give `Error::InvalidRequest`, and nothing is sent. 429 means the company's
+gets them in kopiyky. Another currency, an account that is not an IBAN, a tax number that is
+not 10 digits, an empty registry type, an empty name or recipient's full name in a registry
+made in one call, a control character in a text, a `to` before `from`, or a key that is not
+a UUID give `Error::InvalidRequest`, and nothing is sent. 429 means the company's
 request limit is spent.
 
 The bank's official pages:

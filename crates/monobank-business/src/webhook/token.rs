@@ -83,9 +83,9 @@ impl TokenCredentials {
     #[must_use]
     pub fn problem(&self) -> Option<CredentialsProblem> {
         let secret = self.token_secret.expose_secret();
-        if self.login.expose_secret().is_empty() {
+        if monobank_core::is_blank(self.login.expose_secret()) {
             Some(CredentialsProblem::EmptyLogin)
-        } else if secret.is_empty() {
+        } else if monobank_core::is_blank(secret) {
             Some(CredentialsProblem::EmptySecret)
         } else if secret.len() < MIN_SECRET_BYTES {
             Some(CredentialsProblem::ShortSecret)
@@ -311,7 +311,7 @@ impl TokenEndpointBuilder {
     /// # Errors
     ///
     /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): a login or a token
-    /// secret is empty, or a token secret is shorter than 32 bytes. The error names the
+    /// secret is empty or blank, or a token secret is shorter than 32 bytes. The error names the
     /// pair by its place (0 is the one given to [`TokenEndpoint::builder`], then the
     /// [`add_credentials`](Self::add_credentials) in order), as go-monobank-sdk's does,
     /// and never quotes a value. [`TokenCredentials::problem`] says the same of one pair
@@ -340,9 +340,9 @@ impl TokenEndpointBuilder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CredentialsProblem {
-    /// The login (`client_id`) is empty.
+    /// The login (`client_id`) is empty or blank.
     EmptyLogin,
-    /// The token secret is empty.
+    /// The token secret is empty or blank.
     EmptySecret,
     /// The token secret is shorter than 32 bytes.
     ShortSecret,

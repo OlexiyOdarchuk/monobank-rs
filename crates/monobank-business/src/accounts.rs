@@ -10,7 +10,7 @@ use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{
-    AmountError, DecimalAmount, Iban, invalid, lenient_date, null_as_default, require_text,
+    AmountError, DecimalAmount, Iban, check_period, lenient_date, lenient_or_default, require_iban,
 };
 use crate::prelude::*;
 
@@ -69,7 +69,7 @@ pub struct DailyBalance {
     pub balance: DecimalAmount,
     /// Whether the balance is final (`isFinal`): every operation of the day is done.
     /// `false` while operations of the day may still come.
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_or_default")]
     pub is_final: bool,
 }
 
@@ -142,13 +142,13 @@ endpoints! {
     ///
     /// - [`Error::Api`](crate::Error::Api): 404 for an IBAN that is not the company's;
     ///   otherwise as [`accounts`](crate::LinkClient::accounts).
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `iban` is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `iban` is not an IBAN;
     ///   nothing was sent.
     /// - As [`accounts`](crate::LinkClient::accounts).
     #[doc(alias = "/ext/v1/accounts/{IBAN}")]
     #[doc(alias = "get-account")]
     pub fn account(&self, iban: &Iban) -> Account {
-        require_text(iban.as_str(), "the IBAN is empty")?;
+        require_iban(iban, "the account")?;
         ApiRequest::get(ACCOUNT).param("IBAN", iban.as_str())
     }
 
@@ -163,8 +163,8 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `iban` is empty or
-    ///   `to` is before `from`; nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `iban` is not an IBAN,
+    ///   `to` is before `from`, or a year is not 1 to 9999; nothing was sent.
     /// - As [`account`](crate::LinkClient::account).
     ///
     /// # Examples
@@ -193,10 +193,8 @@ endpoints! {
         from: Date,
         to: Date,
     ) -> Vec<DailyBalance> {
-        require_text(iban.as_str(), "the IBAN is empty")?;
-        if to < from {
-            return Err(invalid("the balance period ends before it starts"));
-        }
+        require_iban(iban, "the account")?;
+        check_period(from, to, "the balance period ends before it starts")?;
         ApiRequest::get(BALANCES)
             .param("iban", iban.as_str())
             .query("dateFrom", from.to_string())
