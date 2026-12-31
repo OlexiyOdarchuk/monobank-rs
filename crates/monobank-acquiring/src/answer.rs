@@ -225,10 +225,18 @@ where
 /// The currency of an amount. 0 is no currency.
 pub(crate) fn currency<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Currency, D::Error> {
     let currency = Currency::deserialize(deserializer)?;
-    if currency.numeric() == 0 {
+    if currency.numeric() == 0 && !is_probing() {
         return Err(D::Error::custom("0 is not a currency"));
     }
     Ok(currency)
+}
+
+/// [`optional_currency`], and `None` for an unreadable one too.
+pub(crate) fn lenient_currency<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Currency>, D::Error> {
+    let currency: Option<Currency> = lenient(deserializer)?;
+    Ok(currency.filter(|currency| currency.numeric() != 0))
 }
 
 /// [`currency`], or `None` for a missing, `null` or blank one and for 0.

@@ -1176,7 +1176,7 @@ pub struct PaymentResult {
     /// The currency (`ccy`), `None` as [`amount`](Self::amount).
     #[serde(
         default,
-        deserialize_with = "crate::answer::lenient",
+        deserialize_with = "crate::answer::lenient_currency",
         skip_serializing_if = "Option::is_none"
     )]
     pub ccy: Option<Currency>,
@@ -1802,7 +1802,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the invoice may exist. The buyer never got its page, so make a new one, with a new
     /// `reference`, unless the request had a [`qr_id`](InvoiceRequest::qr_id): the buyer at
     /// the cash desk may be paying that one, so look for its `reference` in the
@@ -1917,7 +1917,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the refund may have been accepted. Send no other refund of this invoice, not even a
     /// partial one, until [`cancel_list`](Invoice::cancel_list) of
     /// [`invoice_status`](Client::invoice_status) shows this one by its
@@ -1966,7 +1966,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the hold may have been captured: read [`invoice_status`](Client::invoice_status), and
     /// repeat the call only while it still says `hold`.
     ///
@@ -2002,7 +2002,7 @@ monobank_core::endpoints! {
     ///
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the invoice may be closed or not: read [`invoice_status`](Client::invoice_status), and
     /// take it for closed only when it says so.
     ///
@@ -2043,7 +2043,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the card may have been charged: do not call it again. Look for the attempt by its
     /// `reference` in the [`statement`](Client::statement), and charge again only when it is
     /// known to have failed. An id in the error ([`DecodeError::id`](crate::DecodeError::id))
@@ -2130,7 +2130,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the card may have been charged: do not call it again. The request has no `reference`:
     /// look for the payment by its amount and time in the [`statement`](Client::statement),
     /// and let a person check before you charge again. An id in the error
@@ -2196,7 +2196,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the letter may have been sent: a repeat may send it twice.
     ///
     /// # Errors

@@ -187,7 +187,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the key may have been imported: read the list ([`monopay_keys`](Client::monopay_keys))
     /// before you repeat the call.
     ///
@@ -220,7 +220,7 @@ monobank_core::endpoints! {
     ///
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, 429, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the key may be deleted: read the list ([`monopay_keys`](Client::monopay_keys)).
     ///
     /// # Errors

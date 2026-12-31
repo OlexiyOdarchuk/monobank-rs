@@ -218,11 +218,7 @@ pub struct StatementSplit {
     pub profit: Option<i64>,
     /// The agent's commission on this part, when the invoice was created with
     /// `agentFeePercent` (`agentFee`).
-    #[serde(
-        default,
-        deserialize_with = "crate::answer::lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_fee: Option<i64>,
 }
 
@@ -269,11 +265,7 @@ pub struct StatementItem {
     pub profit_amount: Option<i64>,
     /// The agent's commission in minor units, when the invoice was created with
     /// `agentFeePercent` (`agentFee`).
-    #[serde(
-        default,
-        deserialize_with = "crate::answer::lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_fee: Option<i64>,
     /// The receivers of a split payment (`splitReceiverList`).
     #[serde(default, deserialize_with = "crate::answer::null_as_default")]

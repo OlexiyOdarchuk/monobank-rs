@@ -47,7 +47,7 @@ fn since() -> Timestamp {
 }
 
 /// Reads `body` as the 200 answer to `call`.
-fn read<T>(call: Result<Call<T>>, body: impl AsRef<[u8]>) -> Result<T> {
+fn read<T>(call: Result<Call<T>>, body: &(impl AsRef<[u8]> + ?Sized)) -> Result<T> {
     answered(call, 200, body)
 }
 
@@ -535,7 +535,11 @@ fn a_wrong_basket_or_address_is_refused_before_sending() {
     assert!(calls::create_invoice(&invoice().redirect_url("myshop://paid")).is_ok());
 }
 
-fn answered<T>(call: Result<Call<T>>, status: u16, body: impl AsRef<[u8]>) -> Result<T> {
+fn answered<T>(
+    call: Result<Call<T>>,
+    status: u16,
+    body: &(impl AsRef<[u8]> + ?Sized),
+) -> Result<T> {
     let headers = Headers::new();
     let status = StatusCode::from_u16(status).unwrap();
     call.unwrap()
@@ -616,7 +620,7 @@ fn a_refusal_in_place_of_an_answer_is_an_error() {
         }
         for body in bodies {
             let shown = String::from_utf8_lossy(&body).into_owned();
-            match read(call(), body) {
+            match read(call(), &body) {
                 Err(Error::Api(error)) => assert_eq!(error.code(), Some("NOT_FOUND"), "{shown}"),
                 other => panic!("{shown}: {other:?}"),
             }
@@ -728,7 +732,7 @@ fn an_empty_text_and_a_zero_currency_are_no_data() {
     let invoice = |more: &str, ccy: &str| {
         read(
             calls::invoice_status(&id()),
-            format!(r#"{{"invoiceId":"i","status":"success","amount":1,"ccy":{ccy}{more}}}"#),
+            &format!(r#"{{"invoiceId":"i","status":"success","amount":1,"ccy":{ccy}{more}}}"#),
         )
     };
     assert!(invoice("", "980").is_ok());

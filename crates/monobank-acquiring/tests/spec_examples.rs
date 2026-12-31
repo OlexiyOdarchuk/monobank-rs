@@ -285,7 +285,8 @@ async fn receipt_and_fiscal_checks_decode_the_spec_examples() {
     assert_eq!(check.id, "a2fd4aef-cdb8-4e25-9b36-b6d4672c554d");
     assert_eq!(check.kind, FiscalCheckType::Sale);
     assert_eq!(check.status, FiscalCheckStatus::Done);
-    assert_eq!(check.status_description.as_deref(), Some(""));
+    // `""` in the example: an empty text is no data.
+    assert_eq!(check.status_description, None);
     assert_eq!(
         check.tax_url.as_deref(),
         Some("https://cabinet.tax.gov.ua/cashregs/check")
