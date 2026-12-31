@@ -4,11 +4,12 @@
 use core::fmt;
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use monobank_core::{
     ApiRequest, Call, Error, IdempotencyKey, InvalidRequest, Result, StatusCode, id_type,
 };
 use monobank_types::{Currency, Money, ParseMoneyError};
-use serde::de::{self, Deserialize, Deserializer};
+use serde::de::{self, Deserialize, DeserializeOwned, Deserializer};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::value::RawValue;
 
@@ -192,6 +193,7 @@ impl fmt::Debug for Document {
 /// # let _ = (by_tax_number, by_id_card);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PersonId {
     /// The tax number (`inn`).
     Inn(Inn),
@@ -200,20 +202,33 @@ pub enum PersonId {
 }
 
 impl PersonId {
-    /// Refuses a blank tax number, document number or document kind: the bank reads an
-    /// empty string as "not given" and answers with a vague 400.
+    /// Refuses a tax number that is not 10 digits (the spec's `inn` of the recipient
+    /// search: "РНОКПП (ІПН) одержувача, 10 цифр"), a blank document number or kind (the
+    /// bank reads an empty string as "not given" and answers with a vague 400), and a
+    /// control character.
     pub(crate) fn check(&self) -> core::result::Result<(), &'static str> {
-        let value = match self {
-            Self::Inn(inn) => inn.as_str(),
+        match self {
+            Self::Inn(inn) => {
+                let inn = inn.as_str();
+                if inn.len() != 10 || !inn.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err("a person's tax number is not 10 digits");
+                }
+            }
             Self::Document(document) => {
                 if monobank_core::is_blank(document.kind.as_str()) {
                     return Err("a person's document has no kind");
                 }
-                &document.number
+                if monobank_core::is_blank(&document.number) {
+                    return Err("a person's document number is empty");
+                }
+                if [document.kind.as_str(), &document.number]
+                    .into_iter()
+                    .chain(document.series.as_deref())
+                    .any(has_control)
+                {
+                    return Err("a person's document has a control character");
+                }
             }
-        };
-        if monobank_core::is_blank(value) {
-            return Err("a person's tax number or document number is empty");
         }
         Ok(())
     }
@@ -277,7 +292,7 @@ impl Identity {
         }
     }
 
-    /// Refuses a blank value in what was given.
+    /// [`PersonId::check`] of what was given.
     pub(crate) fn check(&self) -> core::result::Result<(), &'static str> {
         self.inn
             .iter()
@@ -535,10 +550,9 @@ impl core::error::Error for AmountError {
 }
 
 /// An RFC 3339 time (`createTimestamp`, `updatedAt`), or `None` if it is missing or
-/// in another form. These times are not worth failing an answer for: the answer to a
+/// anything else. These times are not worth failing an answer for: the answer to a
 /// salary registry upload carries its id, which matters more.
 pub(crate) mod lenient_time {
-    use crate::prelude::*;
     use jiff::Timestamp;
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -556,9 +570,39 @@ pub(crate) mod lenient_time {
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<Timestamp>, D::Error> {
-        let text = Option::<String>::deserialize(deserializer)?;
-        Ok(text.and_then(|t| t.parse::<Timestamp>().ok()))
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().and_then(|text| text.parse().ok()))
     }
+}
+
+/// A field the answer can do without: `None` if it is missing, `null`, blank or of
+/// another form. Not for ids, amounts and what a decision hangs on.
+pub(crate) fn lenient<'de, D, T>(deserializer: D) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    if monobank_core::__private::probing() {
+        // What does not fit here does not fail the answer, so a report does not blame it.
+        return Ok(
+            monobank_core::__private::leniently(|| Option::<T>::deserialize(deserializer))
+                .ok()
+                .flatten(),
+        );
+    }
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value
+        .filter(|value| !value.as_str().is_some_and(monobank_core::is_blank))
+        .and_then(|value| T::deserialize(value).ok()))
+}
+
+/// [`lenient`] for a field that is not an `Option`: a text, a flag or a list.
+pub(crate) fn lenient_or_default<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + DeserializeOwned,
+{
+    Ok(lenient(deserializer)?.unwrap_or_default())
 }
 
 /// An id or a state in an answer: a blank one is refused like a missing one, since
@@ -597,17 +641,21 @@ where
     Ok(value.as_str().and_then(|text| text.parse().ok()))
 }
 
-/// A code the spec types as a string but shows as a number in its examples
-/// (`counterEdrpou: 21133352`): either is read as text.
-pub(crate) fn text_or_number<'de, D: Deserializer<'de>>(
+/// A code or an id of yours the spec types as a string but may come as a number, as in the
+/// spec's example (`counterEdrpou: 21133352`): either is read as text, anything else is
+/// `None`.
+pub(crate) fn text_or_number<'de, D, T>(
     deserializer: D,
-) -> core::result::Result<Option<String>, D::Error> {
-    match Option::<serde_json::Value>::deserialize(deserializer)? {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(serde_json::Value::String(s)) => Ok(Some(s)),
-        Some(serde_json::Value::Number(n)) => Ok(Some(n.to_string())),
-        Some(_) => Err(de::Error::custom("expected a string or a number")),
-    }
+) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Some(text.into()),
+        serde_json::Value::Number(number) => Some(number.to_string().into()),
+        _ => None,
+    })
 }
 
 /// Whether `s` is a UUID in the 8-4-4-4-12 hex form, as `format: uuid` asks.
@@ -630,14 +678,84 @@ pub(crate) fn invalid_row(row: &str, index: usize, rule: &str) -> Error {
     Error::InvalidRequest(InvalidRequest::new(format!("{row} {}: {rule}", index + 1)))
 }
 
-/// Refuses an id or a text that is empty or blank: in a path or a query the bank would
-/// answer a vague 400 or another endpoint.
+/// Whether `value` has a control character: no name, code, id or line of a payment has
+/// one, and a NUL or a line break inside is a mistake of the caller's.
+pub(crate) fn has_control(value: &str) -> bool {
+    value.chars().any(char::is_control)
+}
+
+/// Refuses an id or a text, named `what`, that is blank or has a control character: in a
+/// path or a query a blank one would get a vague 400 or reach another endpoint.
 pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
     if monobank_core::is_blank(value) {
-        Err(invalid(what))
+        Err(refusal(what, "is empty or blank"))
+    } else {
+        no_control(value, what)
+    }
+}
+
+/// Refuses a text, named `what`, with a control character. A blank one passes.
+pub(crate) fn no_control(value: &str, what: &'static str) -> Result<()> {
+    if has_control(value) {
+        Err(refusal(what, "has a control character"))
     } else {
         Ok(())
     }
+}
+
+fn refusal(what: &'static str, rule: &str) -> Error {
+    Error::InvalidRequest(InvalidRequest::new(format!("{what} {rule}")))
+}
+
+const IBAN_RULE: &str = "is not an IBAN: two capital letters, two digits, then letters or \
+                         digits without spaces (a Ukrainian one is UA and 27 more characters)";
+
+/// Whether `iban` has the form of an IBAN, and a Ukrainian one its 29 characters. The check
+/// digits are not verified: the spec does not say that the bank does.
+fn is_iban(iban: &Iban) -> bool {
+    let value = iban.as_str();
+    monobank_core::is_iban(value) && (!value.starts_with("UA") || value.len() == 29)
+}
+
+/// Refuses an account, named `what`, that cannot be an IBAN.
+pub(crate) fn require_iban(iban: &Iban, what: &'static str) -> Result<()> {
+    if is_iban(iban) {
+        Ok(())
+    } else {
+        Err(refusal(what, IBAN_RULE))
+    }
+}
+
+/// [`require_iban`] for a row, named by its caller.
+pub(crate) fn check_row_iban(iban: &Iban) -> core::result::Result<(), &'static str> {
+    if is_iban(iban) {
+        Ok(())
+    } else {
+        Err(
+            "the IBAN is not two capital letters, two digits, then letters or digits \
+             without spaces (a Ukrainian one is UA and 27 more characters)",
+        )
+    }
+}
+
+/// Refuses a date whose year is not 1 to 9999: the spec's dates are `YYYY-MM-DD`.
+pub(crate) fn check_year(date: Date) -> Result<()> {
+    if (1..=9999).contains(&date.year()) {
+        Ok(())
+    } else {
+        Err(invalid("the year of a date must be 1 to 9999"))
+    }
+}
+
+/// Refuses a period with a year out of range or that ends before it starts (`order` says
+/// so).
+pub(crate) fn check_period(from: Date, to: Date, order: &'static str) -> Result<()> {
+    check_year(from)?;
+    check_year(to)?;
+    if to < from {
+        return Err(invalid(order));
+    }
+    Ok(())
 }
 
 /// A call whose success has no body to read: the calls whose answer the spec documents

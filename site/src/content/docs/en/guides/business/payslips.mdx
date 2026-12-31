@@ -98,7 +98,8 @@ were delivered or read. Sent once: what a repeat does is not known. After
 
 `Client::payslip_pdf`, `GET /ext/v1/payslips/pdf?identification=…&period=YYYY-MM` with an
 `Accept: application/pdf` header. It returns the document's bytes. A document past
-8 MiB gives `Error::ResponseTooLarge`. The identification travels in the URL but never
+8 MiB gives `Error::ResponseTooLarge`, and an answer that does not begin with `%PDF-` gives
+`Error::Decode`. The identification travels in the URL but never
 reaches errors or logs.
 
 ## Delete

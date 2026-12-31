@@ -587,6 +587,24 @@ pub fn is_blank(value: &str) -> bool {
     value.trim().is_empty()
 }
 
+/// Whether `value` has the form of an IBAN (ISO 13616): two capital letters, two digits
+/// and 1 to 30 letters or digits, without spaces. The check digits are not verified.
+#[doc(hidden)]
+#[must_use]
+pub fn is_iban(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (5..=34).contains(&bytes.len())
+        && bytes
+            .get(..2)
+            .is_some_and(|country| country.iter().all(u8::is_ascii_uppercase))
+        && bytes
+            .get(2..4)
+            .is_some_and(|check| check.iter().all(u8::is_ascii_digit))
+        && bytes
+            .get(4..)
+            .is_some_and(|rest| rest.iter().all(u8::is_ascii_alphanumeric))
+}
+
 /// Replaces each `{name}` of `route` with its encoded value.
 fn fill_route(route: &'static str, params: &[(&'static str, String)]) -> Result<String> {
     if !route.starts_with('/') {

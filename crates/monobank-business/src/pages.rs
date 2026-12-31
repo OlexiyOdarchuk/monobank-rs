@@ -27,9 +27,9 @@
 //! second.
 //!
 //! After a full answer the second where it was cut is asked again, so the rows given at
-//! it come again. Each row given leaves out one row at most, matched in three passes
+//! it come again. Each row given leaves out one row at most, matched in four passes
 //! ([`not_given`]): an equal row; the same id, second, reversal flag and amount; the same
-//! with another amount of the same sign. An id alone does not say it: nothing says which
+//! with another amount of the same sign; the same with an amount of 0 on one side. An id alone does not say it: nothing says which
 //! id a reversal has, and an id may be empty. Neither does the order of the rows, which may
 //! differ from answer to answer.
 
@@ -47,7 +47,7 @@ use monobank_core::{Method, StatusCode};
 use crate::calls::{self, Call};
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 use crate::common::Page;
-use crate::common::{Iban, invalid, require_text, second};
+use crate::common::{Iban, invalid, require_iban, second};
 use crate::prelude::*;
 #[cfg(all(test, any(feature = "tokio", feature = "blocking")))]
 use crate::salary::CONTACTS as CONTACTS_ROUTE;
@@ -259,7 +259,7 @@ impl StatementPager {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`]: `account` is empty; `from` is before 1970; `to` is
+    /// [`Error::InvalidRequest`]: `account` is not an IBAN; `from` is before 1970; `to` is
     /// before `from`; with `to = None`, `from` is after `now`; or `from` is more than
     /// an hour after `now` (the end of the walk is cut to that hour, so nothing would
     /// be left to read).
@@ -269,7 +269,7 @@ impl StatementPager {
         to: Option<Timestamp>,
         now: Timestamp,
     ) -> Result<Self> {
-        require_text(account.as_str(), "the account's IBAN is empty")?;
+        require_iban(account, "the account")?;
         let walk = Walk::new(
             from.as_second(),
             to.map(Timestamp::as_second),
@@ -687,15 +687,18 @@ impl Walk {
 }
 
 /// The rows of an answer without the ones in `given`, of which each leaves out one row at
-/// most. Three passes, each over what the pass before left: an equal row; the same
+/// most. Four passes, each over what the pass before left: an equal row; the same
 /// operation with the same amount; the same operation with another amount of the same sign
-/// (a hold may close with another amount).
+/// (a hold may close with another amount); the same operation with 0 on one side (a hold may
+/// close with nothing to pay). A reversal is no such row: its flag differs, or its amount
+/// has the other sign and is not 0.
 fn not_given(given: &[StatementItem], mut rows: Vec<StatementItem>) -> Vec<StatementItem> {
     let mut left: Vec<&StatementItem> = given.iter().collect();
-    let passes: [fn(&StatementItem, &StatementItem) -> bool; 3] = [
+    let passes: [fn(&StatementItem, &StatementItem) -> bool; 4] = [
         |a, b| a == b,
         |a, b| same_operation(a, b) && a.amount == b.amount,
         |a, b| same_operation(a, b) && a.amount.signum() == b.amount.signum(),
+        |a, b| same_operation(a, b) && (a.amount == 0 || b.amount == 0),
     ];
     for alike in passes {
         rows.retain(
@@ -808,10 +811,16 @@ where
     })
 }
 
+/// Pages in a row without a new contact, with more promised, after which the walk gives up.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+const PAGES_WITHOUT_NEW: u8 = 10;
+
 /// The salary contact list without I/O: the page to ask for next, and the contacts of
 /// its answer not given before. It goes on while the bank says there are more (or,
 /// without `hasMore`, while pages are full). A contact that comes twice (the list moved
-/// under the offsets) is given once.
+/// under the offsets) is given once. While more are promised, an empty page, three equal
+/// pages in a row and ten pages without a new contact are an error: what is missing would be
+/// lost without a word.
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 #[derive(Debug)]
 pub(crate) struct ContactWalk {
@@ -824,6 +833,8 @@ pub(crate) struct ContactWalk {
     /// The last page, and how many in a row before it were equal to it.
     previous: Vec<SalaryContact>,
     repeats: u8,
+    /// Pages in a row that gave no new contact.
+    without_new: u8,
 }
 
 #[cfg(any(feature = "tokio", feature = "blocking"))]
@@ -836,6 +847,7 @@ impl ContactWalk {
             given: BTreeSet::new(),
             previous: Vec::new(),
             repeats: 0,
+            without_new: 0,
         }
     }
 
@@ -868,11 +880,7 @@ impl ContactWalk {
         let more = answer
             .has_more
             .unwrap_or_else(|| count >= u32::from(self.limit));
-        // An empty page that claims more would loop for ever.
-        if more && count > 0 {
-            self.offset = offset.checked_add(count);
-        }
-        Ok(answer
+        let rows: Vec<SalaryContact> = answer
             .contacts
             .into_iter()
             // A row without an id cannot be told apart from another: all are given.
@@ -880,7 +888,35 @@ impl ContactWalk {
                 monobank_core::is_blank(contact.id.as_str())
                     || self.given.insert(contact.id.clone())
             })
-            .collect())
+            .collect();
+        if more {
+            if count == 0 {
+                return Err(unexpected_at(
+                    self.route,
+                    "the contact list has an empty page while hasMore says there are more",
+                ));
+            }
+            self.without_new = if rows.is_empty() {
+                self.without_new + 1
+            } else {
+                0
+            };
+            if self.without_new == PAGES_WITHOUT_NEW {
+                return Err(unexpected_at(
+                    self.route,
+                    "ten pages of the contact list in a row have no new contact while there \
+                     are more",
+                ));
+            }
+            let Some(next) = offset.checked_add(count) else {
+                return Err(unexpected_at(
+                    self.route,
+                    "the contact list goes on past the last offset there is",
+                ));
+            };
+            self.offset = Some(next);
+        }
+        Ok(rows)
     }
 
     /// Ends the walk (the caller met an error).
@@ -1129,7 +1165,7 @@ mod tests {
             (Some(NOW + 5), NOW),
             (Some(NOW + 40 * DAY), NOW),
         ] {
-            let iban = Iban::new("UA1");
+            let iban = Iban::new("UA293220010000026000000000001");
             let pager = StatementPager::new(&iban, at(100), to.map(at), at(NOW)).unwrap();
             assert_eq!(pager.resume_from(), at(want), "{to:?}");
         }
@@ -1288,6 +1324,14 @@ mod tests {
             (x(-5), vec![x(7), x(-6)], vec![x(7)]),
             (x(-5), vec![reversed(-6)], vec![reversed(-6)]),
             (nameless(-5), vec![nameless(-6)], vec![nameless(-6)]),
+            // A hold that closed with nothing to pay, and one that got its amount late.
+            (x(-5), vec![x(0)], vec![]),
+            (x(0), vec![x(-5)], vec![]),
+            // A row of the same sign is the closer one, and a reversal is another row.
+            (x(-5), vec![x(0), x(-7)], vec![x(0)]),
+            (x(-5), vec![x(7), x(0)], vec![x(7)]),
+            (x(-5), vec![reversed(0)], vec![reversed(0)]),
+            (nameless(-5), vec![nameless(0)], vec![nameless(0)]),
         ] {
             assert_eq!(not_given(&[given], second), want);
         }
@@ -1445,16 +1489,53 @@ mod tests {
         }
 
         #[test]
-        fn the_contact_walk_ends_on_an_empty_page_that_claims_more_or_when_stopped() {
-            let mut walk = ContactWalk::new(2, CONTACTS_ROUTE);
-            assert!(
-                walk.take(contact_page(r#"{"hasMore":true,"contacts":[]}"#))
-                    .unwrap()
-                    .is_empty()
-            );
-            assert_eq!(walk.next_page(), None);
+        fn an_empty_page_that_claims_more_is_an_error() {
+            let error = take_pages(&[r#"{"hasMore":true,"contacts":[]}"#]).unwrap_err();
+            assert!(matches!(error, Error::Decode(_)), "{error:?}");
+            let error = take_pages(&[SAME, r#"{"hasMore":true,"contacts":[]}"#]).unwrap_err();
+            assert!(matches!(error, Error::Decode(_)), "{error:?}");
+            // Without `hasMore` nothing more is promised.
+            assert!(take_pages(&[r#"{"contacts":[]}"#]).unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_stopped_contact_walk_is_over() {
             let mut walk = ContactWalk::new(2, CONTACTS_ROUTE);
             walk.stop();
+            assert_eq!(walk.next_page(), None);
+        }
+
+        /// Two pages by turns are never equal in a row: only what is new counts.
+        #[test]
+        fn ten_pages_without_a_new_contact_are_an_error_while_more_are_promised() {
+            let turns = |n: usize| -> Vec<&str> {
+                core::iter::once(SAME)
+                    .chain([OTHER, SAME].into_iter().cycle().take(n))
+                    .collect()
+            };
+            assert!(take_pages(&turns(9)).unwrap().is_empty());
+            let error = take_pages(&turns(10)).unwrap_err();
+            assert!(matches!(error, Error::Decode(_)), "{error:?}");
+            // The tenth is the last page: nothing is missing.
+            let mut ends = turns(9);
+            ends.push(r#"{"hasMore":false,"contacts":[{"id":"a"}]}"#);
+            assert!(take_pages(&ends).is_ok());
+            // A new contact starts the count over.
+            let mut goes_on = turns(9);
+            goes_on.push(r#"{"hasMore":true,"contacts":[{"id":"a"},{"id":"new"}]}"#);
+            goes_on.extend(turns(8));
+            assert!(take_pages(&goes_on).is_ok());
+        }
+
+        /// The offset has no next value, and the bank says there are more.
+        #[test]
+        fn an_offset_past_the_last_one_is_an_error() {
+            let mut walk = ContactWalk::new(2, CONTACTS_ROUTE);
+            walk.offset = Some(u32::MAX);
+            assert!(matches!(
+                walk.take(contact_page(SAME)),
+                Err(Error::Decode(_))
+            ));
             assert_eq!(walk.next_page(), None);
         }
     }
@@ -2188,7 +2269,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn an_empty_page_that_claims_more_ends_the_list() {
+        async fn an_empty_page_that_claims_more_ends_the_stream_with_an_error() {
             let got: Vec<_> = contact_rows(5, CONTACTS_ROUTE, |_| async {
                 Ok(
                     serde_json::from_str::<SalaryContactPage>(r#"{"hasMore":true,"contacts":[]}"#)
@@ -2197,7 +2278,7 @@ mod tests {
             })
             .collect()
             .await;
-            assert!(got.is_empty());
+            assert!(matches!(got.as_slice(), [Err(Error::Decode(_))]), "{got:?}");
         }
     }
 }

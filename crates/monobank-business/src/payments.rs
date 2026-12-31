@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::common::{ExternalReference, Iban, PaymentId, invalid, not_blank, require_text};
+use crate::common::{
+    ExternalReference, Iban, PaymentId, invalid, not_blank, require_iban, require_text,
+};
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted};
 
@@ -57,12 +59,31 @@ pub struct PaymentReceiver {
 impl PaymentReceiver {
     /// The receiver's account (`iban`), ЄДРПОУ or tax number (`edrpou`) and name
     /// (`name`: a company's name, or a person's full name for a person's account).
+    ///
+    /// The code comes before the name. The other way round the payment is refused before
+    /// sending: a code has a digit, a name has a letter. Neither is checked further, as the
+    /// spec gives the code no length.
     pub fn new(iban: Iban, edrpou: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             iban,
             edrpou: edrpou.into(),
             name: name.into(),
         }
+    }
+
+    /// Both are text, so nothing else tells a caller that they are the other way round.
+    fn check_not_swapped(&self) -> Result<()> {
+        if !self.edrpou.chars().any(|c| c.is_ascii_digit()) {
+            return Err(invalid(
+                "the receiver's code (receiver.edrpou) has no digit: is it the name?",
+            ));
+        }
+        if !self.name.chars().any(char::is_alphabetic) {
+            return Err(invalid(
+                "the receiver's name (receiver.name) has no letter: is it the code?",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -207,6 +228,7 @@ impl PaymentRequest {
             "the payment purpose (destination) must have 6 to 420 characters",
         )?;
         if let Some(code) = &self.pay_code {
+            require_text(code, "the payment code (payCode)")?;
             check_length(
                 code,
                 3..=3,
@@ -219,6 +241,10 @@ impl PaymentRequest {
             // `.` of the spec's pattern matches none of these.
             if info.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
                 return Err(invalid(WHAT));
+            }
+            // `.` matches U+0085, so only the ASCII ones are refused here.
+            if info.contains(|c: char| c.is_ascii_control()) {
+                return Err(invalid("additionalInfo has a control character"));
             }
         }
         if let Some(reference) = &self.external_reference {
@@ -353,9 +379,9 @@ endpoints! {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not in
-    ///   hryvnias or not 1 to 10 000 000 000 kopiyky, the sender's IBAN, the purpose,
-    ///   the receiver's IBAN, code or name, the payer's id (`ultimateDebit.id`) or
-    ///   `externalReference` is empty or blank, or a text is outside its length (purpose 6 to 420 characters,
+    ///   hryvnias or not 1 to 10 000 000 000 kopiyky, an account is not an IBAN, a given
+    ///   text is empty or blank or has a control character, the receiver's code has no
+    ///   digit or the name no letter (swapped), or a text is outside its length (purpose 6 to 420 characters,
     ///   `payCode` 3, `additionalInfo` 6 to 130 and no line break,
     ///   `externalReference` 3 to 256, the payer's name 3 to 240); nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a request the bank refuses (its
@@ -405,38 +431,28 @@ endpoints! {
         if !is_amount(payment.amount.minor()) {
             return Err(invalid(AMOUNT_RULE));
         }
-        require_text(payment.sender_iban.as_str(), "the sender's IBAN is empty")?;
+        require_iban(&payment.sender_iban, "the sender's account (senderIban)")?;
         require_text(
             &payment.destination,
-            "the payment purpose (destination) is empty",
+            "the payment purpose (destination)",
         )?;
         // The spec lists these as `required` in `PaymentRequestReceiver` and
         // `UltimateDebitDto`, which in JSON Schema only means the key is present.
         // Refusing an empty or whitespace-only value is the SDK's own rule: no real
         // IBAN, code, name or payer id is blank, and the bank's 400 would not say which.
         let receiver = &payment.receiver;
-        require_text(
-            receiver.iban.as_str(),
-            "the receiver's IBAN (receiver.iban) is empty or blank",
-        )?;
-        require_text(
-            &receiver.edrpou,
-            "the receiver's code (receiver.edrpou) is empty or blank",
-        )?;
-        require_text(
-            &receiver.name,
-            "the receiver's name (receiver.name) is empty or blank",
-        )?;
+        require_iban(&receiver.iban, "the receiver's account (receiver.iban)")?;
+        require_text(&receiver.edrpou, "the receiver's code (receiver.edrpou)")?;
+        require_text(&receiver.name, "the receiver's name (receiver.name)")?;
+        receiver.check_not_swapped()?;
         if let Some(payer) = &payment.ultimate_debit {
-            require_text(
-                &payer.id,
-                "the payer's id (ultimateDebit.id) is empty or blank",
-            )?;
+            require_text(&payer.id, "the payer's id (ultimateDebit.id)")?;
+            require_text(&payer.name, "the payer's name (ultimateDebit.name)")?;
         }
         // Three spaces pass the spec's length, but neither lookup could then find the
         // payment.
         if let Some(reference) = &payment.external_reference {
-            require_text(reference.as_str(), "externalReference is empty or blank")?;
+            require_text(reference.as_str(), "externalReference")?;
         }
         payment.check_texts()?;
         let request = ApiRequest::post(PREPARE)
@@ -463,7 +479,7 @@ endpoints! {
     #[doc(alias = "/ext/v1/payment/{id}/state")]
     #[doc(alias = "get-payment-state")]
     pub fn payment_state(&self, id: &PaymentId) -> PaymentStatus {
-        require_text(id.as_str(), "the payment id is empty")?;
+        require_text(id.as_str(), "the payment id")?;
         ApiRequest::get(STATE).param("id", id.as_str())
     }
 
@@ -486,7 +502,7 @@ endpoints! {
         &self,
         reference: &ExternalReference,
     ) -> PaymentStatus {
-        require_text(reference.as_str(), "the external reference is empty")?;
+        require_text(reference.as_str(), "the external reference")?;
         ApiRequest::get(STATE_BY_REFERENCE).query("externalReference", reference.as_str())
     }
 }
