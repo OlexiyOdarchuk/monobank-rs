@@ -419,7 +419,7 @@ impl StoredKey {
             name: self.meta.name.clone(),
             scope: self.meta.scope.clone(),
             max_targets: self.meta.max_targets,
-            expires_at: self.meta.expires_at,
+            expires_at: Some(self.meta.expires_at),
             created_at: self.created_at,
             last_used_at: self.last_used(),
         }

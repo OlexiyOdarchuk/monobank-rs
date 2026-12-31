@@ -773,9 +773,11 @@ It always fetches the bank's key from `api.monobank.ua`.
   "sha256", "name", "scope", "maxTargets", "expiresAt", "createdAt", "lastUsedAt"}]}`.
   Loading removes the temp files a crash left, sets the mode back to `0600`, refuses an
   unknown field or a file it cannot read (the relay does not start), and drops expired
-  keys. A negative `expiresAt` is an error; zero is a time long past; one above the
-  maximum, which older versions took, is read as the maximum. There is no store interface (as in Go): one relay is one process, and a shared
-  store is not planned.
+  keys. `expiresAt` must be there, `null` for a key that never expires; without it the file
+  is refused, with an error that names the key's id and the field (as in Go, whose error
+  has the key's place in the list). A negative one is an error; zero is a time long past;
+  one above the maximum, which older versions took, is read as the maximum. There is no
+  store interface (as in Go): one relay is one process, and a shared store is not planned.
 - Key changes are one at a time: an issue or an update writes the file first and only
   then takes effect; a revocation takes effect at once, and the key comes back if the
   write fails (`500 INTERNAL_ERROR`; the cause is logged, never sent). A failed write

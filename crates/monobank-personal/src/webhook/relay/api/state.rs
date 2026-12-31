@@ -2,13 +2,14 @@
 //! as JSON written atomically with mode 0600. The format is private to this crate
 //! (go-monobank-sdk has its own).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::super::Registration;
 use super::super::filter::Filter;
@@ -81,9 +82,17 @@ pub(super) struct StateKey {
     pub(super) name: String,
     pub(super) scope: Filter,
     pub(super) max_targets: u32,
-    pub(super) expires_at: Option<i64>,
+    /// `None`: the field is not there, which is refused: a key that lost its expiry must
+    /// not become one that never expires. `Some(None)`: `null`, never.
+    #[serde(default, deserialize_with = "present")]
+    pub(super) expires_at: Option<Option<i64>>,
     pub(super) created_at: i64,
     pub(super) last_used_at: Option<i64>,
+}
+
+/// A field that is there, `null` or not.
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<i64>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
 }
 
 /// Why the state file could not be read. Says what is wrong, never the path or the
@@ -183,23 +192,26 @@ pub(super) fn load(path: &Path, now: i64) -> Result<Loaded, LoadError> {
 }
 
 impl StateKey {
-    fn into_stored(self) -> Result<(KeyId, StoredKey), &'static str> {
+    fn into_stored(self) -> Result<(KeyId, StoredKey), Cow<'static, str>> {
         let id = KeyId::parse(&self.id).ok_or("the id is not a key id")?;
         let digest = unhex(&self.sha256).ok_or("sha256 is not a SHA-256 in hex")?;
         if self.name.len() > MAX_KEY_NAME {
-            return Err("the name is longer than 256 bytes");
+            return Err("the name is longer than 256 bytes".into());
         }
         if !(1..=MAX_KEY_TARGETS).contains(&self.max_targets) {
-            return Err("maxTargets is out of range");
+            return Err("maxTargets is out of range".into());
         }
+        let Some(expires_at) = self.expires_at else {
+            return Err(format!("key {id}: the field \"expiresAt\" is missing").into());
+        };
         // Older versions took an expiry up to the end of the year 9999.
-        let expires_at = self.expires_at.map(|at| at.min(MAX_EXPIRY));
+        let expires_at = expires_at.map(|at| at.min(MAX_EXPIRY));
         let in_range = |s: i64| (0..=MAX_EXPIRY).contains(&s);
         if !in_range(self.created_at)
             || !expires_at.is_none_or(in_range)
             || !self.last_used_at.is_none_or(|s| in_range(s) && s != 0)
         {
-            return Err("a time is out of range");
+            return Err("a time is out of range".into());
         }
         // `scope` was read by `Filter`'s `Deserialize`, which checks it.
         Ok((

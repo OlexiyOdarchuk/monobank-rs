@@ -170,6 +170,41 @@ async fn the_expiry_of_a_state_file_is_bounded() {
     assert_eq!(ids, ["bcdefgh234"], "zero is a time long past: expired");
 }
 
+#[tokio::test]
+async fn a_key_of_a_state_file_says_when_it_expires() {
+    let path = temp_file("expiry-missing");
+    let load = |second: &str| {
+        let first = key_in_file("abcdefgh23", "null");
+        let file = format!(r#"{{"version":1,"keys":[{first},{second}]}}"#);
+        std::fs::write(&path, file).unwrap();
+        RelayApi::new(INGRESS)
+            .state_file(&path)
+            .build_with(None, Arc::new(|| 1_800_000_000))
+    };
+    let whole = key_in_file("bcdefgh234", "null").replace(r#""name":"""#, r#""name":"Private""#);
+    // `null` is a key that never expires.
+    let api = load(&whole).unwrap();
+    let keys = api.keys.list();
+    assert_eq!(keys.len(), 2);
+    assert!(keys.iter().all(|key| key.expires_at.is_none()));
+    // Without the field nobody said so: the file is refused.
+    let missing = whole.replace(r#""expiresAt":null,"#, "");
+    assert_ne!(missing, whole);
+    let error = load(&missing).expect_err("no expiresAt").to_string();
+    assert!(
+        error.contains(r#"key bcdefgh234: the field "expiresAt" is missing"#),
+        "{error}"
+    );
+    let digest = whole.split('"').nth(7).unwrap();
+    assert_eq!(digest.len(), 64);
+    for value in [digest, "Private"] {
+        assert!(!error.contains(value), "{error}");
+    }
+    // What is not a key id is a value like any other.
+    let error = load(&missing.replace("bcdefgh234", "not-an-id")).expect_err("a wrong id");
+    assert!(!error.to_string().contains("not-an-id"), "{error}");
+}
+
 #[test]
 fn the_right_most_hop_is_read_after_a_hop_of_other_bytes() {
     let ip = |s: &str| s.parse::<IpAddr>().unwrap();

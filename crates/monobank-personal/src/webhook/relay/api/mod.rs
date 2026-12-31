@@ -1215,10 +1215,13 @@ impl Relay {
 
     /// Answers a request to the relay's HTTP API (protocol `relay/1`), for any HTTP
     /// server: `method`, the request target's path and query (`/relay/v1/keys?x=1`),
-    /// its headers and body, and the client's address (the direct peer; `None` when
+    /// its headers and whole body, and the client's address (the direct peer; `None` when
     /// your server does not know it, then all such requests share one counter of failed
     /// credentials). The answer always carries `X-Mono-Relay: 1` and
     /// `Cache-Control: no-store`.
+    ///
+    /// Check the size limit while you read the body, not after: a body over 64 KiB is
+    /// `400 BAD_REQUEST`, so no more than 64 KiB and one byte of it is ever needed.
     ///
     /// Serve it at the root of the API host (monobank SDKs drop a base URL's path); it
     /// may be the ingress's host, with the webhook on its own path. Without
