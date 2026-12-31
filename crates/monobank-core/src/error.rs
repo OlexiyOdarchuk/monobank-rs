@@ -409,7 +409,7 @@ impl DecodeError {
     pub fn with_id_from(mut self, field: &'static str, body: &[u8]) -> Self {
         let answer = read_start(body).unwrap_or_default();
         self.0.id = bank_id(field, &answer).map(|id| (field, id));
-        self.0.code = told_code(&answer).filter(|_| self.0.id.is_some());
+        self.0.code = single_code(&answer).filter(|_| self.0.id.is_some());
         self
     }
 
@@ -1262,7 +1262,7 @@ fn describes_error(key: &str) -> bool {
 
 /// The value of a field of an error body. If it came more than once, the last that says
 /// something, else the last.
-fn last<'a>(object: &'a AnyJson, key: &str) -> Option<&'a AnyJson> {
+pub(crate) fn last<'a>(object: &'a AnyJson, key: &str) -> Option<&'a AnyJson> {
     let told = object.all(key).rfind(|value| is_told(value));
     told.or_else(|| object.all(key).next_back())
 }
@@ -1305,6 +1305,12 @@ pub(crate) fn told_code(answer: &AnyJson) -> Option<(&'static str, String)> {
         .into_iter()
         .find_map(|key| Some((key, last(answer, key).filter(|value| is_told(value))?)))?;
     Some((field, code_text(code)?))
+}
+
+/// [`told_code`] for the error of an answer that is no refusal: only if its field came once, as
+/// no error but a refusal shows a value of a repeated field.
+pub(crate) fn single_code(answer: &AnyJson) -> Option<(&'static str, String)> {
+    told_code(answer).filter(|(field, _)| answer.once(field).is_some())
 }
 
 /// The string, whole: [`ParsedBody::parse`] cuts the description and the code each its

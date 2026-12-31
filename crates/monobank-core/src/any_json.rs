@@ -1,6 +1,7 @@
 //! A JSON value of any shape, kept as it came: an object with a field twice still has it
 //! twice, where `serde_json::Value` keeps the last one.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
@@ -11,14 +12,12 @@ use serde::de::{self, DeserializeOwned, DeserializeSeed, MapAccess, SeqAccess, V
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use crate::error::last;
+
 /// `serde_json`'s names for the maps of one entry in which it hands over a raw value and,
 /// with its feature `arbitrary_precision`, a number.
 const RAW_VALUE: &str = "$serde_json::private::RawValue";
 const NUMBER: &str = "$serde_json::private::Number";
-
-/// The most values that a [loose](AnyJson::loosely) read leaves out to look further for a
-/// repeated field.
-const MAX_LEFT_OUT: usize = 64;
 
 /// What a lenient decoder keeps of a field that may have any form, until it knows whether
 /// the model can read it. Costs what a `serde_json::Value` does.
@@ -91,7 +90,8 @@ impl AnyJson {
     }
 
     /// The value of the field `key`, if it came once.
-    pub(crate) fn once(&self, key: &str) -> Option<&Self> {
+    #[must_use]
+    pub fn once(&self, key: &str) -> Option<&Self> {
         let mut values = self.all(key);
         values.next().filter(|_| values.next().is_none())
     }
@@ -109,6 +109,27 @@ impl AnyJson {
         }
     }
 
+    /// The first of `names` that came more than once.
+    #[must_use]
+    pub fn repeated(&self, names: &[&'static str]) -> Option<&'static str> {
+        let twice = |name: &&&str| self.all(name).nth(1).is_some();
+        names.iter().find(twice).copied()
+    }
+
+    /// The value as `serde_json` has it, by the rule for the bank's error bodies: of a
+    /// repeated field the last value that says something, else the last.
+    #[must_use]
+    pub fn to_told_value(&self) -> Value {
+        match &self.0 {
+            Kind::Plain(value) => value.clone(),
+            Kind::List(items) => items.iter().map(Self::to_told_value).collect(),
+            Kind::Object(fields) => fields
+                .iter()
+                .filter_map(|(key, _)| Some((key.clone(), last(self, key)?.to_told_value())))
+                .collect(),
+        }
+    }
+
     /// The value as a `T`, `None` if it does not read as one.
     ///
     /// # Errors
@@ -120,22 +141,23 @@ impl AnyJson {
             return Ok(T::deserialize(value).ok());
         }
         // A read ends at the first value that does not fit. Before such a `T` is given up,
-        // that value is left out and the rest is looked at for a repeated field.
+        // that value is left out and the rest is looked at for a repeated field, to the end:
+        // each read goes past one more value, and in a list past those before it too, so a
+        // long list with many of them is not read from its start each time.
         let pass = Pass::default();
         loop {
             match T::deserialize(Reader {
                 json: self,
                 pass: &pass,
             }) {
-                Ok(value) if pass.left_out.borrow().is_empty() => return Ok(Some(value)),
+                Ok(value) if pass.is_first() => return Ok(Some(value)),
                 Err(Misread::Repeated(field)) => return Err(E::duplicate_field(field)),
                 _ => {}
             }
-            let mut left_out = pass.left_out.borrow_mut();
             match pass.failed.take() {
-                Some(at) if left_out.len() < MAX_LEFT_OUT => left_out.push(at),
-                _ => return Ok(None),
-            }
+                Some(at) => pass.left_out.borrow_mut().insert(at),
+                None => return Ok(None),
+            };
         }
     }
 
@@ -228,17 +250,27 @@ impl<'de> Visitor<'de> for AnyVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<AnyJson, A::Error> {
-        let mut fields = Vec::new();
+        let mut fields: Vec<(String, AnyJson)> = Vec::new();
         while let Some(key) = map.next_key::<String>()? {
-            if fields.is_empty() && key == NUMBER {
-                let number: serde_json::Number = serde_json::from_str(&map.next_value::<String>()?)
-                    .map_err(de::Error::custom)?;
-                return Ok(AnyJson(Kind::Plain(Value::Number(number))));
-            }
             fields.push((key, map.next_value()?));
+        }
+        if let [(key, number)] = fields.as_slice()
+            && key == NUMBER
+            && numbers_are_maps()
+            && let Some(Ok(number)) = number.as_str().map(serde_json::from_str)
+        {
+            return Ok(AnyJson(Kind::Plain(Value::Number(number))));
         }
         Ok(AnyJson(Kind::Object(fields)))
     }
+}
+
+/// Whether `serde_json` hands a number over as a map ([`NUMBER`]): with its feature
+/// `arbitrary_precision`, which also reads a number that no `f64` holds. Without it an object
+/// with that key is an object like any other; with it one that has nothing but a number's text
+/// there can't be told from the number.
+fn numbers_are_maps() -> bool {
+    serde_json::from_str::<serde_json::Number>("1e999").is_ok()
 }
 
 /// Why a list or an object is not a `T`.
@@ -273,17 +305,21 @@ impl de::Error for Misread {
 #[derive(Default)]
 struct Pass {
     /// The values that did not fit in the reads before, which this one goes past.
-    left_out: RefCell<Vec<*const AnyJson>>,
+    left_out: RefCell<BTreeSet<*const AnyJson>>,
+    /// By list, how many of its first items the reads before went through.
+    done: RefCell<BTreeMap<*const AnyJson, usize>>,
     /// The innermost value that does not fit in this one.
     failed: Cell<Option<*const AnyJson>>,
 }
 
 impl Pass {
+    /// Whether nothing is left out yet.
+    fn is_first(&self) -> bool {
+        self.left_out.borrow().is_empty()
+    }
+
     fn leaves_out(&self, json: &AnyJson) -> bool {
-        self.left_out
-            .borrow()
-            .iter()
-            .any(|at| core::ptr::eq(*at, json))
+        self.left_out.borrow().contains(&core::ptr::from_ref(json))
     }
 
     fn read<'de, S: DeserializeSeed<'de>>(
@@ -323,10 +359,15 @@ impl<'de> Deserializer<'de> for Reader<'de, '_> {
         let pass = self.pass;
         match &self.json.0 {
             Kind::Plain(value) => value.deserialize_any(visitor).map_err(de::Error::custom),
-            Kind::List(items) => visitor.visit_seq(Items {
-                items: items.iter(),
-                pass,
-            }),
+            Kind::List(items) => {
+                let list = core::ptr::from_ref(self.json);
+                let done = pass.done.borrow().get(&list).copied().unwrap_or_default();
+                visitor.visit_seq(Items {
+                    items: items.iter().enumerate().skip(done),
+                    list,
+                    pass,
+                })
+            }
             Kind::Object(fields) => visitor.visit_map(Fields {
                 fields: fields.iter(),
                 value: None,
@@ -415,7 +456,8 @@ impl<'de> Deserializer<'de> for Reader<'de, '_> {
 }
 
 struct Items<'de, 'p> {
-    items: core::slice::Iter<'de, AnyJson>,
+    items: core::iter::Skip<core::iter::Enumerate<core::slice::Iter<'de, AnyJson>>>,
+    list: *const AnyJson,
     pass: &'p Pass,
 }
 
@@ -427,8 +469,12 @@ impl<'de> SeqAccess<'de> for Items<'de, '_> {
         seed: S,
     ) -> Result<Option<S::Value>, Misread> {
         let pass = self.pass;
-        let item = self.items.find(|item| !pass.leaves_out(item));
-        item.map(|item| pass.read(item, seed)).transpose()
+        let Some((at, item)) = self.items.find(|(_, item)| !pass.leaves_out(item)) else {
+            return Ok(None);
+        };
+        pass.read(item, seed).map(Some).inspect_err(|_| {
+            pass.done.borrow_mut().insert(self.list, at);
+        })
     }
 }
 
@@ -642,12 +688,40 @@ mod tests {
     }
 
     #[test]
-    fn a_long_list_that_does_not_fit_is_given_up() {
-        let rows = vec![r#"{"amount":"x"}"#; 10_000].join(",");
-        assert_eq!(
-            loosely(&alloc::format!(r#"{{"name":"a","rows":[{rows}]}}"#)),
-            Ok(None)
-        );
+    fn a_repeated_field_is_found_behind_any_number_of_misfits() {
+        let bad = vec![r#"{"amount":"x"},{"amount":1},7"#; 20_000].join(",");
+        let read = |last: &str| loosely(&alloc::format!(r#"{{"name":"a","rows":[{bad},{last}]}}"#));
+        assert_eq!(read(r#"{"amount":1}"#), Ok(None));
+        let repeated = Err("duplicate field `ccy`".into());
+        assert_eq!(read(r#"{"amount":1,"ccy":1,"ccy":1}"#), repeated);
+        assert_eq!(read(r#"{"amount":"x","ccy":1,"ccy":1}"#), repeated);
+    }
+
+    #[test]
+    fn the_key_that_serde_json_gives_a_number_is_a_key_like_any_other() {
+        for json in [
+            r#"{"$serde_json::private::Number":7}"#,
+            r#"{"$serde_json::private::Number":"x"}"#,
+            r#"{"$serde_json::private::Number":"5","a":1}"#,
+            r#"{"a":1,"$serde_json::private::Number":"5"}"#,
+        ] {
+            let read = any(json);
+            assert!(read.is_object(), "{json}");
+            assert_eq!(read.fields().len(), json.matches(':').count() - 4, "{json}");
+        }
+        let alone = any(r#"{"$serde_json::private::Number":"5"}"#);
+        assert_eq!(alone.is_object(), !numbers_are_maps());
+        assert!(any("5").plain().is_some_and(Value::is_number));
+    }
+
+    #[test]
+    fn the_told_value_has_the_last_value_that_says_something() {
+        let json = any(r#"{"a":1,"a":2,"b":"x","b":" ","c":[{"d":"y","d":null}],"e":null,"e":""}"#);
+        let told: Value =
+            serde_json::from_str(r#"{"a":2,"b":"x","c":[{"d":"y"}],"e":""}"#).unwrap();
+        assert_eq!(json.to_told_value(), told);
+        assert_eq!(json.repeated(&["c", "e", "a"]), Some("e"));
+        assert_eq!(json.repeated(&["c"]), None);
     }
 
     #[test]

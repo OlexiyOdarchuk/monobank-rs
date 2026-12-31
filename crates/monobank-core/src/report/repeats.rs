@@ -1,7 +1,10 @@
 //! The table of repeated fields: every call is given an answer with each field its model
 //! reads, at each depth, then the same answer with one of them twice. The answer is made
 //! from the model itself ([`sample`](super::names::sample)), so a field added later is in
-//! the table without a word here. Internal to the SDK's crates, for their tests.
+//! the table without a word here, but for what is inside a field whose reader takes any form
+//! (`serde_json::Value`, `AnyJson`) and does not show the plain type when
+//! [`is_probing`](crate::__private::is_probing): such a reader needs a test of its own.
+//! Internal to the SDK's crates, for their tests.
 
 use std::collections::HashMap;
 
