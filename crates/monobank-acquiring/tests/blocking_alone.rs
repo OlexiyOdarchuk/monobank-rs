@@ -13,8 +13,8 @@ mod support;
 use std::time::{Duration, Instant};
 
 use monobank_acquiring::invoice::InvoiceStatus;
-use monobank_acquiring::poll::{PollOptions, PollOutcome};
-use monobank_acquiring::{Error, InvoiceId, Result, RetryPolicy, blocking};
+use monobank_acquiring::poll::{PollOptions, PollOutcome, PollTimeout};
+use monobank_acquiring::{Error, InvoiceId, RetryPolicy, blocking};
 use support::{TOKEN, assert_call, nothing_sent, query};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -41,10 +41,10 @@ async fn answering(first: ResponseTemplate, then: ResponseTemplate) -> MockServe
 }
 
 /// `call` on a blocking client of `server`, off the async runtime.
-async fn with_client<T: Send + 'static>(
+async fn with_client<T: Send + 'static, E: Send + 'static>(
     server: &MockServer,
-    call: impl FnOnce(&blocking::Client) -> Result<T> + Send + 'static,
-) -> Result<T> {
+    call: impl FnOnce(&blocking::Client) -> Result<T, E> + Send + 'static,
+) -> Result<T, E> {
     let client = blocking::Client::builder(TOKEN)
         .base_url(server.uri())
         .retry(RetryPolicy::none())
@@ -96,7 +96,7 @@ async fn poll_invoice_refuses_a_blank_id_even_with_no_time_to_read() {
         })
         .await
         .unwrap_err();
-        assert!(matches!(err, Error::InvalidRequest(_)), "{err}");
+        assert!(matches!(err.error, Error::InvalidRequest(_)), "{err}");
     }
     assert!(nothing_sent(&server).await);
 }
@@ -131,7 +131,7 @@ async fn poll_invoice_times_out_with_the_last_state() {
     .await
     .unwrap();
     assert!(
-        matches!(&outcome, PollOutcome::TimedOut(Some(i)) if i.status == InvoiceStatus::Processing),
+        matches!(&outcome, PollOutcome::TimedOut(PollTimeout { last: Some(i), error: Some(_), .. }) if i.status == InvoiceStatus::Processing),
         "{outcome:?}"
     );
     assert_eq!(server.received_requests().await.unwrap().len(), 2);

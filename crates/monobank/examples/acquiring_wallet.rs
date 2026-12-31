@@ -29,7 +29,7 @@ use monobank::acquiring::invoice::{
 };
 use monobank::acquiring::merchant::{StatementItem, StatementQuery};
 use monobank::acquiring::order::MerchantPaymInfo;
-use monobank::acquiring::poll::{PollOptions, PollOutcome};
+use monobank::acquiring::poll::{PollOptions, PollOutcome, PollTimeout};
 use monobank::acquiring::wallet::{WalletPaymentRequest, WalletPaymentSource};
 use monobank::acquiring::{
     Client, InitiationKind, Mode, PaymentType, SaveCardData, Timestamp, WalletId,
@@ -204,7 +204,9 @@ async fn save(client: &Client, wallet: WalletId) -> Result<(), Box<dyn Error>> {
     let invoice = match client.poll_invoice(&created.invoice_id, options).await? {
         PollOutcome::Done(invoice) => invoice,
         // Removed only if last seen unpaid: in `processing` the card is being checked.
-        PollOutcome::TimedOut(Some(last)) if last.status == InvoiceStatus::Created => {
+        PollOutcome::TimedOut(PollTimeout {
+            last: Some(last), ..
+        }) if last.status == InvoiceStatus::Created => {
             client.remove_invoice(&created.invoice_id).await?;
             return Err("no card entered in 10 minutes: the invoice is removed".into());
         }

@@ -177,7 +177,8 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `libfuzzer-sys` 0.4, `arbitrary` 1 (`fuzz/` only) | The fuzz targets (see "Tests"). `fuzz/` is its own package and workspace, never published, so no crate of the SDK depends on them. |
 | `criterion` 0.8 (`monobank-personal`, dev, no default features) | The decoding benchmark of a 500-row statement page, a row and a webhook event (`cargo bench -p monobank-personal`). A dev-dependency only, so no user's build sees it; without its default features there are no plots and no rayon. Not run in CI: a shared runner's numbers say nothing. |
 | `zeroize` (core, with `rustls`; `monobank-laravel`, with `corporate` or `openbanking`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. `monobank-laravel` wipes the buffer a key or certificate file is read into, before the key goes into its `Secret`. |
-| `rustls` 0.23 (core, optional: only with its `rustls` feature) | Check a blocking mTLS identity with the same provider ureq uses before it opens a connection. |
+| `rustls` 0.23 (core, optional: only with its `rustls` feature) | Check a blocking mTLS identity with the same provider ureq uses before it opens a connection, and tell a failed handshake from a broken connection. |
+| `native-tls` 0.2 (core, optional: only with its `native-tls` feature) | Only its error type, to tell a failed handshake from a broken connection (`TransportError::is_permanent`, for the invoice poll). Already in the tree through reqwest and ureq. Not public. |
 | `rcgen`, `tokio-rustls` (openbanking, dev) | A test CA, server and client certificates made in the test, and a local TLS server that requires a client certificate: the mTLS identity is checked over real TLS with each backend, with no key committed. Both use aws-lc-rs, already in the tree through reqwest's rustls. |
 
 TLS features: the workspace entries of `reqwest`, `monobank-core` and the API crates
@@ -736,7 +737,9 @@ with `totalPages: 0` does, whatever its `currentPage`, and a 0 beside rows count
 one less. One exception: when `totalPages` is less than the page asked for (the list got
 shorter, or the walk started beyond it) and the answer is the last page, its new rows are
 given and the walk ends; rows on any other page past the end are an error, as the pages after
-them would be lost silently, and an empty page there is the end. The walk ends with `Error::Decode` after rows without any known
+them would be lost silently, and an empty page there is the end. Without `currentPage` such
+an answer is the last page repeated if it equals the page before it, or has no row not given
+before: the end. With a new row it is the same error. The walk ends with `Error::Decode` after rows without any known
 `totalPages`, another `currentPage`, and, while more pages are promised, three empty pages in
 a row, three times the same page without a `currentPage` (with one, equal charges are other
 charges), or ten pages in a row without a row not given before, which the caller could not
@@ -2430,14 +2433,30 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   and a receipt's PDF as its size.
   `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
   through the client (limiter and retries count against it), a read still running at
-  the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an
-  error; a 408 or 429 is waited out (`Retry-After`, or twice the interval), a transport error
-  or 5xx is read again after one interval, any other error ends the poll; a pause past
-  the deadline (or past what `Instant` holds) ends it with `TimedOut(last)`. `Basket::build`
+  the deadline is dropped and the result is `PollOutcome::TimedOut(PollTimeout)`, never an
+  error: the last state read and the error of the last read, if that one failed. A 408 or
+  429 is waited out (`Retry-After`, or twice the interval), a transport error that may pass
+  or a 5xx other than 501 and 505 is read again after one interval, any other error ends the poll with `PollError`
+  (the error and the last state; `?` turns it into `Error`). A transport error that no wait
+  cures (core's hidden `TransportError::is_permanent`: a refused certificate, a failed TLS
+  handshake, a request that cannot be built, an answer from another URL; with native-tls only
+  the OpenSSL reasons and system codes listed there, as an unknown one may pass) ends it too; a
+  name that does not resolve and a refused connection are waited out. A pause past
+  the deadline (or past what `Instant` holds) ends it with `TimedOut`. An answer that names
+  another object than the one asked for is a decode error (`invoice_status`,
+  `subscription_status`, `split_receiver`; T2P and POS when their optional id came; two UUIDs
+  are one in any letter case, core's hidden `is_same_id`), and so
+  is a T2P or POS state with no status, id or amount, and a list that did not come (a
+  `null` one is empty; a page of subscriptions or charges may leave it out beside
+  `totalItems: 0`, and the T2P terminals always, as the docs say). `qr/list` and the submerchants keep a row without `amountType`,
+  `pageUrl` or `iban`, though the spec requires them.
+  Before sending: card number, expiry, CVV (3 or 4 digits) and ECI (empty passes) by shape, never shown in the error; the
+  goods of a refund and a capture as basket lines; `webHookUrl`, `chargeUrl` and `statusUrl`
+  only `http` or `https`; no currency 0. `Basket::build`
   computes totals in i128 from thousandths, fills a missing one half up, accepts a
   given one rounded either way, and compares the sum with the amount unless a
   discount is present. `reconcile` compares amount with currency, status (`reversed`
-  matches a fully refunded `success`) and the summed `cancelList`. Of several rows of one
+  matches a fully refunded `success`; required in `LocalPayment::new`) and the summed `cancelList`. Of several rows of one
   invoice (#454) exact copies count once; a `success` explains every `failure` and each
   `hold` or `processing` with an earlier `date`, which are then not compared; all other rows
   are, the refunds of all of them summed; of several `success` rows the one that fits the

@@ -195,7 +195,7 @@ async fn submerchants_and_employees_hide_personal_data_in_debug() {
     assert_call(&requests[1], "GET", "/api/merchant/employee/list");
     assert_eq!(submerchants[0].owner.as_deref(), Some("ТОВ Ворона"));
     assert_eq!(
-        submerchants[0].iban.as_str(),
+        submerchants[0].iban.as_ref().unwrap().as_str(),
         "UA213996220000026007233566001"
     );
     assert_eq!(employees[0].id, EmployeeId::new("3QFX7e7mZfo3R"));
@@ -238,7 +238,7 @@ async fn qr_list_details_and_reset() {
     assert_call(&requests[2], "POST", "/api/merchant/qr/reset-amount");
     assert_eq!(body(&requests[2]), json!({"qrId": "XJ_DiM4rTd5V"}));
 
-    assert_eq!(desks[0].amount_type, QrAmountType::Merchant);
+    assert_eq!(desks[0].amount_type, Some(QrAmountType::Merchant));
     assert_eq!(desks[0].short_qr_id, ShortQrId::new("OBJE"));
     assert_eq!(details.amount(), Some(Money::new(4200, Currency::UAH)));
     assert_eq!(details.invoice_id, Some(InvoiceId::new("4EwIUTA12JIZ")));

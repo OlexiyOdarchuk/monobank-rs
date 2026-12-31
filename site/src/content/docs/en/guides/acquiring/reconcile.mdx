@@ -31,10 +31,10 @@ p2_Kq7Pw2mZx1,420.00,UAH,reversed,420.00
 
 `reconcile` takes your payments as a `HashMap<InvoiceId, LocalPayment>`:
 
-- `LocalPayment::new(amount)`: the amount with its currency; both are compared.
-- `.status(status)`: the status you hold, if you want it compared. The statement has
-  `hold`, `processing`, `success` and `failure`; your `reversed` matches its `success`
-  whose refunds cover the whole amount.
+- `LocalPayment::new(amount, status)`: the amount with its currency and the status you
+  hold; all are compared. The statement has `hold`, `processing`, `success` and `failure`;
+  your `reversed` matches its `success` whose refunds cover the whole amount. For an order
+  you treat as paid give `success`: then a `hold` in the statement shows up.
 - `.refunded(amount)`: how much you know was refunded. Without it you know of no refunds,
   and every refund in the statement is a difference.
 

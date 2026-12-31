@@ -57,7 +57,7 @@ fn next_step(outcome: &PollOutcome) -> Next {
             _ => Next::LookAgain,
         },
         // The time ran out: what the last read said decides.
-        PollOutcome::TimedOut(last) => match last.as_ref().map(|invoice| &invoice.status) {
+        PollOutcome::TimedOut(seen) => match seen.last.as_ref().map(|invoice| &invoice.status) {
             Some(InvoiceStatus::Created) => Next::Remove,
             Some(InvoiceStatus::Hold) => Next::CaptureOrRelease,
             _ => Next::LookAgain,
@@ -94,6 +94,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         PollOptions::new(VALIDITY + Duration::from_secs(2 * 60)).interval(Duration::from_secs(5));
     let outcome = client.poll_invoice(&invoice, options).await?;
     // endregion
+    if let PollOutcome::TimedOut(seen) = &outcome
+        && let Some(error) = &seen.error
+    {
+        println!("the last read failed: {error}");
+    }
 
     // region: act
     match next_step(&outcome) {
@@ -113,6 +118,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use monobank::acquiring::invoice::Invoice;
+    use monobank::acquiring::poll::PollTimeout;
 
     use super::*;
 
@@ -143,7 +149,11 @@ mod tests {
 
     #[test]
     fn when_the_time_runs_out_only_an_unpaid_invoice_is_removed() {
-        let timed_out = |status: Option<&str>| PollOutcome::TimedOut(status.map(invoice));
+        let timed_out = |status: Option<&str>| {
+            let mut seen = PollTimeout::default();
+            seen.last = status.map(invoice);
+            PollOutcome::TimedOut(seen)
+        };
         assert_eq!(next_step(&timed_out(Some("created"))), Next::Remove);
         assert_eq!(next_step(&timed_out(Some("hold"))), Next::CaptureOrRelease);
         // A payment under way, or no read at all: removing could hit a paid invoice.

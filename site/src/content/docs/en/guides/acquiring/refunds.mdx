@@ -66,7 +66,8 @@ refund and an `ext_ref` that is new for each attempt. Add its answer after. Then
   or asks the bank's support, and records on the attempt that it was made or failed. Only
   then can anything be sent again.
 
-An answer without an error says only that the refund was accepted. The statement's
+An answer without an error is not yet a refund: look at its `status`. `processing` is a
+refund under way, and `failure` one the bank refused. The statement's
 `cancel_list` does not help: it has neither your id nor a status.
 
 <Example example="monobank/acquiring_refund#resend" />
@@ -95,7 +96,7 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --examp
 - It is sent once; never repeat it blindly. After an error that leaves the outcome open,
   the refund may have started, and no call looks a refund up by its RRN: wait for the
   `pos_refund` webhook and decide by hand, as a second request may be a second refund.
-- The answer means the refund started. Its outcome comes in a `pos_refund` webhook, whose
+- The answer `ok` means the refund started; the docs name no other status. Its outcome comes in a `pos_refund` webhook, whose
   body the bank has not published, or from `pos_cancel_status`. That call takes the
   refund's `cancelRef`, and the bank's docs do not say where it comes from: the answer of
   `pos_cancel` has only `status` and `tranId`.
@@ -103,6 +104,8 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --examp
 ## What can go wrong
 
 - `Error::Api` with 400 `WRONG_CANCEL_AMOUNT`: a wrong amount, or already refunded.
+  The code does not say which: read the invoice's `cancel_list`, and never mark a refund as
+  done on this answer.
   500 `CANCEL_NOT_AVAILABLE`: this payment cannot be refunded.
 - A payment in EUR or USD is refunded in hryvnias, as it was settled (developer chat).
 - A refund made in the web cabinet does not go through your code. The

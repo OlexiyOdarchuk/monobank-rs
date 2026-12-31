@@ -19,9 +19,11 @@
 use std::error::Error;
 use std::time::Duration;
 
-use monobank::acquiring::invoice::{CancelRequest, FinalizeRequest, InvoiceRequest, InvoiceStatus};
+use monobank::acquiring::invoice::{
+    CancelRequest, CancelStatus, FinalizeRequest, FinalizeStatus, InvoiceRequest, InvoiceStatus,
+};
 use monobank::acquiring::order::{BasketItem, MerchantPaymInfo};
-use monobank::acquiring::poll::{PollOptions, PollOutcome};
+use monobank::acquiring::poll::{PollOptions, PollOutcome, PollTimeout};
 use monobank::acquiring::{Client, Decimal, Mode, PaymentType};
 use monobank::{Currency, Money};
 
@@ -134,7 +136,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             return Err(format!("the invoice ended as {}", invoice.status).into());
         }
         // Removed only if last seen unpaid: in `processing` a payment is under way.
-        PollOutcome::TimedOut(Some(last)) if last.status == InvoiceStatus::Created => {
+        PollOutcome::TimedOut(PollTimeout {
+            last: Some(last), ..
+        }) if last.status == InvoiceStatus::Created => {
             client.remove_invoice(&created.invoice_id).await?;
             return Err("not paid in 10 minutes: the invoice is removed".into());
         }
@@ -145,27 +149,33 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // region: capture
     match settle(invoice.amount, &ORDER, &missing)? {
         Settle::Capture(amount) => {
-            client
-                .finalize_invoice(&FinalizeRequest::new(invoice.invoice_id.clone(), amount))
-                .await?;
+            let request = FinalizeRequest::new(invoice.invoice_id.clone(), amount);
+            let answer = client.finalize_invoice(&request).await?;
+            if answer.status != FinalizeStatus::Success {
+                return Err(format!("the capture is not known: {}", answer.status).into());
+            }
             println!("capturing {}", Money::new(amount, Currency::UAH));
         }
         Settle::Release => {
             // Before the capture, a cancel releases the blocked money (a reversal).
-            client
-                .cancel_invoice(&CancelRequest::full(invoice.invoice_id.clone()))
-                .await?;
-            println!("releasing the hold");
+            let request = CancelRequest::full(invoice.invoice_id.clone());
+            let answer = client.cancel_invoice(&request).await?;
+            // A refusal is an answer too, not an error.
+            if answer.status == CancelStatus::Failure {
+                return Err("the bank refused to release the hold".into());
+            }
+            println!("releasing the hold: {}", answer.status);
         }
     }
     // endregion
 
     // region: after
-    // The answers only say the request was accepted: the status says when it is done.
+    // The answers only say the request was accepted: the status says when it is done. For a
+    // while it may still be `hold`: do not send the capture again on it.
     let options = PollOptions::new(Duration::from_secs(2 * 60));
     match client.poll_invoice(&invoice.invoice_id, options).await? {
         PollOutcome::Done(done) => println!("{}: {}", done.invoice_id, done.status),
-        _ => println!("not settled yet: read the status later"),
+        _ => println!("not settled yet: read the status later, and do not capture again"),
     }
     // endregion
     Ok(())
