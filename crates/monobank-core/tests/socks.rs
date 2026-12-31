@@ -68,7 +68,7 @@ fn proxy(reply: u8) -> (u16, mpsc::Receiver<(Asked, String)>) {
         let host = match kind {
             1 => std::net::Ipv4Addr::from(take::<4>(&mut stream)).to_string(),
             3 => text(&mut stream),
-            other => panic!("address type {other}"),
+            other => unreachable!("address type {other}"),
         };
         let port = u16::from_be_bytes(take(&mut stream));
         stream
@@ -142,7 +142,7 @@ async fn socks_child() {
     let mut all = format!("{error} {error:?}");
     let mut cause = std::error::Error::source(&error);
     while let Some(next) = cause {
-        all.push_str(&format!(" {next} {next:?}"));
+        all = format!("{all} {next} {next:?}");
         cause = next.source();
     }
     for hidden in ["s3cret", "TOKEN"] {

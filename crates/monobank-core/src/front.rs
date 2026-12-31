@@ -678,17 +678,29 @@ macro_rules! __transport_builder_methods {
         /// the base URL, `build` fails with `Error::InvalidRequest` (and a client made
         /// with `new` fails its calls so). Set another proxy here, or add the host to
         /// `NO_PROXY` to connect directly. A proxy URL its HTTP library refuses (a user
-        /// name or password that is not UTF-8 once decoded) fails in the same way. The async
-        /// client uses SOCKS proxies of the environment: `socks5h` and `socks4a` leave the
-        /// lookup of the host name to the proxy, `socks5` and `socks4` do it here. An `@` in a
-        /// user name or password must be written `%40`: left as it is, the blocking client
-        /// splits the URL at the last `@` and the async one at the first. `build` checks the
-        /// URL and refuses one that is not `http` or `https` with `Error::InvalidRequest`,
-        /// without quoting it (it may hold a password); `Debug` of the builder does not show it
-        /// either. fn proxy(mut self, url: impl ::std::convert::Into<::std::string::String>) ->
-        /// Self { .$field = self.$field.proxy(url);      `root_certificate` of
-        /// [`transport_builder_methods!`]. c(hidden)] cro_export] o_rules!
-        /// __root_certificate_method { eld:ident, $roots:literal) => {
+        /// name or password that is not UTF-8 once decoded) fails in the same way. The
+        /// async client connects through a SOCKS proxy of the environment: `socks5h` and
+        /// `socks4a` leave the lookup of the host name to the proxy, `socks5` and `socks4`
+        /// do it here.
+        ///
+        /// An `@` in a user name or password must be written `%40`: left as it is, the
+        /// blocking client splits the URL at the last `@` and the async one at the first.
+        /// `build` checks the URL and
+        /// refuses one that is not `http` or `https` with `Error::InvalidRequest`,
+        /// without quoting it (it may hold a password); `Debug` of the builder does not
+        /// show it either.
+        pub fn proxy(mut self, url: impl ::std::convert::Into<::std::string::String>) -> Self {
+            self.$field = self.$field.proxy(url);
+            self
+        }
+    };
+}
+
+/// `root_certificate` of [`transport_builder_methods!`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __root_certificate_method {
+    ($field:ident, $roots:literal) => {
         #[doc = concat!(
                     "Trusts the CA certificates of `pem` (one or more ",
                     "`-----BEGIN CERTIFICATE-----` blocks) for the server's certificate, ",
@@ -702,9 +714,7 @@ macro_rules! __transport_builder_methods {
         /// your credentials.
         ///
         /// `build` refuses a certificate that does not parse, and any root when no TLS
-        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`. With
-        /// `native-tls` alone the blocking client cannot try a root first: one that is
-        /// framed as PEM but is no certificate then fails the connections instead.
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
         pub fn root_certificate(mut self, pem: impl ::std::convert::AsRef<[u8]>) -> Self {
             self.$field = self.$field.root_certificate(pem);
             self
@@ -728,9 +738,7 @@ macro_rules! __only_root_certificate_method {
         /// your credentials.
         ///
         /// `build` refuses a certificate that does not parse, and any root when no TLS
-        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`. With
-        /// `native-tls` alone the blocking client cannot try a root first: one that is
-        /// framed as PEM but is no certificate then fails the connections instead.
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
         pub fn trust_only_root_certificate(
             mut self,
             pem: impl ::std::convert::AsRef<[u8]>,

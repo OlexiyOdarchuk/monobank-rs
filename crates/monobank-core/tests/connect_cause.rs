@@ -70,7 +70,7 @@ fn server(ca: &Ca, name: &str, expired: bool) -> String {
             while !head.windows(4).any(|w| w == b"\r\n\r\n") {
                 match tls.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => head.extend_from_slice(&chunk[..n]),
+                    Ok(n) => head.extend_from_slice(chunk.get(..n).unwrap()),
                 }
             }
             let _ = tls
@@ -112,7 +112,8 @@ fn causes(error: &TransportError) -> String {
     let mut text = String::new();
     let mut next = std::error::Error::source(error);
     while let Some(cause) = next {
-        text.push_str(&format!("{cause} | "));
+        text += &cause.to_string();
+        text += " | ";
         next = cause.source();
     }
     text

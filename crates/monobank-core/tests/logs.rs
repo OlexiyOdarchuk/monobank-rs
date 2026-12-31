@@ -357,7 +357,7 @@ async fn the_http_libraries_put_no_token_into_tracing() {
         let _guard = tracing::subscriber::set_default(capture.clone());
         let mut builder = Transport::builder("https://api.monobank.ua").base_url(&url);
         if url != http1.uri() {
-            builder = builder.configure_reqwest_0_13(|client| client.http2_prior_knowledge());
+            builder = builder.configure_reqwest_0_13(reqwest::ClientBuilder::http2_prior_knowledge);
         }
         let auth = TokenAuth::new(Secret::from("TOKEN-SECRET"));
         builder
