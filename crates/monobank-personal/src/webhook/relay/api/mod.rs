@@ -252,6 +252,9 @@ impl RelayApi {
     ///
     /// An update that stops the old process only once the new one is ready cannot work
     /// with a state file: stop the old one first (in Kubernetes, the `Recreate` strategy).
+    /// `shutdown` releases the state file before the old process frees its port, so on the
+    /// same machine a new one that waited may fail to bind it at first: try again until the
+    /// old one has ended, usually within a few seconds.
     ///
     /// The lock ends with the process, even a killed one, so a `.lock` file left behind
     /// blocks nobody; it is created with mode 0600 and never deleted: do not delete it while

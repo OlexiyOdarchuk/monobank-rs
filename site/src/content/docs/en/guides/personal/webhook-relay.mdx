@@ -283,6 +283,9 @@ When you deploy:
   Kubernetes, set the `Recreate` strategy.
 - Give the old process less than 30 seconds to stop, `shutdown`'s `timeout` included, or
   the new one gives up before it.
+- `shutdown` releases the state file before the old process frees its port, so on the same
+  machine a new process that waited may fail to bind the port at first: try again until the
+  old one has ended, usually within a few seconds.
 - Call `shutdown`: a relay that is only dropped keeps the lock until its waiting retries are
   over, which can take longer than those 30 seconds.
 - Give every process the same path: a symlink or a hard link to the state file is another

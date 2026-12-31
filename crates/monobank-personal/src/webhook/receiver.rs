@@ -1554,6 +1554,9 @@ impl ReceiverBuilder {
     /// and an `info` event that it ended. Dropping the future leaves the file free. The
     /// wait needs a tokio runtime with time enabled; outside a runtime this is `build`.
     ///
+    /// The other process may still have its port when the wait ends: see
+    /// [`RelayApi::state_file`].
+    ///
     /// ```
     /// use monobank_personal::webhook::Receiver;
     /// use monobank_personal::webhook::relay::RelayApi;
