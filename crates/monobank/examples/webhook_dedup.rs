@@ -173,7 +173,7 @@ impl Deduper for TableDeduper {
 async fn main() -> Result {
     redelivery().await?;
     in_progress().await?;
-    println!("a redelivery was dropped, and a delivery in progress was answered 503");
+    println!("a redelivery was dropped, and one that came during the processing waited for it");
     Ok(())
 }
 
@@ -238,15 +238,14 @@ async fn in_progress() -> Result {
     let Delivery::New(pending) = receiver.receive(&post.headers, &post.body).await? else {
         return Err("the first delivery is new".into());
     };
-    // The bank's next try while the first is still being processed: 503, try later.
-    match receiver.receive(&post.headers, &post.body).await {
-        Err(error) => assert_eq!(error.status().as_u16(), 503),
-        Ok(_) => return Err("a second delivery must wait".into()),
-    }
-    // Processed: confirm it, and every later delivery is a duplicate, answered 200.
-    pending.confirm().await;
-    let again = receiver.receive(&post.headers, &post.body).await?;
-    assert!(matches!(again, Delivery::Duplicate));
+    let first = async {
+        // Your processing goes here. Then confirm the event...
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        pending.confirm().await;
+    };
+    // ...and the bank's next try, which came meanwhile and waited, is a duplicate: 200.
+    let ((), again) = tokio::join!(first, receiver.receive(&post.headers, &post.body));
+    assert!(matches!(again?, Delivery::Duplicate));
     // endregion
     Ok(())
 }

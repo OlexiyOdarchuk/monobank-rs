@@ -190,6 +190,11 @@ impl DedupKey for OrderStateInfo {
             self.order_id, self.state
         )))
     }
+
+    /// The order: its states are handled one after the other in one process.
+    fn serial_key(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.order_id.as_str()))
+    }
 }
 
 #[cfg(test)]

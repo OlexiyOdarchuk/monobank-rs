@@ -1251,8 +1251,11 @@ impl Relay {
         };
         let record = match claim(&*self.record, key, lease).await {
             Ok(Delivery::New(record)) => record,
-            // Relayed already, or being relayed by another delivery right now.
-            Ok(Delivery::Duplicate) | Err(WebhookError::InProgress) => return Ok(()),
+            // Relayed already.
+            Ok(Delivery::Duplicate) => return Ok(()),
+            // `InProgress` too: another delivery is relaying it, or took the record and
+            // never got to the queue (its claim came back too late). 503 brings the event
+            // again, where a 200 could lose it for the targets.
             Err(error) => return Err(error),
         };
         let forward = Arc::new(Forward {
