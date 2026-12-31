@@ -7,7 +7,7 @@ sidebar:
 counterpart: start/introduction
 ---
 
-monobank-rs є Rust SDK для публічних API [monobank](https://monobank.ua), з асинхронними й
+Це monobank-rs, Rust SDK для публічних API [monobank](https://monobank.ua) з асинхронними й
 блокувальними клієнтами.
 SDK **неофіційний**: банк його не створював і не схвалював.
 
@@ -60,7 +60,7 @@ Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, а весь модуль пр�
 
 ## Посібники
 
-Кожен посібник розв'язує одну задачу, а його код узято з прикладу, який збирає CI.
+Кожен посібник розв'язує одну задачу, а основний код у ньому взято з прикладу, який збирає CI.
 
 | API | Посібники |
 |---|---|

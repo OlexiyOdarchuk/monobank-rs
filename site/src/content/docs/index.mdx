@@ -39,7 +39,7 @@ cargo add tokio --features macros,rt-multi-thread
 <CardGrid>
   <LinkCard title="Показати курс долара й перерахувати ціну" href="/rust/guides/personal/rates/" description="Без токена. Кеш на 5 хвилин і точна конвертація без float." />
   <LinkCard title="Прочитати свої рахунки й баланс" href="/rust/guides/personal/client-info/" description="Персональний токен, пошук рахунку, вебхук на нові операції." />
-  <LinkCard title="Вивантажити виписку за рік" href="/rust/guides/personal/statements/" description="Один виклик на весь рік: SDK сам ділить його під ліміти 31 доба, 500 рядків і 60 секунд." />
+  <LinkCard title="Вивантажити виписку за рік" href="/rust/guides/personal/statements/" description="Один виклик на весь рік: SDK сам ділить його на частини за лімітами банку: 31 доба, 500 рядків, 60 секунд." />
   <LinkCard title="Отримувати нові операції без опитування" href="/rust/guides/personal/webhooks/" description="Вебхук із перевіркою підпису банку, повторні доставки й дедуплікація." />
   <LinkCard title="Показати, скільки зібрала банка" href="/rust/guides/personal/jars/" description="За посиланням на банку, без токена." />
   <LinkCard title="Продавати квитки на благодійний захід" href="/rust/guides/personal/jar-payments/" description="Посилання на банку із сумою й кодом, підтвердження через вебхук або виписку." />
@@ -73,7 +73,7 @@ cargo add tokio --features macros,rt-multi-thread
   <Card title="Вебхуки" icon="rocket">
     Готові приймачі для axum і actix-web перевіряють підпис і не приймають надто великих тіл.
     [У вебзастосунку](/rust/solutions/web-frameworks/),
-    [у продакшені](/rust/solutions/webhooks-in-production/).
+    [у продакшні](/rust/solutions/webhooks-in-production/).
   </Card>
   <Card title="Для ШІ-асистентів" icon="open-book">
     Agent Skill і `llms.txt`, щоб асистент не вигадував методів.

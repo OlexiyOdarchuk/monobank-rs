@@ -61,7 +61,7 @@ Not sure which of the bank's APIs you need? See [Choosing an API](/rust/en/start
 
 ## Guides
 
-Each guide solves one task, and its code comes from an example that CI builds.
+Each guide solves one task, and its main code comes from an example that CI builds.
 
 | API | Guides |
 |---|---|

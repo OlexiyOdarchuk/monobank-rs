@@ -18,8 +18,9 @@ cargo add monobank --features acquiring   # also acquiring
 
 The default `tokio` feature gives the async clients and the webhook receivers. For a program
 without tokio: `cargo add monobank --no-default-features --features personal,blocking,rustls`,
-then `monobank::personal::blocking::Client` (each API module has a `blocking` one; a statement
-stream is `statement_iter`). There are no ready receivers then: check the raw bytes with
+then `monobank::personal::blocking::Client` (each API module has a `blocking` one; the
+statement iterator is `statement_iter` in `personal` and `corporate`, `statement_stream` in
+`business`). There are no ready receivers then: check the raw bytes with
 `monobank::personal::webhook::verify` before `parse`. With the defaults off, name `tokio` or
 `blocking`: a TLS or API feature alone builds no client, only `calls`.
 
@@ -95,7 +96,8 @@ goes into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`. More: `references
 7. **Match with a wildcard.** `Error`, `Category` and the bank's enums are `#[non_exhaustive]`; new
    values arrive as `Unknown(..)` and must not crash anything.
 8. **One client per token, built at start-up, shared.** `Client::new` does no I/O and cannot fail;
-   clones share the pool and the limiter. Use `tokio`; the SDK starts no runtime.
+   Open Banking has only `Client::builder(environment)`, whose `build()` can fail. Clones share
+   the pool and the limiter. Use `tokio`; the SDK starts no runtime.
 9. **The jar endpoints are unofficial** and can change; look up the long id once and poll with it.
 
 ## Verify before you answer
@@ -106,8 +108,10 @@ goes into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`. More: `references
   its own. They are in `crates/monobank/examples/` and `crates/monobank-laravel/examples/` of
   <https://github.com/OlexiyOdarchuk/monobank-rs>, not in the user's project.
 - A live example reads its token from the environment (`MONO_TOKEN` for the personal API) and
-  prints no personal data. One that takes real money or changes data at the bank for good asks for
-  an opt-in variable with an exact value first.
+  prints no personal data. One that takes real money asks for an opt-in variable with an
+  exact value first. Others can still change data at the bank without asking
+  (`corporate_provider`, `personal_webhook`, `jar_payments webhook`): read the example's header
+  before you run it.
 
 ## Read next
 
