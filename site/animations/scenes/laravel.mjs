@@ -6,7 +6,7 @@
 //   he puts the event on the queue, and the bank has its answer at once;
 //   later a worker takes the job, and the listener (the gears) runs.
 // Ferris is the package. No gopher: your code is the listener in the machine, and a Rust one. The still is the outcome.
-import { READY, Scene, at, bare, dial, envelope, floor, hand, ln, no, ok, solid } from '../lib.mjs';
+import { CASTS, READY, Scene, at, bare, dial, envelope, floor, hand, ln, no, ok, solid } from '../lib.mjs';
 
 const FLOOR = 440;
 const WALL = 292;
@@ -27,7 +27,7 @@ const gear = (r, n) =>
   Array.from({ length: n }, (_, i) => `<rect x="-6" y="${-r - 9}" width="12" height="14" rx="3" transform="rotate(${(i * 360) / n})" ${solid()}/>`).join('') +
   `<circle r="${r}" ${ln()}/><circle r="6" ${solid()}/>`;
 
-export default function laravel() {
+export default function laravel(cast = CASTS.rust) {
   const s = new Scene({ name: 'laravel', viewBox: [0, 0, 1112, 480], duration: 15.5 });
   s.add(floor(8, 1104, FLOOR));
 
@@ -49,8 +49,8 @@ export default function laravel() {
   const bk = s.bank(92, FLOOR, envelope());
   s.add(bk.back);
   const lost = s.part({ x: ROOFTOP, y: ROOF - 36 }, stranger());
-  const f = s.ferris(446, FLOOR, 236);
-  s.add(f.back);
+  const sdk = s.sdk(cast, 446, FLOOR, 236);
+  s.add(sdk.shadowSvg, sdk.back);
   // The worker: a machine that takes a job from the belt; its gears are the listener.
   const box = s.part({}, `<path d="M-86 0V-150a14 14 0 0 1 14-14H72a14 14 0 0 1 14 14V0Z" ${ln()}/><rect x="-62" y="-142" width="124" height="82" rx="10" fill="none" stroke="var(--faint)" stroke-width="4"/><path d="M-58-32H58" ${bare({ 'stroke-width': 8 })}/>`);
   const big = s.part({}, gear(20, 8));
@@ -60,13 +60,13 @@ export default function laravel() {
   const tag = s.part({ x: 34, y: 30, o: 0 }, key());
   const seen = s.part({ x: 44, y: -30, o: 0, s: 0.4 }, ok());
   const ev = s.part({ x: bk.roof[0], y: bk.roof[1], o: 0 }, envelope() + tag.svg + seen.svg);
-  s.add(ev, f.front, bk.front);
+  s.add(ev, sdk.front, bk.front);
   // The door is in front of what goes through it.
   const door = s.part({}, `<rect x="-11" y="-46" width="22" height="92" rx="6" ${ln()}/>${keyhole(0, -6, 'ink-lines')}`);
   s.add(at(WALL, DOOR, door.svg), lost);
   const wrong = s.mover({ x: ROOFTOP + 46, y: ROOF - 68 }, no(17));
   const answered = s.mover({ x: bk.sign[0], y: bk.sign[1] }, ok(18));
-  const answer = s.mover({ x: f.top[0], y: f.top[1], o: 0 }, ok(17));
+  const answer = s.mover({ x: sdk.top[0], y: sdk.top[1], o: 0 }, ok(17));
   const ran = s.mover({ x: MACHINE + 82, y: FLOOR - 160 }, ok());
 
   s.clear([wrong, answered, ran], { s: 0.4, o: 0 });
@@ -84,26 +84,28 @@ export default function laravel() {
   // The door goes up, the key stays with the wall.
   door.to(t + 0.35, t + 0.7, { y: -96 });
   tag.to(t + 0.7, t + 0.95, { o: 0 });
-  f.face.to(t, t + 0.3, { x: -26, y: -8 });
-  ev.toss(t + 0.75, t + 1.3, { x: f.top[0], y: f.top[1] }, 26);
+  sdk.look.to(t, t + 0.3, { x: -26, y: -8 });
+  ev.toss(t + 0.75, t + 1.3, { x: sdk.top[0], y: sdk.top[1] }, 26);
   t += 1.3;
-  f.receive(t);
+  sdk.receive(t);
   door.to(t + 0.05, t + 0.35, { y: 0 }, 'in');
-  f.face.to(t, t + 0.2, { x: 0, y: -14 });
-  ev.to(t, t + 0.1, { y: f.top[1] + 12 }, 'out').to(t + 0.1, t + 0.42, { y: f.top[1] }, 'back');
+  sdk.look.to(t, t + 0.2, { x: 0, y: -14 });
+  ev.to(t, t + 0.1, { y: sdk.top[1] + 12 }, 'out').to(t + 0.1, t + 0.42, { y: sdk.top[1] }, 'back');
   // The seal.
-  f.blink(t + 0.25);
+  sdk.blink(t + 0.25);
   seen.to(t + 0.5, t + 0.8, { o: 1, s: 1 }, 'back').to(t + 2.1, t + 2.3, { o: 0, s: 0.4 }, 'in');
 
   // ---- On the queue; a job is waiting there, and the bank has its answer.
-  f.pass(t + 1.3);
-  f.face.to(t + 1.3, t + 1.6, { x: 26, y: -8 }).to(t + 2.6, t + 2.9, { x: 0, y: 0 });
+  sdk.pass(t + 1.3);
+  sdk.look.to(t + 1.3, t + 1.6, { x: 26, y: -8 }).to(t + 2.6, t + 2.9, { x: 0, y: 0 });
   ev.toss(t + 1.6, t + 2.15, { x: slot(0), y: BELT - 32 }, 60).to(t + 2.15, t + 2.23, { sy: 0.9 }, 'out').to(t + 2.23, t + 2.45, { sy: 1 }, 'back');
   t += 2.4;
-  answer.set(t, { x: f.top[0] - 50, y: f.top[1] + 20, o: 1 }).toss(t + 0.05, t + 0.5, { x: WALL, y: DOOR }, 14).toss(t + 0.5, t + 1.0, { x: bk.sign[0], y: bk.sign[1] }, 40).set(t + 1.0, { o: 0 });
+  const from = sdk.beside(-50, 20);
+  sdk.wave(t, -1);
+  answer.set(t, { x: from[0], y: from[1], o: 1 }).toss(t + 0.05, t + 0.5, { x: WALL, y: DOOR }, 14).toss(t + 0.5, t + 1.0, { x: bk.sign[0], y: bk.sign[1] }, 40).set(t + 1.0, { o: 0 });
   door.to(t + 0.05, t + 0.35, { y: -96 }).to(t + 0.75, t + 1.05, { y: 0 }, 'in');
   answered.set(t + 1.0, { o: 1, s: 1.3 }).to(t + 1.02, t + 1.3, { s: 1 });
-  f.blink(t + 1.4);
+  sdk.blink(t + 1.4);
 
   // ---- Later the worker takes it and the listener runs.
   minute.to(t + 0.2, t + 1.8, { r: 720 }).set(t + 1.85, { r: 0 });
@@ -117,6 +119,6 @@ export default function laravel() {
   // A full turn is where it began.
   big.set(t + 1.85, { r: 0 });
   small.set(t + 1.85, { r: 22 });
-  s.cast = { lost, wrong, ev, tag, door, seen, answer, answered, minute, big, ran, over: f.top, belt: slot(0) };
+  s.cast = { sdk, lost, wrong, ev, tag, door, seen, answer, answered, minute, big, ran, over: sdk.top, belt: slot(0) };
   return s;
 }

@@ -8,7 +8,7 @@
 // The line below is the bank's time, to scale: 0, 60 and 660 s; one turn of the clock is a
 // minute. The still is the outcome: three deliveries, one line in the book, one event
 // handled.
-import { READY, Scene, at, bare, dial, envelope, floor, hand, ln, ok, screen, solid } from '../lib.mjs';
+import { CASTS, READY, Scene, at, bare, dial, envelope, floor, hand, ln, ok, screen, solid } from '../lib.mjs';
 
 const FLOOR = 414;
 const BOOK = [506, 268];
@@ -18,7 +18,7 @@ const TIME = 510;
 const START = 132;
 const second = (sec) => START + (sec / 660) * 900;
 
-export default function dedup() {
+export default function dedup(cast = CASTS.rust) {
   const s = new Scene({ name: 'dedup', viewBox: [0, 84, 1112, 474], duration: 25 });
   s.add(floor(8, 1104, FLOOR));
 
@@ -41,9 +41,9 @@ export default function dedup() {
   const app = s.part({}, screen() + `<circle cx="-58" cy="-43" r="6" ${solid('ok')}/>`);
   s.add(at(APP[0], FLOOR, `<path d="M0 0V-46M-40 0H40" ${bare({ 'stroke-width': 7 })}/>`), at(...APP, app.svg));
 
-  const f = s.ferris(306, FLOOR, 250);
-  const g = s.gopher(816, FLOOR, 232);
-  s.add(g.shadowSvg, f.back, g.back);
+  const sdk = s.sdk(cast, 306, FLOOR, 250);
+  const you = s.you(cast, 816, FLOOR, 232);
+  s.add(you.shadowSvg, sdk.shadowSvg, sdk.back, you.back);
   const rest = [
     { x: APP[0], y: APP[1] + 13, s: 0.9 },
     { x: BASKET - 14, y: FLOOR - 88, r: -16, s: 0.9 },
@@ -51,14 +51,15 @@ export default function dedup() {
   ];
   const checks = rest.map(() => s.part({ x: 44, y: -30, o: 0, s: 0.4 }, ok()));
   const events = rest.map((r, i) => s.part(r, event + checks[i].svg));
-  s.add(...events, f.front, g.front);
+  s.add(...events, sdk.front, you.front);
   // The basket is in front of what fell into it.
   const basket = s.part({}, `<path d="M-52-72H52L40 0H-40Z" ${ln()}/><path d="M-22-54l4 38M22-54l-4 38M0-54v38" ${bare({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`);
   s.add(at(BASKET, FLOOR, basket.svg));
 
   const handled = s.mover({ x: APP[0] + 72, y: APP[1] - 52 }, ok());
   const answered = s.mover({ x: bk.sign[0], y: bk.sign[1] }, ok(18));
-  const answer = s.mover({ x: f.top[0] - 70, y: f.top[1] + 20, o: 0 }, ok(17));
+  const from = sdk.beside(-70, 20);
+  const answer = s.mover({ x: from[0], y: from[1], o: 0 }, ok(17));
   const loss = s.loss(196, 180);
 
   // The bank's time.
@@ -81,13 +82,13 @@ export default function dedup() {
   const deliver = (i, t) => {
     tries[i].set(t, { s: 1.5 }).to(t + 0.02, t + 0.25, { o: 1, s: 1 }, 'out');
     const e = events[i];
-    const caught = bk.send(t, i, e, f.top, 78, 0.6);
-    f.receive(caught);
-    e.to(caught, caught + 0.1, { y: f.top[1] + 13 }, 'out').to(caught + 0.1, caught + 0.42, { y: f.top[1] }, 'back');
+    const caught = bk.send(t, i, e, sdk.top, 78, 0.6);
+    sdk.receive(caught);
+    e.to(caught, caught + 0.1, { y: sdk.top[1] + 13 }, 'out').to(caught + 0.1, caught + 0.42, { y: sdk.top[1] }, 'back');
     // First the signature, every time.
     checks[i].to(caught + 0.4, caught + 0.65, { o: 1, s: 1 }, 'back');
     const leaves = caught + (i ? 0.85 : 1.1);
-    f.pass(leaves - 0.3);
+    sdk.pass(leaves - 0.3);
     e.toss(leaves, leaves + 0.45, { x: BOOK[0] - 30, y: BOOK[1] - 86, r: -6 }, 60);
     e.to(leaves + 0.45, leaves + 0.6, { y: BOOK[1] - 80 }, 'out');
     checks[i].to(leaves + 0.5, leaves + 0.7, { o: 0, s: 0.4 }, 'in');
@@ -95,7 +96,7 @@ export default function dedup() {
   };
   // The answer goes back; `lost` ones do not arrive.
   const reply = (t, lost) => {
-    const from = [f.top[0] - 70, f.top[1] + 20];
+    sdk.wave(t, -1);
     answer.set(t, { x: from[0], y: from[1], o: 1, s: 1, r: 0 });
     if (!lost) {
       answer.toss(t + 0.02, t + 0.6, { x: bk.sign[0], y: bk.sign[1] }, 60).set(t + 0.6, { o: 0 });
@@ -110,18 +111,18 @@ export default function dedup() {
   let t = deliver(0, READY);
   // Only a claim so far.
   line.set(t - 0.01, { o: 0.4 }).to(t, t + 0.45, { sx: 1 });
-  events[0].to(t + 0.45, t + 0.55, { y: BOOK[1] - 72 }).toss(t + 0.6, t + 1.15, { x: g.pawL[0] - 26, y: g.pawL[1] + 2, r: 4 }, 70);
-  g.look.to(t - 0.2, t + 0.1, { x: -7, y: -2 });
-  g.armL.to(t + 0.7, t + 1.0, { r: 24 });
-  g.hop(t + 1.45, 20);
-  events[0].to(t + 1.2, t + 1.45, { y: g.pawL[1] + 14 }).toss(t + 1.5, t + 1.95, { x: APP[0], y: APP[1] + 13, r: 0, s: 0.9 }, 70);
-  g.look.to(t + 1.4, t + 1.7, { x: 6, y: 0 });
-  g.armL.to(t + 1.5, t + 1.8, { r: 0 });
+  events[0].to(t + 0.45, t + 0.55, { y: BOOK[1] - 72 }).toss(t + 0.6, t + 1.15, { x: you.pawL[0] - 26, y: you.pawL[1] + 2, r: 4 }, 70);
+  you.look.to(t - 0.2, t + 0.1, { x: -7, y: -2 });
+  you.armL.to(t + 0.7, t + 1.0, { r: 24 });
+  you.hop(t + 1.45, 20);
+  events[0].to(t + 1.2, t + 1.45, { y: you.pawL[1] + 14 }).toss(t + 1.5, t + 1.95, { x: APP[0], y: APP[1] + 13, r: 0, s: 0.9 }, 70);
+  you.look.to(t + 1.4, t + 1.7, { x: 6, y: 0 });
+  you.armL.to(t + 1.5, t + 1.8, { r: 0 });
   app.to(t + 1.95, t + 2.05, { y: 6 }, 'out').to(t + 2.05, t + 2.35, { y: 0 }, 'back');
   handled.to(t + 2.05, t + 2.35, { o: 1, s: 1 }, 'back');
   // Your code is done: now it is remembered.
-  g.look.to(t + 2.4, t + 2.6, { x: -7, y: -2 });
-  f.face.to(t + 2.3, t + 2.6, { x: 24, y: -4 }).to(t + 3.1, t + 3.4, { x: 0, y: 0 });
+  you.look.to(t + 2.4, t + 2.6, { x: -7, y: -2 });
+  sdk.look.to(t + 2.3, t + 2.6, { x: 24, y: -4 }).to(t + 3.1, t + 3.4, { x: 0, y: 0 });
   line.to(t + 2.6, t + 2.85, { o: 1, s: 1.12 }, 'out').to(t + 2.85, t + 3.1, { s: 1 });
   // But the bank does not hear of it.
   reply(t + 3.4, true);
@@ -133,16 +134,16 @@ export default function dedup() {
     const turns = i === 1 ? 1 : 10;
     minute.to(t, t + wait, { r: 360 * turns }).set(t + wait, { r: 0 });
     t = deliver(i, t + wait - 0.1);
-    f.face.to(t - 0.3, t, { x: 24, y: -4 });
+    sdk.look.to(t - 0.3, t, { x: 24, y: -4 });
     found.to(t, t + 0.12, { o: 1 }).to(t + 0.7, t + 0.9, { o: 0 });
     events[i].to(t + 0.35, t + 0.45, { y: BOOK[1] - 86 }).toss(t + 0.45, t + 0.95, { ...rest[i], s: 0.9 }, 40);
     basket.to(t + 0.93, t + 1.02, { sy: 0.92 }, 'out').to(t + 1.02, t + 1.3, { sy: 1 }, 'back');
     reply(t + 1.4, i === 1);
-    f.face.to(t + 0.9, t + 1.2, { x: 0, y: 0 });
+    sdk.look.to(t + 0.9, t + 1.2, { x: 0, y: 0 });
     t += i === 1 ? 3.5 : 2.4;
   }
-  f.blink(t - 0.3);
-  g.look.to(t - 0.3, t, { x: 0, y: 0 });
-  s.cast = { g, line, handled, answered, loss, events };
+  sdk.blink(t - 0.3);
+  you.look.to(t - 0.3, t, { x: 0, y: 0 });
+  s.cast = { you, sdk, line, handled, answered, loss, events };
   return s;
 }

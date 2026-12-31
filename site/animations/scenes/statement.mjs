@@ -8,7 +8,7 @@
 // The gopher asks once, for the whole period; the calls are Ferris's, and the gopher gets
 // one pile. The still is the outcome:
 // the whole band read, five calls for four windows.
-import { READY, Scene, at, bare, dial, floor, hand, ln, slip } from '../lib.mjs';
+import { CASTS, READY, Scene, at, bare, dial, floor, hand, ln, slip } from '../lib.mjs';
 
 const FLOOR = 510;
 const LEFT = 76;
@@ -43,7 +43,7 @@ const CALLS = [
   { w: 0, a: 0, b: DAYS, rows: 3 },
 ];
 
-export default function statement() {
+export default function statement(cast = CASTS.rust) {
   const s = new Scene({ name: 'statement', viewBox: [0, 24, 1112, 524], duration: 28 });
   s.add(floor(8, 1104, FLOOR));
 
@@ -63,35 +63,35 @@ export default function statement() {
   // The clock on its post.
   const minute = s.part({}, hand(46));
   s.add(at(296, FLOOR, `<path d="M0 0V-110M-28 0H28" ${bare({ 'stroke-width': 7 })}/>${at(0, -150, dial(46) + minute.svg)}`));
-  const f = s.ferris(530, FLOOR, 250);
-  const g = s.gopher(984, FLOOR, 236);
-  s.add(g.shadowSvg, f.back, g.back);
+  const sdk = s.sdk(cast, 530, FLOOR, 250);
+  const you = s.you(cast, 984, FLOOR, 236);
+  s.add(you.shadowSvg, sdk.shadowSvg, sdk.back, you.back);
   s.add(at(PILE, FLOOR, `<path d="M-58-6H58" ${bare({ 'stroke-width': 10 })}/>`));
   const pile = CALLS.map((_, i) => ({ x: PILE + [-7, 6, -3, 8, -2][i], y: FLOOR - 58 - i * 17, r: [-4, 3, -2, 4, -1][i] }));
   const pages = CALLS.map(({ rows }, i) => s.part(pile[i], page(rows)));
   // What the gopher asks for: a period of the chart.
-  const wish = s.part({ x: g.pawL[0] - 10, y: g.pawL[1] - 10, o: 0 }, slip(`<path d="M-20 26H20M-12 16V2M0 16V-8M12 16V6" ${bare({ 'stroke-width': 4 })}/>`));
-  s.add(...pages, wish, f.front, g.front, bk.back, bk.front);
+  const wish = s.part({ x: you.pawL[0] - 10, y: you.pawL[1] - 10, o: 0 }, slip(`<path d="M-20 26H20M-12 16V2M0 16V-8M12 16V6" ${bare({ 'stroke-width': 4 })}/>`));
+  s.add(...pages, wish, sdk.front, you.front, bk.back, bk.front);
 
   const over = ({ w, a, b, again }) => [X(w, again ? a : 0), X(w, again ? b : DAYS)];
   let [x0, x1] = over(CALLS[0]);
   s.clear([...read, ...pages]);
   from.set(0.45, { x: x0 });
   to.set(0.45, { x: x1 });
-  const hold = [f.top[0], f.top[1] - 14];
+  const hold = sdk.hold(14);
 
   // ---- One request of the gopher's, over Ferris to the bank.
   let t = READY;
-  const [px, py] = [g.pawL[0] - 10, g.pawL[1] - 10];
-  g.look.to(t - 0.3, t, { x: -8, y: 2 });
+  const [px, py] = [you.pawL[0] - 10, you.pawL[1] - 10];
+  you.look.to(t - 0.3, t, { x: -8, y: 2 });
   wish.set(t - 0.3, { x: px + 30, y: FLOOR - 60, s: 0.4 }).to(t - 0.28, t, { x: px, y: py, s: 1, o: 1 }, 'out').to(t, t + 0.2, { x: px + 10, y: py + 12, r: 8 });
-  g.armL.to(t, t + 0.2, { r: -18 }).to(t + 0.2, t + 0.32, { r: 26 }, 'out').to(t + 0.7, t + 1.0, { r: 0 });
-  g.hop(t + 0.22, 20);
+  you.armL.to(t, t + 0.2, { r: -18 }).to(t + 0.2, t + 0.32, { r: 26 }, 'out').to(t + 0.7, t + 1.0, { r: 0 });
+  you.hop(t + 0.22, 20);
   wish.toss(t + 0.26, t + 0.9, { x: hold[0], y: hold[1], r: 0 }, 70);
   t += 0.9;
-  f.receive(t);
-  wish.to(t, t + 0.1, { y: f.top[1] }, 'out').to(t + 0.1, t + 0.4, { y: hold[1] }, 'back');
-  f.pass(t + 0.6);
+  sdk.receive(t, 32);
+  wish.to(t, t + 0.1, { y: hold[1] + 14 }, 'out').to(t + 0.1, t + 0.4, { y: hold[1] }, 'back');
+  sdk.pass(t + 0.6);
   wish.toss(t + 0.9, t + 1.5, { x: 96, y: 320 }, 60).to(t + 1.5, t + 1.65, { y: 440 }, 'in').set(t + 1.66, { o: 0 });
   bk.land(t + 1.58);
   t += 2.2; // 4.45
@@ -109,22 +109,22 @@ export default function statement() {
     }
     const p = pages[i];
     let c = bk.send(t, i, p, hold, 60, 0.55);
-    f.receive(c);
-    p.to(c, c + 0.1, { y: f.top[1] }, 'out').to(c + 0.1, c + 0.35, { y: hold[1] }, 'back');
+    sdk.receive(c, 35);
+    p.to(c, c + 0.1, { y: hold[1] + 14 }, 'out').to(c + 0.1, c + 0.35, { y: hold[1] }, 'back');
     read[i].to(c, c + 0.35, { o: 1 });
     // A full page is worth a look.
     if (call.rows === 8) {
-      f.face.to(c + 0.15, c + 0.4, { x: 0, y: -24 }).to(c + 1.0, c + 1.3, { x: 0, y: 0 });
-      f.blink(c + 0.6);
+      sdk.look.to(c + 0.15, c + 0.4, { x: 0, y: -24 }).to(c + 1.0, c + 1.3, { x: 0, y: 0 });
+      sdk.blink(c + 0.6);
       c += 0.75;
     }
-    f.pass(c + 0.45);
+    sdk.pass(c + 0.45);
     p.toss(c + 0.75, c + 1.2, pile[i], 50);
     p.to(c + 1.2, c + 1.27, { sy: 0.94 }, 'out').to(c + 1.27, c + 1.45, { sy: 1 }, 'back');
     t = c + 1.6;
   });
-  g.hop(t, 24);
-  g.look.to(t, t + 0.3, { x: 0, y: 0 });
-  s.cast = { g, minute, from, to, pages, pile, read, left: LEFT, window: WINDOW };
+  you.hop(t, 24);
+  you.look.to(t, t + 0.3, { x: 0, y: 0 });
+  s.cast = { you, sdk, minute, from, to, pages, pile, read, left: LEFT, window: WINDOW };
   return s;
 }

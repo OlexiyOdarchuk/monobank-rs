@@ -46,6 +46,9 @@ const jump = (t, height, gravity = GRAVITY) => {
 /** What is squeezed gets wider. */
 const squash = (sy) => ({ sy, sx: 1 + (1 - sy) * 0.5 });
 
+/** Nobody is the SDK here: both sets show the same picture. */
+export const ROLES = false;
+
 export default function hero() {
   const s = new Scene({ name: 'hero', viewBox: [-50, -70, 2050, 900], duration: LOOP, loops: 'infinite' });
   const lines = BRAND.flights.map((line) => s.mover({}, line));
