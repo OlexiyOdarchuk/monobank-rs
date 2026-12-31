@@ -470,7 +470,7 @@ fn tls_failed(error: &(dyn core::error::Error + 'static)) -> bool {
         if let Some(error) = error.downcast_ref::<rustls::Error>() {
             return rustls_failed(error);
         }
-        #[cfg(feature = "native-tls")]
+        #[cfg(all(feature = "native-tls", feature = "std"))]
         if let Some(error) = error.downcast_ref::<native_tls::Error>() {
             // OpenSSL has the broken connection as the cause, or as text.
             let broken = core::iter::successors(cause(error), |error| cause(*error))
