@@ -385,7 +385,6 @@ impl ApiRequest {
     /// as one its caller repeats itself: the method does not tell, as the personal API
     /// cancels a payment with a `GET`.
     #[doc(hidden)]
-    #[must_use]
     pub fn only_reads(mut self) -> Self {
         self.reads = true;
         self
