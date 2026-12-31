@@ -130,6 +130,14 @@ fn registration_calls() {
     for (body, open) in [
         (r#"{"errCode":"X","status":"FAILED"}"#, false),
         (r#"{"errCode":"X","status":"Draft"}"#, true),
+        (
+            r#"{"errCode":"X","status":"FAILED","status":"FAILED"}"#,
+            true,
+        ),
+        (
+            r#"{"errCode":"X","status":"Draft","status":"FAILED"}"#,
+            true,
+        ),
         (r#"{"errCode":"X"}"#, true),
     ] {
         let call = calls::register(&registration, &key).unwrap();
@@ -800,6 +808,37 @@ fn an_odd_time_does_not_fail_the_grants_page() {
     assert_eq!(page.grants[1].granted_at, None);
     assert_eq!(page.grants[5].granted_at, None);
     assert_eq!(page.grants[6].granted_at, Some(at(1_777_626_000)));
+}
+
+/// A page says which row has the field twice, and which field, but no value of it.
+#[test]
+fn a_repeated_field_in_a_grant_names_the_row_and_the_field() {
+    let good = r#"{"requestIdMask":"m","expiresAt":null}"#;
+    for (row, field) in [
+        (
+            r#"{"requestIdMask":"SECRET","requestIdMask":"SECRET","expiresAt":null}"#,
+            "requestIdMask",
+        ),
+        // Behind a field that does not fit.
+        (
+            r#"{"requestIdMask":7,"name":"SECRET","name":null,"expiresAt":null}"#,
+            "name",
+        ),
+    ] {
+        let body = format!(r#"{{"grants":[{good},{row}]}}"#);
+        let error = finish_with(calls::grants(None, None).unwrap(), 200, &body).unwrap_err();
+        let text = format!("{error} {error:?}");
+        assert!(
+            text.contains(&format!("a repeated field `{field}`")),
+            "{text}"
+        );
+        assert!(text.contains("item 2 of the list"), "{text}");
+        assert!(!text.contains("SECRET"), "{text}");
+    }
+    let unread = r#"{"requestIdMask":"m","expiresAt":null,"new":1,"new":2}"#;
+    let body = format!(r#"{{"grants":[{good},{unread}]}}"#);
+    let page = finish_with(calls::grants(None, None).unwrap(), 200, &body).unwrap();
+    assert_eq!(page.grants.len(), 2);
 }
 
 /// The fields the spec marks "Лише monoID"; it does not return them without `d`.

@@ -1,8 +1,9 @@
 //! Tickets for a charity event, paid into a jar: each buyer gets a link with the price
 //! and a short code, and the order is confirmed when a top-up with that code arrives.
-//! The ticket is a thank-you for a donation. Selling goods or services through payments
-//! to a jar is not an official use of jars, is regulated by the NBU, and should not be
-//! done: that is what acquiring is for.
+//! The ticket is a thank-you for a donation. A charity fair or auction whose proceeds go to
+//! the fundraiser works the same way. Selling goods or services for yourself through payments
+//! to a jar is not an official use of jars, is regulated by the NBU, and should not be done:
+//! that is what acquiring is for.
 //!
 //! Without a public address, the program reads the jar's statement once a minute:
 //!

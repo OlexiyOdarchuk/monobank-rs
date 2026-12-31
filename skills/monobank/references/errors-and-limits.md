@@ -7,7 +7,7 @@ arm. Printing it is safe (no token, body, query string or personal data).
 |---|---|---|
 | `Api` | The bank answered with an unexpected status | Ask the `ApiError` |
 | `Transport` | No answer, or (`is_body()`) a success whose body was lost | Retry later; for a payment, read its state first: with `is_body()` it may have been made (`is_timeout()` is then false) |
-| `Decode` | Success status, body of another shape (a page to a call that returns nothing too) | Report it; do not repeat a payment |
+| `Decode` | Success status, body of another shape (a page to a call that returns nothing too), or with a repeated field that the SDK reads (the text names it) | Report it; do not repeat a payment |
 | `ResponseTooLarge` | Answer past the size limit (a proxy, a wrong URL) | Check the network |
 | `InvalidRequest` | Refused locally, nothing sent | Fix the input |
 | `InsecureUrl` | Plain `http` to another machine | Use `https` |
@@ -15,6 +15,7 @@ arm. Printing it is safe (no token, body, query string or personal data).
 | `RateLimiter`, `Deduper` | Your own limiter or deduper failed | See its error |
 | `PageOverflow` | 500+ statement rows in one second | See `personal.md` |
 | `MissingData` | A readable answer without the call's data (`mono_id` for an access without permission `d`) | Use the call that fits the access |
+| `StateFileInUse` | Another process or receiver uses the relay's `RelayApi::state_file` | Stop it first; `ReceiverBuilder::build_async` waits up to 30 s |
 
 `Error::may_have_been_done()` is true when a call that changes something may have done it
 although it returned the error: look the object up before a repeat, or repeat with the same

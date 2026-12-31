@@ -599,8 +599,9 @@ impl ApiRequest {
     fn says_nothing_done(&self, answer: &crate::call::Answer<'_>) -> bool {
         self.nothing_done.is_some_and(|(field, value)| {
             self.expects(answer.status())
-                && crate::call::read_json::<serde_json::Value>(answer.body())
-                    .is_ok_and(|body| body.get(field).is_some_and(|said| said == value))
+                && crate::call::read_json::<crate::any_json::AnyJson>(answer.body()).is_ok_and(
+                    |body| body.once(field).and_then(|said| said.as_str()) == Some(value),
+                )
         })
     }
 

@@ -39,7 +39,7 @@ webhooks arrive as events. See
   providers API (feature `corporate`), which needs a contract with the bank.
 - **Selling goods or services? You need acquiring.** The personal API shows what came in
   to a card, but it does not create invoices and cannot refund. Jars are for fundraising;
-  for tickets to a charity event they are enough, see
+  for a charity event, fair or auction they are enough, see
   [Payments into a jar](/rust/en/guides/personal/jar-payments/).
 - **The jar endpoints are unofficial.** They are not in the bank's specs. The SDK uses
   them, but the bank can change them without notice. See

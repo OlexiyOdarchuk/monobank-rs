@@ -4,7 +4,7 @@
 use core::fmt;
 use core::net::IpAddr;
 
-use monobank_core::__private::is_probing;
+use monobank_core::__private::{AnyJson, is_probing};
 use monobank_core::{ApiError, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
 use serde::de::{DeserializeOwned, Error as _};
@@ -397,7 +397,8 @@ pub(crate) fn needed_link<'de, D: Deserializer<'de>>(
 }
 
 /// A link the SDK builds itself or that another call answers: one that cannot be read is
-/// `None`, so it does not cost the caller the id of what was just created.
+/// `None`, so it does not cost the caller the id of what was just created. A repeated `href`
+/// is a decode error.
 pub(crate) fn lenient_link<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> core::result::Result<Option<Href>, D::Error> {
@@ -422,11 +423,11 @@ where
     if is_probing() {
         return Option::<T>::deserialize(deserializer);
     }
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    // A derived struct is read from an array too: `[]` would be an empty one.
-    Ok(value
-        .filter(serde_json::Value::is_object)
-        .and_then(|value| T::deserialize(value).ok()))
+    match Option::<AnyJson>::deserialize(deserializer)? {
+        // A derived struct is read from an array too: `[]` would be an empty one.
+        Some(value) if value.is_object() => value.loosely(),
+        _ => Ok(None),
+    }
 }
 
 /// A link of the API's `_links` (`{"href": "..."}`).
@@ -727,9 +728,9 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 #[must_use]
 pub fn client_messages(error: &ApiError) -> Vec<ClientMessage> {
     let body = error.__whole_body().as_bytes();
-    let Ok(serde_json::Value::Object(body)) = monobank_core::read_json(body) else {
-        return Vec::new();
-    };
+    let body = monobank_core::read_json::<AnyJson>(body).unwrap_or_default();
+    // A field that came twice is read as `ApiError::code` reads it.
+    let body = body.to_told_value();
     // Each entry is read on its own: one that is not an object carries no message and
     // is skipped, and an odd field leaves the rest of its message (see `ClientMessage`).
     let messages = |key: &str| -> Vec<ClientMessage> {
@@ -1209,6 +1210,25 @@ mod tests {
             400,
             body.as_bytes(),
         )
+    }
+
+    #[test]
+    fn a_field_that_came_twice_is_the_one_of_the_errors_code() {
+        for (fields, code) in [
+            (r#""code":"FIRST","code":"SECOND""#, "SECOND"),
+            (r#""code":"FIRST","code":" ""#, "FIRST"),
+            (r#""code":"FIRST","code":null"#, "FIRST"),
+        ] {
+            let body = format!(
+                r#"{{"apiClientMessages":[{{{fields},"text":"t"}}],"apiClientMessages":[]}}"#
+            );
+            let error = api_error_with(&body);
+            assert_eq!(error.code(), Some(code), "{fields}");
+            let messages = client_messages(&error);
+            assert_eq!(messages.len(), 1, "{fields}");
+            assert_eq!(messages[0].code, code, "{fields}");
+            assert_eq!(messages[0].text.as_deref(), Some("t"), "{fields}");
+        }
     }
 
     #[test]

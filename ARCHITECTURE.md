@@ -495,6 +495,7 @@ pub enum Error {
     Deduper(Box<dyn std::error::Error + Send + Sync>),     // own webhook deduper failed
     PageOverflow(PageOverflow),  // a page's worth of rows in one second: some may be missing
     MissingData(&'static str),   // readable answer without the data the call is for
+    StateFileInUse,              // another relay has the state file
 }
 ```
 
@@ -1974,7 +1975,28 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   store trait: maintainer, 2026-12-23; `state.rs`, `0600`, temp file,
   fsync, rename, fsync of the directory; loading tidies temps, refuses unknown fields
   and drops expired keys; a stored target whose URL the relay cannot use, or that the
-  options no longer allow, is held back with a `warn` and stays in the file, #450);
+  options no longer allow, is held back with a `warn` and stays in the file, #450).
+  One relay per state file (`lock.rs`; maintainer, 2026-12-31, the same in go-monobank-sdk):
+  each process saves its own copy, so changes made in one would be lost. The system's lock
+  (`File::try_lock`) on `<state file>.lock`, a neighbour because the state file is replaced
+  on every save, is held from before the file is read until `Relay::shutdown` has seen the
+  last save, or until the last task that may save drops the `KeyStore` (a dropped `Relay`
+  lets its idle target tasks end). `build` is synchronous, so it tries once; `build_async`
+  checks the options, then tries every 250 ms for 30 s (one `warn`, then one `info`); both
+  end in `Error::StateFileInUse`. Two receivers of one process follow the same rule: `flock`
+  and `LockFileEx` belong to the open file, not to the process. The lock file's permissions
+  (0600) are set when it is created, a symlink at it is followed, and it is never deleted (a
+  third relay could lock a new file while the second holds the old one). It is opened for
+  reading and writing, else for writing, else for reading; one that is there and cannot be
+  opened is an error; one that may not be created (no rights, a read-only file system) is
+  one `warn` and a start without the lock, but a missing directory is an error. Of the
+  errors of `try_lock` "not supported" and `ENOLCK` (NFS without a lock service) are that
+  `warn` too; `EACCES` (SMB on Linux) and a sharing violation of the opening (Windows) are a
+  busy file; any other, such as `EBADF` (NFS, a file opened read-only), stops the start at
+  once. These answers of network file systems are from the kernel's code and flock(2), not
+  tried on a real disk. The path is made absolute once, when the receiver is built, with
+  `..` kept (after a symlink it is another directory).
+  Key and target
   changes are one at a time behind a tokio mutex held over
   the file write, run in a spawned task on the blocking pool so a dropped request
   cannot stop between the write and the change in memory; issue and update write
@@ -2720,6 +2742,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | 403 with HTML, or a body neither blank nor JSON | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
 | 400 `VPN_BLOCKED` | `is_vpn_blocked()`, never retried. Try another network. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
+| A field that the SDK reads comes twice in one object of a success, at any depth, also with equal values and in a field that is read leniently (`AnyJson` in core) | `Error::Decode` whose text names the field: it can't be known which value is right. The error has the bank's id only if that came once. In a row of a list it is an unreadable row. Names are compared exactly. A field that the SDK does not read, or a key of data such as `metadata`, may come twice. |
+| `errCode`, `errorCode` or `errorDescription` twice at the top of a success | A refusal (`Error::Api`) if any of its values is not blank, in any order; the last such value is the code, or none if it is no text and no number. Else the row above. The code of a 4xx or 5xx is taken the same way. Where an `errCode` is data (`Call::with_code_in_data`), one that came twice is a refusal only with no data beside it (`errText`, `message` and a trace id are none); beside data, `failureReason` and any field the SDK does not know included, it is the row above. |
 | Success body past the limit (`max_response_size`, 8 MiB by default, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
 | DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries (corp-api's deletes are, and Open Banking's consent revoke and payment cancel; acquiring's `delete_card` and corporate's `cancel_signature` are not; a 404 on the repeat means done only where the path names one object). |
@@ -2733,6 +2757,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Caller drops the future | Request cancelled; no background work left behind (a webhook claim expires with its lease). A relay's read of client-info goes on for at most 5 s. Relay deliveries already queued are sent by their target's task. |
 | A relay target is down | Each event retried at +60 s and +600 s, then dropped for that target (`warn`, host only); at most 1024 waiting per target. |
 | The app stops with relay deliveries queued | `Relay::shutdown(timeout)`: the receiver answers 503, the queue gets until the timeout, the rest is dropped and counted. Without it, they are lost with the process. |
+| Another relay uses the state file (a restart where the old process still stops) | `build_async` waits up to 30 s, then `Error::StateFileInUse`; `build` returns it at once. A killed process holds nothing. |
 | A relayed event comes back (handler failed, bank redelivers) | Processed again, not relayed again (the relay's record). |
 | An old signed event replayed to a relaying receiver | Older than `max_event_age` (24 h): 200, not processed, not relayed. |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |

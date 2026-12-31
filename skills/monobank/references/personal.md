@@ -154,9 +154,9 @@ match client.by_long_id(&long_id).await {
 
 ## Payments into a jar (order code in the comment)
 
-For fundraising, such as tickets to a charity event (a ticket for a donation); goods and
-services need acquiring. Selling goods or services through payments to a jar is not an
-official use, is regulated by the NBU, and should not be done. The whole pattern, with tests,
+For fundraising: tickets to a charity event, a fair or an auction whose proceeds go to the
+fundraiser. Selling goods or services for yourself through payments to a jar is not an
+official use, is regulated by the NBU, and should not be done: that needs acquiring. The whole pattern, with tests,
 is `crates/monobank/examples/jar_payments.rs`.
 
 - Per order, a random code of 8 characters from `abcdefghijkmnpqrstuvwxyz23456789`: lowercase

@@ -168,6 +168,7 @@ macro_rules! docs_rs_link {
     };
 }
 
+mod any_json;
 mod auth;
 /// The blocking front-end (`blocking` feature); internal to the SDK's crates.
 #[cfg(feature = "blocking")]
@@ -266,6 +267,8 @@ pub use walk::statement_walk_end;
 pub mod __private {
     pub use alloc::borrow::ToOwned;
     pub use alloc::string::String;
+
+    pub use crate::any_json::AnyJson;
 
     /// For the API crates that send requests of their own (the personal webhook
     /// relay) and for `configure_reqwest_0_13`: hidden, so not part of the API.

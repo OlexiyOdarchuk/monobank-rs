@@ -790,3 +790,32 @@ fn an_approved_application_without_its_certificate_is_refused() {
     let body = r#"{"status":"approved","certificate":"LS0t"}"#;
     ok(calls::certificate_status(&csr), body).unwrap();
 }
+
+/// A repeated `href` is an error that keeps the payment's id, and shows neither address.
+#[test]
+fn a_repeated_href_is_an_error() {
+    for links in [
+        r#"{"startAuthorisation":{"href":"https://a.example/x","href":"https://b.example/y"}}"#,
+        r#"{"startAuthorisation":{"href":"https://a.example/x"},"startAuthorisation":{"href":"https://b.example/y"}}"#,
+    ] {
+        let field = if links.contains(r#"x","href"#) {
+            "href"
+        } else {
+            "startAuthorisation"
+        };
+        let body =
+            format!(r#"{{"transactionStatus":"RCVD","paymentId":"pay-1","_links":{links}}}"#);
+        let error = created(create_payment(), &body).unwrap_err();
+        let text = format!("{error} {error:?}");
+        assert!(
+            text.contains(&format!("a repeated field `{field}`")),
+            "{text}"
+        );
+        assert!(!text.contains("example"), "{text}");
+        assert!(error.may_have_been_done());
+        let Error::Decode(error) = error else {
+            panic!("{text}");
+        };
+        assert_eq!(error.id(), Some("pay-1"));
+    }
+}

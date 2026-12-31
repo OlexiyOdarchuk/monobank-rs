@@ -592,7 +592,8 @@ pub(crate) mod lenient_time {
 }
 
 /// A field the answer can do without: `None` if it is missing, `null`, blank or of
-/// another form. Not for ids, amounts and what a decision hangs on.
+/// another form. Not for ids, amounts and what a decision hangs on. A repeated field in it
+/// fails the answer.
 pub(crate) fn lenient<'de, D, T>(deserializer: D) -> core::result::Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -606,10 +607,10 @@ where
                 .flatten(),
         );
     }
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value
-        .filter(|value| !value.as_str().is_some_and(monobank_core::is_blank))
-        .and_then(|value| T::deserialize(value).ok()))
+    match Option::<monobank_core::__private::AnyJson>::deserialize(deserializer)? {
+        Some(value) if !value.is_blank() => value.loosely(),
+        _ => Ok(None),
+    }
 }
 
 /// [`lenient`] for a field that is not an `Option`: a text, a flag or a list.
