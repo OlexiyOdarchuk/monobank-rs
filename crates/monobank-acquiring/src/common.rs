@@ -587,12 +587,31 @@ mod tests {
             "shop.ua/hook",
             "https:/shop.ua/hook",
             "https:shop.ua",
+            "myshop:paid",
+        ] {
+            assert!(check_url(Some(url), "u").is_err(), "{url}");
+            assert!(check_return_url(Some(url), "u").is_err(), "{url}");
+        }
+        for url in [
+            "https://shop.ua/#/orders/42",
+            "myshop://paid",
+            "myshop://paid#1",
+        ] {
+            assert!(check_return_url(Some(url), "u").is_ok(), "{url}");
+        }
+        assert!(check_return_url(Some("https://shop.ua/#a b"), "u").is_err());
+    }
+
+    /// What needs the URL parser: a build without `std` has none.
+    #[cfg(feature = "std")]
+    #[test]
+    fn urls_a_parser_reads_another_way_are_refused() {
+        for url in [
             " https://shop.ua",
             "https://shop.ua/a b",
             "https://shop.ua/\n",
             "https://user:pass@shop.ua/",
             "https://shop.ua/../x",
-            "myshop:paid",
         ] {
             assert!(check_url(Some(url), "u").is_err(), "{url}");
             assert!(check_return_url(Some(url), "u").is_err(), "{url}");
@@ -606,8 +625,6 @@ mod tests {
             assert!(check_url(Some(url), "u").is_err(), "{url}");
             assert!(check_return_url(Some(url), "u").is_ok(), "{url}");
         }
-        assert!(check_return_url(Some("myshop://paid"), "u").is_ok());
-        assert!(check_return_url(Some("https://shop.ua/#a b"), "u").is_err());
         let text = check_url(Some("https://u:secret@shop.ua"), "webHookUrl")
             .unwrap_err()
             .to_string();
