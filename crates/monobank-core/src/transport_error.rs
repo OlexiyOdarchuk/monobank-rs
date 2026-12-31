@@ -1,7 +1,9 @@
 //! What went wrong below HTTP: no answer, or no complete one.
 
 use alloc::boxed::Box;
-use alloc::string::{String, ToString as _};
+use alloc::string::String;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+use alloc::string::ToString as _;
 use core::fmt;
 
 use crate::error::write_found;

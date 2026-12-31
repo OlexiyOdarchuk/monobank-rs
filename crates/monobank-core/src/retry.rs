@@ -27,8 +27,8 @@ use crate::wire::{Headers, StatusCode};
 ///    and the call would fail although it worked.
 /// 2. The failure is temporary: no answer at all (connect error, timeout, broken
 ///    connection; an answer that broke off counts for a read only, as the bank has handled
-///    the request), or HTTP 429, 500, 502, 503, 504. Other statuses are answers, not
-///    accidents, and come back as [`Error::Api`](crate::Error::Api) at once. A 403 from the
+///    the request), or HTTP 429 or any 5xx but 501 and 505, which a repeat does not change.
+///    Other statuses are answers, not accidents, and come back as [`Error::Api`](crate::Error::Api) at once. A 403 from the
 ///    bank's edge ([`ApiError::is_edge_block`](crate::ApiError::is_edge_block)) is never
 ///    repeated.
 ///
@@ -455,14 +455,10 @@ fn random_u64() -> u64 {
 #[doc(hidden)]
 #[must_use]
 pub fn is_retryable_status(status: StatusCode) -> bool {
-    matches!(
-        status,
-        StatusCode::TOO_MANY_REQUESTS
-            | StatusCode::INTERNAL_SERVER_ERROR
-            | StatusCode::BAD_GATEWAY
-            | StatusCode::SERVICE_UNAVAILABLE
-            | StatusCode::GATEWAY_TIMEOUT
-    )
+    status == StatusCode::TOO_MANY_REQUESTS
+        || (status.is_server_error()
+            && status != StatusCode::NOT_IMPLEMENTED
+            && status != StatusCode::HTTP_VERSION_NOT_SUPPORTED)
 }
 
 /// A server-supplied wait: `Retry-After` (seconds or an HTTP date), else corp-api's
@@ -1244,14 +1240,13 @@ mod tests {
 
     #[test]
     fn retryable_statuses() {
-        for s in [429, 500, 502, 503, 504] {
-            assert!(is_retryable_status(StatusCode::from_u16(s).unwrap()), "{s}");
+        let retryable = |s: u16| is_retryable_status(StatusCode::from_u16(s).unwrap());
+        // Every 5xx but 501 and 505, which a repeat does not change.
+        for s in 500..=599 {
+            assert_eq!(retryable(s), s != 501 && s != 505, "{s}");
         }
-        for s in [400, 401, 403, 404, 409, 501, 505] {
-            assert!(
-                !is_retryable_status(StatusCode::from_u16(s).unwrap()),
-                "{s}"
-            );
+        for s in 100..=499 {
+            assert_eq!(retryable(s), s == 429, "{s}");
         }
     }
 }

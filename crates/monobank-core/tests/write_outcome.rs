@@ -48,7 +48,8 @@ fn keyed() -> Call<()> {
     Call::empty(ApiRequest::post("/x").idempotency_key(key))
 }
 
-// Every answer of the tables, to a read: a `GET`, and a `POST` that only reads.
+// Every answer of the tables, to a read: a `GET`, a `POST` that only reads, and a `GET` that
+// its caller repeats itself.
 #[tokio::test]
 async fn a_read_is_never_done() {
     let bank = Bank::default();
@@ -61,15 +62,15 @@ async fn a_read_is_never_done() {
     };
     let mut failed = 0;
     for case in table.cases() {
-        for post in [false, true] {
+        let get = || Call::empty(ApiRequest::get("/x"));
+        let post = || Call::empty(ApiRequest::post("/x").retry(RetryClass::Safe));
+        let once = || {
+            let request = ApiRequest::get("/x").retry(RetryClass::Never);
+            Call::empty(request.only_reads())
+        };
+        let calls: [fn() -> Call<()>; 3] = [get, post, once];
+        for call in calls {
             bank.answers(case.replies());
-            let call = || {
-                Call::empty(if post {
-                    ApiRequest::post("/x").retry(RetryClass::Safe)
-                } else {
-                    ApiRequest::get("/x")
-                })
-            };
             for result in both(bank.url(), call, no_auth).await {
                 if let Err(error) = result {
                     failed += 1;
@@ -79,7 +80,31 @@ async fn a_read_is_never_done() {
             }
         }
     }
-    assert!(failed > 40, "{failed}");
+    assert!(failed > 60, "{failed}");
+}
+
+// Its class still holds: one request to each client, also when the answer broke off.
+#[tokio::test]
+async fn a_read_that_is_sent_once_is_not_repeated() {
+    let bank = Bank::default();
+    let request = || ApiRequest::get("/x").retry(RetryClass::Never);
+    for reply in [
+        Reply::new(500, ""),
+        Reply::new(429, ""),
+        Reply::new(200, r#"{"a":"#).cut(),
+    ] {
+        bank.answers(std::slice::from_ref(&reply));
+        let read = || Call::empty(request().only_reads());
+        for result in both(bank.url(), read, no_auth).await {
+            assert!(!result.unwrap_err().may_have_been_done());
+        }
+        assert_eq!(bank.requests().len(), 2);
+    }
+    // Without the mark such a `GET` may be a cancel, so it stays a write.
+    bank.answers(&[Reply::new(500, "")]);
+    for result in both(bank.url(), || Call::empty(request()), no_auth).await {
+        assert!(result.unwrap_err().may_have_been_done());
+    }
 }
 
 /// Signs the first attempt only.
@@ -145,5 +170,32 @@ async fn an_unreadable_location_is_not_quoted() {
             cause = error.source();
         }
         assert!(!text.contains("SECRET"), "{text}");
+    }
+}
+
+// Every 5xx but 501 and 505 passes: a call that may be repeated is, and no other.
+#[tokio::test]
+async fn a_5xx_is_repeated_when_the_call_may_be() {
+    let bank = Bank::default();
+    let get = || Call::empty(ApiRequest::get("/x"));
+    let delete = || Call::empty(ApiRequest::delete("/x").retry(RetryClass::Safe));
+    let post = || Call::empty(ApiRequest::post("/x"));
+    let calls: [fn() -> Call<()>; 4] = [get, delete, keyed, post];
+    for status in 500..=599 {
+        let passes = status != 501 && status != 505;
+        for (call, repeatable) in calls.into_iter().zip([true, true, true, false]) {
+            let sent = if passes && repeatable { 2 } else { 1 };
+            // Each client's second attempt gets a success.
+            let (failure, success) = (Reply::new(status, ""), Reply::new(200, ""));
+            if sent == 2 {
+                bank.answers(&[failure.clone(), success.clone(), failure, success]);
+            } else {
+                bank.answers(&[failure]);
+            }
+            for result in both(bank.url(), call, no_auth).await {
+                assert_eq!(result.is_ok(), sent == 2, "{status}: {result:?}");
+            }
+            assert_eq!(bank.requests().len(), 2 * sent, "{status}");
+        }
     }
 }

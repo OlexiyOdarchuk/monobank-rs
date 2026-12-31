@@ -6,6 +6,8 @@
 - **Breaking:** a call that returns nothing (`Call::empty`) fails with `Error::Decode` when the
   bank answers a success with something that is neither empty nor JSON, such as a proxy's page:
   before, it was a success.
+- A call that may be repeated is repeated after every 5xx except 501 and 505, not only after 500,
+  502, 503 and 504.
 - `Retry-After` as a date is measured from the `Date` of the same answer, not from this
   machine's clock.
 - An error while a repeat is signed or built no longer hides what the attempt before got.

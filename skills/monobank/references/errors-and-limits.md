@@ -127,8 +127,8 @@ fn after_refund(error: &Error) -> RefundNext {
 ## What the SDK retries
 
 Only a request that cannot do the work twice (`GET`/`HEAD`, a call with an `IdempotencyKey`, or a
-call its crate marks idempotent) and only after a temporary failure (no answer, 429, 500, 502, 503,
-504). A `POST` that creates something is never repeated: a 502 can come after the bank did the work.
+call its crate marks idempotent) and only after a temporary failure (no answer, 429, any
+5xx but 501 and 505). A `POST` that creates something is never repeated: a 502 can come after the bank did the work.
 The acquiring crate sends its `POST` calls once, so after `Error::Transport` read the invoice's state
 before trying again. A read whose answer broke off is repeated too, a call that changes something never.
 Waits: the bank's `Retry-After` (at least 50 ms) if at most `max_delay`, else exponential backoff

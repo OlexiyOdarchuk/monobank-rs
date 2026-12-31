@@ -314,8 +314,9 @@ pub(crate) fn judge(
                     error = error.left_open(note).with_found(told_code(&start), id);
                 }
                 let error = Error::Transport(error);
-                let repeat =
-                    !request.is_write() && [Method::GET, Method::HEAD].contains(request.method());
+                let repeat = !request.is_write()
+                    && request.is_replay_safe()
+                    && [Method::GET, Method::HEAD].contains(request.method());
                 if !repeat && is_complete_json(body) {
                     Verdict::Expected(Some(error))
                 } else {
@@ -929,7 +930,7 @@ mod tests {
 
     // The rules, from RetryPolicy's docs and ARCHITECTURE.md ("Retries and rate
     // limits"): an expected status is read by the call; past the limit it is
-    // `ResponseTooLarge` and not repeated; 429/500/502/503/504 of a request that may be
+    // `ResponseTooLarge` and not repeated; 429 and a 5xx but 501 and 505 of a request that may be
     // repeated are temporary (with the bank's `Retry-After` as the hint); any other
     // unexpected status, or one of a request that may not be repeated, is the answer.
     #[test]
@@ -991,7 +992,7 @@ mod tests {
     #[test]
     fn temporary_statuses_of_a_repeatable_request_are_retried() {
         let get = ApiRequest::get("/bank/currency");
-        for status in [429u16, 500, 502, 503, 504] {
+        for status in [429u16, 500, 502, 503, 504, 520, 599] {
             let status = StatusCode::from_u16(status).unwrap();
             match judge(
                 &get,

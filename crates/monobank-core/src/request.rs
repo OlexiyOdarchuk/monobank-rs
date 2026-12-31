@@ -122,6 +122,8 @@ pub struct ApiRequest {
     pub(crate) max_body: Option<usize>,
     /// Marked with [`changes_state`](Self::changes_state).
     changes: bool,
+    /// Marked with [`only_reads`](Self::only_reads).
+    reads: bool,
     /// The call's own words for an outcome left unknown.
     change_note: Option<&'static str>,
     pub(crate) repeat_404: Option<Repeat404>,
@@ -177,6 +179,7 @@ impl ApiRequest {
             limiter_key: None,
             max_body: None,
             changes: false,
+            reads: false,
             change_note: None,
             repeat_404: None,
             answer_id: None,
@@ -377,10 +380,22 @@ impl ApiRequest {
         self
     }
 
-    /// Whether the call may change something: marked so, or of any class but `Safe`. One
+    /// Marks a request as one that only reads, so its errors say nothing of an outcome
+    /// left unknown. Needed only for a read whose class is not [`RetryClass::Safe`], such
+    /// as one its caller repeats itself: the method does not tell, as the personal API
+    /// cancels a payment with a `GET`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn only_reads(mut self) -> Self {
+        self.reads = true;
+        self
+    }
+
+    /// Whether the call may change something: marked so, or of any class but `Safe` and
+    /// not marked as one that [only reads](Self::only_reads). One
     /// with a key counts too: a loop around the SDK may make a new key.
     pub(crate) fn is_write(&self) -> bool {
-        self.changes || self.retry != RetryClass::Safe
+        self.changes || (!self.reads && self.retry != RetryClass::Safe)
     }
 
     /// The words of the call for an outcome left unknown: `None` for a read. An error that
@@ -590,7 +605,7 @@ impl ApiRequest {
 
     /// Whether a front-end repeats the request after `error`: it may be repeated
     /// ([`is_replay_safe`](Self::is_replay_safe)), the status is one that passes (429,
-    /// 500, 502, 503, 504), and the answer is not the bank's edge refusing the address
+    /// a 5xx but 501 and 505), and the answer is not the bank's edge refusing the address
     /// ([`ApiError::is_edge_block`]). The [`RetryPolicy`](crate::RetryPolicy) then says
     /// whether attempts are left and how long to wait.
     #[must_use]

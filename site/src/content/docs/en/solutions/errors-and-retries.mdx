@@ -124,7 +124,7 @@ the request only when **both** conditions hold.
    `DELETE` is not repeated unless its documentation says a repeat is harmless: a `502` that
    comes after the bank deleted the object would be followed by a `404`, and you would see an error for
    something that worked.
-2. **The failure is temporary:** no answer at all, or HTTP 429, 500, 502, 503 or 504. Any
+2. **The failure is temporary:** no answer at all, or HTTP 429, or any 5xx except 501 and 505. Any
    other status is an answer, not an accident, and comes back at once.
 
 Between attempts it waits what the bank asked in `Retry-After` (or corp-api's

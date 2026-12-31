@@ -372,7 +372,7 @@ Decided (maintainer, 2026-12-17; `plans/embedded-and-blocking.md`, section 2), b
   section, built with the calling crate's `blocking` feature (the macro writes that
   `cfg`; macro_rules cannot tell attributes of that line from an endpoint's docs).
 - Retry decisions are pure and shared: `ApiRequest::should_retry(&ApiError)` (replay-safe,
-  429/500/502/503/504, not an edge block), `TransportError::is_retryable` (hidden: the
+  429 or a 5xx but 501 and 505, not an edge block), `TransportError::is_retryable` (hidden: the
   front-ends' own rule for transport failures, free to change), and
   `RetryPolicy::next_delay(attempt, hint, random)`. The loop's steps are one
   crate-private type (`retry::Retries`) that the async loop runs with tokio's sleep and
@@ -569,7 +569,9 @@ size, and the limit also counts what a user's HTTP client decompresses.
 
 ### Retries and rate limits
 
-- Retried: transport errors before a response, 429, 500, 502, 503, 504. Never 4xx
+- Retried: transport errors before a response, 429, and every 5xx but 501 and 505, which a repeat
+  does not change (maintainer, 2026-12-31; before that only 500, 502, 503 and 504, so a
+  gateway's 520 to 526 was not). Never 4xx
   otherwise. Once the status is known it decides, whatever became of the body (#453,
   2026-12-30, as go-monobank-sdk does): an error answer whose body breaks off or times out
   is an `ApiError` with what was read, repeated by the same rule as a whole one. A success
@@ -657,7 +659,9 @@ size, and the limit also counts what a user's HTTP client decompresses.
   off) is `Error::Api` 404 saying the outcome is unknown; another 4xx keeps its status and
   says the earlier attempt may have been carried out. A first answer is never changed.
 - An outcome left unknown is said in the error's text and by `Error::may_have_been_done`: for a request whose class is not
-  `Safe`, or marked with `ApiRequest::changes_state`, when the answer breaks off, times
+  `Safe`, or marked with `ApiRequest::changes_state` (and not marked with `only_reads`: a read
+  sent once, such as the relay's client-info; a `GET` alone does not tell, as the personal API
+  cancels a payment with one), when the answer breaks off, times
   out, is past the size limit or cannot be read, and on 408, 5xx or a success the
   request does not expect. A 429 is a refusal, as any other 4xx: the bank did not carry
   the request out, so its error says nothing of the kind, unless an earlier attempt of the
