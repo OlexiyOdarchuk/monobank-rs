@@ -1025,13 +1025,11 @@ async fn dispatch<E: Send + Sync + 'static>(event: E) -> Result<(), ListenerFail
 
 /// The answer to the bank.
 #[cfg_attr(
-    not(any(
-        feature = "personal",
-        feature = "acquiring",
-        feature = "installment",
-        feature = "business"
-    )),
-    expect(dead_code, reason = "used only by the webhook handlers")
+    not(any(feature = "personal", feature = "acquiring", feature = "installment")),
+    expect(
+        dead_code,
+        reason = "used only by the webhook handlers; the business receiver makes its own answer"
+    )
 )]
 fn answer(
     outcome: Result<Result<(), monobank::webhook::WebhookError>, TaskEnded>,
