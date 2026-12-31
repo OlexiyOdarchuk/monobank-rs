@@ -1504,6 +1504,14 @@ a known error format) and `new-field` (a key the model does not have).
   BHD 3), `parse_major("0.10", UAH)` in integer maths.
 - `parse_major` takes extra decimal digits only when they are zeros (`"1.500"` UAH is
   1.50); `"1.505"` is an error, because it would lose a value.
+- A `Currency` is a number from 1 to 999, as ISO 4217's three digits allow (maintainer,
+  2026-12-31; the same in go-monobank-sdk). One rule for `Currency::new` (an `Option`, still
+  `const`), `TryFrom<u16>`, text and JSON, so no other number can be read or sent; a code in
+  the range that the table does not know is read and kept. What needs its currency (a row of
+  money, a rate, an amount of acquiring, a webhook's payment) is refused with any other
+  number, as with none. Elsewhere it is an `Option`: `None` for a number that is no code, 0
+  among them, and reported as an `unknown-value` with the field's name and JSON type
+  (`serde_helpers::readable_or_noted`). No spec or fixture has 0 or a number above 999.
 - `Currency` constants never disappear in a minor release. A code ISO withdraws keeps its
   row and constant, marked `#[deprecated]` ("withdrawn from ISO 4217 on <date>; kept so
   old statements still decode; may be removed in a major release"), so `alpha3` and
@@ -1674,8 +1682,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   since the others are still right. The lists of accounts,
   jars and managed clients read `null` as empty, but fail on another form, which would hide
   accounts. `create_payment` goes further: a missing `status` does not lose the id. An
-  unreadable field is not reported as undocumented behaviour: a report of kind `unparsed`
-  says that the answer failed, and the format has no action for one that did not. An unknown
+  unreadable field, except a currency ("Money and time"), is not reported as undocumented
+  behaviour: a report of kind `unparsed` says that the answer failed, and the format has no action for one that did not. An unknown
   value or a new field inside such a field (`payer`, `receiver`, `legs`) is reported with
   its place: under the probe `readable` reads the value itself, not a copy
   (`__private::leniently`). `Debug` masks client,
@@ -2097,11 +2105,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   the logo is empty), as in the personal crate, and is reported as an `unknown-value` with
   the field's name and the JSON type it came as (its class and length are always those of
   an empty text: `__private::note_misfit`): `canRename`, an
-  account's balance, type and cashback, `requested` and `granted` of a permission request, a
-  signer's `certSerial`, a document's `hash`, `permission` of the settings (not an empty
+  account's currency, balance, type and cashback, `requested` and `granted` of a permission
+  request, a signer's `certSerial`, a document's `hash`, `permission` of the settings (not an empty
   set: the company would look like one that may ask for nothing), a signer's `tin` and
-  signature. `is_signed` is false while a listed signer lacks either of the last two. Ids, an
-  account's currency and a document's status that is not a text stay errors.
+  signature. `is_signed` is false while a listed signer lacks either of the last two. Ids
+  and a document's status that is not a text stay errors.
   The writes succeed only if the answer shows it (`endpoints.rs`): `revoke_grant` needs the
   `requestId` it asked about, `update` a readable field of `ProviderInfo`, `cancel_rename` a
   `renameRequest` that is `canceled`, `rename` one for the name asked for (spaces aside; the
@@ -2351,7 +2359,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `#[non_exhaustive]`).
   Payment amounts retain their decimal digits and `currencyCode` is kept as sent;
   a blank one makes the event `Unparsed` (`payment.currencyCode: empty`, named after an empty
-  id and before an empty status; agreed with go-monobank-sdk, 2026-12-31).
+  id and before an empty status; agreed with go-monobank-sdk, 2026-12-31), and so does a
+  number that is no code (`payment.currencyCode: an integer out of range`, named after the
+  empty fields); a name the table does not know stays, as in Go.
   `version` is not read (the spec says to ignore unknown fields of later compatible
   versions). A signed body the SDK cannot read (a field of another JSON type, a
   missing field, an empty id, currency or status, not JSON) is answered 200 and handed over as
@@ -2396,7 +2406,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   An `errCode` in a 200 follows core's rule ("Failure behaviour"); the calls that read an
   answer beside it are `invoice_status` and the three that charge a card
   (`answer::of_payment`), whose results have an `err_code`. For a write without an answer a 204 is a success too. An empty text
-  is no data, 0 is no currency, and a date in the year 1 is no date (a precaution: some
+  is no data, 0 is no currency (`None` in a refund; any other number that is no code fails
+  the invoice, as the refund is money), and a date in the year 1 is no date (a precaution: some
   servers write "no date" so, the bank was not seen to; two such payments would be one for
   `reconcile`).
   Requests: a basket given without the builder is refused only for a line that
@@ -2486,7 +2497,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `pageUrl` or `iban`, though the spec requires them.
   Before sending: card number, expiry, CVV (3 or 4 digits) and ECI (empty passes) by shape, never shown in the error; the
   goods of a refund and a capture as basket lines; `webHookUrl`, `chargeUrl` and `statusUrl`
-  only `http` or `https`; no currency 0. `Basket::build`
+  only `http` or `https`. `Basket::build`
   computes totals in i128 from thousandths, fills a missing one half up, accepts a
   given one rounded either way, and compares the sum with the amount unless a
   discount is present. `reconcile` compares amount with currency, status (`reversed`

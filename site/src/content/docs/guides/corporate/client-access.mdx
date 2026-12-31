@@ -105,7 +105,7 @@ openssl ecparam -name secp256k1 -genkey -noout -out private.pem
 
 `amount` рядка — у валюті **рахунку**, а його `currency_code` — валюта **операції**: платіж
 на 10 USD з гривневої картки має `amount` у копійках і `currency_code` USD. Тож
-`row.amount_in(account.currency_code)` дає суму, що пішла з рахунку, а
+`row.amount_in(currency)` з валютою рахунку (його `currency_code`) дає суму, що пішла з нього, а
 `row.operation_amount()` — суму у валюті операції. Ніколи не складайте `amount` із
 `currency_code`.
 

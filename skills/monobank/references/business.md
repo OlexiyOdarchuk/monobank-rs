@@ -64,7 +64,7 @@ an acquiring token. Read it from the environment (`MONO_BUSINESS_TOKEN`). Exampl
 /// account whose balance does not read as money of its currency is skipped.
 fn pick_sender(accounts: &[Account], amount: Money) -> Option<&Account> {
     accounts.iter().find(|account| {
-        account.currency == amount.currency()
+        account.currency == Some(amount.currency())
             && account
                 .balance_money()
                 .is_ok_and(|balance| balance.minor() >= amount.minor())

@@ -42,6 +42,12 @@ async fn an_optional_field_of_another_form_is_reported_by_name_and_type() {
             "77123",
         ),
         (
+            r#"{"clientId":"c","accounts":[{"id":"a","currencyCode":1000}]}"#.to_owned(),
+            "accounts[].currencyCode",
+            "integer",
+            "1000",
+        ),
+        (
             r#"{"clientId":"c","managedClients":[{"clientId":"m","tin":[3141592653]}]}"#.to_owned(),
             "managedClients[].tin",
             "array",
@@ -70,4 +76,21 @@ async fn an_optional_field_of_another_form_is_reported_by_name_and_type() {
         assert!(seen[0].contains(&got), "{got} {seen:?}");
         assert!(!seen[0].contains(value), "{seen:?}");
     }
+}
+
+/// A blank currency says as little as a missing one.
+#[tokio::test]
+async fn a_blank_currency_is_not_reported() {
+    let reports = Reports::default();
+    let _guard = tracing::subscriber::set_default(reports.clone());
+    let (server, client) = setup().await;
+    let body = r#"{"clientId":"c","accounts":[{"id":"a","currencyCode":""}]}"#;
+    mount(&server, "GET", "/personal/client-info", 200, body).await;
+    let info = client
+        .client_info(&RequestId::new("request"))
+        .await
+        .unwrap();
+    assert_eq!(info.accounts[0].currency_code, None);
+    let seen = reports.0.lock().unwrap().clone();
+    assert!(seen.is_empty(), "{seen:?}");
 }

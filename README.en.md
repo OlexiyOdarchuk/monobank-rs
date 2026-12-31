@@ -125,7 +125,10 @@ With a corp-api token. Full program: [`business_statement`](https://github.com/O
 ```rust
 let client = monobank::business::Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
 for account in client.accounts().await? {
-    println!("{} {}", account.balance, account.currency);
+    match account.currency {
+        Some(currency) => println!("{} {currency}", account.balance),
+        None => println!("{} (unknown currency)", account.balance),
+    }
 }
 ```
 

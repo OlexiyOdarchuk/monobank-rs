@@ -1397,12 +1397,6 @@ fn a_lone_surrogate_in_a_filter_is_refused() {
 
 #[test]
 fn code_built_filters_out_of_range_are_caught() {
-    assert!(
-        Filter::default()
-            .currency_codes([Currency::new(1000)])
-            .check()
-            .is_err()
-    );
     assert!(Filter::default().mcc_codes([10_000u16]).check().is_err());
     assert!(
         Filter::default()
@@ -1560,7 +1554,7 @@ fn any_filter() -> impl Strategy<Value = Filter> {
                     f = f.max_amount(max);
                 }
                 if let Some(currencies) = currencies {
-                    f = f.currency_codes(currencies.into_iter().map(Currency::new));
+                    f = f.currency_codes(currencies.into_iter().filter_map(Currency::new));
                 }
                 if let Some(mcc) = mcc {
                     for (from, width, single) in mcc {
@@ -2071,7 +2065,7 @@ proptest! {
     fn the_body_and_the_parsed_event_give_the_same_keys(
         account in "[a-zA-Z0-9_-]{1,16}",
         amount in any::<i64>(),
-        currency in 0u16..1000,
+        currency in 1u16..1000,
         mcc in 0u16..10000,
         hold in any::<bool>(),
     ) {
