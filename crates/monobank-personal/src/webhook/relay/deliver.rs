@@ -913,9 +913,11 @@ pub(super) mod tests {
             assert!(line.starts_with("WARN"), "{line}");
             assert!(line.contains(target.id().as_str()), "{line}");
             assert!(line.contains("lost=3"), "{line}");
-            assert!(line.contains(says) && !line.contains(not), "{line}");
+            // Without the id: it is random, and may have a short word in it.
+            let rest = line.replace(target.id().as_str(), "<id>");
+            assert!(rest.contains(says) && !rest.contains(not), "{line}");
             for secret in ["PRIVATE", "hook.example", "https"] {
-                assert!(!line.contains(secret), "{line}");
+                assert!(!rest.contains(secret), "{line}");
             }
         }
     }

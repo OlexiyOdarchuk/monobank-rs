@@ -208,7 +208,9 @@
 //! Targets registered over HTTP must be `https` on port 443 or above 1024, with no user
 //! info, not the relay's ingress, and every address of the host must be globally
 //! reachable, checked on every connection: the IPv4 ranges of protocol `relay/1`; for
-//! IPv6, the rule Go uses (an allow-list).
+//! IPv6, the rule Go uses (an allow-list). The host is ASCII (an international name in its
+//! `xn--` form), and nothing in the URL may be read otherwise than it is written: a space,
+//! a backslash or a `..` segment is `400 BAD_REQUEST`.
 //! [`allow_private_targets`](RelayApi::allow_private_targets) lifts the address rule
 //! for the account and the admin. A target failing longer than
 //! [`failure_ttl`](RelayApi::failure_ttl) (24 h) is removed; the relay holds at most
@@ -226,7 +228,8 @@
 //! - a relay key, `mrk_` + 10 characters of `[a-z2-7]` + `_` + 43 of `[A-Za-z0-9_-]`
 //!   (only its SHA-256 is kept, in memory or in
 //!   [`state_file`](RelayApi::state_file));
-//! - the admin secret, if set (at least 32 characters, not in the key form);
+//! - the admin secret, if set (at least 32 characters, visible ASCII without whitespace at
+//!   either end, not in the key form);
 //! - the account's own monobank token, if
 //!   [`account_token_check`](RelayApi::account_token_check) is on: the relay asks the
 //!   bank's `GET /personal/client-info` and compares the `clientId` (the owner's, read
@@ -242,7 +245,7 @@
 //!
 //! | Status | `errCode` | When |
 //! |---|---|---|
-//! | 400 | `BAD_REQUEST` | Not one JSON object, a repeated or unknown field, a wrong type, a name over 256 bytes, `expiresAt` past, `maxTargets` out of 1..=2147483647, a body over 64 KiB |
+//! | 400 | `BAD_REQUEST` | Not one JSON object, a repeated or unknown field, a wrong type, a name over 256 bytes, `expiresAt` past or above 253402207200, `maxTargets` out of 1..=2147483647 or below the targets the key has, a body over 64 KiB |
 //! | 400 | `BAD_FILTER` | `scope` or `filter` is not a valid [`Filter`] |
 //! | 401 | `UNAUTHORIZED` | No `X-Token`, or an empty one |
 //! | 403 | `FORBIDDEN` | The credential is not accepted, or may not do this |
@@ -360,6 +363,7 @@ use http::{HeaderMap, HeaderValue};
 use monobank_core::webhook::{DedupKey, Deduper, Delivery, Pending, WebhookError, claim};
 use monobank_core::{
     Error, InvalidRequest, Result, Secret, ensure_explicit_host, ensure_secure_url,
+    ensure_url_as_written,
 };
 use sha2::{Digest as _, Sha256};
 use tokio::runtime::Handle;
@@ -503,21 +507,15 @@ pub(crate) struct TargetUrl {
 
 impl TargetUrl {
     /// Checks a static target's URL: absolute, with a host, no user name or password, no
-    /// fragment; `https`, or `http` to this machine or when `allow_insecure`.
+    /// fragment, nothing that the parser reads otherwise than it is written; `https`, or
+    /// `http` to this machine or when `allow_insecure`.
     pub(crate) fn parse(url: &str, allow_insecure: bool) -> Result<Self> {
-        // Before parsing, which would make a host of the path in `https:/path`.
-        ensure_explicit_host(url, "a relay target")?;
+        // Before parsing, which would make a host of the path in `https:/path`, and
+        // another path of one with `..`. No user name, password or fragment passes it.
+        ensure_url_as_written(url, "a relay target")?;
         let parsed = Url::parse(url).map_err(|_| invalid("a relay target is not a valid URL"))?;
         if parsed.host_str().is_none_or(str::is_empty) {
             return Err(invalid("a relay target has no host"));
-        }
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err(invalid(
-                "a relay target must not carry a user name or password",
-            ));
-        }
-        if parsed.fragment().is_some() {
-            return Err(invalid("a relay target must not have a fragment"));
         }
         ensure_secure_url(&parsed, allow_insecure)?;
         Ok(Self {
@@ -1263,7 +1261,7 @@ impl Relay {
         let forward = Arc::new(Forward {
             body: body.to_vec(),
             x_sign,
-            x_key_id: headers.get("x-key-id").cloned(),
+            x_key_id: headers.get("x-key-id").filter(|id| !id.is_empty()).cloned(),
             hops: hops + 1,
         });
         // Held from the stop check to the last `enqueue`, with no await in between:
@@ -1373,8 +1371,11 @@ impl DedupKey for Relayed<'_> {
     }
 }
 
+/// The most digits of a hop count: a number any implementation reads into 32 bits.
+const MAX_HOPS_DIGITS: usize = 9;
+
 /// `X-Mono-Relay-Hops` as it came: absent is 0; `None` when it is malformed (not
-/// decimal digits, repeated, too large).
+/// decimal digits, repeated, longer than [`MAX_HOPS_DIGITS`]).
 fn incoming_hops(headers: &HeaderMap) -> Option<u32> {
     let mut values = headers.get_all(HOPS_HEADER).iter();
     let Some(value) = values.next() else {
@@ -1384,7 +1385,8 @@ fn incoming_hops(headers: &HeaderMap) -> Option<u32> {
         return None;
     }
     let text = value.to_str().ok()?;
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+    if text.is_empty() || text.len() > MAX_HOPS_DIGITS || !text.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     text.parse().ok()

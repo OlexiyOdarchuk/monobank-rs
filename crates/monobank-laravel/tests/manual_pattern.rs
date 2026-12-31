@@ -295,11 +295,15 @@ async fn a_5xx_is_reported() {
     let signature: p256::ecdsa::Signature = key.sign(BODY.as_bytes());
     let x_sign = base64::engine::general_purpose::STANDARD.encode(signature.to_der().as_bytes());
 
-    // A port that was free a moment ago and has no listener now.
-    let dead = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", listener.local_addr().unwrap())
-    };
+    // A port that refuses connections: the listener's, after it is gone, while a connection
+    // it accepted is open. No `bind(0)` or `connect` is given the port meanwhile.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let server = listener.accept().unwrap().0;
+    drop(listener);
+    let _held = (client, server);
+    let dead = format!("http://127.0.0.1:{port}");
     let app = base()
         .with_services(move |app| {
             app.singleton(move |_| {

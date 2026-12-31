@@ -1370,12 +1370,15 @@ async fn a_body_slower_than_the_body_timeout_is_reported_as_incomplete() {
             events.listen(async |_: Event<InstallmentCallback>| {});
         })
         .create();
-    // A free port: `serve` takes an address, not a listener.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // `serve` takes an address, not a listener, so the port is chosen here: the one of a
+    // listener that is gone, while a connection it accepted is open. No other `bind(0)` is
+    // given it, and `serve` can still bind it.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let server = listener.accept().unwrap().0;
+    drop(listener);
+    let _held = (client, server);
     tokio::spawn(app.serve(("127.0.0.1", port)));
     let mut stream = loop {
         match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {

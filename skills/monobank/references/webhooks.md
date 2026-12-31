@@ -174,7 +174,8 @@ impl Deduper for TableDeduper {
   with none of these `build()` fails. Other accounts' events still reach the handler, just not
   the targets. A program can register with a relay instead of the bank: `Source::Relay` and
   `Receiver::register`. To give other programs their own keys instead of the token,
-  `ReceiverBuilder::relay_api` with a `RelayApi` (admin secret, `account_token_check`,
+  `ReceiverBuilder::relay_api` with a `RelayApi` (admin secret: 32 or more visible ASCII
+  characters, no space or line break at either end; `account_token_check`,
   `state_file`, `trusted_proxies`), then `Relay::issue_key` with a `KeyRequest` (scope,
   `max_targets`, `expires_at`) and serve `/relay/v1` with `Relay::serve` or, with the `axum`
   feature, `Receiver::relay_api_router` (with `actix-web`, `Receiver::relay_api_actix_service`
