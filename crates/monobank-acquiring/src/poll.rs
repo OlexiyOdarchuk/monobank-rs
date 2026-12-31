@@ -744,6 +744,8 @@ mod tests {
             r#"{"errCode":"TMR","status":429}"#,
             r#"{"errCode":"TMR","failureReason":"too many requests"}"#,
             r#"{"errCode":"TMR","status":"failure","failureReason":"x","message":"y"}"#,
+            // A refund that cannot be read does not make it a broken state.
+            r#"{"errCode":"TMR","cancelList":[{"amount":"x"}]}"#,
             "\u{feff}{\"errCode\":\"TMR\",\"status\":\"failure\"}",
         ] {
             for status in [429, 200] {
