@@ -818,6 +818,18 @@ It always fetches the bank's key from `api.monobank.ua`.
   has the key's place in the list). A negative one is an error; zero is a time long past;
   one above the maximum, which older versions took, is read as the maximum. There is no
   store interface (as in Go): one relay is one process, and a shared store is not planned.
+- One process per state file (maintainer, 2026-12-31, both languages): each process saves
+  its own copy, so with two at once the changes made in one are lost. The relay holds the
+  system's lock on `<state file>.lock` (never deleted, created with mode `0600`), reads the state file
+  only once it has it, and releases it after the last save of the shutdown. A second
+  relay waits up to 30 s, trying about every 250 ms, then does not start and says that
+  another process uses the file. A lock file that cannot be created (no rights, a
+  read-only file system) and a file system without locks are one `warn` and a start
+  without the lock; a lock file that is there and cannot be opened, for reading either,
+  or cannot be locked for another reason, is an error, and so is a missing directory. A relative path is made absolute
+  once, at the start. In Rust the wait is `ReceiverBuilder::build_async`; `build`, which is
+  synchronous, tries once. An update whose new process must be ready before the old one
+  stops cannot work with a state file: stop the old one first.
 - Key changes are one at a time: an issue or an update writes the file first and only
   then takes effect; a revocation takes effect at once, and the key comes back if the
   write fails (`500 INTERNAL_ERROR`; the cause is logged, never sent). A failed write
@@ -935,7 +947,7 @@ let receiver = Receiver::builder()
         .admin_secret(Secret::new(admin_secret))
         .state_file("relay.json")
         .trusted_proxies(["10.0.0.0/8"]))
-    .build()?;
+    .build_async().await?;            // waits for the relay that has the state file
 
 receiver.register("https://this-app.example/mono").await?;           // with its source
 let issued = receiver.relay().issue_key(KeyRequest::new("family bot")

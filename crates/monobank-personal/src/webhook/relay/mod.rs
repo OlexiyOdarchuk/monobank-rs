@@ -418,11 +418,11 @@ use url::Url;
 
 pub(crate) use accounts::Accounts;
 pub(crate) use accounts::OwnerAccounts;
-pub(crate) use api::Api;
 pub use api::{
     AdoptError, BankAnswer, DEFAULT_FAILURE_TTL, DEFAULT_MAX_KEYS, DEFAULT_MAX_TARGETS, IssuedKey,
     KeyError, KeyId, KeyInfo, KeyRequest, KeyUpdate, PROTOCOL_HEADER, RelayApi,
 };
+pub(crate) use api::{Api, CheckedApi, Patience, StateLock};
 pub use filter::{Direction, Filter, FilterError};
 pub use registry::{TargetId, TargetOwner};
 
@@ -1016,6 +1016,8 @@ pub(crate) struct Stop {
     /// gate, so no delivery can queue anything more: a task that ended on the flag
     /// alone could leave behind an event a delivery still inside the gate queues.
     deadline: Mutex<Option<Instant>>,
+    /// Set when the relay is dropped: nothing more can be queued.
+    dropped: AtomicBool,
 }
 
 impl Stop {
@@ -1027,10 +1029,25 @@ impl Stop {
 
     /// Whether a target task may end with `waiting` left: `shutdown` holds the gate
     /// (nothing more can be queued) and none of them is due before it stops waiting
-    /// (those are dropped then).
+    /// (those are dropped then). Or the relay is gone and nothing is left: the task would
+    /// wait for ever, and keep the state file.
     pub(crate) fn lets_end(&self, waiting: &VecDeque<Job>) -> bool {
+        // SeqCst: a plain flag, set before the task is woken.
+        if waiting.is_empty() && self.dropped.load(Ordering::SeqCst) {
+            return true;
+        }
         let deadline = *self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
         deadline.is_some_and(|deadline| waiting.iter().all(|job| job.not_before > deadline))
+    }
+}
+
+impl Drop for Relay {
+    /// Without `shutdown` the target tasks send what is queued, then end.
+    fn drop(&mut self) {
+        self.stop.dropped.store(true, Ordering::SeqCst);
+        for registration in self.registrations(false) {
+            registration.target.wake.notify_one();
+        }
     }
 }
 
@@ -1163,7 +1180,9 @@ impl Relay {
     /// With [`relay_api`](crate::webhook::ReceiverBuilder::relay_api), changes of keys
     /// and targets are refused from now on ([`KeyError::ShuttingDown`], 503 over HTTP),
     /// and `shutdown` waits for one that is being saved, even past `timeout`: once it
-    /// returns, the state file is not written again, so the next process may have it.
+    /// returns, the state file is not written again and its lock is released, so the next
+    /// process may have it (see [`RelayApi::state_file`]). A `shutdown` whose future is
+    /// dropped releases nothing: the relay keeps the file until it is dropped itself.
     ///
     /// Call it when your app stops, before the tokio runtime goes away. A second call
     /// waits for the first one to end, then finds nothing left to wait for. A receiver

@@ -187,6 +187,7 @@ async fn a_key_of_a_state_file_says_when_it_expires() {
     let keys = api.keys.list();
     assert_eq!(keys.len(), 2);
     assert!(keys.iter().all(|key| key.expires_at.is_none()));
+    drop(api);
     // Without the field nobody said so: the file is refused.
     let missing = whole.replace(r#""expiresAt":null,"#, "");
     assert_ne!(missing, whole);
