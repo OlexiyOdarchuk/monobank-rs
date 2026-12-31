@@ -753,16 +753,6 @@ fn webhook(url: &str) -> Result<Call<()>> {
 fn read_access_status(answer: &Answer<'_>, now: Option<Timestamp>) -> Result<AuthStatus> {
     if answer.status() == StatusCode::OK {
         let fields = require_object(Method::GET, AUTH_REQUEST, answer)?;
-        let described = match fields.get("errorDescription") {
-            None | Some(serde_json::Value::Null) => false,
-            Some(serde_json::Value::String(text)) => !monobank_core::is_blank(text),
-            Some(_) => true,
-        };
-        if described {
-            // An error, as with an `errCode`, which every call checks.
-            let error = ApiError::from_answer(Method::GET, AUTH_REQUEST, AUTH_REQUEST, answer, now);
-            return Err(error.into());
-        }
         let grant: Grant = decode_json(Method::GET, AUTH_REQUEST, answer)?;
         // The spec: `validUntil`, a time, and `prolongStatus`, `waitDecision`; an empty
         // object for an access without an end (here also with a `null` in their place).

@@ -420,9 +420,9 @@ impl ApiRequest {
             return read;
         };
         read.map_err(|error| match error {
-            Error::Decode(e) => {
-                let words = (self.change_note.is_some() || !e.has_note()).then_some(note);
-                Error::Decode(e.left_open(words))
+            // Words that the call's step gave tell the outcome (a rename the bank declined).
+            Error::Decode(e) if self.change_note.is_some() || !e.has_note() => {
+                Error::Decode(e.left_open(note))
             }
             other => other,
         })

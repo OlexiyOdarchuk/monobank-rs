@@ -70,6 +70,7 @@ async fn every_write_says_whether_it_may_have_been_done() {
     // The answer has no result, but the id of what was made.
     monobank_core::__names_what_was_made!(bank, client, blocking, 201;
         create_payment(PRODUCT, &order) => "paymentId";
+        start_payment_authorisation(PRODUCT, &payment, None) => "authorisationId";
     );
     // A consent's id is in the body only.
     monobank_core::__hides_what_was_made!(bank, client, blocking, 201;

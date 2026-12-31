@@ -405,10 +405,9 @@ impl DecodeError {
         self.0.id.as_ref().map(|(_, id)| id.as_str())
     }
 
-    /// Says that the action may have been done: in `note`'s words, or in those the error has
-    /// already.
-    pub(crate) fn left_open(mut self, note: Option<&'static str>) -> Self {
-        self.0.note = note.or(self.0.note);
+    /// Says that the action may have been done, in the words of `note`.
+    pub(crate) fn left_open(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
         self.0.left_open = true;
         self
     }
