@@ -1,16 +1,20 @@
 // A payment whose answer is lost (solutions/errors-and-retries, "Payments and calls that
-// must not be repeated"). The gopher asks to pay; the bank does it, and its answer breaks
-// off on the way: a timeout. Nobody on this side knows whether the money has moved. The
-// gopher would send it again, and the payee would be paid twice, so the bank is asked
-// first: it was done, so nothing is sent again. Ferris carries both here, but the SDK does
-// not do this by itself (it sends a second call): the caller's code has to ask. The caption
-// says so.
-// Gold is "not known", beside green and red. The still is the outcome: one payment.
-import { HOLD, Scene, at, bare, bolt, coin, floor, glass, lines, ln, no, ok, slip, unknown } from '../lib.mjs';
+// must not be repeated"). In order:
+//   the gopher, your code, orders a payment; the bank pays, the coin is in the payee's box;
+//   its answer breaks off on the way: Ferris can only say "not known", a gold "?";
+//   the gopher takes the same order again and sees what it could do: the payee paid twice;
+//   he puts the order down himself (the SDK does not stop a second call) and asks first;
+//   the first payment was made, so the order is not needed.
+// How he asks depends on the API, and in some he cannot (the caption says which): the
+// magnifying glass is a row of the statement or the payment by its reference, never the
+// status by an id, for the id was in the lost answer.
+// The still is the outcome: one coin.
+import { READY, Scene, at, bare, coin, floor, glass, lines, ln, no, ok, slip, unknown } from '../lib.mjs';
 
 const FLOOR = 444;
 const BANK = 708;
 const PAYEE = 984;
+const BREAK = [556, 170];
 
 /** The order to pay: a coin and an arrow away. */
 const order = () => slip(at(-4, -6, coin(14)) + `<path d="M-16 24H14M6 16l9 8-9 8" ${bare({ 'stroke-width': 4 })}/>`);
@@ -18,22 +22,25 @@ const order = () => slip(at(-4, -6, coin(14)) + `<path d="M-16 24H14M6 16l9 8-9 
 const record = () => slip(at(-4, -6, coin(14)) + lines(-18, 24, [34])) + at(26, 34, ok(15));
 
 export default function lostAnswer() {
-  const s = new Scene({ name: 'lost-answer', viewBox: [0, 92, 1112, 392], duration: 15.5 });
+  const s = new Scene({ name: 'lost-answer', viewBox: [0, 92, 1112, 392], duration: 23 });
   s.add(floor(8, 1104, FLOOR));
 
   const bk = s.bank(BANK, FLOOR, coin(24), ok(20), record());
-  // The payee: a till with a glass front, so the coins can be counted.
+  // The payee's box, with a glass front, so the coins can be counted.
   const till = s.part({}, `<path d="M-74 0V-128a10 10 0 0 1 10-10H64a10 10 0 0 1 10 10V0Z" ${ln()}/><path d="M-26-138H26" ${bare({ 'stroke-width': 12 })}/><path d="M-74-20H74" ${bare()}/>`);
   s.add(at(PAYEE, FLOOR, till.svg));
 
-  const f = s.ferris(404, FLOOR, 250, { up: HOLD });
+  const f = s.ferris(404, FLOOR, 250);
   const g = s.gopher(118, FLOOR, 238);
-  const g2 = [g.paw[0] + 16, g.paw[1] - 12];
+  const way = s.way({ g, f, bk, bankX: BANK });
+  const down = { x: 236, y: FLOOR - 43, r: 0 };
   s.add(g.shadowSvg, f.back, g.back);
-  const first = s.part({ x: BANK, y: 300, o: 0 }, order());
-  const second = s.part({ x: g2[0], y: g2[1], r: 8 }, order());
-  const ask = s.part({ x: f.top[0], y: f.top[1], o: 0 }, glass(24));
-  const told = s.part({ x: f.top[0], y: f.top[1] - 14 }, record());
+  const first = s.part({ x: way.hand[0], y: way.hand[1], o: 0 }, order());
+  const spare = s.part({ x: 30, y: -38 }, no(17));
+  const second = s.part(down, order() + spare.svg);
+  const ask = s.part({ x: way.hand[0], y: way.hand[1], o: 0 }, glass(24));
+  const got = [way.hand[0], way.hand[1] - 26];
+  const told = s.part({ x: got[0], y: got[1] }, record());
   s.add(first, second, told, ask, f.front, g.front, bk.back);
   const paid = s.mover({ x: PAYEE - 30, y: FLOOR - 48 }, coin(24));
   // The payment that must not happen: only an outline.
@@ -41,67 +48,64 @@ export default function lostAnswer() {
   s.add(bk.front);
 
   const answer = s.mover({ x: bk.roof[0], y: bk.roof[1], o: 0 }, ok(20));
-  const broken = s.mover({ x: 556, y: 150, o: 0, s: 0.4 }, bolt());
+  const loss = s.loss(...BREAK, 20);
   const doubt = s.mover({ x: f.top[0], y: f.top[1] - 2, o: 0, s: 0.4 }, unknown(32));
-  const stop = s.mover({ x: g2[0] + 34, y: g2[1] - 40 }, no());
   const wrong = s.mover({ x: PAYEE + 62, y: FLOOR - 82, o: 0, s: 0.4 }, no(17));
   const good = s.mover({ x: PAYEE + 70, y: FLOOR - 136 }, ok());
 
-  // ---- The stage is cleared; the gopher takes up his order.
-  for (const p of [stop, good]) p.to(0.35, 0.6, { s: 0.4, o: 0 }, 'in');
-  for (const p of [paid, told]) p.to(0.35, 0.6, { o: 0 });
-  // The slip in his paw is the first order now.
-  second.set(0.9, { o: 0 });
-  first.set(0.89, { x: g2[0], y: g2[1], r: 8, o: 1 });
-  f.claws(0.4, 0.8, 0, 'io');
+  s.clear([paid, told, second]);
+  s.clear([good, spare], { o: 0, s: 0.4 });
 
-  // ---- 1.1: the order goes over Ferris to the bank.
-  g.look.to(0.8, 1.0, { x: 8, y: -4 });
-  g.armR.to(1.0, 1.25, { r: 22 }).to(1.25, 1.4, { r: -26 }, 'out').to(1.7, 2.0, { r: 0 });
-  g.hop(1.3, 18);
-  first.to(1.0, 1.25, { x: g2[0] - 12, y: g2[1] + 14, r: -4 }).toss(1.35, 1.95, { x: f.top[0], y: f.top[1] - 14, r: 0 }, 60);
-  f.receive(1.95);
-  first.to(1.95, 2.05, { y: f.top[1] }, 'out').to(2.05, 2.3, { y: f.top[1] - 14 }, 'back');
-  f.pass(2.45);
-  first.toss(2.75, 3.3, { x: BANK, y: 262 }, 110).to(3.3, 3.48, { y: 380 }, 'in').set(3.5, { o: 0 });
-  bk.land(3.4);
+  // ---- The order goes over Ferris to the bank.
+  g.look.to(READY - 0.2, READY, { x: 8, y: -4 });
+  let t = way.call(first, READY); // 4.35
 
-  // ---- 3.8: the bank does it: the money is with the payee.
-  bk.send(4.0, 0, paid, [PAYEE, FLOOR - 160], 70, 0.6);
-  paid.to(5.05, 5.35, { x: PAYEE - 30, y: FLOOR - 48 }, 'in');
-  till.to(5.35, 5.43, { sy: 0.95 }, 'out').to(5.43, 5.7, { sy: 1 }, 'back');
+  // ---- The bank does it: the money is with the payee.
+  bk.send(t, 0, paid, [PAYEE, FLOOR - 160], 70, 0.6);
+  t += 1.05;
+  paid.to(t, t + 0.3, { x: PAYEE - 30, y: FLOOR - 48 }, 'in');
+  till.to(t + 0.3, t + 0.38, { sy: 0.95 }, 'out').to(t + 0.38, t + 0.65, { sy: 1 }, 'back');
 
-  // ---- 5.8: its answer breaks off half way.
-  bk.send(5.95, 1, answer, [556, 156], 46, 0.35);
-  broken.to(6.7, 6.86, { o: 1, s: 1 }, 'back').to(7.7, 7.95, { o: 0, s: 0.4 }, 'in');
-  answer.to(6.85, 7.35, { y: FLOOR - 60, x: 540, r: -80, o: 0 }, 'in');
-  f.face.to(5.9, 6.2, { x: 24, y: -10 });
-  doubt.to(7.3, 7.6, { o: 1, s: 1 }, 'back').to(12.0, 12.2, { o: 0, s: 0.4 }, 'in');
+  // ---- Its answer breaks off half way.
+  t = bk.send(t + 1.0, 1, answer, BREAK, 40, 0.4); // 6.95
+  answer.set(t + 0.2, { o: 0 });
+  loss.strike(t);
+  f.face.to(t - 0.4, t - 0.1, { x: 24, y: -10 });
 
-  // ---- 8.0: once more? Then the payee would have two. Ferris says no.
-  second.set(7.9, { x: 60, y: FLOOR - 50, r: 0, s: 0.4 }).to(8.0, 8.35, { x: g2[0], y: g2[1], r: 8, s: 1, o: 1 }, 'out');
-  g.armR.to(8.1, 8.35, { r: -24 });
-  g.look.to(7.4, 7.6, { x: 2, y: 2 }).to(8.4, 8.6, { x: 8, y: -4 });
-  twice.to(8.4, 8.7, { o: 1, s: 1 }, 'out').to(10.0, 10.3, { o: 0, s: 0.6 }, 'in');
-  f.face.to(8.5, 8.75, { x: -30, y: 0 });
-  f.clawL.to(8.7, 8.95, { r: 30, s: 1.1 }, 'back').to(9.7, 10.0, { r: 0, s: 1 });
-  stop.to(8.95, 9.2, { o: 1, s: 1 }, 'back');
-  wrong.to(9.05, 9.3, { o: 1, s: 1 }, 'back').to(10.0, 10.3, { o: 0, s: 0.4 }, 'in');
-  g.armR.to(9.2, 9.6, { r: 0 });
+  // ---- Ferris does not know, and says so to the gopher.
+  t += 1.5;
+  f.face.to(t - 0.2, t, { x: 0, y: -10 });
+  f.claws(t - 0.1, t + 0.25, 58);
+  doubt.to(t, t + 0.3, { o: 1, s: 1 }, 'back');
+  f.pass(t + 0.7);
+  f.face.to(t + 0.7, t + 1.0, { x: -24, y: -4 });
+  doubt.toss(t + 1.0, t + 1.6, { x: 124, y: FLOOR - 250 }, 40);
 
-  // ---- 10.3: he asks the bank what became of the first one.
-  f.face.to(10.0, 10.3, { x: 24, y: -6 });
-  ask.set(10.2, { x: f.top[0] + 96, y: f.top[1] + 26, s: 0.5 }).to(10.25, 10.45, { o: 1, s: 1 }, 'back');
-  f.clawR.to(10.2, 10.45, { r: 16 }).to(10.5, 10.62, { r: -18 }, 'out').to(10.9, 11.2, { r: 0 });
-  ask.toss(10.55, 11.1, { x: BANK, y: 270 }, 60).to(11.1, 11.28, { y: 380 }, 'in').set(11.3, { o: 0, x: f.top[0], y: f.top[1] });
-  bk.land(11.2);
-  const back = bk.send(11.85, 2, told, [f.top[0], f.top[1] - 14], 80, 0.7);
-  f.receive(back);
-  told.to(back, back + 0.1, { y: f.top[1] }, 'out').to(back + 0.1, back + 0.42, { y: f.top[1] - 14 }, 'back');
-  // It was done: nothing to repeat.
-  good.to(back + 0.5, back + 0.8, { o: 1, s: 1 }, 'back');
-  f.face.to(back + 0.2, back + 0.5, { x: 0, y: 0 });
-  g.look.to(back + 0.2, back + 0.5, { x: 0, y: 0 });
-  f.blink(back + 1.1);
+  // ---- Once more? Then the payee could have two. He puts the order down.
+  t += 2.2; // 10.65
+  way.take(second, t);
+  g.armR.to(t - 0.3, t, { r: -20 });
+  g.look.to(t + 0.3, t + 0.5, { x: 9, y: 2 });
+  twice.to(t + 0.4, t + 0.7, { o: 1, s: 1 }, 'out').to(t + 2.4, t + 2.7, { o: 0, s: 0.6 }, 'in');
+  wrong.to(t + 0.9, t + 1.15, { o: 1, s: 1 }, 'back').to(t + 2.4, t + 2.7, { o: 0, s: 0.4 }, 'in');
+  g.look.to(t + 1.5, t + 1.7, { x: 7, y: 9 });
+  g.armR.to(t + 1.6, t + 2.0, { r: 34 }).to(t + 2.2, t + 2.5, { r: 0 });
+  second.to(t + 1.6, t + 2.05, down, 'in').to(t + 2.05, t + 2.12, { sy: 0.92 }, 'out').to(t + 2.12, t + 2.35, { sy: 1 }, 'back');
+
+  // ---- He asks what became of the first one, over Ferris as everything.
+  t += 3.3;
+  g.look.to(t - 0.3, t, { x: 8, y: -4 });
+  f.face.to(t, t + 0.3, { x: 0, y: -8 });
+  t = way.call(ask, t);
+  t = way.answer(2, told, t, got);
+
+  // It was done: the order is not needed.
+  doubt.to(t + 0.2, t + 0.45, { o: 0, s: 0.4 }, 'in');
+  good.to(t + 0.5, t + 0.8, { o: 1, s: 1 }, 'back');
+  spare.to(t + 0.9, t + 1.2, { o: 1, s: 1 }, 'back');
+  f.face.to(t + 0.2, t + 0.5, { x: 0, y: 0 });
+  g.look.to(t + 0.2, t + 0.5, { x: 0, y: 0 });
+  f.blink(t + 1.4);
+  s.cast = { g, second, down, ask, twice, doubt, over: f.top, calls: [first, ask], answers: [told] };
   return s;
 }

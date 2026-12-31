@@ -5,7 +5,8 @@
 // The cast is the same everywhere, so what was learned in one scene holds in the next:
 //   the bank      a pediment on columns with a coin; what happens at the bank happens here
 //   Ferris        the SDK at the door: he catches, checks the seal, refuses
-//   the gopher    your side: he asks, carries, does the work
+//   the gopher    your code: he asks, carries, does the work, decides
+// A call goes gopher, Ferris, bank; an answer or an event bank, Ferris, gopher (`way`).
 //   an envelope   a signed event of the bank, solid as the brand card; its wax seal is the
 //                 signature (X-Sign)
 //   a slip        a request or a document, in outline
@@ -17,6 +18,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LEG, STAND, body, legs } from './legs.mjs';
 import { Track } from './timeline.mjs';
 import { MONO_WORD } from './word.mjs';
 
@@ -90,9 +92,21 @@ const GOPHER = (() => {
   const armL = path('M145\\.834,257', 'left arm');
   const armR = path('M455\\.557,256', 'right arm');
   const pupils = path('M238\\.963,178', 'pupil') + path('M228\\.338,169', 'glint') + path('M337\\.634,180', 'pupil') + path('M327\\.485,172', 'glint');
+  // In the drawing he jumps; his legs are drawn anew, so that he can stand (legs.mjs).
+  path('M193\\.645,447', 'left foot');
+  path('M446\\.759,415', 'right foot');
   const shadow = cut(/<ellipse [^>]*\/>/, "the gopher's shadow");
   return { armL, armR, pupils, shadow, body: trim(body) };
 })();
+
+// The gopher's own legs: the outline of the leg goes under the foot, its colour over it, so
+// the two are one shape. The left foot points left.
+const SKIN = '#d6c295';
+const OUTLINE = 6.73;
+const shin = (width, color) => `<path d="M0 0V${LEG}" fill="none" stroke="${color}" stroke-width="${width}"/>`;
+const SHIN = [shin(16 + 2 * OUTLINE, '#000'), shin(16, SKIN)];
+const foot = (side) =>
+  `<path d="M${13 * side} 2C${13 * side}-9 ${5 * side}-13 ${-6 * side}-12.5C${-24 * side}-12 ${-40.6 * side}-11 ${-40.6 * side} 2C${-40.6 * side} 10 ${-37 * side} 14 ${-30 * side} 14H${6 * side}C${11 * side} 14 ${13 * side} 9 ${13 * side} 2Z" fill="${SKIN}" stroke="#000" stroke-width="${OUTLINE}"/>`;
 
 /** The card of the pictures, 400 x 252, drawn around its middle, its signal and its flight lines. */
 export const BRAND = (() => {
@@ -151,6 +165,16 @@ export const no = (r = 20) =>
 export const unknown = (r = 20) =>
   `<circle r="${r}" ${solid('card-chip')}/><g transform="scale(${r / 20})"><path d="M-6-4.5a6 6 0 1 1 8.5 5.5q-2.5 1.3-2.5 4.5" fill="none" stroke="#141619" stroke-width="4.5" stroke-linecap="round"/><circle cy="11.5" r="2.8" fill="#141619"/></g>`;
 
+/** A tick in two pieces, the left and the right: an answer that did not arrive. */
+export const halves = (r = 20) => {
+  const [a, b] = [r1(r * 0.3), r1(r * 0.25)];
+  const edge = `L${a} ${-b} ${-a} ${b}Z`;
+  const mark = `fill="none" stroke="var(--on-sign)" stroke-width="${r1(r * 0.27)}" stroke-linecap="round"`;
+  return [
+    `<path d="M0 ${r}A${r} ${r} 0 0 1 0 ${-r}${edge}" ${solid('ok')}/><path d="M${r1(-r * 0.55)} ${r1(r * 0.05)}l${r1(r * 0.25)} ${r1(r * 0.27)}" ${mark}/>`,
+    `<path d="M0 ${-r}A${r} ${r} 0 0 1 0 ${r}L${-a} ${b} ${a} ${-b}Z" ${solid('ok')}/><path d="M${r1(r * 0.35)} ${r1(-r * 0.12)}l${r1(r * 0.2)} ${r1(-r * 0.24)}" ${mark}/>`,
+  ];
+};
 /** The connection breaks here. */
 export const bolt = () => `<path d="M6-26-14 4H0L-6 26 14-6H0Z" ${ln({ fill: 'var(--card-chip)', 'stroke-width': 4 })}/>`;
 
@@ -183,6 +207,11 @@ const whole = (markup, k) => (k > 0.45 ? markup : markup.replace(/-?\d*\.\d+/g, 
 /** How far Ferris turns his claws up to hold an envelope, as the courier holds the card. */
 export const HOLD = 58;
 
+/** When a scene that ends starts over: it is out of sight then, and its things jump to
+ *  where the story begins. Nothing moves before READY. */
+export const CUT = 0.45;
+export const READY = 1.35;
+
 export class Scene {
   /**
    * @param {object} o
@@ -195,6 +224,95 @@ export class Scene {
     Object.assign(this, { name, viewBox, duration, loops });
     this.body = '';
     this.tracks = [];
+    this.last = [];
+    // The still is the outcome, the story begins with an empty stage: the picture goes out
+    // and comes back, so that nobody takes the one for the other. The hero has no seam.
+    if (loops !== 'infinite') {
+      this.stage = this.part({}, '');
+      this.stage.to(0.08, 0.38, { o: 0 }).to(0.6, 0.95, { o: 1 });
+    }
+  }
+
+  /** The things of the outcome are put away, or at their start, while nobody sees it. */
+  clear(parts, props = { o: 0 }) {
+    for (const p of parts) p.set(CUT, props);
+  }
+
+  /** An answer that is lost at (x, y): `strike(t)` breaks the tick that has just stopped there. */
+  loss(x, y, r = 17) {
+    const pieces = halves(r).map((half) => this.mover({ x, y, o: 0 }, half));
+    const flash = this.mover({ x: x + 4, y: y - 40, o: 0, s: 0.4 }, bolt());
+    return {
+      flash,
+      pieces,
+      /** From `t` to `t` + 1.5. The caller hides his tick at `t` + 0.2. */
+      strike(t) {
+        flash.to(t + 0.05, t + 0.2, { o: 1, s: 1 }, 'back').to(t + 1.25, t + 1.45, { o: 0, s: 0.4 }, 'in');
+        pieces.forEach((p, i) => {
+          const side = i ? 1 : -1;
+          p.set(t + 0.2, { x, y, r: 0, o: 1 }).to(t + 0.22, t + 0.42, { x: x + 9 * side, r: 14 * side }, 'out');
+          p.to(t + 0.7, t + 1.15, { x: x + 20 * side, y: y + 110, r: 60 * side, o: 0 }, 'in');
+        });
+      },
+    };
+  }
+
+  /**
+   * The way of every call and every answer, for a scene with the gopher on the left, Ferris
+   * in the middle and the bank on the right.
+   */
+  way({ g, f, bk, bankX, lift = 14 }) {
+    const hand = [g.paw[0] + 14, g.paw[1] - 10];
+    const hold = [f.top[0], f.top[1] - lift];
+    const way = {
+      hand,
+      hold,
+      /** He takes `p` out just before `t`. */
+      take: (p, t) => p.set(t - 0.3, { x: hand[0] - 40, y: g.y - 60, s: 0.4, r: 0 }).to(t - 0.28, t, { x: hand[0], y: hand[1], s: 1, o: 1 }, 'out'),
+      /** The gopher throws what he holds: it leaves at `t` + 0.26. */
+      swing(p, t) {
+        g.armR.to(t, t + 0.2, { r: 22 }).to(t + 0.2, t + 0.32, { r: -28 }, 'out').to(t + 0.7, t + 1.0, { r: 0 });
+        g.hop(t + 0.22, 20);
+        p.to(t, t + 0.2, { x: hand[0] - 10, y: hand[1] + 12, r: -8 });
+      },
+      /** From the gopher to Ferris, who has it at the time returned. */
+      give(p, t) {
+        way.take(p, t);
+        way.swing(p, t);
+        p.toss(t + 0.26, t + 0.9, { x: hold[0], y: hold[1], r: 0 }, 70);
+        f.receive(t + 0.9);
+        p.to(t + 0.9, t + 1.0, { y: hold[1] + lift }, 'out').to(t + 1.0, t + 1.3, { y: hold[1] }, 'back');
+        return t + 0.9;
+      },
+      /** From Ferris into the bank, from `t` on; the bank can answer from the time
+       *  returned. */
+      pass(p, t) {
+        f.pass(t);
+        p.toss(t + 0.3, t + 0.9, { x: bankX, y: bk.roof[1] - 20 }, 80).to(t + 0.9, t + 1.05, { y: bk.roof[1] + 95 }, 'in').set(t + 1.06, { o: 0 });
+        bk.land(t + 0.98);
+        return t + 1.6;
+      },
+      /** A call: from the gopher over Ferris into the bank. */
+      call: (p, t) => way.pass(p, way.give(p, t) + 0.5),
+      /** From the bank to Ferris: he has it at the time returned. */
+      arrive(i, p, t) {
+        const c = bk.send(t, i, p, hold, 60, 0.6);
+        f.receive(c);
+        p.to(c, c + 0.1, { y: hold[1] + lift }, 'out').to(c + 0.1, c + 0.42, { y: hold[1] }, 'back');
+        return c;
+      },
+      /** From Ferris on to the gopher, from `t` on: he has it at the time returned. */
+      handOn(p, t, to = hand) {
+        f.pass(t);
+        p.toss(t + 0.3, t + 0.85, { x: to[0], y: to[1], r: 0 }, 60);
+        g.armR.to(t + 0.5, t + 0.8, { r: -20 }).to(t + 1.1, t + 1.4, { r: 0 });
+        g.root.catch(t + 0.85);
+        return t + 0.85;
+      },
+      /** An answer: from the bank over Ferris to the gopher. */
+      answer: (i, p, t, to) => way.handOn(p, way.arrive(i, p, t) + 0.5, to),
+    };
+    return way;
   }
 
   /** Puts markup, or parts, on top of what is there. */
@@ -300,7 +418,11 @@ export class Scene {
     });
   }
 
-  /** The gopher on (x, y), `w` wide; `rest` is his still, such as over the floor in a jump. */
+  /**
+   * The gopher on (x, y), `w` wide; `rest` is his still, such as over the floor in a jump.
+   * His `root` says where he is as if he had no legs: `y` is 0 while he stands. finish()
+   * puts the body on its legs, and the feet where the floor or the jump has them.
+   */
   gopher(x, y, w, rest) {
     const k = w / 600;
     const armL = this.#joint(200, 280, GOPHER.armL);
@@ -309,22 +431,50 @@ export class Scene {
     const shadow = this.part({}, `<ellipse rx="${r1(67 * k)}" ry="${r1(8 * k)}" fill="var(--shadow)" fill-opacity="var(--shadow-opacity)"/>`);
     // The pupils go over the eyes, under nothing else: the end of the body will do.
     const g = this.#character(x, y, k, 300, 470, armL.svg + GOPHER.body + look.svg, armR.svg, rest);
+    const pose = legs(g.root.rest, k);
+    const draw = (markup) => `<g transform="scale(${Math.round(k * 1000) / 1000})" style="${STYLE}">${markup}</g>`;
+    const shins = pose.map((p) => this.part(p.leg, draw(SHIN[0])));
+    const feet = pose.map((p, i) => this.part(p.foot, draw(foot(i ? -1 : 1))));
+    const skin = shins.map((p) => p.svg.replace(draw(SHIN[0]), draw(SHIN[1])));
+    g.back = at(x, y, [...shins, ...feet].map((p) => p.svg).join('') + skin.join('')) + g.back;
+    this.last.push(() => {
+      const poses = new Map();
+      const at = (t) => poses.get(t) ?? poses.set(t, legs(g.root.at(t), k)).get(t);
+      [0, 1].forEach((i) => {
+        feet[i].follow((t) => at(t)[i].foot);
+        shins[i].follow((t) => at(t)[i].leg);
+      });
+      g.root.map((state) => body(state, k));
+    });
     return Object.assign(g, {
-      armL, armR, look, shadow,
+      armL, armR, look, shadow, feet, shins, x, y, k,
+      /** The middle of his left paw, in the drawing. */
+      grip: [152, 246],
       /** A jump that is over the floor from `t` to `t` + 0.5. */
       hop(t, height = 18) {
-        g.root.to(t - 0.18, t, { sy: 0.91, sx: 1.05 }).to(t, t + 0.25, { y: -height, sy: 1.03, sx: 0.98 }, 'out').to(t + 0.25, t + 0.5, { y: 0 }, 'in').to(t + 0.5, t + 0.58, { sy: 0.94, sx: 1.03 }, 'out').to(t + 0.58, t + 0.85, { sy: 1, sx: 1 }, 'back');
+        // Down over his feet, up on his toes, off; and down on his feet, with a bend.
+        g.root.to(t - 0.2, t - 0.06, { sy: 0.88, sx: 1.06 }).to(t - 0.06, t + 0.02, { sy: 1.06, sx: 0.97 }, 'in');
+        g.root.to(t + 0.02, t + 0.26, { y: -height, sy: 1, sx: 1 }, 'out').to(t + 0.26, t + 0.5, { y: 0 }, 'in');
+        g.root.to(t + 0.5, t + 0.6, { sy: 0.88, sx: 1.06 }, 'out').to(t + 0.6, t + 0.9, { sy: 1, sx: 1 }, 'back');
         shadow.to(t, t + 0.25, { s: 0.72 }, 'out').to(t + 0.25, t + 0.5, { s: 1 }, 'in');
       },
       /** Where his right paw is, for a thing he holds. */
-      paw: [r1(x + 152 * k), r1(y - 232 * k)],
-      pawL: [r1(x - 150 * k), r1(y - 230 * k)],
-      shadowSvg: at(x, y + 2, shadow.svg),
+      paw: [r1(x + 152 * k), r1(y - (232 + STAND) * k)],
+      pawL: [r1(x - 150 * k), r1(y - (230 + STAND) * k)],
+      // Under both feet; their middle is a little to the right of his axis.
+      shadowSvg: at(x + 15 * k, y + 2, shadow.svg, ' scale(1.3 1)'),
     });
+  }
+
+  /** What follows from the moves, when all of them are made; render() does it. */
+  finish() {
+    for (const step of this.last.splice(0)) step();
+    return this;
   }
 
   /** The SVG for one theme. `credits` goes into a comment, never into the picture. */
   render(theme, credits) {
+    this.finish();
     // Only the colours the scene uses.
     const vars = Object.entries(THEMES[theme]).filter(([k]) => this.body.includes(`var(--${k}`)).map(([k, v]) => `--${k}:${v}`).join(';');
     // A part that never moves keeps its place as an attribute of its rule, with no keyframes.
@@ -346,7 +496,7 @@ export class Scene {
       `<svg xmlns="http://www.w3.org/2000/svg" id="still" viewBox="${x} ${y} ${w} ${h}" width="${w}" height="${h}">` +
       `<!-- ${credits} -->` +
       `<style>${style}</style>` +
-      this.body +
+      (this.stage ? this.stage.svg.replace('></g>', `>${this.body}</g>`) : this.body) +
       `</svg>\n`
     );
   }

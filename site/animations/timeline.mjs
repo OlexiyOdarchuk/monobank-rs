@@ -104,6 +104,21 @@ export function curve(duration, keys) {
 const NEAR = { x: 0.6, y: 0.6, r: 0.25, s: 0.003, sx: 0.003, sy: 0.003, o: 0.015 };
 const FPS = 60;
 
+/** How far a move with this curve has come when `u` of its time is over, as CSS counts it. */
+function eased(name, u) {
+  const points = /cubic-bezier\((.*)\)/.exec(EASES[name] ?? '');
+  if (!points) return u;
+  const [x1, y1, x2, y2] = points[1].split(',').map(Number);
+  const bezier = (a, b, p) => 3 * a * p * (1 - p) ** 2 + 3 * b * p * p * (1 - p) + p ** 3;
+  let [lo, hi] = [0, 1];
+  for (let i = 0; i < 40; i++) {
+    const p = (lo + hi) / 2;
+    if (bezier(x1, x2, p) < u) lo = p;
+    else hi = p;
+  }
+  return bezier(y1, y2, (lo + hi) / 2);
+}
+
 export class Track {
   /**
    * @param {string} name the @keyframes name
@@ -126,6 +141,16 @@ export class Track {
 
   get last() {
     return this.moves[this.moves.length - 1];
+  }
+
+  /** The state at second `t`, as the browser shows it. */
+  at(t) {
+    const { frames } = this;
+    const j = frames.findIndex((f) => f.t >= t);
+    if (j <= 0) return { ...frames[j < 0 ? frames.length - 1 : 0] };
+    const [a, b] = [frames[j - 1], frames[j]];
+    const u = eased(a.eased, (t - a.t) / (b.t - a.t));
+    return Object.fromEntries(KEYS.map((k) => [k, lerp(a[k], b[k], u)]));
   }
 
   #check(t0, t1) {
@@ -201,6 +226,13 @@ export class Track {
       this.moves.push({ ...states[j], t: (j / n) * this.duration, eased: j < n && 'lin' });
       i = j;
     }
+    return this;
+  }
+
+  /** Changes every frame, and the still, by the same linear `change`: the moves keep their curves. */
+  map(change) {
+    this.rest = { ...this.rest, ...change(this.rest) };
+    this.moves = this.moves.map((f) => ({ ...f, ...change(f) }));
     return this;
   }
 

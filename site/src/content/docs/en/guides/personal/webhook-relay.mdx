@@ -20,13 +20,14 @@ filter. This is the relay of protocol `relay/1`, the same as in go-monobank-sdk.
 
 <Animation
   name="relay"
-  alt="Animation: a bank throws one sealed envelope marked with a triangle to Ferris the crab, who catches it, and a tick shows that its seal is good. A tick goes back to the bank at once. The gopher puts the envelope on a line that splits in three. The first copy reaches its program. The second stops at a plate with a round hole and a cross appears. The third passes a plate with a triangle, but its program is down: the copy waits in a tray while a clock makes one turn, the program comes back, and the copy arrives."
+  alt="Animation: a bank throws one sealed envelope marked with a triangle to Ferris the crab, who catches it, and a tick shows that its seal is good. Copies go from Ferris along a line that splits in three. One copy goes into the first tray. The second branch has a plate with a round hole: a grey sign with a dash appears there, and its tray stays empty. Another copy passes a plate with a triangle into the third tray. Then Ferris hands the envelope to the gopher. While the gopher still works, the first copy reaches its program. When he is done, a tick goes back to the bank. The third program is down: a cross appears, the copy waits in its tray while a clock makes one turn, the program comes back, and the copy arrives."
 >
-  The bank sends an event once, to your receiver. The receiver checks its signature,
-  answers the bank without waiting for the targets, and queues a copy for every target
-  whose filter lets the event through. The first target has no filter. The filter of the
-  second does not match, so it gets nothing. The third is down: its copy waits in the
-  queue and goes out again 60 s later.
+  Ferris the crab (the SDK) checks the signature, queues a copy for every target (the windows on
+  the right: your other services) whose filter lets the event through, and gives the
+  event to the gopher, your own handler. The targets get their copies beside the
+  handler, and the answer to the bank waits only for the handler. A plate is a filter:
+  the triangle passes, the circle does not; the third target is down, so its copy goes
+  out again 60 s later (one turn of the clock).
 </Animation>
 
 ## Add targets

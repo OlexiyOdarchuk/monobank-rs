@@ -158,13 +158,12 @@ does, and the retries then wait for it too.
 
 <Animation
   name="lost-answer"
-  alt="Animation: the gopher sends a payment order through Ferris the crab to the bank, and the bank puts a coin into the payee's box. The bank's answer breaks off on the way, and a question mark appears over Ferris. The gopher picks up the same order again; a dashed second coin shows in the box, crossed out. The order goes no further; a magnifying glass goes to the bank instead. The bank answers with a slip that has a tick: the payment was made. There is one coin in the box, and the second order stays with the gopher, with a cross."
+  alt="Animation: the gopher sends a payment order through Ferris the crab to the bank, and the bank puts a coin into the payee's box on the right. The bank's answer is struck by a bolt and breaks on the way. Ferris holds up a question mark and passes it to the gopher. The gopher takes the same order again; a dashed second coin shows in the payee's box, with a cross. He puts the order down on the floor himself and sends a magnifying glass through Ferris to the bank. A slip with a tick comes back the same way: the payment was made. There is one coin in the box, and the second order stays on the floor, with a cross."
 >
-  The bank made the payment, but its answer was lost. On your side this looks like a
-  failure, and sending the order again could pay twice. The SDK does not check this for
-  you and does not stop a second call: it goes to the bank. So your own code has to read
-  the status of the first payment before it pays again. While the bank's answer is not
-  clear, do not repeat it.
+  Ferris the crab is the SDK, the gopher is your code, the box on the right is the payee's. The
+  payment was made, but its answer was lost (the question mark), and the SDK would not
+  stop a second one. So first find out what became of the first (the magnifier): the
+  picture shows acquiring and the business API, where you can look it up.
 </Animation>
 
 For a payment or another call that changes something at the bank:
@@ -176,6 +175,14 @@ For a payment or another call that changes something at the bank:
   error's text says the same.
 - `false` means that the bank did not carry the request out: it refused (a 429 or another
   `4xx`), or nothing was sent. For a read it is always `false`.
+- How to look up a payment whose answer was lost depends on the API:
+  - acquiring: by your `reference` in the statement, see
+    [A new attempt](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt);
+  - the business API: by your `externalReference`, or repeat the call with the same
+    `Idempotency-Key`, see [Payments](/rust/en/guides/business/payments/#the-key-and-repeats);
+  - the personal API has no such lookup. The final status, with your `externalId`, comes to
+    `callback_url`, or to the token's webhook only if one is set. A repeat with the same
+    `externalId` does not pay twice: the bank refuses a repeated `externalId` for 24 hours.
 - Calls that take an `IdempotencyKey` make a repeat safe: the bank remembers the key with
   the result, and a second request with the same key returns the first result. Make one key
   per operation, **store it with the operation**, and send the same key when you repeat

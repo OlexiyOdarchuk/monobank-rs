@@ -21,8 +21,11 @@ The animations in `../animations/` (hero, relay, dedup and the others) move thes
 drawings: Ferris and the gopher of `passing-air-bare.svg`, cut out by
 `site/animations/lib.mjs`, with the same credits as above. Ferris's claws and eyes and the
 gopher's arms and pupils turn around their joints, as the claws of the courier pictures
-already do; the shapes are not redrawn. Their coordinates are rounded (whole numbers where
-a character is small), which changes nothing visible. The word "mono" on the hero's card
+already do; those shapes are not redrawn. The gopher's legs and feet are: in the drawing
+he is in mid-jump, with nothing to stand on, so `site/animations/lib.mjs` has legs and feet
+of its own for him, made for this project in the drawing's colours and lines. The
+coordinates are rounded (whole numbers where a character is small), which changes nothing
+visible. The word "mono" on the hero's card
 is a path of Geologica 600 (`site/animations/word.py`), not text, so it looks the same
 everywhere. The bank, the envelope with its seal, the slips, the program windows, the
 clock and the other pictograms in them are made for this project; the bank
