@@ -854,7 +854,7 @@ async fn a_blocking_builder_gets_the_transport_settings() {
 // connection, a non-TLS server behind an `https` URL) come from a raw socket.
 
 /// What a raw server does with one connection, after reading the request's head.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Script {
     /// Closes the connection without an answer.
     Close,
@@ -1474,6 +1474,65 @@ async fn a_refused_repeat_does_not_hide_that_an_earlier_attempt_was_sent() {
         // `is_connect` promises that nothing was sent.
         assert!(!e.is_connect() && e.is_request(), "{e:?}");
         assert!(e.to_string().contains("may have been done"), "{e}");
+    }
+}
+
+/// A whole answer with `head` as its status, on a connection of its own.
+fn whole_answer(head: &str) -> Script {
+    let head = format!("HTTP/1.1 {head}\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{{}}");
+    Script::Write(head.into_bytes())
+}
+
+// A 429 is a refusal, the bank did not carry the request out: no note, repeated or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_429_leaves_no_doubt_about_a_write() {
+    for (request, words) in writes() {
+        let scripts = vec![whole_answer("429 Too Many Requests")];
+        let call = move || json_call(request.clone());
+        for (result, _) in on_broken(scripts, call).await {
+            let error = result.unwrap_err();
+            assert_eq!(error.api_error().unwrap().status(), 429);
+            assert!(!error.to_string().contains(words), "{error}");
+        }
+    }
+}
+
+// The last answer refuses the last attempt only: what an earlier one did is still unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_does_not_hide_that_an_earlier_attempt_may_have_arrived() {
+    let safe = || ApiRequest::delete("/x").retry(RetryClass::Safe);
+    let keyed = ApiRequest::post("/x").idempotency_key("abc".parse().unwrap());
+    let earlier = [
+        Script::Close,
+        Script::Stall(Vec::new(), Duration::from_secs(2)),
+        whole_answer("503 Service Unavailable"),
+    ];
+    for (request, words) in [
+        (keyed, "same idempotency key"),
+        (safe().changes_state(None), "may have been done"),
+        (safe().changes_state("read the order"), "read the order"),
+        (safe().gone_if_repeated(), "may have been carried out"),
+    ] {
+        for first in &earlier {
+            for last in ["429 Too Many Requests", "400 Bad Request"] {
+                let scripts = vec![first.clone(), whole_answer(last)];
+                let request = request.clone();
+                let call = move || json_call(request.clone());
+                for (result, connections) in on_broken(scripts, call).await {
+                    assert!(connections > 1, "{first:?}, {last}");
+                    let error = result.unwrap_err();
+                    let status = error.api_error().unwrap().status().as_u16();
+                    assert_eq!(status.to_string(), last[..3]);
+                    assert!(error.to_string().contains(words), "{first:?}: {error}");
+                }
+            }
+        }
+    }
+    // A read has no such doubt.
+    let scripts = vec![Script::Close, whole_answer("429 Too Many Requests")];
+    for (result, _) in on_broken(scripts, || json_call(ApiRequest::get("/x"))).await {
+        let text = result.unwrap_err().to_string();
+        assert!(!text.contains("may have been"), "{text}");
     }
 }
 

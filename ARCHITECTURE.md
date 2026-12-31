@@ -600,8 +600,10 @@ size, and the limit also counts what a user's HTTP client decompresses.
   says the earlier attempt may have been carried out. A first answer is never changed.
 - An outcome left unknown is said in the error's text: for a request whose class is not
   `Safe`, or marked with `ApiRequest::changes_state`, when the answer breaks off, times
-  out, is past the size limit or cannot be read, and on 408, 429, 5xx or a success the
-  request does not expect. With an idempotency key it says to repeat with the same key.
+  out, is past the size limit or cannot be read, and on 408, 5xx or a success the
+  request does not expect. A 429 is a refusal, as any other 4xx: the bank did not carry
+  the request out, so its error says nothing of the kind, unless an earlier attempt of the
+  call may have reached the bank. With an idempotency key it says to repeat with the same key.
   So does a connection lost before any answer, after the request may have been sent.
 - Backoff: exponential with full jitter (base 500 ms), honours `Retry-After` and
   corp-api's `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default
@@ -2162,7 +2164,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   400); `orders` in the daily report (up to 32 MiB) and an id in each row; at least one
   field of an order in `data` and `info`. A decode error of create, QR cart, confirm,
   reject and return says the action may have been done, and so does their `ApiError` for
-  408, 429, a 5xx or an unexpected 2xx (not for any other 4xx, a refusal). A blank or invalid store id is
+  408, a 5xx or an unexpected 2xx (not for any other 4xx, a refusal; a 429 is one). A blank or invalid store id is
   refused by `build()`; an empty `result_callback`, store name or IBAN is not sent.
   Requests are checked before sending (phone `+` and 1 to 15 digits, positive UAH
   amounts, 3 to 25 parts, field lengths of the spec).
@@ -2221,7 +2223,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | A 2xx whose body is a refusal (`errCode`), to a call that returns nothing (`Call::empty`) | `Error::Api` with that status, whether the body came whole or broke off after it. Any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |
-| 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. |
+| 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. A refusal: the bank did not carry the request out, so a write's error does not say that it may have been done, unless an earlier attempt may have reached the bank. |
 | Own rate limiter's store down | Before the first attempt `Error::RateLimiter`, nothing sent; before a repeat the failure that caused the repeat, and a `warn` event. |
 | 403 with HTML, or a body neither blank nor JSON | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
 | 400 `VPN_BLOCKED` | `is_vpn_blocked()`, never retried. Try another network. |

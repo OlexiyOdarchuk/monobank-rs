@@ -12,6 +12,9 @@
 - The error of a call that changes something also says that the action may have been done when
   no answer came at all: the connection broke, or the time ran out, after the request may have
   been sent. A refused connection says nothing of the kind.
+- An HTTP 429 to a call that changes something is a refusal: the bank did not carry the
+  request out, and the error does not say that the action may have been done. It does if an
+  earlier attempt of the same call may have reached the bank, for any last 4xx.
 - **Changed behaviour:** `TransportError::is_connect()` is false if an earlier attempt of a
   call that changes something may have reached the bank, although the last one could not
   connect.

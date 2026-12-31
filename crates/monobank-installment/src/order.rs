@@ -844,7 +844,7 @@ fn details(route: &'static str, order: &OrderId) -> Result<Call<OrderDetails>> {
         .map(|Answered(details)| details))
 }
 
-/// A call that changes something: an answer that cannot be read, a 408, a 429, a 5xx or
+/// A call that changes something: an answer that cannot be read, a 408, a 5xx or
 /// an unexpected success does not mean that nothing was done, and the error says so.
 pub(crate) fn acting<T: DeserializeOwned + 'static>(
     request: ApiRequest,
@@ -915,7 +915,7 @@ monobank_core::endpoints! {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (a field is wrong), 401 (the signature
     ///   or store id is wrong), 403 (the store may not create orders), 429, 500. After a
-    ///   408, a 429, a 5xx, or a success other than 201 or 200, the order may have been
+    ///   408, a 5xx, or a success other than 201 or 200, the order may have been
     ///   created (the error's text says so): send the same request again, then read
     ///   [`order_state`](crate::LinkClient::order_state).
     ///   [`ApiError::description`](crate::ApiError::description) has the bank's
@@ -1011,7 +1011,7 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order); 500. After a
-    ///   408, a 429, a 5xx, or a success other than 200, it may be confirmed (the error's
+    ///   408, a 5xx, or a success other than 200, it may be confirmed (the error's
     ///   text says so): read [`order_state`](crate::LinkClient::order_state), do not repeat.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
@@ -1041,7 +1041,7 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order); 500. After a
-    ///   408, a 429, a 5xx, or a success other than 200, it may be cancelled (the error's
+    ///   408, a 5xx, or a success other than 200, it may be cancelled (the error's
     ///   text says so): read [`order_state`](crate::LinkClient::order_state), do not repeat.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
@@ -1076,7 +1076,7 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (a wrong sum, or more than is owed);
-    ///   401; 404 (no such order); 500. After a 408, a 429, a 5xx, or a success other than
+    ///   401; 404 (no such order); 500. After a 408, a 5xx, or a success other than
     ///   200, the money may have moved (the error's text says so): read
     ///   [`order_data`](crate::LinkClient::order_data) (its `reverse_list`) before
     ///   sending it again.

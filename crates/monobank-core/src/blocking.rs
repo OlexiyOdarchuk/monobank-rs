@@ -21,13 +21,12 @@ use crate::error::{Error, Result};
 use crate::front::{
     BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat,
     announced_too_large, answer, broken_answer, check_max_response_size, check_proxy_url,
-    checked_base_url, is_loopback, judge, may_have_arrived, request_headers, request_span,
-    request_url, transport_failure, unread, url_origin, user_agent_value,
+    checked_base_url, is_loopback, judge, request_headers, request_span, request_url,
+    transport_failure, unread, url_origin, user_agent_value,
 };
 use crate::limit::{BlockingRateLimiter, RateLimitContext};
 use crate::proxy_env::{EnvProxy, proxy_for};
-use crate::request::ApiRequest;
-use crate::request::DEFAULT_MAX_BODY;
+use crate::request::{ApiRequest, DEFAULT_MAX_BODY, may_have_been_done};
 use crate::retry::{Attempt, RetryPolicy, run_blocking};
 use crate::secret::Secret;
 use crate::transport_error::{NotSent, TransportError};
@@ -241,7 +240,7 @@ impl Transport {
             if went_out {
                 verdict = after_repeat(request, status, &body, whole, verdict);
             }
-            went_out |= may_have_arrived(status);
+            went_out |= may_have_been_done(status);
             match verdict {
                 Verdict::Expected(lost) => {
                     Attempt::Done(Ok((status, response_headers, body, lost)))

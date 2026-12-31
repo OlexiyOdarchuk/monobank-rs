@@ -182,12 +182,6 @@ pub(crate) enum Verdict {
     },
 }
 
-/// Whether an answer with `status` leaves open that the attempt reached the bank and was
-/// carried out: 408 or 5xx. A 429 or any other 4xx is a refusal.
-pub(crate) fn may_have_arrived(status: StatusCode) -> bool {
-    status == StatusCode::REQUEST_TIMEOUT || status.is_server_error()
-}
-
 /// Whether the bank deduplicates `request` by a key.
 fn is_keyed(request: &ApiRequest) -> bool {
     matches!(request.retry, RetryClass::Idempotent(_))
@@ -199,7 +193,8 @@ fn is_keyed(request: &ApiRequest) -> bool {
 /// empty body or a JSON object says the object of a single delete is gone; any other 404 may come
 /// from a gateway, and any other 4xx may only mean that the earlier attempt worked, so
 /// the error says so. A 4xx to a call with an idempotency key says so too: a caller who
-/// reads it as a clean refusal could pay again with a new key. `whole` is `false` for a
+/// reads it as a clean refusal could pay again with a new key. So does a 4xx to any other
+/// change, in the call's words. `whole` is `false` for a
 /// body cut or lost.
 pub(crate) fn after_repeat(
     request: &ApiRequest,
@@ -227,6 +222,10 @@ pub(crate) fn after_repeat(
          idempotency key"
     } else if status.is_client_error() && request.repeat_404.is_some() {
         "an earlier attempt may have been carried out: read the state before you try again"
+    } else if status.is_client_error()
+        && let Some(note) = request.unknown_note()
+    {
+        note
     } else {
         return verdict;
     };

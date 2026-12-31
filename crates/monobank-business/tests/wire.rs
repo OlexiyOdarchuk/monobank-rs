@@ -299,7 +299,7 @@ async fn a_refusal_with_a_success_status_is_an_error() {
 async fn an_answer_that_leaves_a_change_unknown_says_so() {
     for (status, unknown) in [
         (408, true),
-        (429, true),
+        (429, false),
         (500, true),
         (202, true),
         (400, false),

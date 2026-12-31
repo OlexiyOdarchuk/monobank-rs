@@ -895,7 +895,7 @@ mod tests {
             ApiRequest::post("/x").retry(RetryClass::Safe),
         ];
         // 200 does not decode; 201 is a success not expected.
-        for status in [200, 201, 408, 429, 500, 503] {
+        for status in [200, 201, 408, 500, 503] {
             for write in &writes {
                 assert!(told(write.clone(), status).contains(DONE), "{status}");
             }
@@ -903,7 +903,8 @@ mod tests {
                 assert!(!told(read.clone(), status).contains(DONE), "{status}");
             }
         }
-        for status in [400, 401, 403, 404, 409] {
+        // A 429 is a refusal too: the bank did not carry the request out.
+        for status in [400, 401, 403, 404, 409, 429] {
             for write in &writes {
                 assert!(!told(write.clone(), status).contains(DONE), "{status}");
             }

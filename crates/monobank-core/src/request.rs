@@ -67,12 +67,12 @@ pub(crate) enum Repeat404 {
     Unknown(&'static str),
 }
 
-/// Whether an answer with `status` leaves open that a change was made.
-fn leaves_open(status: StatusCode) -> bool {
-    status.is_success()
-        || status.is_server_error()
-        || status == StatusCode::REQUEST_TIMEOUT
-        || status == StatusCode::TOO_MANY_REQUESTS
+/// Whether an attempt answered with `status` may have made its change: a success (one the
+/// call cannot read or does not expect), 408 or 5xx. A 429 is a refusal, as any other
+/// 4xx: the bank did not carry the request out. The one place that says so, for the text
+/// of an error and for what a repeat may assume of the attempt before it.
+pub(crate) fn may_have_been_done(status: StatusCode) -> bool {
+    status.is_success() || status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT
 }
 
 /// One request to an API: what to send, which statuses mean success, whether it may be
@@ -355,7 +355,8 @@ impl ApiRequest {
     /// Marks a call that changes something, and gives it its own words for an outcome
     /// left unknown (`note`; `None` keeps the general sentence). The error's text then
     /// ends with them when the answer breaks off, times out, is past the size limit or
-    /// cannot be read, and on 408, 429, 5xx or a success the request does not expect.
+    /// cannot be read, on 408, 5xx or a success the request does not expect, and on any 4xx
+    /// (429 too) after an earlier attempt that may have reached the bank.
     ///
     /// A request whose class is not [`RetryClass::Safe`] counts as such a call without
     /// this. Mark a change whose class is `Safe` (a repeated `DELETE`), and one with
@@ -402,10 +403,10 @@ impl ApiRequest {
     }
 
     /// [`unknown_note`](Self::unknown_note), if an answer with `status` leaves open
-    /// whether a change was made: a success whose body is not read or not expected, 408,
-    /// 429 or 5xx. Every other status is a refusal.
+    /// whether a change was made: a success whose body is not read or not expected, 408
+    /// or 5xx. Every other status is a refusal.
     pub(crate) fn note_for(&self, status: StatusCode) -> Option<&'static str> {
-        self.unknown_note().filter(|_| leaves_open(status))
+        self.unknown_note().filter(|_| may_have_been_done(status))
     }
 
     /// What the client's rate limiter counts this request under.
@@ -570,7 +571,7 @@ impl ApiRequest {
         let note = self.unknown_note();
         move |answer, now| {
             let error = ApiError::from_answer(method, route, &path, answer, now);
-            match note.filter(|_| leaves_open(answer.status())) {
+            match note.filter(|_| may_have_been_done(answer.status())) {
                 Some(note) => error.with_note(note),
                 None => error,
             }
