@@ -1,11 +1,11 @@
 //! The client for the endpoints of the personal API that need no token.
 
-use monobank_core::ApiRequest;
+use monobank_core::{ApiRequest, Call, ListOf};
 
 #[cfg(feature = "blocking")]
 use crate::blocking;
 
-use crate::rates::Rates;
+use crate::rates::{Rate, Rates};
 use crate::server_key::ServerKey;
 #[cfg(feature = "tokio")]
 pub use with_tokio::{PublicClient, PublicClientBuilder};
@@ -62,7 +62,7 @@ monobank_core::endpoints! {
     #[doc(alias = "/bank/currency")]
     #[doc(alias = "currency")]
     pub fn rates(&self) -> Rates {
-        ApiRequest::get("/bank/currency")
+        Call::json(ApiRequest::get("/bank/currency")).naming_rows([ListOf::new::<Rate>("")])
     }
 
     /// The bank's current public key, its id, and the bank's clock.

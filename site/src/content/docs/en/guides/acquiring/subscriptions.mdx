@@ -86,8 +86,10 @@ at least 1.
 <Example example="monobank/acquiring_subscription#list" />
 
 `subscriptions_stream` and `subscription_payments_stream` read page after page as you ask
-for more (the blocking client's are iterators). An error is the last item, also when the
-bank's answers do not say where the list ends. `subscriptions` and `subscription_payments`
+for more (the blocking client's are iterators). A row that cannot be read
+comes in its place as `Error::Row`, and the others follow: the list is then not complete, so do
+not decide by it whether access is paid. `try_collect` and `try_next` with `?` stop there. Any
+other error is the last item, also when the bank's answers do not say where the list ends. `subscriptions` and `subscription_payments`
 read one page: 20 items unless you give `limit`; `page` counts from 1, and `pagination` says
 how many there are. The list has no currency per row: read the subscription for it.
 

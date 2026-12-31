@@ -209,15 +209,16 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// A row that cannot be read is an [`Error::Decode`] item naming its number on the
-    /// page, and the stream goes on: the other grants and the next pages still come.
+    /// A row that cannot be read is an [`Error::Row`] item that says which one it is, and
+    /// the stream goes on: the other grants and the next pages still come, but they are not
+    /// the whole list, so do not take a client it lacks for one who took the access back.
     /// (`try_collect` and `?` stop there.) Any other error is the stream's last item.
     /// The grants given are correct.
     ///
     /// - [`Error::InvalidRequest`] for a limit outside 1..=100; nothing is sent.
     /// - [`Error::Api`], [`Error::Transport`], [`Error::ResponseTooLarge`]: as
     ///   [`grants`](Self::grants).
-    /// - [`Error::Decode`]: an unreadable page or row; or, after that page's grants, a
+    /// - [`Error::Decode`]: an unreadable page; or, after that page's grants, a
     ///   `nextCursor` the bank has given before, or a walk of 100 000 pages.
     ///
     /// ```no_run
@@ -331,7 +332,9 @@ impl Client {
     /// stream does: windows of at most 31 days, the newest first; when an answer is
     /// full (500 rows) the window is asked again up to the oldest row's second, and the
     /// rows already given at that second are dropped: one for each given, with the same
-    /// id and amount or (a hold that closed) another amount of the same sign. It relies on the bank keeping the newest rows of a full
+    /// id and amount or (a hold that closed) another amount of the same sign, or 0. If the
+    /// answer has more such rows than were given, one is new and nothing says which: they all
+    /// come, a row twice rather than a row lost. It relies on the bank keeping the newest rows of a full
     /// answer (observed on the personal API; the spec says to repeat with `to` at the
     /// oldest row's time). The order of rows inside an answer is not relied on.
     ///
@@ -354,7 +357,10 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// An error is the stream's last item; the rows before it are correct.
+    /// The rows given are correct. An error is the stream's last item, but for
+    /// [`Error::Row`]: one row cannot be read, and the stream goes on. The other rows are then
+    /// not the whole statement: do not reconcile them, and do not move your mark of how far
+    /// you have read past that row. (`try_next().await?` and `try_collect` stop there.)
     ///
     /// - [`Error::InvalidRequest`]: `from` is at or before 1970-01-01T00:00:00Z, `to` is
     ///   before `from`, or `from` is after the end of the walk (`to`, now with `to = None`,
@@ -364,6 +370,8 @@ impl Client {
     ///   avoid it, start `from` no earlier than the opening.
     /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
     ///   that second may be missing.
+    /// - [`Error::Decode`]: an answer that is no list; or, after its rows, a full one that
+    ///   does not say where the next would start, as rows in it have no time that can be read.
     /// - The errors of [`statement`](Self::statement), from any of its calls.
     ///
     /// # Examples

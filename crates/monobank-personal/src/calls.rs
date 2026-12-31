@@ -31,12 +31,12 @@ pub use crate::pages::StatementPager;
 pub use crate::public::public_calls::*;
 
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, Result};
+use monobank_core::{ApiRequest, Result, RowError, Rows};
 
 use crate::client_info::AccountId;
 use crate::pages::{ROUTE, check_window};
 use crate::prelude::*;
-use crate::statement::StatementItem;
+use crate::statement::{STATEMENT_ROWS, StatementItem};
 
 /// The limiter key of every statement call: the bank counts the limit per token
 /// (monobank's support, 2026-12-23), not per account.
@@ -57,7 +57,9 @@ const STATEMENT_KEY: &str = "/personal/statement";
 ///
 /// [`Error::InvalidRequest`](crate::Error::InvalidRequest), before anything is sent:
 /// `to` (or `now`, with `to = None`) is not after `from`, or more than 2 682 000 s
-/// after it.
+/// after it. A row that cannot be read fails the call
+/// ([`DecodeError::row`](crate::DecodeError::row) says which); [`StatementPager`] gives the
+/// other rows.
 ///
 /// ```
 /// use monobank_personal::{AccountId, Timestamp, calls};
@@ -84,23 +86,47 @@ pub fn statement(
             .param("account", account.as_str())
             .param("from", from.to_string())
             .limiter_key(STATEMENT_KEY);
-        return Ok(Call::json(request));
+        return Ok(Call::json(request).naming_rows(STATEMENT_ROWS));
     };
-    Ok(statement_window(account, from, to.as_second()))
+    let request = statement_request(account, from, to.as_second());
+    Ok(Call::json(request).naming_rows(STATEMENT_ROWS))
 }
 
 /// One call for `[from, to]` in Unix seconds, `from < to`, within the bank's limit: a
-/// window of the statement stream.
+/// window of the statement stream, its rows read one by one.
 pub(crate) fn statement_window(
     account: &AccountId,
     from: i64,
     to: i64,
-) -> Call<Vec<StatementItem>> {
-    Call::json(
-        ApiRequest::get(ROUTE)
-            .param("account", account.as_str())
-            .param("from", from.to_string())
-            .param("to", to.to_string())
-            .limiter_key(STATEMENT_KEY),
-    )
+) -> Call<Rows<Vec<StatementItem>>> {
+    Call::json_rows(statement_request(account, from, to), STATEMENT_ROWS)
+}
+
+fn statement_request(account: &AccountId, from: i64, to: i64) -> ApiRequest {
+    ApiRequest::get(ROUTE)
+        .param("account", account.as_str())
+        .param("from", from.to_string())
+        .param("to", to.to_string())
+        .limiter_key(STATEMENT_KEY)
+}
+
+/// One row of a statement answer from its JSON text, for a program that reads an answer row
+/// by row to hold one at a time and gives each to [`StatementPager::row`]: `number` is its
+/// place in the answer, from 1.
+///
+/// # Errors
+///
+/// The row cannot be read. Give the error to the pager as well, as it counts the rows.
+///
+/// ```
+/// use monobank_personal::calls::statement_row;
+///
+/// let row = statement_row(1, br#"{"id":"a","time":1767225600,"amount":-100,"currencyCode":980}"#);
+/// assert_eq!(row.unwrap().amount, -100);
+/// let lost = statement_row(2, br#"{"id":"b","time":1767225600}"#).unwrap_err();
+/// assert_eq!((lost.number(), lost.field()), (2, Some("amount")));
+/// ```
+pub fn statement_row(number: usize, json: &[u8]) -> core::result::Result<StatementItem, RowError> {
+    let [list] = STATEMENT_ROWS;
+    list.read(number, json)
 }

@@ -388,7 +388,7 @@ pub use monobank_core::IntervalLimiter;
 pub use monobank_core::RateLimiter;
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, InvalidRequest, PageOverflow, RateLimitContext,
-    ResponseTooLarge, Result, RetryPolicy, TransportError,
+    ResponseTooLarge, Result, RetryPolicy, RowError, RowErrorKind, Rows, TransportError,
 };
 pub use monobank_personal::{
     AccountId, AccountType, CashbackType, ClientId, Iban, InvalidPublicKey, Jar, JarId, MaskedPan,

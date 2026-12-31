@@ -11,18 +11,29 @@
 //! ever cut the newest rows instead, rows would be missed without an error.
 //!
 //! A full answer is asked again up to the second where it was cut, so the rows given at
-//! that second come again. Each row given leaves out one row at most, matched in three
+//! that second come again. Each row given leaves out one row at most, matched in four
 //! passes ([`Alike`]), each over what the pass before left: an equal row; the same id,
 //! second and amount; the same id, second and sign of the amount (a hold may close with
-//! another amount). An id alone does not say it: the bank calls ids unique, but does not
+//! another amount); the same id and second with 0 on one side (or with nothing to pay). In
+//! the last two, more such rows than were given means that one is new, and nothing says
+//! which: all come, a row twice rather than a row lost. An id alone does not say it: the bank calls ids unique, but does not
 //! say which id a reversal has, and a row may come without one. Neither does the order of
 //! the rows, which may differ from answer to answer.
+//!
+//! A row that cannot be read is given as an error, and it still counts: towards a full
+//! answer, and, if its time can be read, for the second where the answer was cut. A full
+//! answer in which nothing is new and some rows have no time ends the walk, as nothing says
+//! which rows are left.
 
+use alloc::collections::BTreeMap;
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 use core::time::Duration;
 
 use jiff::Timestamp;
-use monobank_core::{Call, Error, InvalidRequest, PageOverflow, Result};
+use monobank_core::{
+    Call, DecodeError, Error, InvalidRequest, Method, PageOverflow, Result, RowError, Rows,
+    StatusCode,
+};
 // Shared with `monobank-business`, whose stream cuts a future `to` the same way.
 use monobank_core::statement_walk_end as walk_end;
 
@@ -81,7 +92,7 @@ pub fn statement_rows<F, Fut>(
 ) -> impl futures_util::Stream<Item = Result<StatementItem>>
 where
     F: FnMut(i64, i64) -> Fut,
-    Fut: Future<Output = Result<Vec<StatementItem>>>,
+    Fut: Future<Output = Result<Rows<Vec<StatementItem>>>>,
 {
     statement_rows_with_clock(from, to, pacing, || Timestamp::now().as_second(), fetch)
 }
@@ -97,7 +108,7 @@ fn statement_rows_with_clock<F, Fut>(
 ) -> impl futures_util::Stream<Item = Result<StatementItem>>
 where
     F: FnMut(i64, i64) -> Fut,
-    Fut: Future<Output = Result<Vec<StatementItem>>>,
+    Fut: Future<Output = Result<Rows<Vec<StatementItem>>>>,
 {
     let rows = RowLoop::new(from, to, clock);
     let last_call: Option<tokio::time::Instant> = None;
@@ -106,7 +117,7 @@ where
         move |(mut rows, mut last_call, mut fetch)| async move {
             loop {
                 match rows.step() {
-                    Step::Row(row) => return Some((Ok(row), (rows, last_call, fetch))),
+                    Step::Row(row) => return Some((row, (rows, last_call, fetch))),
                     Step::Fail(error) => return Some((Err(error), (rows, last_call, fetch))),
                     Step::End => return None,
                     Step::Fetch(from, to) => {
@@ -140,7 +151,7 @@ pub fn statement_rows_blocking<F>(
     fetch: F,
 ) -> impl Iterator<Item = Result<StatementItem>>
 where
-    F: FnMut(i64, i64) -> Result<Vec<StatementItem>>,
+    F: FnMut(i64, i64) -> Result<Rows<Vec<StatementItem>>>,
 {
     statement_rows_blocking_with_clock(from, to, pacing, || Timestamp::now().as_second(), fetch)
 }
@@ -156,7 +167,7 @@ fn statement_rows_blocking_with_clock<F>(
     fetch: F,
 ) -> impl Iterator<Item = Result<StatementItem>>
 where
-    F: FnMut(i64, i64) -> Result<Vec<StatementItem>>,
+    F: FnMut(i64, i64) -> Result<Rows<Vec<StatementItem>>>,
 {
     BlockingRows {
         rows: RowLoop::new(from, to, clock),
@@ -179,14 +190,14 @@ struct BlockingRows<F> {
 #[cfg(feature = "blocking")]
 impl<F> Iterator for BlockingRows<F>
 where
-    F: FnMut(i64, i64) -> Result<Vec<StatementItem>>,
+    F: FnMut(i64, i64) -> Result<Rows<Vec<StatementItem>>>,
 {
     type Item = Result<StatementItem>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             match self.rows.step() {
-                Step::Row(row) => return Some(Ok(row)),
+                Step::Row(row) => return Some(row),
                 Step::Fail(error) => return Some(Err(error)),
                 Step::End => return None,
                 Step::Fetch(from, to) => {
@@ -214,7 +225,8 @@ where
     reason = "one step at a time, matched at once; a Box per row would only add allocations"
 )]
 enum Step {
-    Row(StatementItem),
+    /// A row, or the error of one that cannot be read.
+    Row(Result<StatementItem>),
     /// Send the call for `[from, to]` and give its answer to [`RowLoop::answer`].
     Fetch(i64, i64),
     /// The walk ended with this error; [`step`](RowLoop::step) gives `End` after it.
@@ -234,7 +246,7 @@ struct RowLoop {
     /// `None` until the first step reads the clock.
     walk: Option<Walk>,
     /// Rows of the last answer not given out yet, newest first.
-    rows: vec::IntoIter<StatementItem>,
+    rows: vec::IntoIter<Result<StatementItem>>,
     done: bool,
 }
 
@@ -282,7 +294,7 @@ impl RowLoop {
     }
 
     /// The answer to the last [`Step::Fetch`]; the error that ends the walk, if any.
-    fn answer(&mut self, answer: Result<Vec<StatementItem>>) -> Option<Error> {
+    fn answer(&mut self, answer: Result<Rows<Vec<StatementItem>>>) -> Option<Error> {
         match answer {
             Ok(answer) => {
                 // Without a walk no call was asked for: nothing to take.
@@ -312,7 +324,8 @@ impl RowLoop {
 ///    share one second.
 /// 2. Its answer goes to [`take`](Self::take), which returns the new rows, newest first;
 ///    or, to hold one row at a time, each row of the answer goes to
-///    [`row`](Self::row) (`true`: a new row, in the answer's order) and then
+///    [`row`](Self::row) (`true`: a new row, in the answer's order), one that cannot be
+///    read too, and then
 ///    [`end_answer`](Self::end_answer), which may return a few more new rows.
 /// 3. Wait 60 s (the bank's limit) and go back to 1.
 ///
@@ -339,9 +352,13 @@ impl RowLoop {
 ///     let call = call?;
 ///     // Send `call.request()` with the token, read the answer with `call.finish(..)`.
 ///     # let _ = call;
-///     let answer = Vec::new();
+///     let answer = monobank_personal::Rows::default();
 ///     for row in pager.take(answer) {
-///         println!("{} {}", row.time, row.amount);
+///         match row {
+///             Ok(row) => println!("{} {}", row.time, row.amount),
+///             // One row is missing, and the walk goes on.
+///             Err(error) => eprintln!("{error}"),
+///         }
 ///     }
 /// }
 /// # Ok(())
@@ -406,7 +423,9 @@ impl StatementPager {
     /// [`Error::PageOverflow`], once, as the end of the walk: 500 rows or more share one
     /// second, so some rows of it may be missing. Rows older than that second can be read
     /// by a new walk that ends a second before [`at`](crate::PageOverflow::at).
-    pub fn next_call(&mut self) -> Option<Result<Call<Vec<StatementItem>>>> {
+    /// [`Error::Decode`], once and as the end too, after a full answer that does not say
+    /// where the next would start, as rows in it have no time that can be read.
+    pub fn next_call(&mut self) -> Option<Result<Call<Rows<Vec<StatementItem>>>>> {
         Some(
             self.walk
                 .next_call()?
@@ -417,11 +436,16 @@ impl StatementPager {
     /// One row of the answer to the last call: `true` if it is new, so give it out.
     /// Ignored (`false`) when no call is waiting for its answer.
     ///
-    /// A row that may be one given out before, changed since (the same id, second and
-    /// direction of the money), is held back (`false`), since a later row may be more
-    /// alike: [`end_answer`](Self::end_answer) returns it if it is new after all. A
-    /// payment and its reversal both come, whatever their ids and order.
-    pub fn row(&mut self, row: &StatementItem) -> bool {
+    /// Give it a row that cannot be read as well, as an `Err`
+    /// ([`calls::statement_row`](crate::calls::statement_row) makes one): it counts towards a
+    /// full answer, and without it the walk would skip rows. `true` then: tell your program
+    /// that a row is missing.
+    ///
+    /// A row that may be one given out before, changed since (the same id and second), is
+    /// held back (`false`), since a later row may be more alike:
+    /// [`end_answer`](Self::end_answer) returns it if it is new after all. A payment and its
+    /// reversal both come, whatever their ids and order.
+    pub fn row(&mut self, row: core::result::Result<&StatementItem, &RowError>) -> bool {
         self.walk.row(row)
     }
 
@@ -431,10 +455,32 @@ impl StatementPager {
         self.walk.end_answer()
     }
 
-    /// The answer to the last call, whole: its new rows, newest first.
-    pub fn take(&mut self, answer: Vec<StatementItem>) -> Vec<StatementItem> {
+    /// The answer to the last call, whole: an [`Error::Row`] for each row that cannot be
+    /// read, then its new rows, newest first.
+    pub fn take(&mut self, answer: Rows<Vec<StatementItem>>) -> Vec<Result<StatementItem>> {
         self.walk.take(answer)
     }
+}
+
+/// The `{from}` of the call for `[from, upto]`. The bank refuses `to == from`, so a lone
+/// second is asked together with the second before it, not after: the bank cuts the older
+/// rows of a full answer, so the extra second is the one that gets cut, never the one asked
+/// for.
+fn ask_from(from: i64, upto: i64) -> i64 {
+    if upto == from {
+        from.saturating_sub(1)
+    } else {
+        from
+    }
+}
+
+/// A whole answer without anything new, some of its rows without a time that can be read.
+fn no_place_to_go_on() -> Error {
+    const WHY: &str = "a whole page has no time that can be read where the next one could start, \
+         so the rest of the statement cannot be asked for";
+    let source = <serde_json::Error as serde::de::Error>::custom(WHY);
+    let error = DecodeError::new(Method::GET, ROUTE, StatusCode::OK, source, b"");
+    error.with_note(WHY).into()
 }
 
 /// The walk in Unix seconds, without the account: the personal and corporate streams
@@ -451,7 +497,7 @@ pub struct Walk {
     pending: Option<(i64, i64)>,
     tally: Tally,
     /// The error that ends the walk, given after the rows of the last answer.
-    overflow: Option<PageOverflow>,
+    failure: Option<Error>,
     done: bool,
 }
 
@@ -465,6 +511,8 @@ struct Window {
     /// including that second, so they come again.
     boundary: i64,
     given: Vec<StatementItem>,
+    /// The marks of the rows there that could not be read.
+    given_lost: Vec<u128>,
     /// The last answer was a full one of `boundary` alone, which is asked once more.
     crowded: bool,
 }
@@ -478,6 +526,8 @@ struct Window {
 /// money goes the other way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Alike {
+    /// The same id, and the amount of one of them is 0.
+    Zero,
     /// The same id and the same sign of the amount.
     Sign,
     /// The same id and amount.
@@ -490,14 +540,20 @@ impl Alike {
     fn of(a: &StatementItem, b: &StatementItem) -> Option<Self> {
         if a == b {
             Some(Self::Whole)
-        } else if monobank_core::is_blank(a.id.as_str()) || a.id != b.id || a.time != b.time {
+        } else if !same_id(a, b) || a.time != b.time {
             None
         } else if a.amount == b.amount {
             Some(Self::Amount)
+        } else if a.amount.signum() == b.amount.signum() {
+            Some(Self::Sign)
         } else {
-            (a.amount.signum() == b.amount.signum()).then_some(Self::Sign)
+            (a.amount == 0 || b.amount == 0).then_some(Self::Zero)
         }
     }
+}
+
+fn same_id(a: &StatementItem, b: &StatementItem) -> bool {
+    !monobank_core::is_blank(a.id.as_str()) && a.id == b.id
 }
 
 /// Takes one row at least so `alike` to `row` out of `left`; whether there was one.
@@ -509,6 +565,42 @@ fn take_alike(left: &mut Vec<StatementItem>, row: &StatementItem, alike: Alike) 
         left.swap_remove(at);
     }
     at.is_some()
+}
+
+/// Leaves out of `held` the rows so `alike` to the ones in `left`, one for each. With another
+/// amount, not where the answer has more such rows than were given.
+fn leave_out(held: &mut Vec<StatementItem>, left: &mut Vec<StatementItem>, alike: Alike) {
+    // For an id (and a sign): the rows of the answer that may be ones given, and those.
+    let mut counts: BTreeMap<(String, i64), (usize, usize)> = BTreeMap::new();
+    let key = |row: &StatementItem| {
+        let sign = if alike == Alike::Sign {
+            row.amount.signum()
+        } else {
+            0
+        };
+        (row.id.as_str().to_owned(), sign)
+    };
+    let is = |a: &StatementItem, b: &StatementItem| Alike::of(a, b) >= Some(alike);
+    if alike < Alike::Amount {
+        for row in held
+            .iter()
+            .filter(|row| left.iter().any(|given| is(given, row)))
+        {
+            counts.entry(key(row)).or_default().0 += 1;
+        }
+        for given in left
+            .iter()
+            .filter(|given| held.iter().any(|row| is(given, row)))
+        {
+            counts.entry(key(given)).or_default().1 += 1;
+        }
+    }
+    held.retain(|row| {
+        let one_is_new = counts
+            .get(&key(row))
+            .is_some_and(|(rows, given)| rows > given);
+        one_is_new || !take_alike(left, row, alike)
+    });
 }
 
 /// What the rows of the current answer showed so far.
@@ -527,6 +619,23 @@ struct Tally {
     held: Vec<StatementItem>,
     /// Rows given out.
     new: usize,
+    /// The same as `at_oldest` and `left` for the rows that cannot be read, by their marks.
+    lost_at_oldest: Vec<u128>,
+    lost_left: Vec<u128>,
+    /// Rows that cannot be read and have no time that says where they are.
+    untimed: usize,
+}
+
+impl Tally {
+    /// Counts a row at `second`, which may be the oldest one so far.
+    fn count(&mut self, second: i64) {
+        self.rows += 1;
+        if self.oldest.is_none_or(|oldest| second < oldest) {
+            self.oldest = Some(second);
+            self.at_oldest.clear();
+            self.lost_at_oldest.clear();
+        }
+    }
 }
 
 impl Walk {
@@ -548,7 +657,7 @@ impl Walk {
             window: None,
             pending: None,
             tally: Tally::default(),
-            overflow: None,
+            failure: None,
             done: false,
         })
     }
@@ -560,7 +669,7 @@ impl Walk {
     /// As [`StatementPager::next_call`].
     pub fn next_call(&mut self) -> Option<Result<(i64, i64)>> {
         if self.done {
-            return self.overflow.take().map(|at| Err(Error::from(at)));
+            return self.failure.take().map(Err);
         }
         let (from, upto) = match self.pending {
             // Asked again: the answer to it broke off, and comes again whole.
@@ -574,49 +683,55 @@ impl Walk {
                 bounds
             }
         };
-        self.tally = Tally {
-            left: self
-                .window
-                .as_ref()
-                .map(|window| window.given.clone())
-                .unwrap_or_default(),
-            ..Tally::default()
-        };
-        // The bank refuses `to == from`, so a lone second is asked together with the
-        // second before it, not after: the bank cuts the older rows of a full answer,
-        // so the extra second is the one that gets cut, never the one asked for.
-        let ask_from = if upto == from {
-            from.saturating_sub(1)
-        } else {
-            from
-        };
-        Some(Ok((ask_from, upto)))
+        self.tally = Tally::default();
+        if let Some(window) = &self.window {
+            self.tally.left.clone_from(&window.given);
+            self.tally.lost_left.clone_from(&window.given_lost);
+        }
+        Some(Ok((ask_from(from, upto), upto)))
     }
 
     /// As [`StatementPager::row`].
-    pub fn row(&mut self, row: &StatementItem) -> bool {
+    pub fn row(&mut self, row: core::result::Result<&StatementItem, &RowError>) -> bool {
         let (Some((from, upto)), Some(window)) = (self.pending, self.window.as_ref()) else {
             return false;
         };
-        let second = row.time.as_second();
         let tally = &mut self.tally;
+        let row = match row {
+            Ok(row) => row,
+            Err(lost) => {
+                // A time outside what was asked for says nothing of the row's place.
+                let asked = ask_from(from, upto)..=upto;
+                let Some(second) = lost.time().filter(|second| asked.contains(second)) else {
+                    tally.rows += 1;
+                    tally.untimed += 1;
+                    return true;
+                };
+                tally.count(second);
+                let given = tally.lost_left.iter().position(|mark| *mark == lost.mark());
+                if let Some(at) = given.filter(|_| second == window.boundary) {
+                    tally.lost_left.swap_remove(at);
+                    return false;
+                }
+                if second < from {
+                    return false;
+                }
+                tally.new += 1;
+                if tally.oldest == Some(second) {
+                    tally.lost_at_oldest.push(lost.mark());
+                }
+                return true;
+            }
+        };
+        let second = row.time.as_second();
         let at_boundary = second == window.boundary;
         let repeated = at_boundary && take_alike(&mut tally.left, row, Alike::Whole);
-        let held = at_boundary
-            && !repeated
-            && tally
-                .left
-                .iter()
-                .any(|given| Alike::of(given, row).is_some());
+        let held = at_boundary && !repeated && tally.left.iter().any(|given| same_id(given, row));
         if held {
             tally.held.push(row.clone());
         }
         let new = (from..=upto).contains(&second) && !repeated && !held;
-        tally.rows += 1;
-        if tally.oldest.is_none_or(|oldest| second < oldest) {
-            tally.oldest = Some(second);
-            tally.at_oldest.clear();
-        }
+        tally.count(second);
         if new {
             tally.new += 1;
             if tally.oldest == Some(second) {
@@ -634,8 +749,10 @@ impl Walk {
         self.pending = None;
         let mut tally = core::mem::take(&mut self.tally);
         let mut held = core::mem::take(&mut tally.held);
-        for alike in [Alike::Amount, Alike::Sign] {
-            held.retain(|row| !take_alike(&mut tally.left, row, alike));
+        if !held.is_empty() {
+            for alike in [Alike::Amount, Alike::Sign, Alike::Zero] {
+                leave_out(&mut held, &mut tally.left, alike);
+            }
         }
         // The held rows are all of the boundary.
         tally.new += held.len();
@@ -657,31 +774,42 @@ impl Walk {
             // Nothing new; or something new again, which would go on for ever if the
             // bank changed rows without an id in every answer.
             self.done = true;
-            let at = Timestamp::from_second(oldest).unwrap_or(Timestamp::UNIX_EPOCH);
-            self.overflow = Some(PageOverflow::new(ROUTE, at, PAGE_ROWS));
+            self.failure = Some(if tally.untimed > 0 {
+                no_place_to_go_on()
+            } else {
+                let at = Timestamp::from_second(oldest).unwrap_or(Timestamp::UNIX_EPOCH);
+                PageOverflow::new(ROUTE, at, PAGE_ROWS).into()
+            });
             return held;
         }
         if oldest != window.boundary {
             window.given.clear();
+            window.given_lost.clear();
             window.boundary = oldest;
         }
         window.crowded = crowded;
         window.given.extend(tally.at_oldest);
+        window.given_lost.extend(tally.lost_at_oldest);
         window.upto = Some(oldest);
         held
     }
 
     /// As [`StatementPager::take`].
-    pub fn take(&mut self, answer: Vec<StatementItem>) -> Vec<StatementItem> {
+    pub fn take(&mut self, answer: Rows<Vec<StatementItem>>) -> Vec<Result<StatementItem>> {
+        let mut lost = Vec::new();
         let mut rows = Vec::new();
-        for row in answer {
-            if self.row(&row) {
-                rows.push(row);
+        for row in answer.into_rows() {
+            if self.row(row.as_ref()) {
+                match row {
+                    Ok(row) => rows.push(row),
+                    Err(error) => lost.push(Err(error.into())),
+                }
             }
         }
         rows.extend(self.end_answer());
         rows.sort_by_key(|row| core::cmp::Reverse(row.time));
-        rows
+        lost.extend(rows.into_iter().map(Ok));
+        lost
     }
 
     /// The window's `from` and the inclusive `to` of the next call, moving to the next
@@ -703,6 +831,7 @@ impl Walk {
             upto: Some(next_to),
             boundary: next_to,
             given: Vec::new(),
+            given_lost: Vec::new(),
             crowded: false,
         });
         Some((from, next_to))
@@ -722,6 +851,29 @@ mod tests {
     use crate::statement::StatementItemId;
 
     const DAY: i64 = 24 * 60 * 60;
+
+    /// The pagers with answers of which every row was read.
+    trait ReadRows {
+        fn take_read(&mut self, answer: Vec<StatementItem>) -> Vec<StatementItem>;
+        fn row_read(&mut self, row: &StatementItem) -> bool;
+    }
+
+    macro_rules! read_rows {
+        ($($pager:ty)*) => {$(
+            impl ReadRows for $pager {
+                fn take_read(&mut self, answer: Vec<StatementItem>) -> Vec<StatementItem> {
+                    let rows = self.take(answer.into());
+                    rows.into_iter().map(Result::unwrap).collect()
+                }
+
+                fn row_read(&mut self, row: &StatementItem) -> bool {
+                    self.row(Ok(row))
+                }
+            }
+        )*};
+    }
+
+    read_rows! { Walk StatementPager }
 
     fn row(id: &str, time: i64) -> StatementItem {
         // Built directly, not through serde: the property test makes millions.
@@ -782,7 +934,7 @@ mod tests {
 
         fn fetch(
             &self,
-        ) -> impl FnMut(i64, i64) -> std::future::Ready<Result<Vec<StatementItem>>> + use<>
+        ) -> impl FnMut(i64, i64) -> std::future::Ready<Result<Rows<Vec<StatementItem>>>> + use<>
         {
             let bank = self.clone();
             move |from, to| {
@@ -804,7 +956,7 @@ mod tests {
                 if bank.oldest_first {
                     answer.reverse();
                 }
-                std::future::ready(Ok(answer))
+                std::future::ready(Ok(answer.into()))
             }
         }
     }
@@ -812,10 +964,10 @@ mod tests {
     /// The corporate spec's 400 for a `from` in the future (`from-in-future`).
     fn from_in_the_future() -> Error {
         monobank_core::ApiError::from_response(
-            monobank_core::Method::GET,
+            Method::GET,
             ROUTE,
             "/personal/statement/0/1/2",
-            http::StatusCode::BAD_REQUEST,
+            StatusCode::BAD_REQUEST,
             &http::HeaderMap::new(),
             br#"{"errorDescription":"Value 'from' must be before current time"}"#,
         )
@@ -1092,7 +1244,7 @@ mod tests {
                 ..row("", 500)
             });
             let rows: Vec<_> = rows.collect();
-            async move { Ok(rows) }
+            async move { Ok(rows.into()) }
         };
         let got: Vec<Result<StatementItem>> =
             statement_rows_with_clock(400, Some(500), Duration::ZERO, || NOW, fetch)
@@ -1137,7 +1289,10 @@ mod tests {
     #[tokio::test]
     async fn an_error_ends_the_stream_after_the_rows_before_it() {
         let mut answers = vec![
-            Ok((0..500).map(|i| row(&format!("r{i}"), 1000 - i)).collect()),
+            Ok((0..500)
+                .map(|i| row(&format!("r{i}"), 1000 - i))
+                .collect::<Vec<_>>()
+                .into()),
             Err(Error::InvalidRequest(InvalidRequest::new("boom"))),
         ]
         .into_iter();
@@ -1287,21 +1442,21 @@ mod tests {
                     Err(e) => return (rows, Some(e)),
                 };
                 let answer = match futures_util::FutureExt::now_or_never(fetch(from, to)) {
-                    Some(Ok(answer)) => answer,
+                    Some(Ok(answer)) => answer.into_parts().0,
                     Some(Err(e)) => return (rows, Some(e)),
                     None => unreachable!("the bank answers at once"),
                 };
                 if one_by_one {
                     let mut kept = Vec::new();
                     for row in answer {
-                        if pager.row(&row) {
+                        if pager.row_read(&row) {
                             kept.push(row);
                         }
                     }
                     rows.extend(kept);
                     rows.extend(pager.end_answer());
                 } else {
-                    rows.extend(pager.take(answer));
+                    rows.extend(pager.take_read(answer));
                 }
             }
             (rows, None)
@@ -1335,12 +1490,12 @@ mod tests {
             // The connection breaks after 300 rows.
             let mut given: HashSet<String> = HashSet::new();
             for r in &answer[..300] {
-                assert!(p.row(r));
+                assert!(p.row_read(r));
                 given.insert(r.id.to_string());
             }
             // The same call again, and its whole answer.
             assert_eq!(asked(&mut p), Some((100, 200)));
-            let again = p.take(answer.clone());
+            let again = p.take_read(answer.clone());
             // Every row of it comes again; the caller drops what it has by id.
             assert_eq!(again.len(), 400);
             let new: Vec<_> = again
@@ -1382,7 +1537,7 @@ mod tests {
             let mut p = pager(1, Some(2 * WINDOW_SECONDS + 5), NOW).unwrap();
             let first = asked(&mut p);
             assert_eq!(asked(&mut p), first);
-            assert_eq!(p.take(Vec::new()), Vec::<StatementItem>::new());
+            assert_eq!(p.take_read(Vec::new()), Vec::<StatementItem>::new());
             assert_ne!(asked(&mut p), first);
         }
 
@@ -1392,7 +1547,7 @@ mod tests {
             let mut calls = Vec::new();
             while let Some(call) = asked(&mut p) {
                 calls.push(call);
-                p.take(Vec::new());
+                p.take_read(Vec::new());
             }
             assert_eq!(
                 calls,
@@ -1468,8 +1623,10 @@ mod tests {
                 };
                 let answer = futures_util::FutureExt::now_or_never(bank.fetch()(from, to))
                     .unwrap()
-                    .unwrap();
-                got += p.take(answer).len();
+                    .unwrap()
+                    .into_parts()
+                    .0;
+                got += p.take_read(answer).len();
             };
             assert_eq!(got, 501);
             assert!(matches!(error, Some(Error::PageOverflow(_))), "{error:?}");
@@ -1482,9 +1639,9 @@ mod tests {
         #[test]
         fn rows_without_a_call_are_ignored() {
             let mut p = pager(100, Some(200), NOW).unwrap();
-            assert!(!p.row(&row("x", 150)));
+            assert!(!p.row_read(&row("x", 150)));
             assert!(p.end_answer().is_empty());
-            assert!(p.take(vec![row("x", 150)]).is_empty());
+            assert!(p.take_read(vec![row("x", 150)]).is_empty());
             assert_eq!(asked(&mut p), Some((100, 200)));
         }
     }
@@ -1529,8 +1686,8 @@ mod tests {
             let mut machine = Walk::new(1, Some(2000), NOW).unwrap();
             let mut single = Vec::new();
             while let Some((from, to)) = machine.next_call().map(Result::unwrap) {
-                let answer = bank.fetch()(from, to).await.unwrap();
-                single.extend(answer.into_iter().filter(|r| machine.row(r)));
+                let answer = bank.fetch()(from, to).await.unwrap().into_parts().0;
+                single.extend(answer.into_iter().filter(|r| machine.row_read(r)));
                 single.extend(machine.end_answer());
             }
             let sorted = |rows: &[StatementItem]| {
@@ -1590,9 +1747,9 @@ mod tests {
             let next = [with_amount("X", 900, 5), with_amount("X", 900, -5)];
             let mut walk = Walk::new(1, Some(2000), NOW).unwrap();
             assert_eq!(walk.next_call().unwrap().unwrap(), (1, 2000));
-            assert_eq!(walk.take(first).len(), 500);
+            assert_eq!(walk.take_read(first).len(), 500);
             assert_eq!(walk.next_call().unwrap().unwrap(), (1, 900));
-            let given = walk.take(next.to_vec());
+            let given = walk.take_read(next.to_vec());
             assert_eq!(given, [with_amount("X", 900, 5)]);
         }
 
@@ -1614,8 +1771,25 @@ mod tests {
                 // The sign: a reversal of another amount is not the payment.
                 (vec![x(-5)], vec![x(7), x(-6)], vec![x(7)]),
                 (vec![x(-5)], vec![x(5)], vec![x(5)]),
-                (vec![x(-5), x(-5)], vec![x(-1), x(-2), x(-3)], vec![x(-3)]),
-                (vec![x(0)], vec![x(1)], vec![x(1)]),
+                // More such rows than were given: one is new, and nothing says which.
+                (
+                    vec![x(-5), x(-5)],
+                    vec![x(-1), x(-2), x(-3)],
+                    vec![x(-1), x(-2), x(-3)],
+                ),
+                (vec![x(-5)], vec![x(-7), x(-6)], vec![x(-7), x(-6)]),
+                // Counted for each sign: this one closed, and the reversal is new.
+                (vec![x(-100)], vec![x(-90), x(90)], vec![x(90)]),
+                // Nothing to pay after all, on either side.
+                (vec![x(-5)], vec![x(0)], vec![]),
+                (vec![x(0)], vec![x(1)], vec![]),
+                (vec![x(0)], vec![x(-1)], vec![]),
+                (vec![x(-5)], vec![x(0), x(5)], vec![x(5)]),
+                (vec![x(5), x(-5)], vec![x(0), x(5)], vec![]),
+                (vec![x(0)], vec![x(5), x(-5)], vec![x(5), x(-5)]),
+                (vec![x(-5)], vec![x(0), x(0)], vec![x(0), x(0)]),
+                (vec![x(-5)], vec![x(0), x(-5)], vec![x(0)]),
+                (vec![x(-5)], vec![x(0), x(-7)], vec![x(0)]),
                 // Another id, or none.
                 (
                     vec![x(-5)],
@@ -1634,15 +1808,18 @@ mod tests {
                     first.extend(given.clone());
                     let mut walk = Walk::new(1, Some(2000), NOW).unwrap();
                     walk.next_call();
-                    walk.take(first);
+                    walk.take_read(first);
                     assert_eq!(walk.next_call().unwrap().unwrap(), (1, 900));
                     let got = if one_by_one {
-                        let mut got: Vec<_> =
-                            second.iter().filter(|r| walk.row(r)).cloned().collect();
+                        let mut got: Vec<_> = second
+                            .iter()
+                            .filter(|r| walk.row_read(r))
+                            .cloned()
+                            .collect();
                         got.extend(walk.end_answer());
                         got
                     } else {
-                        walk.take(second.clone())
+                        walk.take_read(second.clone())
                     };
                     assert_eq!(got, want, "{given:?} then {second:?}");
                 }
@@ -1660,9 +1837,9 @@ mod tests {
             first.push(named("a"));
             let mut walk = Walk::new(1, Some(2000), NOW).unwrap();
             walk.next_call();
-            walk.take(first);
+            walk.take_read(first);
             walk.next_call();
-            let given = walk.take(vec![named("b"), named("a"), named("a")]);
+            let given = walk.take_read(vec![named("b"), named("a"), named("a")]);
             assert_eq!(given, [named("b"), named("a")]);
         }
 
@@ -1678,7 +1855,7 @@ mod tests {
                 calls += 1;
                 assert!(calls < 10, "runaway");
                 let answer = (0..500).map(|i| with_amount("", 900, calls * 1000 + i));
-                assert_eq!(walk.take(answer.collect()).len(), 500);
+                assert_eq!(walk.take_read(answer.collect()).len(), 500);
             };
             assert!(matches!(error, Error::PageOverflow(_)), "{error:?}");
             assert!(walk.next_call().is_none());
@@ -1690,11 +1867,11 @@ mod tests {
             first.push(with_amount("X", 900, 1));
             let mut walk = Walk::new(1, Some(2000), NOW).unwrap();
             walk.next_call();
-            walk.take(first);
+            walk.take_read(first);
             for _ in 0..2 {
                 assert_eq!(walk.next_call().unwrap().unwrap(), (1, 900));
-                assert!(!walk.row(&with_amount("X", 900, 1)));
-                assert!(walk.row(&with_amount("X", 900, 1)));
+                assert!(!walk.row_read(&with_amount("X", 900, 1)));
+                assert!(walk.row_read(&with_amount("X", 900, 1)));
             }
         }
     }
@@ -1724,7 +1901,7 @@ mod tests {
                 calls.push((f, t));
                 assert!(calls.len() < 10_000, "runaway");
                 drop(calls);
-                std::future::ready(Ok(answer(&rows, f, t, oldest_first, shuffle_seed)))
+                std::future::ready(Ok(answer(&rows, f, t, oldest_first, shuffle_seed).into()))
             };
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
@@ -1761,7 +1938,7 @@ mod tests {
                 assert!(t - f <= WINDOW_SECONDS, "window longer than 31 days");
                 calls.push((f, t));
                 assert!(calls.len() < 10_000, "runaway");
-                Ok(answer(rows, f, t, oldest_first, shuffle_seed))
+                Ok(answer(rows, f, t, oldest_first, shuffle_seed).into())
             };
             for item in statement_rows_blocking(from, Some(to), Duration::ZERO, fetch) {
                 assert!(error.is_none(), "an item after the error");
@@ -1885,14 +2062,14 @@ mod tests {
                 if one_by_one {
                     let mut kept = Vec::new();
                     for row in answer {
-                        if pager.row(&row) {
+                        if pager.row_read(&row) {
                             kept.push(row);
                         }
                     }
                     yielded.extend(kept);
                     yielded.extend(pager.end_answer());
                 } else {
-                    yielded.extend(pager.take(answer));
+                    yielded.extend(pager.take_read(answer));
                 }
             }
             (yielded, None, calls)
@@ -1943,8 +2120,12 @@ mod tests {
             let want = counted(rows.iter().filter(in_range));
             let yielded = counted(&got);
             for (key, count) in &yielded {
+                // Payments under one id whose amounts change: when a page was cut between
+                // them, nothing says which are new, and all come again.
+                let many = usize::from(key.1.starts_with("moving-many"));
                 prop_assert!(
-                    want.get(key).is_some_and(|held| count <= held),
+                    want.get(key)
+                        .is_some_and(|held| *count <= held * (1 + many)),
                     "{:?} given {} times; calls {:?}",
                     key,
                     count,
@@ -1957,7 +2138,12 @@ mod tests {
                 "not newest first"
             );
             match error {
-                None => prop_assert_eq!(yielded, want, "missing rows; calls {:?}", calls),
+                None => {
+                    for (key, held) in &want {
+                        let given = yielded.get(key).copied().unwrap_or_default();
+                        prop_assert!(given >= *held, "{:?} is missing; calls {:?}", key, calls);
+                    }
+                }
                 Some(Error::PageOverflow(overflow)) => {
                     let at = overflow.at().as_second();
                     let held = per_second.get(&at).copied().unwrap_or(0);
@@ -1969,7 +2155,7 @@ mod tests {
                         calls
                     );
                     for (key, held) in want.iter().filter(|(key, _)| key.0 > at) {
-                        prop_assert_eq!(yielded.get(key), Some(held), "a newer row missing");
+                        prop_assert!(yielded.get(key) >= Some(held), "a newer row missing");
                     }
                 }
                 Some(e) => prop_assert!(false, "unexpected error {e:?}"),
@@ -2021,7 +2207,7 @@ mod tests {
                                     (format!("pay{}", n / 2), sign * (n / 2 + 1))
                                 }
                                 // The same with an amount that changes.
-                                6 => (format!("moving{}", n % 5), n),
+                                6 => (format!("moving-many{}", n % 5), n),
                                 7 => {
                                     let sign = if n % 2 == 0 { -1 } else { 1 };
                                     (format!("moving-pay{}", n / 2), sign * (n / 2 + 1))
@@ -2054,6 +2240,312 @@ mod tests {
             rows.extend((0..271).map(|i| row(&format!("b{i}"), 101)));
             check(&rows, 100, 101, false, None).unwrap();
             check(&rows, 100, 200, true, Some(7)).unwrap();
+        }
+    }
+
+    /// Rows that cannot be read.
+    mod lost {
+        use proptest::prelude::*;
+
+        use super::*;
+        use crate::calls::{statement_row, statement_window};
+
+        /// A row of the bank: its text, and when it happened, which only a row with a time
+        /// that can be read tells.
+        #[derive(Debug, Clone)]
+        struct Sent {
+            at: i64,
+            text: String,
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Kind {
+            Good,
+            /// Only its time can be read.
+            Timed,
+            Untimed,
+        }
+
+        fn sent(kind: Kind, name: &str, at: i64) -> Sent {
+            let text = match kind {
+                Kind::Good => serde_json::to_string(&row(name, at)).unwrap(),
+                Kind::Timed => format!(r#"{{"id":"{name}","time":{at},"amount":"x"}}"#),
+                Kind::Untimed => format!(r#"{{"id":"{name}","time":"x","amount":1}}"#),
+            };
+            Sent { at, text }
+        }
+
+        fn rows(kind: Kind, count: i64, oldest: i64) -> Vec<Sent> {
+            (0..count)
+                .map(|i| sent(kind, &format!("{kind:?}{oldest}-{i}"), oldest + i))
+                .collect()
+        }
+
+        /// What the bank answers to `from..=to`: the newest page, newest first or not.
+        fn answer(rows: &[Sent], from: i64, to: i64, oldest_first: bool) -> Vec<Sent> {
+            let asked = rows.iter().filter(|r| (from..=to).contains(&r.at));
+            let mut answer: Vec<Sent> = asked.cloned().collect();
+            answer.sort_by_key(|r| (std::cmp::Reverse(r.at), r.text.clone()));
+            answer.truncate(PAGE_ROWS);
+            if oldest_first {
+                answer.reverse();
+            }
+            answer
+        }
+
+        fn read(from: i64, to: i64, answer: &[Sent]) -> Rows<Vec<StatementItem>> {
+            let texts: Vec<_> = answer.iter().map(|r| r.text.as_str()).collect();
+            let body = format!("[{}]", texts.join(","));
+            let headers = monobank_core::Headers::new();
+            let ok = StatusCode::OK;
+            let answer = monobank_core::Answer::new(ok, &headers, body.as_bytes());
+            statement_window(&AccountId::default_account(), from, to)
+                .finish(&answer, None)
+                .unwrap()
+        }
+
+        /// What a walk gave: the good rows' ids, the marks of the lost ones, the error that
+        /// ended it, and the calls.
+        #[derive(Debug, Default)]
+        struct Given {
+            good: Vec<String>,
+            lost: Vec<u128>,
+            end: Option<Error>,
+            calls: Vec<(i64, i64)>,
+        }
+
+        fn walk(
+            from: i64,
+            to: i64,
+            one_by_one: bool,
+            bank: impl Fn(i64, i64) -> Vec<Sent>,
+        ) -> Given {
+            let mut walk = Walk::new(from, Some(to), to).unwrap();
+            let mut given = Given::default();
+            while let Some(call) = walk.next_call() {
+                assert!(given.end.is_none(), "a call after the end");
+                let (from, to) = match call {
+                    Ok(call) => call,
+                    Err(error) => {
+                        given.end = Some(error);
+                        continue;
+                    }
+                };
+                given.calls.push((from, to));
+                assert!(given.calls.len() < 60, "the walk does not end");
+                let answer = read(from, to, &bank(from, to));
+                let rows = if one_by_one {
+                    let mut rows: Vec<_> = answer
+                        .into_rows()
+                        .filter(|row| walk.row(row.as_ref()))
+                        .map(|row| row.map_err(Error::from))
+                        .collect();
+                    rows.extend(walk.end_answer().into_iter().map(Ok));
+                    rows
+                } else {
+                    let rows = walk.take(answer);
+                    // An answer's errors come first: who stops at one passed over no row.
+                    assert!(rows.is_sorted_by_key(Result::is_ok), "{rows:?}");
+                    rows
+                };
+                for row in rows {
+                    match row {
+                        Ok(row) => given.good.push(row.id.to_string()),
+                        Err(Error::Row(row)) => given.lost.push(row.mark()),
+                        Err(error) => panic!("{error:?}"),
+                    }
+                }
+            }
+            given
+        }
+
+        fn mark(row: &Sent) -> u128 {
+            statement_row(1, row.text.as_bytes()).unwrap_err().mark()
+        }
+
+        fn sorted<T: Ord>(mut items: Vec<T>) -> Vec<T> {
+            items.sort();
+            items
+        }
+
+        fn is_stuck(end: Option<&Error>) -> bool {
+            matches!(end, Some(Error::Decode(_)))
+        }
+
+        /// Pages full of them, or nearly: the edge moves over them as over any other row.
+        #[test]
+        fn whole_pages_of_rows_with_a_time() {
+            for count in [1, 499, 500, 501, 1000, 1700] {
+                for (oldest_first, one_by_one) in [(false, false), (true, false), (false, true)] {
+                    let mut all = rows(Kind::Timed, count, 1000);
+                    all.extend(rows(Kind::Good, 3, 1000 + count));
+                    all.extend(rows(Kind::Good, 3, 10));
+                    let given = walk(1, 5000, one_by_one, |f, t| answer(&all, f, t, oldest_first));
+                    assert!(given.end.is_none(), "{count}: {:?}", given.end);
+                    assert_eq!(given.good.len(), 6, "{count}");
+                    let bad = all.iter().filter(|r| r.text.contains("Timed")).map(mark);
+                    assert_eq!(sorted(given.lost), sorted(bad.collect()), "{count}");
+                }
+            }
+        }
+
+        /// Without any time nothing tells what is left: first the rows, then the reason.
+        #[test]
+        fn a_whole_page_of_rows_without_a_time() {
+            for one_by_one in [false, true] {
+                let all = rows(Kind::Untimed, 700, 1000);
+                let given = walk(1, 5000, one_by_one, |f, t| answer(&all, f, t, false));
+                assert_eq!((given.lost.len(), given.calls.len()), (500, 1));
+                assert!(is_stuck(given.end.as_ref()), "{:?}", given.end);
+                let text = given.end.unwrap().to_string();
+                assert!(text.contains("time"), "{text}");
+                // One with a time moves the edge once, and then nothing is new.
+                let mut all = rows(Kind::Untimed, 499, 1000);
+                all.extend(rows(Kind::Good, 1, 900));
+                all.extend(rows(Kind::Good, 1, 800));
+                let given = walk(1, 5000, one_by_one, |_, _| answer(&all, 0, 5000, false));
+                assert_eq!(given.good.len(), 1);
+                assert!(is_stuck(given.end.as_ref()), "{:?}", given.end);
+                assert!(given.calls.len() <= 3, "{:?}", given.calls);
+            }
+        }
+
+        /// Not a full page: the window is read, whatever is in it.
+        #[test]
+        fn a_few_rows_without_a_time() {
+            let mut all = rows(Kind::Untimed, 499, 1000);
+            let given = walk(1, 5000, false, |f, t| answer(&all, f, t, false));
+            assert_eq!((given.lost.len(), given.calls.len()), (499, 1));
+            assert!(given.end.is_none());
+            all.push(sent(Kind::Good, "a", 7));
+            let given = walk(1, 5000, false, |f, t| answer(&all, f, t, false));
+            assert_eq!(given.good, ["a"]);
+        }
+
+        /// The bank gives one page whatever it is asked for.
+        #[test]
+        fn the_same_page_again_ends_the_walk() {
+            for kind in [Kind::Timed, Kind::Untimed] {
+                for (bad, count) in [(1, 499), (499, 1), (500, 0), (250, 250)] {
+                    for one_by_one in [false, true] {
+                        let mut all = rows(kind, bad, 1000);
+                        all.extend(rows(Kind::Good, count, 1000 + bad));
+                        let given = walk(1, 5000, one_by_one, |_, _| answer(&all, 0, 5000, false));
+                        assert!(given.calls.len() <= 4, "{kind:?} {bad}: {:?}", given.calls);
+                        assert!(given.end.is_some(), "{kind:?} {bad}");
+                        assert_eq!(given.good.len(), usize::try_from(count).unwrap());
+                    }
+                }
+            }
+        }
+
+        /// At the second where a page was cut an equal text is left out once for each given,
+        /// and at any other second not at all.
+        #[test]
+        fn rows_alike_at_the_cut() {
+            for (at, times) in [(1000, 5), (1001, 5)] {
+                let mut all = rows(Kind::Good, 498, 1002);
+                all.extend((0..times).map(|_| sent(Kind::Timed, "same", at)));
+                for one_by_one in [false, true] {
+                    let given = walk(1, 5000, one_by_one, |f, t| answer(&all, f, t, false));
+                    assert_eq!(given.lost.len(), times, "{:?}", given.calls);
+                    assert_eq!(given.good.len(), 498);
+                    assert!(given.end.is_none());
+                }
+            }
+        }
+
+        #[test]
+        fn a_crowded_second_of_them() {
+            let all: Vec<_> = (0..600)
+                .map(|i| sent(Kind::Timed, &format!("b{i:03}"), 1000))
+                .collect();
+            let given = walk(1, 5000, false, |f, t| answer(&all, f, t, false));
+            assert_eq!(given.lost.len(), 500);
+            assert!(
+                matches!(given.end, Some(Error::PageOverflow(_))),
+                "{:?}",
+                given.end
+            );
+        }
+
+        /// One outside what was asked for has no place in the walk, but is not hidden.
+        #[test]
+        fn a_time_outside_the_window() {
+            let page = [
+                sent(Kind::Timed, "early", 5),
+                sent(Kind::Timed, "late", 9000),
+            ];
+            let given = walk(100, 5000, false, |_, _| page.to_vec());
+            assert_eq!((given.lost.len(), given.calls.len()), (2, 1));
+            assert!(given.end.is_none());
+        }
+
+        fn kinds() -> impl Strategy<Value = Vec<Sent>> {
+            let group = (0_u32..3, 0_u8..4, 1_i64..=600, 0_i64..200, 1_i64..=5);
+            proptest::collection::vec(group, 1..6).prop_map(|groups| {
+                let mut all = Vec::new();
+                for (n, (step, mix, count, start, every)) in groups.into_iter().enumerate() {
+                    for i in 0..count {
+                        let kind = match mix {
+                            0 => Kind::Good,
+                            1 if i % every == 0 => Kind::Untimed,
+                            2 if i % every == 0 => Kind::Timed,
+                            3 => Kind::Timed,
+                            _ => Kind::Good,
+                        };
+                        let at = 1000 + start + i * i64::from(step) / 2;
+                        all.push(sent(kind, &format!("{n}-{i}"), at));
+                    }
+                }
+                all
+            })
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
+            /// No good row is lost or doubled, each lost one is told of, and the walk ends;
+            /// it ends early only with an error that says why.
+            #[test]
+            fn a_statement_with_rows_that_cannot_be_read(
+                all in kinds(),
+                oldest_first in any::<bool>(),
+                one_by_one in any::<bool>(),
+            ) {
+                let given = walk(1, 5000, one_by_one, |f, t| answer(&all, f, t, oldest_first));
+                let is = |row: &&Sent, kind: &str| match kind {
+                    "good" => statement_row(1, row.text.as_bytes()).is_ok(),
+                    "timed" => row.text.contains(r#""amount":"x""#),
+                    _ => row.text.contains(r#""time":"x""#),
+                };
+                let good: Vec<String> = all.iter().filter(|r| is(r, "good"))
+                    .map(|r| statement_row(1, r.text.as_bytes()).unwrap().id.to_string())
+                    .collect();
+                let got = sorted(given.good.clone());
+                prop_assert!(got.windows(2).all(|w| w[0] != w[1]), "a row twice");
+                prop_assert!(got.iter().all(|id| good.contains(id)));
+                let timed: Vec<u128> = all.iter().filter(|r| is(r, "timed")).map(mark).collect();
+                let untimed: Vec<u128> =
+                    all.iter().filter(|r| is(r, "untimed")).map(mark).collect();
+                for mark in &timed {
+                    let times = given.lost.iter().filter(|given| *given == mark).count();
+                    prop_assert!(times <= 1, "a lost row with a time twice");
+                }
+                match &given.end {
+                    None => {
+                        prop_assert_eq!(got, sorted(good));
+                        for mark in timed.iter().chain(&untimed) {
+                            prop_assert!(given.lost.contains(mark), "a row lost in silence");
+                        }
+                    }
+                    Some(Error::PageOverflow(overflow)) => {
+                        let at = overflow.at().as_second();
+                        prop_assert!(all.iter().filter(|r| r.at == at).count() >= PAGE_ROWS);
+                    }
+                    Some(Error::Decode(_)) => prop_assert!(!untimed.is_empty()),
+                    Some(other) => prop_assert!(false, "{:?}", other),
+                }
+            }
         }
     }
 }

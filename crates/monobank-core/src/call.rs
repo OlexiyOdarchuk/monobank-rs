@@ -15,6 +15,7 @@ use crate::any_json::{AnyJson, repeated_field};
 use crate::error::{DecodeError, Error, Result, Said};
 use crate::id::is_same_id;
 use crate::request::ApiRequest;
+use crate::rows::{ListOf, Rows, may_have_list_rows, read_rows};
 use crate::wire::{Headers, Method, StatusCode};
 
 /// The answer to a [`Call`] as a front-end received it: the status, the headers and the
@@ -467,6 +468,68 @@ impl<T: DeserializeOwned + 'static> Call<T> {
     }
 }
 
+impl<T: DeserializeOwned + 'static> Call<T> {
+    /// The same call, which fails if a row of `lists` cannot be read, and whose decode error
+    /// names that row. For a call made with [`json`](Self::json), before its `T` is made into
+    /// something else.
+    #[doc(hidden)]
+    pub fn naming_rows(self, lists: impl AsRef<[ListOf]> + Send + Sync + 'static) -> Self {
+        let parse = self.parse;
+        let call = (*self.request.method(), self.request.route());
+        Self {
+            parse: Box::new(move |answer: &Answer<'_>, now| {
+                let read = parse(answer, now);
+                match &read {
+                    Err(Error::Decode(_)) => {}
+                    Ok(_) if may_have_list_rows(answer.body()) => {}
+                    _ => return read,
+                }
+                let rows = read_rows::<T>(answer.body(), lists.as_ref(), call);
+                let lost = rows.map(|rows| rows.into_parts().1.into_iter().next());
+                let Ok(Some(row)) = lost else {
+                    return read;
+                };
+                let error = match read {
+                    Err(Error::Decode(error)) => error,
+                    _ => {
+                        let source = serde::de::Error::custom("a row is not an object");
+                        DecodeError::new(call.0, call.1, answer.status(), source, answer.body())
+                    }
+                };
+                Err(Error::Decode(error.with_row(row)))
+            }),
+            ..self
+        }
+    }
+
+    /// [`json`](Self::json) of a pager: a row of `lists` that cannot be read is left out,
+    /// with a [`RowError`](crate::RowError) for it, and does not fail the answer.
+    #[doc(hidden)]
+    pub fn json_rows(
+        request: ApiRequest,
+        lists: impl AsRef<[ListOf]> + Send + Sync + 'static,
+    ) -> Call<Rows<T>> {
+        let (method, route) = (*request.method(), request.route());
+        let call = Call::new(request, move |answer: &Answer<'_>| {
+            let rows = read_rows::<T>(answer.body(), lists.as_ref(), (method, route));
+            #[cfg(feature = "tokio")]
+            if rows.as_ref().is_ok_and(Rows::has_lost) {
+                crate::report::note_lost_row();
+            }
+            rows.map_err(|source| {
+                let (status, body) = (answer.status(), answer.body());
+                Error::Decode(DecodeError::new(method, route, status, source, body))
+            })
+        });
+        #[cfg(feature = "tokio")]
+        let call = Call {
+            model: Some(crate::report::ModelCheck::of::<T>()),
+            ..call
+        };
+        call
+    }
+}
+
 /// `T` read from a JSON object only: a derived struct would be read from an array too,
 /// field by field.
 #[doc(hidden)]
@@ -691,7 +754,7 @@ pub(crate) fn read_start(body: &[u8]) -> Option<AnyJson> {
 
 /// `json` with U+FFFD for each byte sequence that is not UTF-8 and each escaped surrogate
 /// without its pair, which `serde_json` refuses; `None` if it has neither.
-fn repaired_text(json: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn repaired_text(json: &[u8]) -> Option<Vec<u8>> {
     const REPLACEMENT: &[u8] = b"\\ufffd";
     let text = String::from_utf8_lossy(json);
     let mut repaired = matches!(text, Cow::Owned(_));

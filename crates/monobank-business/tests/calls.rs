@@ -516,7 +516,7 @@ fn the_pager_walks_with_the_statement_call() {
         r#"[{"id": "a", "time": 1767100000, "amount": 1, "currencyCode": "980", "status": "DONE"}]"#,
     )
     .unwrap();
-    let rows = pager.take(answer).unwrap();
+    let rows = pager.take(answer);
     assert_eq!(rows.len(), 1);
     assert!(pager.next_call().is_none());
 

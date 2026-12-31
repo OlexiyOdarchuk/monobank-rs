@@ -349,7 +349,7 @@ pub use monobank_core::IntervalLimiter;
 pub use monobank_core::RateLimiter;
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, InvalidRequest, RateLimitContext, ResponseTooLarge,
-    Result, RetryPolicy, Secret, TransportError,
+    Result, RetryPolicy, RowError, RowErrorKind, Secret, TransportError,
 };
 pub use monobank_types::{Currency, Money};
 

@@ -62,6 +62,7 @@ async fn every_write_says_whether_it_may_have_been_done() {
             "order_info",
             "check_paid",
             "daily_report",
+            "daily_report_rows",
             "validate_client",
             "validate_client_v1",
             "guarantee_letter",

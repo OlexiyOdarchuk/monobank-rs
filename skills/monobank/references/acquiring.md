@@ -307,7 +307,8 @@ starts access. A failed renewal can qualify for a grace period.
   `classify_subscription` reads the subscription itself, `Cancelled` included; without a
   known payment it never grants access.
 - Read every charge with `subscription_payments_stream` (no documented order) and compare
-  the dates. Charges do not show refunds.
+  the dates. Charges do not show refunds. A charge that cannot be read is an `Error::Row` item
+  and the stream goes on: do not decide access from the rest (`try_next()?` stops there).
 - `summary.total_paid` counts all paid charges ever, not whether this interval is paid.
 - A card that could not be saved: cancel the subscription before making a new one.
 

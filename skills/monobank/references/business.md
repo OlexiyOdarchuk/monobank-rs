@@ -25,6 +25,8 @@ an acquiring token. Read it from the environment (`MONO_BUSINESS_TOKEN`). Exampl
 
 ## Rules that bite
 
+- The streams give an operation or a contact that cannot be read as an `Error::Row` item and go
+  on; the rest is then not the whole statement or list. Any other error is the last item.
 - Nothing moves money without a signature: `prepare_payment` and the registries make drafts that
   someone with the right signs in the business cabinet or the app.
 - Payments and salary amounts are `Money` in `Currency::UAH`, 0.01 to 100 000 000.00; anything

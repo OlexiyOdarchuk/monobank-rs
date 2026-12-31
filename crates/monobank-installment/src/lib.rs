@@ -19,7 +19,7 @@
 //! | Sell at a cash desk by QR code | [`create_qr_cart`](crate::LinkClient::create_qr_cart), [`cancel_qr_cart`](crate::LinkClient::cancel_qr_cart) |
 //! | Check a buyer first | [`validate_client`](crate::LinkClient::validate_client) |
 //! | Guarantee letters | [`guarantee_letter_pdf`](crate::LinkClient::guarantee_letter_pdf), [`guarantee_letter`](crate::LinkClient::guarantee_letter) |
-//! | The day's operations | [`daily_report`](crate::LinkClient::daily_report) |
+//! | The day's operations | [`daily_report`](crate::LinkClient::daily_report), [`daily_report_rows`](crate::LinkClient::daily_report_rows) |
 //!
 //! The bank's deprecated calls are here too, marked `#[deprecated]` with their
 //! replacement: [`order_info`](crate::LinkClient::order_info),
@@ -265,7 +265,7 @@ pub use monobank_core::RateLimiter;
 pub use monobank_core::webhook::WebhookError;
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, InvalidRequest, RateLimitContext, ResponseTooLarge,
-    Result, RetryPolicy, Secret, SignatureError, TransportError,
+    Result, RetryPolicy, RowError, RowErrorKind, Secret, SignatureError, TransportError,
 };
 pub use monobank_types::{Currency, Money};
 

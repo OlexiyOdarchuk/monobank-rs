@@ -429,7 +429,7 @@ impl Client {
     ///
     /// Each page is one [`transactions`](Self::transactions) call, made when the
     /// stream needs it; dropping the stream stops. An error ends the stream after the
-    /// rows before it. A page whose next cursor was already read (the bank looping),
+    /// rows before it, but for a row that cannot be read. A page whose next cursor was already read (the bank looping),
     /// or whose next link has no `pageId`, ends it, after that page's rows, with
     /// [`Error::Decode`](crate::Error::Decode). Each page gets its own `X-Request-ID`: one pinned with
     /// [`with_request_id`](Self::with_request_id) is not used here, as it would name
@@ -437,7 +437,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// An error is the stream's last item; the rows before it are correct.
+    /// The rows given are correct. An error is the stream's last item, but for
+    /// [`Error::Row`](crate::Error::Row): one row cannot be read, and the stream goes on. The
+    /// other rows are then not the whole statement: do not reconcile them.
     ///
     /// - [`Error::Decode`](crate::Error::Decode): the bank gave a next-page cursor that
     ///   was already followed, or a next link without a `pageId`.
@@ -473,11 +475,11 @@ impl Client {
         // Each page gets its own `X-Request-ID`: a pinned one would name several requests.
         let client = self.without_request_id();
         let pager = TransactionsPager::new(consent, account, query, self.psu_ip_address());
-        let state = (client, pager, VecDeque::<Transaction>::new());
+        let state = (client, pager, VecDeque::<Result<Transaction>>::new());
         futures_util::stream::unfold(state, |(client, mut pager, mut rows)| async move {
             loop {
                 if let Some(row) = rows.pop_front() {
-                    return Some((Ok(row), (client, pager, rows)));
+                    return Some((row, (client, pager, rows)));
                 }
                 let call = match pager.next_call()? {
                     Ok(call) => call,

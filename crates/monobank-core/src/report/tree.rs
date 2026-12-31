@@ -72,6 +72,28 @@ impl Node {
         crate::call::read_json(body).ok()
     }
 
+    /// The value as JSON text, for a model that reads it as a `RawValue`. A number is
+    /// written anew: `1.50` is `1.5`.
+    pub(crate) fn text(&self) -> String {
+        self.to_value().to_string()
+    }
+
+    fn to_value(&self) -> serde_json::Value {
+        match self {
+            Self::Null => serde_json::Value::Null,
+            Self::Bool(v) => (*v).into(),
+            Self::Unsigned(v) => (*v).into(),
+            Self::Signed(v) => (*v).into(),
+            Self::Number(v) => (*v).into(),
+            Self::Str(v) => v.as_str().into(),
+            Self::Array(items) => items.iter().map(Self::to_value).collect(),
+            Self::Object(entries) => entries
+                .iter()
+                .map(|(key, value)| (key.clone(), value.to_value()))
+                .collect(),
+        }
+    }
+
     pub(crate) fn json_type(&self) -> JsonType {
         match self {
             Self::Null => JsonType::NULL,

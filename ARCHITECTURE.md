@@ -495,6 +495,7 @@ pub enum Error {
     Deduper(Box<dyn std::error::Error + Send + Sync>),     // own webhook deduper failed
     PageOverflow(PageOverflow),  // a page's worth of rows in one second: some may be missing
     MissingData(&'static str),   // readable answer without the data the call is for
+    Row(RowError),               // one row of a list cannot be read; a walk goes on after it
     StateFileInUse,              // another relay has the state file
 }
 ```
@@ -529,7 +530,16 @@ body and the query string, so logging an error is safe; the body is reachable th
 `ApiError::body()` and `DecodeError::body()`. `DecodeError` is opaque like `ApiError`:
 method, route template, status, serde's category, line and column; serde's own message
 quotes the offending value (an IBAN, a name), so it is only behind
-`DecodeError::serde_error()` and not in the `source()` chain.
+`DecodeError::serde_error()` and not in the `source()` chain. `DecodeError::row()` is the row
+that failed a list (`RowError`, below), if one did.
+
+`RowError` says which row of a list cannot be read and why, and nothing of what is in it: the
+row's number (from 1), the list (its field, `None` when the whole answer is the list), the
+route, `kind()` (`NotAnObject`, `MissingField`, `RepeatedField`, `Unreadable`), the field (a
+dotted path, only of names that the model has) and, in acquiring, the bank's id of the row
+(`invoiceId`, `rrn` or `subscriptionId`, by the rules of `DecodeError::id`). For the walks it
+keeps, hidden, the row's time if that can be read and a 128-bit mark of its text (not the text),
+by which the same row is known when it comes again.
 
 `Error::may_have_been_done()` (agreed with go-monobank-sdk, `MayHaveBeenDone`, 2026-12-31) tells
 a program what the text tells a person: a call that changes something may have done it. One
@@ -740,17 +750,51 @@ shorter, or the walk started beyond it) and the answer is the last page, its new
 given and the walk ends; rows on any other page past the end are an error, as the pages after
 them would be lost silently, and an empty page there is the end. Without `currentPage` such
 an answer is the last page repeated if it equals the page before it, or has no row not given
-before: the end. With a new row it is the same error. The walk ends with `Error::Decode` after rows without any known
+before (compared whole when nothing else tells them apart): the end. With a new row it is the same error. The walk ends with `Error::Decode` after rows without any known
 `totalPages`, another `currentPage`, and, while more pages are promised, three empty pages in
 a row, three times the same page without a `currentPage` (with one, equal charges are other
-charges), or ten pages in a row without a row not given before, which the caller could not
-stop (#454; the same rules in go-monobank-sdk). A known limit: without a `currentPage`, two
-whole pages of new rows added between the requests look like the same page three times. A row that cannot be read ends the walk with
-an error, so an audit never misses it silently. A subscription
+charges), or ten pages in a row without a new row, which the caller could not stop (#454; the
+same rules in go-monobank-sdk). A charge without a time and a row that cannot be read are new only
+if no page had one alike, though each is given every time it comes. A known limit: without a `currentPage`, two
+whole pages of new rows added between the requests look like the same page three times. A subscription
 that comes on two pages is given once by its id, a charge by the instant of its `chargedAt`
 and all else; a charge whose time is no instant is given every time it comes, as nothing
 tells it from another (agreed with go-monobank-sdk).
 Corporate grants follow `nextCursor` and stop when a cursor repeats (see "Per-API notes").
+
+**A row that cannot be read** (`rows.rs` in core; `null`, a list or a plain value in its place, a
+field that is missing, repeated or of another form where the model needs it). A page call is all
+or nothing: it is `Error::Decode`, which names the row and the field
+(`Call::naming_rows`). A walk gives the row as an `Err(Error::Row)` item, and then the other rows
+and pages: one odd row must not hide the rest of a year, and a missing one must not go unseen.
+Any other error is a walk's last item. So whoever sums, reconciles or decides from a walk stops
+at the first error of any kind, as `?` and `try_collect` do, and nobody moves a mark of what is
+read past a lost row; the docs of every walk say so. `daily_report_rows` (installment) gives a
+day the same way, beside the strict `daily_report`. A list inside an object
+(`cancelList`, the accounts of client info, signers) stays an error of the whole object.
+A good answer is read once, as before; only one that fails, or has a list where a row should be,
+is read again: the bad rows are cut out of its text and the rest is read as the page. The
+calls of the public pagers answer with `Rows<Page>` (the page of the rows that can be read, and
+the lost ones), and `take` gives `Vec<Result<T>>`; a device gives `StatementPager::row` what
+`calls::statement_row` read of one row.
+
+- **A lost row counts** as any other: towards a full answer, an offset, an empty page. With the
+  mark of its text it also counts for "the same page again" and "nothing new", so a page that
+  repeats with a lost row in it ends every walk.
+- **In a statement** it is placed by its time if that can be read (inside the period asked; in
+  corp-api it must also fit the order of the rows around it, and a run of lost rows that is not in
+  order has no times). So whole pages of lost rows with a time move the walk on. A full answer
+  that does not say where the next would start (no row has a time that can be read; or nothing is
+  new and some rows have none; in corp-api, all times are of one second and a row without one is
+  at an end of the page) gives its rows and row errors, then ends the walk with `Error::Decode`
+  from `next_call`. A lost row at the second where an answer was cut is given once for each time
+  the bank has it; one without a time may come twice.
+- **Where the item stands**: in the row's place, but in the personal and corporate statements,
+  whose rows are sorted, before the rows of its answer: who stops there has passed over nothing.
+
+go-monobank-sdk's walks (its #704) follow the same rules; there a page call returns the rows it
+could read together with the error, row numbers count from 0 and a list in a row's place is lost
+too.
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
 seconds, both ends included, and walks windows of at most 31 days (an hour under the
@@ -782,9 +826,12 @@ real.
 
 Which rows of the next answer are the ones already given (#450; the personal, corporate and
 corp-api streams alike): only rows at the second where the full answer was cut, since only
-that second is asked again. Each row given drops at most one row there, matched in three
+that second is asked again. Each row given drops at most one row there, matched in
 passes, each over what the pass before left: an equal row; the same id and amount; the same id
-and sign of the amount (a hold may close with another amount between two answers). corp-api
+and sign of the amount (a hold may close with another amount between two answers); the same id
+with an amount of 0 on one side (it may close with nothing to pay). The last two leave alone an
+id (and sign) of which the answer has more rows than were given: one is new, and nothing says
+which. corp-api
 matches an equal row, then the same id, `reverse` flag and sign of the amount, then the same
 with an amount of 0 on one side (a hold may close with nothing to pay; a reversal is never
 dropped by it, as its flag or its sign differs). Before the last two it counts: if the answer
@@ -2143,8 +2190,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   into an error's text.
   A grant needs only `requestIdMask` (another odd field reads as missing, an end as
   `Unknown`). A row without it, `null` or unreadable is never dropped: one page fails
-  with `Error::Decode` naming the row's number (`DecodeError::with_item`), the walk
-  gives that `Err` in the row's place and goes on; an answer without `grants` is an
+  with `Error::Decode` naming the row (`DecodeError::row`), the walk
+  gives an `Error::Row` in its place and goes on; an answer without `grants` is an
   error.
   Grants are walked by `calls::GrantsPager` (`grants_stream`, blocking `grants_iter`):
   no pacing, and a `nextCursor` seen before ends the walk after that page's grants with
@@ -2287,7 +2334,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   async loop around it, and the property test checks that the machine fed directly
   gives the stream's rows, calls and error. Unlike personal's, its `next_call` gives
   `Some(Err(PageOverflow))` once after the last call, since the overflow is reported
-  after every other row. Seen ids are a `BTreeSet`, in the contact streams too, whose
+  after every other row, and there too the `Error::Decode` of an answer that is not sorted or has
+  a row outside the period. Seen ids are a `BTreeSet`, in the contact streams too, whose
   offsets are a pure machine as well (`ContactWalk`: a contact without an id is given each
   time, but counts as new only if an equal one has not come). Features: `std`, `tokio` (both
   default) and `blocking`. Without `std` the crate is `no_std` + `alloc` (checked with
@@ -2643,8 +2691,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   field of an order in `data` and `info`; in the answers of `order_state`, confirm and reject the id of the
   order asked about (two UUIDs without letter case, any other id exactly; core's `is_same_id`,
   agreed with the Go SDK, 2026-12-31). In the report sums and ids are strict, and a row needs at least one
-  of its three sums; the decode error names the number of the row (so does one of
-  `reverse_list`). Any other field that cannot be
+  of its three sums; the decode error names the row (so does one of
+  `reverse_list`), and `daily_report_rows` gives the other rows. Any other field that cannot be
   read is `None`, a number in a string or the reverse is read. An `order_sub_state` or a
   `message` that is no text is `None`, so it does not refuse a callback. `OrderStateInfo::is_paid`
   (`SUCCESS` with `ACTIVE` or `DONE`, as Go's `IsPaid`) is false for a sub-state that is missing or
@@ -2742,7 +2790,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | 403 with HTML, or a body neither blank nor JSON | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
 | 400 `VPN_BLOCKED` | `is_vpn_blocked()`, never retried. Try another network. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
-| A field that the SDK reads comes twice in one object of a success, at any depth, also with equal values and in a field that is read leniently (`AnyJson` in core) | `Error::Decode` whose text names the field: it can't be known which value is right. The error has the bank's id only if that came once. In a row of a list it is an unreadable row. Names are compared exactly. A field that the SDK does not read, or a key of data such as `metadata`, may come twice. |
+| A field that the SDK reads comes twice in one object of a success, at any depth, also with equal values and in a field that is read leniently (`AnyJson` in core) | `Error::Decode` whose text names the field: it can't be known which value is right. The error has the bank's id only if that came once. In a row of a list it is an unreadable row (below). Names are compared exactly. A field that the SDK does not read, or a key of data such as `metadata`, may come twice. |
 | `errCode`, `errorCode` or `errorDescription` twice at the top of a success | A refusal (`Error::Api`) if any of its values is not blank, in any order; the last such value is the code, or none if it is no text and no number. Else the row above. The code of a 4xx or 5xx is taken the same way. Where an `errCode` is data (`Call::with_code_in_data`), one that came twice is a refusal only with no data beside it (`errText`, `message` and a trace id are none); beside data, `failureReason` and any field the SDK does not know included, it is the row above. |
 | Success body past the limit (`max_response_size`, 8 MiB by default, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
@@ -2760,6 +2808,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Another relay uses the state file (a restart where the old process still stops) | `build_async` waits up to 30 s, then `Error::StateFileInUse`; `build` returns it at once. A killed process holds nothing. |
 | A relayed event comes back (handler failed, bank redelivers) | Processed again, not relayed again (the relay's record). |
 | An old signed event replayed to a relaying receiver | Older than `max_event_age` (24 h): 200, not processed, not relayed. |
+| A row of a list cannot be read | A page call: `Error::Decode` that names the row (`DecodeError::row`). A walk and `daily_report_rows`: `Err(Error::Row)` for it, and the other rows come; the list is then not complete ("Pagination"). `may_have_been_done()` is false. |
+| A full statement page whose rows have no time that can be read | Its row errors, then `Error::Decode` as the walk's last item: nothing says where the next page starts. |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |
 | The bank repeats a grants cursor, or gives 100 000 pages | `Error::Decode` ends the walk after the grants before it; no endless loop. |
 | 500 or more rows in one second | `Error::PageOverflow` ends the stream (some rows of that second may be missing); no endless loop. |

@@ -41,8 +41,8 @@ use core::fmt;
 
 use jiff::civil::{Date, DateTime};
 use monobank_core::{
-    Answer, ApiRequest, Call, Error, InvalidRequest, Object, Result, RetryClass, StatusCode,
-    decode_json,
+    Answer, ApiRequest, Call, Error, InvalidRequest, ListOf, Object, Result, RetryClass,
+    StatusCode, decode_json,
 };
 use monobank_types::{Currency, Money};
 use serde::de::DeserializeOwned;
@@ -60,7 +60,7 @@ use crate::LinkClient as Client;
 use crate::common::{
     BankTime, Iban, MaskedCard, OrderId, Phone, Redacted, StoreOrderId, StoreReturnId, UrlOrigin,
     check_callback_url, lenient_civil_time, lenient_date, not_blank, null_as_default, only_text,
-    redact_opt, require_id, with_rows,
+    redact_opt, require_id,
 };
 use crate::money::{uah, uah_option};
 use crate::prelude::*;
@@ -895,7 +895,9 @@ impl<'de> Deserialize<'de> for Answered {
 /// A call that only reads [`OrderDetails`].
 fn details(route: &'static str, order: &OrderId) -> Result<Call<OrderDetails>> {
     let request = read_only(by_order(route, order)?);
-    Ok(with_rows::<Answered, Reversal>(request, "reverse_list")
+    let call: Call<Answered> =
+        Call::json(request).naming_rows([ListOf::new::<Reversal>("reverse_list")]);
+    Ok(call
         .with_decode_note(
             "no details of the order could be read from the answer (one without any \
              field of an order is refused)",

@@ -9,6 +9,7 @@ use core::time::Duration;
 use crate::any_json::{AnyJson, repeated_field};
 use crate::call::{Answer, read_json, read_start};
 use crate::retry::retry_after;
+use crate::rows::RowError;
 use crate::transport_error::TransportError;
 use crate::wire::{Headers, Method, StatusCode};
 
@@ -53,6 +54,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 /// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`][rate-limiter] failed before the first attempt (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
 /// | [`Deduper`](Error::Deduper) | Your own webhook [`Deduper`][deduper] failed (its store is down). | See its error; a webhook receiver answers 503 (whether the bank delivers again depends on the API). |
 /// | [`PageOverflow`](Error::PageOverflow) | A paginator met a whole answer's worth of rows (or more) at one second, which no request can split; some rows of that second may be missing. It ends the stream; the rows before it are correct. | The stream's docs say what it read: the personal statement stops at [`PageOverflow::at`] (for older rows, start a new range that ends a second before it); the corp-api statement has read the rest of its period. |
+/// | [`Row`](Error::Row) | One row of a list cannot be read and was left out. The stream goes on. | Log it, note that the list is not complete, and go on (or stop, as `?` does). |
 ///
 /// It implements `std::error::Error + Send + Sync + 'static`, so it goes into `anyhow`,
 /// `Box<dyn Error>` and the error types of web frameworks as is.
@@ -201,6 +203,34 @@ pub enum Error {
     #[error("the answer has no data for this call: {0}")]
     MissingData(&'static str),
 
+    /// One row of a list cannot be read, and the stream or iterator that gave this error
+    /// **goes on**: ask it for the next row. Any other error is its last item.
+    ///
+    /// The other rows are correct, but what you got is not the whole list: do not reconcile
+    /// it, and do not move a mark of how far you have read past this row.
+    ///
+    /// ```
+    /// use monobank_core::{Error, Result};
+    ///
+    /// /// The rows that could be read, and how many could not.
+    /// fn read<T>(rows: impl Iterator<Item = Result<T>>) -> Result<(Vec<T>, usize)> {
+    ///     let (mut read, mut lost) = (Vec::new(), 0);
+    ///     for row in rows {
+    ///         match row {
+    ///             Ok(row) => read.push(row),
+    ///             Err(Error::Row(row)) => {
+    ///                 eprintln!("{row}");
+    ///                 lost += 1;
+    ///             }
+    ///             Err(error) => return Err(error),
+    ///         }
+    ///     }
+    ///     Ok((read, lost))
+    /// }
+    /// ```
+    #[error(transparent)]
+    Row(RowError),
+
     /// The state file of a personal webhook relay (`RelayApi::state_file`) is used by
     /// another relay, in another process or in this one, and still was after the wait, if
     /// there was one (`ReceiverBuilder::build_async` waits). Stop that one first: each
@@ -290,6 +320,12 @@ impl From<DecodeError> for Error {
     }
 }
 
+impl From<RowError> for Error {
+    fn from(e: RowError) -> Self {
+        Self::Row(e)
+    }
+}
+
 impl From<ResponseTooLarge> for Error {
     fn from(e: ResponseTooLarge) -> Self {
         Self::ResponseTooLarge(e)
@@ -372,8 +408,8 @@ struct DecodeErrorInner {
     id: Option<(&'static str, String)>,
     /// The bank's code beside that id, with its field.
     code: Option<(&'static str, String)>,
-    /// The list item that did not decode, counting from 1.
-    item: Option<usize>,
+    /// The first row of the answer's list that cannot be read.
+    row: Option<RowError>,
 }
 
 impl DecodeError {
@@ -397,7 +433,7 @@ impl DecodeError {
             left_open: false,
             id: None,
             code: None,
-            item: None,
+            row: None,
         }))
     }
 
@@ -429,13 +465,17 @@ impl DecodeError {
         self
     }
 
-    /// Adds which item of the answer's list did not decode, counting from 1, to the
-    /// error's text. A position only: nothing from the body.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_item(mut self, number: usize) -> Self {
-        self.0.item = Some(number);
+    /// Adds which row of the answer's list cannot be read.
+    pub(crate) fn with_row(mut self, row: RowError) -> Self {
+        self.0.row = Some(row);
         self
+    }
+
+    /// The first row that cannot be read, when the answer is a list and nothing else is
+    /// wrong with it: its number and the field. The error's text says it too.
+    #[must_use]
+    pub fn row(&self) -> Option<&RowError> {
+        self.0.row.as_ref()
     }
 
     /// Whether a note was added.
@@ -527,8 +567,9 @@ impl fmt::Display for DecodeError {
         if self.line() > 0 {
             write!(f, ", at line {}, column {}", self.line(), self.column())?;
         }
-        if let Some(number) = e.item {
-            write!(f, "; item {number} of the list cannot be read")?;
+        if let Some(row) = &e.row {
+            f.write_str("; ")?;
+            row.write_place(f)?;
         }
         if let Some(note) = e.note {
             write!(f, "; {note}")?;
@@ -563,7 +604,7 @@ impl fmt::Debug for DecodeError {
             .field("repeated_field", &repeated_field(&e.source))
             .field("line", &self.line())
             .field("column", &self.column())
-            .field("item", &e.item)
+            .field("row", &e.row)
             .field("body", &Omitted(e.body.len()))
             .field("note", &e.note)
             .field("id", &self.id())
@@ -1059,7 +1100,7 @@ const MAX_SHOWN_TRACE_ID: usize = 128;
 /// U+FFFB, which hide or reorder the text between them) are written as escapes, `\n` or
 /// `\u{202e}`. A backslash is written `\\`, so a `\n` the bank sent as two characters
 /// differs from an escaped line break. The set and the form are go-monobank-sdk's too.
-struct Escaped<'a>(&'a str);
+pub(crate) struct Escaped<'a>(pub(crate) &'a str);
 
 /// Whether a character of text from the network is written as an escape wherever the
 /// SDK shows such text: the set of [`Escaped`] (the bank's error text) and of the relay's

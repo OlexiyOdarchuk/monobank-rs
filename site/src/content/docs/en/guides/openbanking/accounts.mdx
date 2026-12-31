@@ -92,7 +92,8 @@ an account's statement: booked rows, pending ones or both (`BookingStatus`), for
 bank's default period or the days of `date_from` and `date_to`. The consent must grant
 `Transactions` on the account. `transactions_stream` follows the pages
 (`TransactionsPage::next_page`) and ends with `Error::Decode` instead of looping if the
-bank gives a cursor it already gave. Each page is one more account call; the spec does
+bank gives a cursor it already gave. A row that cannot be read comes in its place as
+`Error::Row`, and the stream goes on; the statement is then not complete. Each page is one more account call; the spec does
 not say which calls count against `frequencyPerDay`. The example reuses the list of
 accounts it read with the balances.
 A row's other party (`creditor`, `debtor`) and its purpose are personal data: the example

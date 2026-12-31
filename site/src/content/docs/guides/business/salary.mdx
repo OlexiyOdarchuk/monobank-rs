@@ -60,6 +60,7 @@ MONO_BUSINESS_TOKEN=... MONO_SENDER_IBAN=UA... MONO_ALLOW_SALARY=yes-change-real
   100 рядків від початку, як банк за замовчуванням.
 - `Client::salary_contacts_stream`: усі контакти, по 500 за виклик. Список читається
   за зсувом, тож контакт, доданий чи видалений під час читання, може зсунути решту.
+  Контакт, який неможливо прочитати, приходить як `Error::Row`, а потім ідуть решта.
 - `Client::search_salary_contacts` і `Client::search_salary_contacts_stream`,
   `GET /ext/v1/salary-contacts/search?query=…&limit=…&offset=…`: пошук за ІПН, серією й
   номером документа, повним ім'ям, повним чи частковим номером картки або IBAN. Запит

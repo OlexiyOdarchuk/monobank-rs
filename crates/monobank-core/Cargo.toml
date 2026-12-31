@@ -51,7 +51,8 @@ blocking = ["std", "dep:ureq", "dep:url", "dep:tracing"]
 
 [dependencies]
 serde = { workspace = true, features = ["alloc"] }
-serde_json = { workspace = true, features = ["alloc"] }
+# `raw_value`: the rows of a list are read one by one from their text (`src/rows.rs`).
+serde_json = { workspace = true, features = ["alloc", "raw_value"] }
 jiff = { workspace = true, features = ["alloc", "serde"] }
 thiserror = { workspace = true }
 getrandom = { workspace = true, optional = true }

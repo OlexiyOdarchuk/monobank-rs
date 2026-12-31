@@ -48,7 +48,9 @@ fields does not.
 Amounts are `Money`, so no kopiyka is lost. A missing amount adds nothing, so the example
 counts the rows that lack one. The answer is read up to 32 MiB (about 100 000 operations). An
 answer without `orders`, or an operation without its `order_id`, without any sum or with a sum
-that cannot be read, is `Error::Decode` for the whole day; the text names the row's number. A date the SDK cannot read is kept
+that cannot be read, is `Error::Decode` for the whole day; the error names the row and the field.
+`daily_report_rows` gives the other operations of such a day, with `Error::Row` in the place of
+the unreadable one. The day is not complete then, so do not reconcile sums with it. A date the SDK cannot read is kept
 as text (`BankTime::Unread`).
 
 ## What can go wrong

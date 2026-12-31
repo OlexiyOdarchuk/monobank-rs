@@ -811,7 +811,6 @@ fn a_blank_document_does_not_displace_the_filled_one() {
 #[test]
 #[allow(deprecated, reason = "the deprecated call is tested too")]
 fn a_row_without_a_readable_sum_is_named_by_its_number() {
-    let third = "item 3 of the list";
     for bad in [
         r#"{"order_id":"c"}"#,
         r#"{"order_id":"c","total_sum":null,"transferred_sum":null,"commission":null}"#,
@@ -824,7 +823,7 @@ fn a_row_without_a_readable_sum_is_named_by_its_number() {
         );
         let call = calls::daily_report(date(2024, 1, 15)).unwrap();
         let text = refused(finish(call, 200, body.as_bytes()));
-        assert!(text.contains(third), "{bad}: {text}");
+        assert!(text.contains("row 3 of `orders`"), "{bad}: {text}");
         assert!(text.contains("no usable list of operations"), "{text}");
     }
     for bad in [
@@ -839,13 +838,13 @@ fn a_row_without_a_readable_sum_is_named_by_its_number() {
             calls::order_info(&order_id()),
         ] {
             let text = refused(finish(call.unwrap(), 200, body.as_bytes()));
-            assert!(text.contains(third), "{bad}: {text}");
+            assert!(text.contains("row 3 of `reverse_list`"), "{bad}: {text}");
         }
     }
     // The fault is not in a row.
     let body = br#"{"total_sum":"many","reverse_list":[{"sum":1}]}"#;
     let text = refused(finish(calls::order_data(&order_id()).unwrap(), 200, body));
-    assert!(!text.contains("item"), "{text}");
+    assert!(!text.contains("row "), "{text}");
 }
 
 /// The choice lifts only the rule about `https`; the URL is sent as written, without the
@@ -1007,5 +1006,60 @@ fn an_order_is_paid_when_active_or_done() {
     }
     for missing in ["", r#","order_sub_state":null"#, r#","order_sub_state":5"#] {
         assert!(!state("SUCCESS", missing).is_paid(), "{missing}");
+    }
+}
+
+/// The day's operations one by one: an unreadable one is an error in its place, and
+/// `daily_report` still fails.
+#[test]
+fn daily_report_rows_gives_the_operations_beside_one_that_cannot_be_read() {
+    let good = |id: &str| format!(r#"{{"order_id":"{id}","total_sum":1.50}}"#);
+    for (bad, field) in [
+        ("null", None),
+        ("[]", None),
+        (r#"{"total_sum":1}"#, Some("order_id")),
+        (r#"{"order_id":"SECRET"}"#, None),
+        (
+            r#"{"order_id":"SECRET","total_sum":"many"}"#,
+            Some("total_sum"),
+        ),
+        (
+            r#"{"order_id":"SECRET","total_sum":1,"total_sum":2}"#,
+            Some("total_sum"),
+        ),
+        (
+            r#"{"order_id":"\ud800","total_sum":1,"commission":[]}"#,
+            Some("commission"),
+        ),
+    ] {
+        for at in 0..3 {
+            let mut rows = vec![good("a"), good("b")];
+            rows.insert(at, bad.to_owned());
+            let body = format!(r#"{{"orders":[{}]}}"#, rows.join(","));
+            let call = calls::daily_report_rows(date(2024, 1, 15)).unwrap();
+            let read = finish(call, 200, body.as_bytes()).unwrap();
+            assert_eq!(read.len(), 3, "{bad}");
+            for (index, row) in read.iter().enumerate() {
+                match row {
+                    Ok(row) => assert_eq!(row.total_sum.unwrap().minor(), 150),
+                    Err(Error::Row(row)) => {
+                        assert_eq!((index, row.number(), row.field()), (at, at + 1, field));
+                        assert_eq!(row.list(), Some("orders"));
+                        let text = format!("{row} {row:?}");
+                        assert!(!text.contains("SECRET"), "{text}");
+                    }
+                    Err(error) => panic!("{error:?}"),
+                }
+            }
+            assert_eq!(read.iter().filter(|row| row.is_err()).count(), 1);
+            let strict = calls::daily_report(date(2024, 1, 15)).unwrap();
+            refused(finish(strict, 200, body.as_bytes()));
+        }
+    }
+    // Without the list there are no rows to give.
+    for body in ["{}", r#"{"orders":null}"#, "[]", r#"{"orders":[{]}"#] {
+        let call = calls::daily_report_rows(date(2024, 1, 15)).unwrap();
+        let text = refused(finish(call, 200, body.as_bytes()));
+        assert!(text.contains("no usable list of operations"), "{text}");
     }
 }

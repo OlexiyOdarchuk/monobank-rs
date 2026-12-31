@@ -3,7 +3,6 @@
 //! validation, so it would never be sent.
 
 #[test]
-// Not `crate::grants::GrantsAnswer`: its rows are unread; `GrantsShape` names them.
 fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
     let mut outside = Vec::new();
     macro_rules! check {
@@ -19,7 +18,6 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
         crate::client_info::ClientInfo,
         crate::client_info::MonoIdInfo,
         crate::grants::GrantsPage,
-        crate::grants::GrantsShape,
         crate::grants::GrantInfo,
         crate::client_info::Account,
         crate::client_info::ManagedClient,

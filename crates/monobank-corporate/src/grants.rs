@@ -2,8 +2,7 @@
 use alloc::collections::BTreeSet;
 use core::fmt;
 
-use monobank_core::__private::AnyJson;
-use monobank_core::{Call, DecodeError, Error, Method, Result, StatusCode};
+use monobank_core::{Call, DecodeError, Error, ListOf, Method, Result, Rows, StatusCode, in_place};
 use serde::{Deserialize, Deserializer};
 use sha2::{Digest as _, Sha256};
 
@@ -39,105 +38,24 @@ impl fmt::Debug for RequestIdMask {
 }
 
 /// A page of the company's active grants. A row that cannot be read fails the whole
-/// page, naming its number; the walk ([`GrantsPager`]) gives the other rows.
+/// page, and the error names it; the walk ([`GrantsPager`]) gives the other rows.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(try_from = "GrantsAnswer")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "GrantsListResponse")]
 pub struct GrantsPage {
     /// Client grants in descending order of issue (`grants`: an answer without it is
     /// a decode error).
+    #[serde(deserialize_with = "null_as_default")]
     pub grants: Vec<GrantInfo>,
     /// Where the next page starts; `None` on the last page (`nextCursor` is null,
     /// missing or blank).
+    #[serde(default, deserialize_with = "blank_as_none")]
     pub next_cursor: Option<GrantCursor>,
 }
 
-/// A page of grants with its rows not read yet, so that one bad row does not hide the
-/// others: what [`GrantsPager`]'s calls give and [`GrantsPager::take`] reads.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GrantsAnswer {
-    #[serde(deserialize_with = "null_as_default")]
-    grants: Vec<AnyJson>,
-    #[serde(default, deserialize_with = "blank_as_none")]
-    next_cursor: Option<GrantCursor>,
-}
-
-impl fmt::Debug for GrantsAnswer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The rows are personal data.
-        f.debug_struct("GrantsAnswer")
-            .field("rows", &self.grants.len())
-            .finish_non_exhaustive()
-    }
-}
-
-/// The fields of a page, for the report of undocumented behaviour: it names what
-/// [`GrantsAnswer`] keeps unread.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct GrantsShape {
-    #[serde(default, deserialize_with = "null_as_default")]
-    #[allow(dead_code, reason = "only its fields are looked at")]
-    grants: Vec<GrantInfo>,
-    #[serde(default, deserialize_with = "blank_as_none")]
-    #[allow(dead_code, reason = "only its fields are looked at")]
-    next_cursor: Option<GrantCursor>,
-}
-
-/// A row of a page that is not a grant.
-pub(crate) struct BadRow {
-    /// Counting from 1.
-    pub(crate) number: usize,
-    /// The error of a repeated field, if that is why. It names the field only.
-    repeated: Option<serde_json::Error>,
-}
-
-impl BadRow {
-    /// Why it is not one, without a value from it.
-    pub(crate) fn why(self) -> serde_json::Error {
-        self.repeated
-            .unwrap_or_else(|| serde::de::Error::custom("a row is not a grant"))
-    }
-}
-
-/// The rows of a page, each on its own.
-fn rows(values: Vec<AnyJson>) -> impl Iterator<Item = core::result::Result<GrantInfo, BadRow>> {
-    values.into_iter().enumerate().map(|(index, value)| {
-        let bad = |repeated| BadRow {
-            number: index + 1,
-            repeated,
-        };
-        // A struct also reads from a list, field by field.
-        if !value.is_object() {
-            return Err(bad(None));
-        }
-        let row = value.loosely().map_err(|error| bad(Some(error)))?;
-        row.ok_or_else(|| bad(None))
-    })
-}
-
-impl TryFrom<GrantsAnswer> for GrantsPage {
-    type Error = String;
-
-    fn try_from(answer: GrantsAnswer) -> core::result::Result<Self, String> {
-        answer.into_page().map_err(|row| match row.repeated {
-            Some(error) => error.to_string(),
-            None => format!("grant {} of the page cannot be read", row.number),
-        })
-    }
-}
-
-impl GrantsAnswer {
-    /// The page, if every row is a grant; the first that is not.
-    pub(crate) fn into_page(self) -> core::result::Result<GrantsPage, BadRow> {
-        Ok(GrantsPage {
-            grants: rows(self.grants).collect::<core::result::Result<_, _>>()?,
-            next_cursor: self.next_cursor,
-        })
-    }
-}
+/// The rows of a page, for reading them one by one.
+pub(crate) const GRANT_ROWS: [ListOf; 1] = [ListOf::new::<GrantInfo>("grants")];
 
 /// A client's active grant to the company. Only the mask, which says which access it
 /// is, is needed: another field the SDK cannot read is as if not sent (an end is
@@ -201,7 +119,8 @@ const MAX_PAGES: usize = 100_000;
 /// 2. Its answer goes to [`take`](Self::take), which returns the page's grants.
 /// 3. Go back to 1. The bank allows 10 requests a minute per key.
 ///
-/// A row that cannot be read is an `Err` in its place; the walk goes on.
+/// A row that cannot be read is an [`Error::Row`](monobank_core::Error::Row) in its place;
+/// the walk goes on.
 ///
 /// When a call fails, send it again (or stop: the grants given out so far are correct):
 /// [`next_call`](Self::next_call) gives the same call until an answer to it is taken.
@@ -210,6 +129,7 @@ const MAX_PAGES: usize = 100_000;
 /// the walk with an error instead of going round again.
 ///
 /// ```
+/// use monobank_corporate::GrantsPage;
 /// use monobank_corporate::calls::GrantsPager;
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -218,8 +138,8 @@ const MAX_PAGES: usize = 100_000;
 ///     let call = call?;
 ///     // Sign and send `call.request()`, read the answer with `call.finish(..)`.
 ///     # let _ = call;
-///     let page = serde_json::from_str(r#"{"grants":[]}"#)?;
-///     for grant in pager.take(page) {
+///     let page: GrantsPage = serde_json::from_str(r#"{"grants":[]}"#)?;
+///     for grant in pager.take(page.into()) {
 ///         println!("{:?}", grant?.expires_at);
 ///     }
 /// }
@@ -278,7 +198,7 @@ impl GrantsPager {
     ///
     /// Once, then `None`: [`Error::Decode`](monobank_core::Error::Decode) if the last page's `nextCursor` was given
     /// before (the bank going round), or if the walk has read 100 000 pages.
-    pub fn next_call(&mut self) -> Option<Result<Call<GrantsAnswer>>> {
+    pub fn next_call(&mut self) -> Option<Result<Call<Rows<GrantsPage>>>> {
         if let Some(why) = self.failure.take() {
             self.done = true;
             return Some(Err(walk_error(why)));
@@ -292,13 +212,13 @@ impl GrantsPager {
     }
 
     /// The grants of `page`, the answer to the last call, row by row: an `Err`
-    /// ([`Error::Decode`](monobank_core::Error::Decode), naming the row's number) stands for a row that cannot be
-    /// read. Its `nextCursor` is the next call's. Nothing when no call is waiting for
-    /// its answer.
-    pub fn take(&mut self, page: GrantsAnswer) -> Vec<Result<GrantInfo>> {
+    /// ([`Error::Row`](monobank_core::Error::Row)) stands for a row that cannot be read.
+    /// Its `nextCursor` is the next call's. Nothing when no call is waiting for its answer.
+    pub fn take(&mut self, page: Rows<GrantsPage>) -> Vec<Result<GrantInfo>> {
         if !core::mem::take(&mut self.waiting) {
             return Vec::new();
         }
+        let (page, lost) = page.into_parts();
         match page.next_cursor {
             None => self.done = true,
             Some(next) => {
@@ -311,41 +231,27 @@ impl GrantsPager {
                 }
             }
         }
-        rows(page.grants)
-            .map(|row| {
-                row.map_err(|row| {
-                    let number = row.number;
-                    decode_error(row.why()).with_item(number).into()
-                })
-            })
+        in_place(page.grants, lost)
+            .map(|row| row.map_err(Error::from))
             .collect()
     }
 }
 
-/// An answer, or a row of one, that the walk cannot use.
+/// An answer that the walk cannot go on from.
 fn walk_error(why: &'static str) -> Error {
-    decode_error(serde::de::Error::custom(why))
-        .with_note(why)
-        .into()
-}
-
-fn decode_error(why: serde_json::Error) -> DecodeError {
-    DecodeError::new(
-        Method::GET,
-        "/personal/corp/grants",
-        StatusCode::OK,
-        why,
-        b"",
-    )
+    let source = serde::de::Error::custom(why);
+    let route = "/personal/corp/grants";
+    let error = DecodeError::new(Method::GET, route, StatusCode::OK, source, b"");
+    error.with_note(why).into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn page(next: usize) -> GrantsAnswer {
-        serde_json::from_value(serde_json::json!({ "grants": [], "nextCursor": next.to_string() }))
-            .unwrap()
+    fn page(next: usize) -> Rows<GrantsPage> {
+        let page = serde_json::json!({ "grants": [], "nextCursor": next.to_string() });
+        Rows::from(serde_json::from_value::<GrantsPage>(page).unwrap())
     }
 
     /// Cursors that never repeat: the walk still ends, so what it remembers is bounded.

@@ -3,7 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use monobank_core::{DecodeError, Error, Method, Result, StatusCode};
+use monobank_core::{DecodeError, Error, Method, Result, RowError, Rows, StatusCode, in_place};
+use serde::Serialize;
 
 use crate::subscription::{
     Pagination, SubscriptionList, SubscriptionListItem, SubscriptionPayment, SubscriptionPayments,
@@ -14,8 +15,8 @@ const EMPTY_PAGES: u8 = 3;
 /// The same page this many times in a row, without its number, means that the page number
 /// is not followed.
 const SAME_PAGES: u8 = 3;
-/// Pages in a row without a row not given before, with more promised, after which the walk
-/// gives up: the caller gets nothing from them, so it cannot stop the walk itself.
+/// Pages in a row without a row not seen before, with more promised, after which the walk
+/// gives up: the caller gets nothing new from them.
 const PAGES_WITHOUT_NEW_ROWS: u8 = 10;
 
 /// A page of a list.
@@ -26,7 +27,7 @@ pub(crate) trait Page {
 }
 
 /// A row of a list.
-pub(crate) trait PageRow: PartialEq + Clone {
+pub(crate) trait PageRow: PartialEq + Clone + Serialize {
     /// What tells the row from every other one; `None` if nothing does.
     fn key(&self) -> Option<String>;
 }
@@ -67,6 +68,29 @@ impl PageRow for SubscriptionPayment {
     }
 }
 
+/// What says whether a row came before.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Name {
+    /// Its key: one that came before is the same row.
+    Key(String),
+    /// A row without a key, whole: one alike that came before may be another row.
+    Whole(String),
+    /// The mark of a row that cannot be read, so not known to be the same one either.
+    Lost(u128),
+}
+
+impl Name {
+    fn of<R: PageRow>(row: &core::result::Result<R, RowError>) -> Self {
+        match row {
+            Ok(row) => row.key().map_or_else(
+                || Self::Whole(serde_json::to_string(row).unwrap_or_default()),
+                Self::Key,
+            ),
+            Err(lost) => Self::Lost(lost.mark()),
+        }
+    }
+}
+
 /// A list read page by page.
 #[derive(Debug)]
 pub(crate) struct PageWalk<R> {
@@ -83,11 +107,12 @@ pub(crate) struct PageWalk<R> {
     empty: u8,
     /// The last page with rows, and how many times in a row it came with no number that says
     /// it is another one.
-    previous: Vec<R>,
+    previous: Vec<core::result::Result<R, u128>>,
     same: u8,
-    /// Pages in a row, empty ones too, that gave no new row.
+    /// Pages in a row, empty ones too, that had no new row.
     barren: u8,
-    given: BTreeSet<String>,
+    /// The rows of the pages read.
+    seen: BTreeSet<Name>,
 }
 
 impl<R: PageRow> PageWalk<R> {
@@ -101,7 +126,7 @@ impl<R: PageRow> PageWalk<R> {
             previous: Vec::new(),
             same: 0,
             barren: 0,
-            given: BTreeSet::new(),
+            seen: BTreeSet::new(),
         }
     }
 
@@ -111,16 +136,22 @@ impl<R: PageRow> PageWalk<R> {
     }
 
     /// The answer to [`next_page`](Self::next_page): its rows not given by an earlier
-    /// page. Ignored when no page is waiting for it.
-    pub(crate) fn take(&mut self, answer: impl Page<Row = R>) -> Result<Vec<R>> {
+    /// page, those with nothing to tell by and those that cannot be read each time.
+    /// Ignored when no page is waiting for it.
+    pub(crate) fn take<P: Page<Row = R>>(
+        &mut self,
+        answer: impl Into<Rows<P>>,
+    ) -> Result<Vec<Result<R>>> {
         let Some(page) = self.next.take() else {
             return Ok(Vec::new());
         };
+        let (answer, lost) = answer.into().into_parts();
         let (rows, pagination) = answer.into_parts();
+        let rows: Vec<_> = in_place(rows, lost).collect();
         let reported = pagination.and_then(|p| p.total_pages);
         if rows.is_empty() && reported == Some(0) {
             // Nothing on the list, or nothing any more, whatever the page's number is.
-            return Ok(rows);
+            return Ok(Vec::new());
         }
         // Beside rows, 0 pages say nothing.
         self.total = reported.filter(|&total| total > 0).or(self.total);
@@ -132,12 +163,16 @@ impl<R: PageRow> PageWalk<R> {
         }
         let Some(total) = self.total else {
             if rows.is_empty() {
-                return Ok(rows);
+                return Ok(Vec::new());
             }
             return Err(self.unexpected("no totalPages: whether there are more pages is not known"));
         };
         let more = u64::from(page) < total;
-        let repeated = !rows.is_empty() && rows == self.previous;
+        let marks = rows.iter().map(|row| match row {
+            Ok(row) => Ok(row.clone()),
+            Err(lost) => Err(lost.mark()),
+        });
+        let marks: Vec<_> = marks.collect();
         if rows.is_empty() {
             self.empty += 1;
             if more && self.empty == EMPTY_PAGES {
@@ -150,38 +185,34 @@ impl<R: PageRow> PageWalk<R> {
             if current.is_some() {
                 // The page asked for by its number: equal rows are other rows.
                 self.same = 0;
-            } else if repeated {
+            } else if marks == self.previous {
                 self.same += 1;
             } else {
                 self.same = 1;
             }
-            if !repeated {
-                self.previous.clone_from(&rows);
-            }
+            self.previous = marks;
             if more && self.same == SAME_PAGES {
                 return Err(self.unexpected("the same page again and again"));
             }
         }
-        let keys: Vec<Option<String>> = rows.iter().map(PageRow::key).collect();
-        let mut new: Vec<R> = rows
+        let names: Vec<Name> = rows.iter().map(Name::of).collect();
+        let has_new = names.iter().any(|name| !self.seen.contains(name));
+        let mut new: Vec<Result<R>> = rows
             .into_iter()
-            .zip(&keys)
-            .filter(|(_, key)| key.as_ref().is_none_or(|key| !self.given.contains(key)))
-            .map(|(row, _)| row)
+            .zip(&names)
+            .filter(|(_, name)| !matches!(name, Name::Key(_)) || !self.seen.contains(name))
+            .map(|(row, _)| row.map_err(Error::from))
             .collect();
         if current.is_none() && u64::from(page) > total {
-            // Past the end the bank may give its last page again. Rows without a key would
-            // look new there.
-            if repeated {
-                new.clear();
-            }
-            if !new.is_empty() {
+            // Past the end the bank may give its last page again.
+            if has_new {
                 return Err(self.unexpected("new rows on a page past the last one by totalPages"));
             }
+            new.clear();
         }
         // After the filter: rows alike on one page are the bank's own, and all are given.
-        self.given.extend(keys.into_iter().flatten());
-        self.barren = if new.is_empty() { self.barren + 1 } else { 0 };
+        self.seen.extend(names);
+        self.barren = if has_new { 0 } else { self.barren + 1 };
         if more {
             if self.barren == PAGES_WITHOUT_NEW_ROWS {
                 return Err(self.unexpected(
@@ -250,16 +281,16 @@ pub(crate) fn stream<P, F, Fut>(
 where
     P: Page,
     F: FnMut(u32) -> Fut,
-    Fut: Future<Output = Result<P>>,
+    Fut: Future<Output = Result<Rows<P>>>,
 {
     let state = (walk, fetch, Vec::new().into_iter());
     futures_util::stream::unfold(state, |(mut walk, mut fetch, mut rows)| async move {
         loop {
             if let Some(row) = rows.next() {
-                return Some((Ok(row), (walk, fetch, rows)));
+                return Some((row, (walk, fetch, rows)));
             }
             let page = walk.next_page()?;
-            match fetch(page).await.and_then(|answer| walk.take(answer)) {
+            match fetch(page).await.and_then(|answer| walk.take::<P>(answer)) {
                 Ok(new) => rows = new.into_iter(),
                 Err(e) => {
                     walk.stop();
@@ -279,16 +310,16 @@ pub(crate) fn iter<P, F>(
 where
     P: Page,
     P::Row: Send + 'static,
-    F: FnMut(u32) -> Result<P> + Send + 'static,
+    F: FnMut(u32) -> Result<Rows<P>> + Send + 'static,
 {
     let mut rows = Vec::new().into_iter();
     std::iter::from_fn(move || {
         loop {
             if let Some(row) = rows.next() {
-                return Some(Ok(row));
+                return Some(row);
             }
             let page = walk.next_page()?;
-            match fetch(page).and_then(|answer| walk.take(answer)) {
+            match fetch(page).and_then(|answer| walk.take::<P>(answer)) {
                 Ok(new) => rows = new.into_iter(),
                 Err(e) => {
                     walk.stop();
@@ -317,22 +348,29 @@ mod tests {
 
     /// The ids a walk over `pages` gives, whether it ended with an error, and the pages it
     /// asked for.
-    fn walk(first: u32, pages: Vec<SubscriptionList>) -> (Vec<String>, bool, Vec<u32>) {
+    fn walk<P>(first: u32, pages: Vec<P>) -> (Vec<String>, bool, Vec<u32>)
+    where
+        P: Into<Rows<SubscriptionList>>,
+    {
         let mut walk = PageWalk::new("/list", first);
         let (mut ids, mut asked) = (Vec::new(), Vec::new());
         let mut pages = pages.into_iter();
         while let Some(number) = walk.next_page() {
             asked.push(number);
             let answer = pages.next().expect("the walk asks for no more pages");
-            match walk.take(answer) {
-                Ok(rows) => ids.extend(rows.iter().map(|r| r.subscription_id.to_string())),
+            match walk.take::<SubscriptionList>(answer) {
+                Ok(rows) => ids.extend(rows.iter().map(|row| match row {
+                    Ok(row) => row.subscription_id.to_string(),
+                    Err(Error::Row(_)) => "!".to_owned(),
+                    Err(error) => panic!("{error:?}"),
+                })),
                 Err(e) => {
                     assert!(matches!(e, Error::Decode(_)), "{e:?}");
                     return (ids, true, asked);
                 }
             }
         }
-        assert_eq!(pages.next(), None, "the walk ended early");
+        assert!(pages.next().is_none(), "the walk ended early");
         (ids, false, asked)
     }
 
@@ -845,7 +883,7 @@ mod tests {
                 read.extend(rows);
                 let new = walk.take(answer);
                 prop_assert!(new.is_ok(), "{new:?}");
-                given.extend(new.unwrap().into_iter().map(|r| r.subscription_id.to_string()));
+                given.extend(new.unwrap().into_iter().map(|r| r.unwrap().subscription_id.to_string()));
                 if let Some(edit) = edits.next() {
                     only_added &= matches!(edit, Edit::Add(..));
                     bank.edit(&edit);
@@ -887,13 +925,62 @@ mod tests {
                 prop_assert_eq!(new.is_err(), past && news, "{:?}", new);
                 let Ok(new) = new else { break };
                 read.extend(rows);
-                given.extend(new.into_iter().map(|r| r.subscription_id.to_string()));
+                given.extend(new.into_iter().map(|r| r.unwrap().subscription_id.to_string()));
                 prop_assert_eq!(&given, &read);
                 if let Some((at, count)) = edits.next() {
                     bank.edit(&Edit::Remove(at, count));
                 }
             }
             prop_assert_eq!(walk.next_page(), None);
+        }
+
+        /// Pages of any rows, some unreadable: the walk ends, no row that can be read is lost
+        /// or doubled, and each time an unreadable one comes there is an error.
+        #[test]
+        fn a_list_with_rows_that_cannot_be_read(
+            rows in proptest::collection::vec((0_u8..3, 0_u8..40), 0..40),
+            size in 1_usize..6,
+            numbered in any::<bool>(),
+            follows in any::<bool>(),
+        ) {
+            let texts: Vec<String> = rows.iter().map(|(kind, n)| match kind {
+                0 => format!(r#"{{"subscriptionId":"{n}","amount":"?"}}"#),
+                _ => format!(r#"{{"subscriptionId":"r{n}","amount":1,"status":"active"}}"#),
+            }).collect();
+            let total = rows.len().div_ceil(size);
+            let mut walk = PageWalk::<SubscriptionListItem>::new("/list", 1);
+            let (mut good, mut lost, mut sent) = (Vec::new(), 0, Vec::new());
+            let mut end = Ok(());
+            while let Some(page) = walk.next_page() {
+                prop_assert!(page <= 40, "the walk does not end");
+                let skip = if follows { (page as usize - 1) * size } else { 0 };
+                let of_page: Vec<&str> =
+                    texts.iter().skip(skip).take(size).map(String::as_str).collect();
+                let total = if follows { total } else { 3000 };
+                let current = if numbered { page.to_string() } else { "null".to_owned() };
+                let paging = format!(r#"{{"totalPages":{total},"currentPage":{current}}}"#);
+                match walk.take::<SubscriptionList>(subscriptions(&of_page, &paging)) {
+                    Ok(new) => for row in new {
+                        match row {
+                            Ok(row) => good.push(row.subscription_id.to_string()),
+                            Err(Error::Row(_)) => lost += 1,
+                            Err(error) => panic!("{error:?}"),
+                        }
+                    }
+                    Err(error) => { end = Err(error); break }
+                }
+                sent.extend(of_page.into_iter().map(str::to_owned));
+            }
+            let is_lost = |row: &&String| row.contains('?');
+            prop_assert_eq!(lost, sent.iter().filter(is_lost).count());
+            let sent: BTreeSet<&String> = sent.iter().filter(|row| !is_lost(row)).collect();
+            let given: BTreeSet<&String> = good.iter().collect();
+            prop_assert_eq!(given.len(), sent.len());
+            if follows && end.is_ok() {
+                let all: BTreeSet<&String> = texts.iter().filter(|row| !is_lost(row)).collect();
+                prop_assert_eq!(sent, all);
+            }
+            prop_assert!(follows || end.is_err(), "a page number that is not followed");
         }
 
         /// Any answers at all: never more than ten pages in a row that give nothing.
@@ -938,6 +1025,134 @@ mod tests {
                 prop_assert!(barren < 10 || walk.next_page().is_none());
             }
         }
+    }
+
+    /// A page read from its text, so that rows of it may be unreadable.
+    fn read<P: Page + serde::de::DeserializeOwned + 'static>(
+        field: &'static str,
+        rows: &[&str],
+        paging: &str,
+    ) -> Rows<P>
+    where
+        P::Row: serde::de::DeserializeOwned,
+    {
+        let body = format!(
+            r#"{{"{field}":[{}],"pagination":{paging}}}"#,
+            rows.join(",")
+        );
+        let headers = monobank_core::Headers::new();
+        let answer = monobank_core::Answer::new(StatusCode::OK, &headers, body.as_bytes());
+        crate::answer::with_rows::<P, P::Row>(monobank_core::ApiRequest::get("/list"), field)
+            .finish(&answer, None)
+            .unwrap()
+    }
+
+    fn subscriptions(rows: &[&str], paging: &str) -> Rows<SubscriptionList> {
+        read("list", rows, paging)
+    }
+
+    const A: &str = r#"{"subscriptionId":"a","amount":1,"status":"active"}"#;
+    const B: &str = r#"{"subscriptionId":"b","amount":1,"status":"active"}"#;
+
+    #[test]
+    fn a_row_that_cannot_be_read_does_not_cost_the_others() {
+        for (bad, id) in [
+            ("null", None),
+            ("[]", None),
+            (
+                r#"{"subscriptionId":"x1","amount":"?","status":"active"}"#,
+                Some("x1"),
+            ),
+            (
+                r#"{"subscriptionId":"x1","amount":1,"amount":2,"status":"active"}"#,
+                Some("x1"),
+            ),
+            (r#"{"subscriptionId":"x1","subscriptionId":"x1"}"#, None),
+        ] {
+            for rows in [[bad, A, B], [A, bad, B], [A, B, bad]] {
+                let at = rows.iter().position(|row| *row == bad).unwrap();
+                let mut walk = PageWalk::<SubscriptionListItem>::new("/list", 1);
+                let paging = r#"{"totalPages":2,"currentPage":1}"#;
+                let given = walk
+                    .take::<SubscriptionList>(subscriptions(&rows, paging))
+                    .unwrap();
+                assert_eq!(given.len(), 3, "{bad}");
+                let Err(Error::Row(row)) = &given[at] else {
+                    panic!("{given:?}");
+                };
+                assert_eq!((row.number(), row.id()), (at + 1, id), "{bad}");
+                assert_eq!(walk.next_page(), Some(2));
+            }
+        }
+    }
+
+    /// The bank gives the same rows for ever, one of them unreadable.
+    #[test]
+    fn a_repeated_page_with_a_lost_row_ends_the_walk() {
+        for rows in [&[A, "null"][..], &["null"], &["null", "null"]] {
+            let given = |pages: usize| {
+                (0..pages).flat_map(|n| match (rows[0], n) {
+                    (A, 0) => vec!["a", "!"],
+                    (A, _) => vec!["!"],
+                    _ => vec!["!"; rows.len()],
+                })
+            };
+            // Without a number: the third is the same page.
+            let same = (0..3)
+                .map(|_| subscriptions(rows, r#"{"totalPages":3000}"#))
+                .collect();
+            let (got, error, asked) = walk(1, same);
+            assert_eq!((error, asked), (true, vec![1, 2, 3]));
+            assert_eq!(got, given(2).collect::<Vec<_>>());
+            // With the right one: ten pages without a new row.
+            let same = (1..=11).map(|n| {
+                subscriptions(rows, &format!(r#"{{"totalPages":3000,"currentPage":{n}}}"#))
+            });
+            let (got, error, asked) = walk(1, same.collect());
+            assert_eq!((error, asked), (true, (1..=11).collect()));
+            assert_eq!(got, given(10).collect::<Vec<_>>());
+        }
+    }
+
+    /// Past the end without a number: the last page again is the end, and a row that cannot
+    /// be read and is new may have others after it.
+    #[test]
+    fn a_lost_row_past_the_last_page() {
+        for (last, ends_well) in [("null", true), ("5", false)] {
+            let pages = vec![
+                subscriptions(&[A], r#"{"totalPages":3}"#),
+                subscriptions(&[B, "null"], r#"{"totalPages":3}"#),
+                subscriptions(&[last], r#"{"totalPages":2}"#),
+            ];
+            let all = ids(&["a", "b", "!"]);
+            assert_eq!(walk(1, pages), (all, !ends_well, vec![1, 2, 3]), "{last}");
+        }
+        // A page of nothing else is not an empty one.
+        let only = vec![subscriptions(&["null"], r#"{"totalPages":0}"#)];
+        assert_eq!(walk(1, only), (vec![], true, vec![1]));
+    }
+
+    /// Charges without a date tell nothing apart, but a bank that has no others to give is
+    /// not asked for thousands of pages.
+    #[test]
+    fn a_page_of_charges_without_a_date_that_repeats_ends_the_walk() {
+        let charge = |amount: u32| format!(r#"{{"amount":{amount},"ccy":980,"status":"success"}}"#);
+        let pages = |amount: fn(u32) -> u32| {
+            let mut walk = PageWalk::<SubscriptionPayment>::new("/payments", 1);
+            let mut given = 0;
+            while let Some(page) = walk.next_page() {
+                assert!(page <= 40, "the walk does not end");
+                let paging = format!(r#"{{"totalPages":40,"currentPage":{page}}}"#);
+                let row = charge(amount(page));
+                match walk.take::<SubscriptionPayments>(read("payments", &[&row], &paging)) {
+                    Ok(rows) => given += rows.len(),
+                    Err(error) => return (page, given, matches!(error, Error::Decode(_))),
+                }
+            }
+            (40, given, false)
+        };
+        assert_eq!(pages(|_| 5), (11, 10, true));
+        assert_eq!(pages(|page| page), (40, 40, false));
     }
 
     #[test]

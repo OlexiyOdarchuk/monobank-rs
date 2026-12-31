@@ -60,10 +60,16 @@ came beside it, both come: the changed one twice, so that the new one is not los
 - To go on later, start the next stream at `to`, or at the time just before the first poll
   if that is earlier or `to` is `None`; not at the second after it, as an operation may
   still come in that second. Skip the operations you already have. If your clock may be ahead of the bank's, start a little earlier: you skip the rows you already have anyway.
-- An error is the stream's last item; the rows before it are correct.
+- An operation that cannot be read comes in its place as `Error::Row`, and the stream goes on.
+  The statement is then not complete: do not reconcile balances with it, and do not move your
+  mark of how far you have read past that operation. `try_next` with `?`, as in the example,
+  stops there.
+- Any other error is the stream's last item; the operations before it are correct.
 - `Error::PageOverflow`: 500 or more operations in one second cannot be told apart by time.
   The stream reads the rest of the period, then ends with this error; `at` names the
   second.
+- `Error::Decode` after the operations: a full page does not show where to read on, as some of
+  its operations have no time that can be read, or it is not sorted by time.
 
 ### One page
 

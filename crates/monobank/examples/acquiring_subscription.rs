@@ -193,6 +193,7 @@ async fn status(client: &Client, id: &str) -> Result<(), Box<dyn Error>> {
     let interval = subscription.interval.as_deref().unwrap_or_default();
     let since = window_start(Timestamp::now(), interval);
     // Every page: the bank documents no order, so the latest charge may be on any of them.
+    // A charge that cannot be read ends this with its error: access is not decided without it.
     let query = SubscriptionPaymentsQuery::new(id, since).limit(100);
     let charges: Vec<_> = client
         .subscription_payments_stream(&query)

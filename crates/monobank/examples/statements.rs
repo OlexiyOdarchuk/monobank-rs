@@ -44,6 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rows = std::pin::pin!(rows);
 
     let mut spent: HashMap<_, Money> = HashMap::new();
+    let mut complete = true;
     loop {
         match rows.try_next().await {
             Ok(Some(row)) => {
@@ -57,10 +58,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Ok(None) => break,
+            // One row cannot be read; the others still come.
+            Err(Error::Row(row)) => {
+                println!("a row is missing: {row}");
+                complete = false;
+            }
             // 500 or more rows in one second: the bank has no way to page past them, so
             // some rows of that second may be missing. Everything before was fine.
             Err(Error::PageOverflow(overflow)) => {
                 println!("some rows at {} may be missing", overflow.at());
+                complete = false;
                 break;
             }
             Err(error) => return Err(error.into()),
@@ -69,6 +76,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // endregion
 
     // region: report
+    if !complete {
+        println!("The sums below are not of every transaction.");
+    }
     let mut report: Vec<_> = spent.into_iter().collect();
     // The most negative total (the most spent) first.
     report.sort_by_key(|(_, total)| total.minor());

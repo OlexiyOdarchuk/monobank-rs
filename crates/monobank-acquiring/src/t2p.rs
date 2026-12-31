@@ -273,7 +273,8 @@ monobank_core::endpoints! {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/t2p/terminal/list")]
     pub fn t2p_terminals(&self) -> Vec<T2pTerminal> {
-        answer::json(ApiRequest::get(TERMINALS)).map(|body: TerminalsBody| body.list)
+        answer::with_list::<TerminalsBody, T2pTerminal>(ApiRequest::get(TERMINALS), "list")
+            .map(|body| body.list)
     }
 
     /// A T2P payment of the last 90 days, by your id of it.

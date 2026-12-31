@@ -5,6 +5,8 @@ use core::fmt;
 use core::time::Duration;
 
 use jiff::Timestamp;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+use monobank_core::Rows;
 use monobank_core::{ApiRequest, Call, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
@@ -820,6 +822,53 @@ struct EditBody<'a> {
     refund_amount: Option<i64>,
 }
 
+fn payments_request(query: &SubscriptionPaymentsQuery) -> Result<ApiRequest> {
+    require_id(query.subscription.as_str(), "the subscription id is empty")?;
+    check_period(query.date_from, query.date_to)?;
+    query.paging.check()?;
+    Ok(ApiRequest::get(PAYMENTS)
+        .query("subscriptionId", query.subscription.as_str())
+        .query("dateFrom", rfc3339(query.date_from)?)
+        .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?)
+        .query_opt("limit", query.paging.limit.map(|n| n.to_string()))
+        .query_opt("page", query.paging.page.map(|n| n.to_string())))
+}
+
+fn list_request(query: &SubscriptionListQuery) -> Result<ApiRequest> {
+    check_period(query.date_from, query.date_to)?;
+    query.paging.check()?;
+    Ok(ApiRequest::get(LIST)
+        .query_opt(
+            "status",
+            query.status.as_ref().map(SubscriptionStatus::as_str),
+        )
+        .query_opt("limit", query.paging.limit.map(|n| n.to_string()))
+        .query_opt("page", query.paging.page.map(|n| n.to_string()))
+        .query("dateFrom", rfc3339(query.date_from)?)
+        .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?))
+}
+
+/// The calls of the streams: `subscription_payments` and `subscriptions`, their rows read one
+/// by one.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+fn payments_page(
+    query: &SubscriptionPaymentsQuery,
+    page: u32,
+) -> Result<Call<Rows<SubscriptionPayments>>> {
+    let request = payments_request(&query.clone().page(page))?;
+    Ok(answer::with_rows::<_, SubscriptionPayment>(
+        request, "payments",
+    ))
+}
+
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+fn list_page(query: &SubscriptionListQuery, page: u32) -> Result<Call<Rows<SubscriptionList>>> {
+    let request = list_request(&query.clone().page(page))?;
+    Ok(answer::with_rows::<_, SubscriptionListItem>(
+        request, "list",
+    ))
+}
+
 monobank_core::endpoints! {
     pub(crate) mod calls;
     #[cfg(feature = "tokio")]
@@ -925,16 +974,7 @@ monobank_core::endpoints! {
     pub fn subscription_payments(&self,
         query: &SubscriptionPaymentsQuery,
     ) -> SubscriptionPayments {
-        require_id(query.subscription.as_str(), "the subscription id is empty")?;
-        check_period(query.date_from, query.date_to)?;
-        query.paging.check()?;
-        let api = ApiRequest::get(PAYMENTS)
-            .query("subscriptionId", query.subscription.as_str())
-            .query("dateFrom", rfc3339(query.date_from)?)
-            .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?)
-            .query_opt("limit", query.paging.limit.map(|n| n.to_string()))
-            .query_opt("page", query.paging.page.map(|n| n.to_string()));
-        answer::json(api)
+        answer::with_list::<_, SubscriptionPayment>(payments_request(query)?, "payments")
     }
 
     /// A page of the merchant's subscriptions.
@@ -956,18 +996,7 @@ monobank_core::endpoints! {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/subscription/list")]
     pub fn subscriptions(&self, query: &SubscriptionListQuery) -> SubscriptionList {
-        check_period(query.date_from, query.date_to)?;
-        query.paging.check()?;
-        let api = ApiRequest::get(LIST)
-            .query_opt(
-                "status",
-                query.status.as_ref().map(SubscriptionStatus::as_str),
-            )
-            .query_opt("limit", query.paging.limit.map(|n| n.to_string()))
-            .query_opt("page", query.paging.page.map(|n| n.to_string()))
-            .query("dateFrom", rfc3339(query.date_from)?)
-            .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?);
-        answer::json(api)
+        answer::with_list::<_, SubscriptionListItem>(list_request(query)?, "list")
     }
 
     /// Deletes a subscription that has no charges yet (its first payment was never
@@ -1067,7 +1096,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// An error is the stream's last item: those of
+    /// A subscription that cannot be read is an [`Error::Row`](crate::Error::Row) item in its
+    /// place, each time it comes, and the stream goes on: the others are then not the whole
+    /// list. (`try_collect` stops there.) Any other error is the stream's last item: those of
     /// [`subscriptions`](Self::subscriptions), and [`Error::Decode`](crate::Error::Decode)
     /// when the pages cannot be followed: rows without a `totalPages`, a `currentPage` that
     /// is not the page asked for, rows past the last page, or, while more pages are
@@ -1096,8 +1127,8 @@ impl Client {
         let (client, query) = (self.clone(), query.clone());
         let walk = PageWalk::new(LIST, query.paging.first());
         pages::stream(walk, move |page| {
-            let (client, query) = (client.clone(), query.clone().page(page));
-            async move { client.subscriptions(&query).await }
+            let (client, call) = (client.clone(), list_page(&query, page));
+            async move { client.send(call?).await }
         })
     }
 
@@ -1116,7 +1147,8 @@ impl Client {
     /// # Errors
     ///
     /// Those of [`subscription_payments`](Self::subscription_payments), and those of
-    /// [`subscriptions_stream`](Self::subscriptions_stream), as the last item.
+    /// [`subscriptions_stream`](Self::subscriptions_stream): an
+    /// [`Error::Row`](crate::Error::Row) stands for one charge, any other is the last item.
     #[doc(alias = "/api/merchant/subscription/payments")]
     pub fn subscription_payments_stream(
         &self,
@@ -1125,8 +1157,8 @@ impl Client {
         let (client, query) = (self.clone(), query.clone());
         let walk = PageWalk::new(PAYMENTS, query.paging.first());
         pages::stream(walk, move |page| {
-            let (client, query) = (client.clone(), query.clone().page(page));
-            async move { client.subscription_payments(&query).await }
+            let (client, call) = (client.clone(), payments_page(&query, page));
+            async move { client.send(call?).await }
         })
     }
 }
@@ -1142,7 +1174,10 @@ impl blocking::Client {
     ///
     /// # Errors
     ///
-    /// An error is the last item: those of [`subscriptions`](Self::subscriptions), and
+    /// A subscription that cannot be read is an [`Error::Row`](crate::Error::Row) item in its
+    /// place, each time it comes, and the iterator goes on: the others are then not the whole
+    /// list. Any other error is the last item: those of
+    /// [`subscriptions`](Self::subscriptions), and
     /// [`Error::Decode`](crate::Error::Decode) when the pages cannot be followed: rows
     /// without a `totalPages`, a `currentPage` that is not the page asked for, rows past the
     /// last page, or, while more pages are promised, three empty pages in a row, three
@@ -1155,9 +1190,7 @@ impl blocking::Client {
     ) -> impl Iterator<Item = Result<SubscriptionListItem>> + Send + 'static {
         let (client, query) = (self.clone(), query.clone());
         let walk = PageWalk::new(LIST, query.paging.first());
-        pages::iter(walk, move |page| {
-            client.subscriptions(&query.clone().page(page))
-        })
+        pages::iter(walk, move |page| client.send(list_page(&query, page)?))
     }
 
     /// Every charge of a subscription that matches `query`, one at a time: the blocking
@@ -1171,7 +1204,8 @@ impl blocking::Client {
     /// # Errors
     ///
     /// Those of [`subscription_payments`](Self::subscription_payments), and those of
-    /// [`subscriptions_stream`](Self::subscriptions_stream), as the last item.
+    /// [`subscriptions_stream`](Self::subscriptions_stream): an
+    /// [`Error::Row`](crate::Error::Row) stands for one charge, any other is the last item.
     #[doc(alias = "/api/merchant/subscription/payments")]
     pub fn subscription_payments_stream(
         &self,
@@ -1179,9 +1213,7 @@ impl blocking::Client {
     ) -> impl Iterator<Item = Result<SubscriptionPayment>> + Send + 'static {
         let (client, query) = (self.clone(), query.clone());
         let walk = PageWalk::new(PAYMENTS, query.paging.first());
-        pages::iter(walk, move |page| {
-            client.subscription_payments(&query.clone().page(page))
-        })
+        pages::iter(walk, move |page| client.send(payments_page(&query, page)?))
     }
 }
 

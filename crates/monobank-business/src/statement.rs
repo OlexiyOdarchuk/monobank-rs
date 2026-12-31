@@ -8,7 +8,7 @@ use futures_util::Stream;
 use futures_util::future::Either;
 use jiff::Timestamp;
 use monobank_core::serde_helpers::{unix_seconds, unix_seconds_option};
-use monobank_core::{ApiRequest, endpoints};
+use monobank_core::{ApiRequest, Call, ListOf, endpoints};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,20 @@ use crate::pages;
 use crate::pages::{STATEMENT_PAGE_ROWS, STATEMENT_ROUTE};
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, initial_opt, redact_opt};
+
+/// The rows of a statement answer, for reading them one by one.
+pub(crate) const STATEMENT_ROWS: [ListOf; 1] =
+    [ListOf::new::<StatementItem>("").with_time(row_time)];
+
+/// The time of a row that cannot be read: it keeps the walk's place.
+fn row_time(row: &str) -> Option<i64> {
+    #[derive(Deserialize)]
+    struct Time {
+        #[serde(with = "unix_seconds")]
+        time: Timestamp,
+    }
+    Some(serde_json::from_str::<Time>(row).ok()?.time.as_second())
+}
 
 const STATEMENT_FROM: &str = "/ext/v1/statement/{account}/{from}";
 const STATEMENT_ITEM: &str = "/ext/v1/statement";
@@ -380,14 +394,15 @@ endpoints! {
             Some(to) => ApiRequest::get(STATEMENT_ROUTE).param("to", to.to_string()),
             None => ApiRequest::get(STATEMENT_FROM),
         };
-        request
+        let request = request
             .param("account", account.as_str())
             .param("from", from.to_string())
             .query_opt(
                 "direction",
                 query.direction.as_ref().map(StatementDirection::as_str),
             )
-            .query_opt("limit", query.limit.map(|limit| limit.to_string()))
+            .query_opt("limit", query.limit.map(|limit| limit.to_string()));
+        Call::json(request).naming_rows(STATEMENT_ROWS)
     }
 
     /// One operation of the statement, by the bank's id or by yours: to check that a
@@ -513,8 +528,8 @@ impl Client {
     ///   yielded. At second 0 (1970-01-01T00:00:00Z), which can only be asked
     ///   together with second 1, `at` may hold less than a page.
     /// - [`Error::Decode`](crate::Error::Decode): an answer is not sorted by time or
-    ///   has an operation outside the period asked, so the stream cannot know what it
-    ///   missed.
+    ///   has an operation outside the period asked, or a full one has operations without a
+    ///   time that can be read, so the stream cannot know what it missed.
     /// - The errors of [`statement`](Self::statement), from any of its calls.
     ///
     /// # Examples

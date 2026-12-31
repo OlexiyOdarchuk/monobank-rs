@@ -36,6 +36,7 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `InsecureUrl` | A base URL (or webhook URL) is plain `http` to a host that is not this machine. | Use `https`. |
 | `Signature` | A webhook did not carry a valid signature. | Answer with an error and do not act on the content. |
 | `RateLimiter`, `Deduper` | Your own limiter or webhook deduper failed (its store is down). | See its error. A request refused by the limiter was not sent. |
+| `Row` | One row of a list cannot be read. `RowError` names its number, list, field and reason, and in acquiring the bank's id; it holds no values. | The stream goes on and the other rows come, but the list is not complete: do not reconcile or decide by it. Report it as a bug of the SDK. |
 | `PageOverflow` | A statement stream met 500 or more rows in one second. | See [Statements for a period](/rust/en/guides/personal/statements/). |
 | `MissingData` | The answer is fine, but the data the call is for is not in it: `mono_id` for an access without the monoID permission. | Use the call that fits the access. Repeating does not help. |
 | `StateFileInUse` | Another process, or another receiver of this one, uses the relay's state file. | Stop it first; `build_async` waits up to 30 s. See the [relay](/rust/en/guides/personal/webhook-relay/#one-process-per-state-file). |
@@ -97,6 +98,10 @@ returns `Error::Decode` whose text names the field: it can't be known which valu
 and keys in `metadata` may repeat. A repeated `errCode`, `errorCode` or `errorDescription` at
 the top level is a refusal if any of its values is not empty. The exception: in the
 four calls named above a repeated `errCode` beside data is `Error::Decode`.
+
+A call that returns one page of a list gives all its rows or an error: if a row cannot be read,
+that is `Error::Decode`, and `DecodeError::row()` says which row and why. Streams and iterators
+give `Error::Row` in its place and go on.
 
 Such a refusal of a call that creates something does not prove that nothing was made. If the
 bank sent an id beside the code (of an invoice, a payment, a salary registry, an installment

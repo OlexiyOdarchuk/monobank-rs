@@ -98,6 +98,12 @@ pub fn __repeats_missed<T>(call: impl Fn() -> Result<Call<T>>, own: &str) -> Vec
                 let named = format!("`{field}`");
                 error.to_string().contains(&named) && format!("{error:?}").contains(field)
             }
+            (Expected::Repeated(field), Err(Error::Row(row))) => {
+                row.kind() == crate::RowErrorKind::RepeatedField
+                    && row
+                        .field()
+                        .is_some_and(|path| path.ends_with(field.as_str()))
+            }
             (Expected::Refused, Err(Error::Api(error))) => {
                 error.code() == Some("X") || error.description() == Some("X")
             }

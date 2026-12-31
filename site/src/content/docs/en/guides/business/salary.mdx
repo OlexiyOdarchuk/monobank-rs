@@ -61,7 +61,8 @@ goes into a registry as its type (`salaryRegistryType`). When
   `Page::new(limit, offset)`, a limit of 1 to 500; `Page::default()` is the bank's
   default, 100 rows from the start.
 - `Client::salary_contacts_stream`: every contact, 500 per call. The list is read by
-  offset, so a contact added or deleted while it runs can shift the rest.
+  offset, so a contact added or deleted while it runs can shift the rest. A contact that
+  cannot be read comes as `Error::Row`, and the others follow.
 - `Client::search_salary_contacts` and `Client::search_salary_contacts_stream`,
   `GET /ext/v1/salary-contacts/search?query=…&limit=…&offset=…`: search by tax number, a
   document's series and number, full name, a full or partial card number, or IBAN. A query

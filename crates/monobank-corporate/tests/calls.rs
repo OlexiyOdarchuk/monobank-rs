@@ -16,8 +16,7 @@ use monobank_corporate::calls::{self, StatementPager};
 use monobank_corporate::signature::{Document, DocumentType, SignatureRequest, SignatureRequestId};
 use monobank_corporate::{
     AccessDenied, AccessEnd, AccessRequest, AccountId, AuthStatus, CompanyUpdate, CorporateKey,
-    Error, Permission, Registration, RegistrationStatus, RequestId, SendId, StatementItem,
-    Timestamp,
+    Error, Permission, Registration, RegistrationStatus, RequestId, SendId, Timestamp,
 };
 use serde_json::{Value, json};
 
@@ -558,10 +557,6 @@ fn row(id: &str, time: i64) -> String {
     )
 }
 
-fn rows(answer: &str) -> Vec<StatementItem> {
-    serde_json::from_str(answer).unwrap()
-}
-
 /// The pager is personal's walk with `X-Request-Id` on every call: fed the same
 /// answers, it asks for the same windows as personal's own pager.
 #[test]
@@ -576,12 +571,15 @@ fn the_statement_pager_walks_like_personals_with_the_request_id() {
         monobank_personal::calls::StatementPager::new(&account, from, None, now).unwrap();
     // A full first answer (500 rows), so the window is asked again below its oldest
     // second; then empty answers to the end.
-    let full: Vec<String> = (0..500)
+    let mut full: Vec<String> = (0..500)
         .map(|i| row(&format!("r{i}"), 1_767_225_000 - i))
         .collect();
+    // The oldest cannot be read, but its time can.
+    full[499] = format!(r#"{{"id":"r499","time":{}}}"#, 1_767_225_000 - 499);
     let full = format!("[{}]", full.join(","));
     let mut answers = vec![full.as_str()];
     let mut calls_made = 0;
+    let mut given = (0, 0);
     loop {
         let (Some(call), Some(personal)) = (ours.next_call(), theirs.next_call()) else {
             assert!(ours.next_call().is_none() && theirs.next_call().is_none());
@@ -600,10 +598,21 @@ fn the_statement_pager_walks_like_personals_with_the_request_id() {
         assert_eq!(header(&call, "x-request-id").as_deref(), Some(REQUEST_ID));
         assert!(call.request().is_replay_safe());
         let answer = answers.pop().unwrap_or("[]");
-        let got = ours.take(rows(answer));
-        let want = theirs.take(rows(answer));
-        assert_eq!(got, want);
+        let got = ours.take(finish_with(call, 200, answer).unwrap());
+        let want = theirs.take(finish_with(personal, 200, answer).unwrap());
+        assert_eq!(format!("{got:?}"), format!("{want:?}"));
+        for row in got {
+            match row {
+                Ok(_) => given.0 += 1,
+                Err(Error::Row(row)) => {
+                    assert_eq!((row.number(), row.field()), (500, Some("amount")));
+                    given.1 += 1;
+                }
+                Err(error) => panic!("{error:?}"),
+            }
+        }
     }
+    assert_eq!(given, (499, 1));
     // Three windows of at most 31 days over 70 days, one asked twice.
     assert_eq!(calls_made, 4);
     assert_eq!((ours.resume_from(), theirs.resume_from()), (now, now));
@@ -832,7 +841,7 @@ fn a_repeated_field_in_a_grant_names_the_row_and_the_field() {
             text.contains(&format!("a repeated field `{field}`")),
             "{text}"
         );
-        assert!(text.contains("item 2 of the list"), "{text}");
+        assert!(text.contains("row 2 of `grants`"), "{text}");
         assert!(!text.contains("SECRET"), "{text}");
     }
     let unread = r#"{"requestIdMask":"m","expiresAt":null,"new":1,"new":2}"#;

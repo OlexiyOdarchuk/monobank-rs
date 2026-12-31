@@ -61,5 +61,6 @@ one. The limits: [statement for a period](/rust/en/guides/personal/statements/).
 |---|---|---|
 | It takes long | A month with more than 500 transactions: one request a minute | Wait, or run it in the background |
 | `Error::PageOverflow` | 500 or more transactions in one second | The total would not be complete, so the program ends |
+| `Error::Row` | One transaction cannot be read | The total would not be complete, so the program ends |
 | `Error::InvalidRequest` | The month has not started | Choose a past month or this one |
 | `no hryvnia account` | The token has no hryvnia account | Take another account from `client_info` |

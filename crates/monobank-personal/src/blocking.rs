@@ -193,8 +193,11 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// An error is the iterator's last item; the rows before it are correct, so a new
-    /// iterator can go on from the time of the last row. The errors are those of
+    /// The rows given are correct. An error is the iterator's last item, and a new iterator
+    /// can go on from the time of the last row; but for
+    /// [`Error::Row`](crate::Error::Row): one row cannot be read, and the iterator goes on.
+    /// The other rows are then not the whole statement: do not reconcile them, and do not
+    /// move your mark of how far you have read past that row. The errors are those of
     /// [`Client::statement_stream`](crate::Client::statement_stream):
     /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) (a `from` at or before
     /// 1970-01-01T00:00:00Z too), [`Error::PageOverflow`](crate::Error::PageOverflow) (500

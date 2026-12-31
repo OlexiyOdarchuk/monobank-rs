@@ -184,6 +184,7 @@ async fn export(
     let stream = client.statement_stream(&account.id, from, Some(now));
     let mut stream = std::pin::pin!(stream);
     let mut waited_since = Instant::now();
+    let mut unread = 0_u64;
     loop {
         match stream.try_next().await {
             Ok(Some(item)) => {
@@ -199,6 +200,11 @@ async fn export(
                 waited_since = Instant::now();
             }
             Ok(None) => break,
+            // One row cannot be read; the others still come.
+            Err(monobank::Error::Row(lost)) => {
+                eprintln!("{lost}");
+                unread += 1;
+            }
             // 500 or more rows in one second: the bank cannot page past them. The file
             // is not complete, so say so and fail, rather than finish as if it were.
             Err(monobank::Error::PageOverflow(overflow)) => {
@@ -221,6 +227,12 @@ async fn export(
         && error.kind() != io::ErrorKind::BrokenPipe
     {
         return Err(error.into());
+    }
+    if unread > 0 {
+        return Err(format!(
+            "{unread} rows could not be read, so the file is not complete ({rows} rows written)"
+        )
+        .into());
     }
     Ok(rows)
 }

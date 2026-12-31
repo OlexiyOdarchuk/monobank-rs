@@ -72,7 +72,8 @@ What `statement_stream(&account.id, from, to)` does:
   to the oldest, so the rows come **newest first** all the way.
 - **Full answers.** A window that returns 500 rows may have more. The stream asks it again
   up to the second of the oldest row it got, and drops the rows it already
-  yielded. It relies on the observed behaviour that a full answer keeps the *newest* 500
+  yielded. If a row changed meanwhile and a new one with the same `id` and second came beside
+  it, both come: the changed one twice, so that the new one is not lost. It relies on the observed behaviour that a full answer keeps the *newest* 500
   rows; the order of rows inside an answer does not matter to it.
 - **Pacing.** Between its own calls it waits 60 seconds (`statement_pacing` on the
   builder; `Duration::ZERO` turns it off, for a test server). A year takes at least 12
@@ -136,8 +137,8 @@ The arguments are optional: a number of days (30 by default, at most 3650) and t
 account from `client_info` (without one, the first hryvnia account). A period longer than
 31 days is asked for in windows with a wait between the calls: the program writes a line
 to stderr about it, then says how long it waited. If the bank could not give all the rows of
-one second (`Error::PageOverflow`), the program ends with an error instead of pretending
-that the file is complete.
+one second (`Error::PageOverflow`), or a row cannot be read (`Error::Row`), the program ends
+with an error instead of pretending that the file is complete.
 
 The CSV is written by hand, with no new dependency. Two things are easy to miss:
 
@@ -152,11 +153,14 @@ The CSV is written by hand, with no new dependency. Two things are easy to miss:
 
 ## Statement errors and failures mid-stream
 
-An error is the stream's **last item**. The rows before it are correct, so a new stream can
-go on from the time of the last row you saw.
+The rows you got are correct. A row that cannot be read comes as `Error::Row` (its number in the
+answer, the field and the reason, no values), and **the stream goes on**. Any other error is the
+**last item**, and a new stream can go on from the time of the last row you saw.
 
 | What | You see | What to do |
 |---|---|---|
+| One row cannot be read | `Error::Row` | The others come, but the statement is not complete: do not reconcile a balance with it, and do not move your mark of how far you have read past that row. `try_next` with `?` and `try_collect` stop there. |
+| A full answer whose rows have no time that can be read | `Error::Decode` after the errors of those rows | Nothing shows where to read on, so the stream gives no older rows. |
 | 500 or more rows in **one second** | `Error::PageOverflow` | The bank has no way to page past them: some rows of that second may be missing. Its `at()` is that second. Rows older than it were not fetched; get them with a stream that ends a second before `at()`. |
 | More than one call a minute | `Error::Api`, `is_rate_limited()` | Use the limiter above. |
 | Wrong account id, or a period the bank refuses | `Error::Api`, status 400 | Fix the input. |

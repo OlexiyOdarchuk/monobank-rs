@@ -258,7 +258,7 @@ impl Transport {
         let answer = Answer::new(StatusCode::from(response.status), &headers, &response.body);
         let watch = report::DecodeWatch::start();
         let decoded = read(&answer, Some(jiff::Timestamp::now()));
-        let unknown = watch.saw_unknown();
+        let (unknown, lost_row) = (watch.saw_unknown(), watch.saw_lost_row());
         drop(watch);
         if let Some(lost) = lost {
             return decoded.map_err(|error| unread(error, Some(lost)));
@@ -290,6 +290,8 @@ impl Transport {
                 Err(Error::Decode(_)) => {
                     report::Outcome::Failed(report::Action::ReturnedDecodeError)
                 }
+                // The caller gets an error for the row, as for the whole answer.
+                _ if lost_row => report::Outcome::Failed(report::Action::ReturnedDecodeError),
                 _ => report::Outcome::Decoded { unknown },
             };
             model.check(

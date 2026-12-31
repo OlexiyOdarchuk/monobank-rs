@@ -222,14 +222,14 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// A row that cannot be read is an [`Error::Decode`] item naming its number on the
-    /// page, and the iterator goes on. Any other error is its last item. The grants
-    /// given are correct.
+    /// A row that cannot be read is an [`Error::Row`] item that says which one it is, and
+    /// the iterator goes on; the grants are then not the whole list. Any other error is its
+    /// last item. The grants given are correct.
     ///
     /// - [`Error::InvalidRequest`] for a limit outside 1..=100; nothing is sent.
     /// - [`Error::Api`], [`Error::Transport`], [`Error::ResponseTooLarge`]: as
     ///   [`grants`](Self::grants).
-    /// - [`Error::Decode`]: an unreadable page or row; or, after that page's grants, a
+    /// - [`Error::Decode`]: an unreadable page; or, after that page's grants, a
     ///   `nextCursor` the bank has given before, or a walk of 100 000 pages.
     #[doc(alias = "/personal/corp/grants")]
     #[doc(alias = "grants_stream")]
@@ -321,7 +321,10 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// An error is the iterator's last item; the rows before it are correct.
+    /// The rows given are correct. An error is the iterator's last item, but for
+    /// [`Error::Row`]: one row cannot be read, and the iterator goes on. The other rows are
+    /// then not the whole statement: do not reconcile them, and do not move your mark of how
+    /// far you have read past that row.
     ///
     /// - [`Error::InvalidRequest`]: `request_id` is empty or has spaces at its ends,
     ///   `from` is at or before 1970-01-01T00:00:00Z, `to` is before `from`, or `from` is
@@ -331,6 +334,8 @@ impl Client {
     ///   avoid it, start `from` no earlier than the opening.
     /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
     ///   that second may be missing.
+    /// - [`Error::Decode`]: an answer that is no list; or, after its rows, a full one that
+    ///   does not say where the next would start, as rows in it have no time that can be read.
     /// - The errors of [`statement`](Self::statement), from any of its calls.
     ///
     /// ```no_run
