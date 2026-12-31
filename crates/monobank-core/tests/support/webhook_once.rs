@@ -766,7 +766,7 @@ pub(crate) async fn two_content_types_are_accepted<S: Subject>(on: Framework) {
             let status = route.send(twice(S::signed(Event::First))).await;
             assert_eq!((status, script.runs()), (400, 0));
             assert_eq!(route.send(S::signed(Event::First)).await, 200);
-            tokio::time::resume();
+            // Its clock runs already.
             continue;
         }
         for forged in S::forged(Event::First) {
