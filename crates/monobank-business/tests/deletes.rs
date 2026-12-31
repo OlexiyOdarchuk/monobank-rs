@@ -308,7 +308,11 @@ async fn the_body_of_a_repeated_404_tells_whose_it_is() {
         "Content-Length: 2\r\n\r\n\r\n",
         "Content-Length: 27\r\n\r\n{\"errorDescription\":\"none\"}",
     ];
-    const GATEWAY: [&str; 4] = [
+    const GATEWAY: [&str; 7] = [
+        // JSON, but no object: a gateway may answer so too.
+        "Content-Length: 4\r\n\r\nnull",
+        "Content-Length: 11\r\n\r\n\"Not Found\"",
+        "Content-Length: 2\r\n\r\n[]",
         "Content-Type: text/html\r\nContent-Length: 13\r\n\r\n<html></html>",
         "Content-Length: 9\r\n\r\nnot found",
         "Content-Length: 500\r\n\r\n{\"errorDescr",
