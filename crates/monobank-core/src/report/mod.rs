@@ -13,6 +13,7 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use http::HeaderMap;
@@ -319,6 +320,27 @@ pub fn __is_probing() -> bool {
     probe::is_running()
 }
 
+/// Called by a decoder, on a probe, for a field the call can't do without that came blank
+/// or as the value that means none: it did not come. Not part of the API.
+#[doc(hidden)]
+pub fn __note_missing() {
+    probe::note_missing();
+}
+
+/// Called by a decoder, on a probe, for a value that does not fit a field the spec types
+/// as an integer, which the decoder's own type cannot tell. Not part of the API.
+#[doc(hidden)]
+pub fn __note_not_integer(value: &serde_json::Value) {
+    probe::note_mistyped(vocab::JsonType::INTEGER, json_type(value));
+}
+
+/// As [`__note_not_integer`], for a field the spec types as a string. Not part of the
+/// API.
+#[doc(hidden)]
+pub fn __note_not_string(value: &serde_json::Value) {
+    probe::note_mistyped(vocab::JsonType::STRING, json_type(value));
+}
+
 /// Called by `string_enum!` when it kept a value as `Unknown`. Not part of the API.
 #[doc(hidden)]
 pub fn __note_unknown(value: &str) {
@@ -345,13 +367,11 @@ pub fn __note_unknown_unshown(value: &str) {
     probe::note_unknown(value, false);
 }
 
-/// A value the model reads more loosely than its type (a time) and could not read: an
-/// unknown value without its text, with the JSON type it came as. Not part of the API.
-#[doc(hidden)]
-pub fn __note_unreadable(value: &serde_json::Value) {
+/// The JSON type of `value`, as a report names it.
+fn json_type(value: &serde_json::Value) -> vocab::JsonType {
     use serde_json::Value;
 
-    let got = match value {
+    match value {
         Value::Null => vocab::JsonType::NULL,
         Value::Bool(_) => vocab::JsonType::BOOLEAN,
         Value::Number(n) if n.is_f64() => vocab::JsonType::NUMBER,
@@ -359,9 +379,16 @@ pub fn __note_unreadable(value: &serde_json::Value) {
         Value::String(_) => vocab::JsonType::STRING,
         Value::Array(_) => vocab::JsonType::ARRAY,
         Value::Object(_) => vocab::JsonType::OBJECT,
-    };
+    }
+}
+
+/// A value the model reads more loosely than its type (a time) and could not read: an
+/// unknown value without its text, with the JSON type it came as. Not part of the API.
+#[doc(hidden)]
+pub fn __note_unreadable(value: &serde_json::Value) {
+    let got = json_type(value);
     match value {
-        Value::String(text) => probe::note_unknown_as(text, false, got),
+        serde_json::Value::String(text) => probe::note_unknown_as(text, false, got),
         other => probe::note_unknown_as(&other.to_string(), false, got),
     }
 }
@@ -404,22 +431,41 @@ pub(crate) enum Outcome {
     Failed(Action),
 }
 
-/// Whether `place` is looked at now for new fields of `model`: once per process for
-/// each model, as two calls of one endpoint read its answer with two. Listed places need
-/// no allocation or lock; others go to the bounded set in `state`.
-fn first_look(place: Place<'_>, model: &'static str) -> bool {
+/// Whether `place` is looked at now for new fields of `model`: on the first answer and
+/// again an hour after the last look, for each model, as two calls of one endpoint read
+/// its answer with two. Listed places need no allocation or lock; others go to the
+/// bounded map in `state`.
+fn first_look(place: Place<'_>, model: &'static str, now: u64) -> bool {
     let (method, path) = match place {
         Place::Request { method, route } => (Some(method), route),
         Place::Webhook(kind) => (None, kind),
     };
-    vocab::first_look(method, path, model)
-        .unwrap_or_else(|| state::first_look(&format!("{} {model}", place_name(place))))
+    vocab::first_look(method, path, model, now)
+        .unwrap_or_else(|| state::first_look(&format!("{} {model}", place_name(place)), now))
 }
 
-/// Whether the first look at a webhook of `kind` for fields `T` does not have is still to
-/// come. It is taken when the report is made, not now.
+/// Gives back the look [`first_look`] took for an answer that could not be looked at.
+fn give_back_look(place: Place<'_>, model: &'static str) {
+    let (method, path) = match place {
+        Place::Request { method, route } => (Some(method), route),
+        Place::Webhook(kind) => (None, kind),
+    };
+    if vocab::give_back_look(method, path, model).is_none() {
+        state::give_back_look(&format!("{} {model}", place_name(place)));
+    }
+}
+
+/// Seconds since the process first asked, for [`first_look`].
+fn process_seconds() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs()
+}
+
+/// Whether a look at a webhook of `kind` for fields `T` does not have is due. It is
+/// taken when the report is made, not now.
 fn may_have_new_fields<T>(kind: &'static str) -> bool {
-    cfg!(feature = "autoreport") && !vocab::webhook_looked_at(kind, std::any::type_name::<T>())
+    cfg!(feature = "autoreport")
+        && !vocab::webhook_looked_at(kind, std::any::type_name::<T>(), process_seconds())
 }
 
 /// The place as a report names it.
@@ -434,12 +480,13 @@ fn place_name(place: Place<'_>) -> String {
 /// draft and a hash each, for every answer.
 const MAX_UNKNOWN_LOOKED_AT: usize = 256;
 
-/// How many unknown values not reported before one answer or delivery may report.
-const MAX_NEW_UNKNOWN: usize = 4;
+/// How many unknown values not reported before one answer or delivery may report; so
+/// many new fields too.
+const MAX_NEW_PER_ANSWER: usize = 4;
 
 /// Looks at a body decoded (or not) into `T` and reports what does not match: the
 /// first field that does not fit, enum values kept as `Unknown` (with `unknown_action`)
-/// and, with `autoreport` and the first time for this place and model, keys the model
+/// and, with `autoreport` and a look due for this place and model, keys the model
 /// does not read, but for the top-level keys in `known`. The fast path costs nothing:
 /// the body is read again only when something happened.
 pub(crate) fn check_body<T: DeserializeOwned>(
@@ -454,9 +501,11 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             Outcome::Decoded { unknown } => (true, unknown),
             Outcome::Failed(_) => (false, false),
         };
+        // A body too long to be looked at takes no look.
         let new_fields = cfg!(feature = "autoreport")
             && decoded
-            && first_look(seen.place, std::any::type_name::<T>());
+            && body.len() <= MAX_SCAN
+            && first_look(seen.place, std::any::type_name::<T>(), process_seconds());
         if decoded && !unknown && !new_fields {
             return;
         }
@@ -477,9 +526,17 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         {
             return;
         }
+        // A body that ends in the middle of a value broke off on the way: that is the
+        // network, not the bank.
+        if matches!(outcome, Outcome::Failed(_)) && tree::broke_off(body) {
+            return;
+        }
         let too_long = body.len() > MAX_SCAN;
         let tree = if too_long { None } else { Node::read(body) };
         let Some(tree) = tree else {
+            if new_fields {
+                give_back_look(seen.place, std::any::type_name::<T>());
+            }
             if let Some(key) = &unplaced_key {
                 state::unplaced(key, now);
             }
@@ -491,6 +548,14 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             return;
         };
         let found = probe::probe::<T>(&tree, known);
+        // An answer with the bank's `errCode` says itself why a field did not come.
+        if matches!(seen.place, Place::Request { .. })
+            && matches!(outcome, Outcome::Failed(_))
+            && found.mismatch.as_ref().is_some_and(|m| m.missing)
+            && tree.has_err_code()
+        {
+            return;
+        }
         // Built for the first report that is new, if any.
         let shape = OnceCell::new();
         let body = || {
@@ -511,7 +576,7 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         // stays the same are heard of the next times.
         let mut new = 0;
         for (path, value) in found.unknown.iter().take(MAX_UNKNOWN_LOOKED_AT) {
-            if new == MAX_NEW_UNKNOWN {
+            if new == MAX_NEW_PER_ANSWER {
                 break;
             }
             let shown = !found.unshown.contains(path);
@@ -532,9 +597,17 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             new += usize::from(notice_new(report, body));
         }
         if new_fields {
+            // Counted as the unknown values are: the rest are found at the next look.
+            let mut new = 0;
             for (path, got) in &found.new_fields {
+                if new == MAX_NEW_PER_ANSWER {
+                    break;
+                }
                 let (path, got) = (path.clone(), *got);
-                report(What::NewField { path, got }, Action::DecodedAsUnknown);
+                new += usize::from(report(
+                    What::NewField { path, got },
+                    Action::DecodedAsUnknown,
+                ));
             }
         }
     });
@@ -658,7 +731,7 @@ fn webhook_unknown_type(
     value: &str,
 ) {
     // An empty field is no news, as in an enum field of a model.
-    if value.is_empty() {
+    if value.trim().is_empty() {
         return;
     }
     state::guard(|| {
@@ -714,6 +787,13 @@ fn notice_new(draft: Behaviour, body: impl FnOnce() -> (Option<BodyShape>, bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_seconds_of_the_process_go_on() {
+        let before = process_seconds();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(process_seconds() > before);
+    }
 
     /// The link's query as names and decoded values, checked to be percent-encoded.
     fn params(url: &str) -> Vec<(String, String)> {

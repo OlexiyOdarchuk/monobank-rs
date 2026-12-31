@@ -57,6 +57,7 @@ where
 {
     let text = String::deserialize(deserializer)?;
     if monobank_core::is_blank(&text) {
+        monobank_core::__private::note_missing();
         return Err(de::Error::custom("a blank id, link or status"));
     }
     Ok(T::from(text))
@@ -85,4 +86,21 @@ where
 {
     let items = lenient::<_, Vec<Option<T>>>(deserializer)?;
     Ok(items.unwrap_or_default().into_iter().flatten().collect())
+}
+
+#[cfg(all(test, feature = "tokio"))]
+mod missing_tests {
+    #[derive(serde::Deserialize)]
+    struct Part {
+        #[serde(rename = "status", deserialize_with = "super::not_blank")]
+        _status: String,
+    }
+
+    /// A report has a blank value of a field the call can't do without as one that did
+    /// not come.
+    #[test]
+    fn a_blank_value_did_not_come() {
+        let reason = monobank_core::report::unread_reason::<Part>(br#"{"status":" "}"#);
+        assert_eq!(reason, "status: missing");
+    }
 }

@@ -343,6 +343,7 @@ where
 {
     let text = String::deserialize(deserializer)?;
     if text.trim().is_empty() {
+        monobank_core::__private::note_missing();
         return Err(serde::de::Error::custom("an empty or blank value"));
     }
     Ok(T::from(text))
@@ -1294,5 +1295,22 @@ mod tests {
         assert_eq!((odd.on, odd.at), (None, None));
         let none: Row = serde_json::from_str(r#"{"on":null,"at":5}"#).unwrap();
         assert_eq!((none.on, none.at), (None, None));
+    }
+}
+
+#[cfg(all(test, feature = "tokio"))]
+mod missing_tests {
+    #[derive(serde::Deserialize)]
+    struct Part {
+        #[serde(rename = "status", deserialize_with = "super::not_blank")]
+        _status: String,
+    }
+
+    /// A report has a blank value of a field the call can't do without as one that did
+    /// not come.
+    #[test]
+    fn a_blank_value_did_not_come() {
+        let reason = monobank_core::report::unread_reason::<Part>(br#"{"status":" "}"#);
+        assert_eq!(reason, "status: missing");
     }
 }
