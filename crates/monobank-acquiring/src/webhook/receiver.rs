@@ -1435,6 +1435,89 @@ mod tests {
         ));
     }
 
+    /// What the models take for no data is that in a webhook too, once its signature is
+    /// checked: an id, a status or a currency that says nothing makes it no invoice, any
+    /// other odd value is `None`.
+    async fn verified(body: &str) -> WebhookEvent {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        let receiver = receiver(&bank);
+        // Another's signature first: nothing is said of the body.
+        let forged = receiver
+            .receive(&signed(&signer(50), body.as_bytes()), body.as_bytes())
+            .await;
+        assert_eq!(forged.err().map(|e| e.status().as_u16()), Some(401));
+        let delivery = receiver
+            .receive(&signed(&bank_key, body.as_bytes()), body.as_bytes())
+            .await;
+        let Ok(Delivery::New(pending)) = delivery else {
+            panic!("{body}");
+        };
+        pending.event().clone()
+    }
+
+    async fn unparsed_reason(body: &str) -> String {
+        match verified(body).await {
+            WebhookEvent::Unparsed(event) => {
+                assert_eq!(event.body(), body.as_bytes());
+                event.reason().to_owned()
+            }
+            event => panic!("{event:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_signed_currency_of_0_is_unparsed() {
+        let body = r#"{"invoiceId":"i","status":"success","amount":1,"ccy":0}"#;
+        assert_eq!(
+            unparsed_reason(body).await,
+            "ccy: a value of the right type that could not be read"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_signed_blank_status_is_unparsed() {
+        let body = r#"{"invoiceId":"i","status":" ","amount":1,"ccy":980}"#;
+        assert_eq!(unparsed_reason(body).await, "status: empty");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_signed_blank_id_is_unparsed() {
+        let body = r#"{"invoiceId":" ","status":"success","amount":1,"ccy":980}"#;
+        assert_eq!(unparsed_reason(body).await, "invoiceId: empty");
+    }
+
+    /// Not a stale event either: it has no date to tell its age by.
+    #[tokio::test(start_paused = true)]
+    async fn a_signed_date_in_the_year_1_is_no_date() {
+        let body = r#"{"invoiceId":"i","status":"success","amount":1,"ccy":980,
+            "createdDate":"0001-01-01T00:00:00Z","modifiedDate":"0001-01-01T00:00:00Z"}"#;
+        let event = verified(body).await;
+        let invoice = event.as_invoice().expect("an invoice");
+        assert_eq!((invoice.created_date, invoice.modified_date), (None, None));
+
+        let bank_key = signer(1);
+        let receiver = receiver_with(&FakeBank::new(&bank_key), |b| {
+            b.max_age(Duration::from_secs(60))
+        });
+        let headers = signed(&bank_key, body.as_bytes());
+        assert!(matches!(
+            receiver.receive(&headers, body.as_bytes()).await,
+            Ok(Delivery::New(_))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_signed_unreadable_fee_loses_nothing_else() {
+        let body = r#"{"invoiceId":"i","status":"success","amount":1,"ccy":980,
+            "paymentInfo":{"fee":"x","agentFee":{},"rrn":"060189181768"}}"#;
+        let event = verified(body).await;
+        let invoice = event.as_invoice().expect("an invoice");
+        let info = invoice.payment_info.as_ref().expect("paymentInfo");
+        assert_eq!((info.fee, info.agent_fee), (None, None));
+        assert!(info.rrn.is_some());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn forged_requests_cannot_make_the_receiver_call_the_bank_often() {
         let bank_key = signer(1);

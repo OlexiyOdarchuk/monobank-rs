@@ -308,6 +308,29 @@ impl<T> Call<T> {
         }
     }
 
+    /// The same call whose decode error names the bank's id of what the call made: `field`
+    /// of the answer's top level
+    /// ([`DecodeError::id`](crate::DecodeError::id)).
+    #[doc(hidden)]
+    pub fn with_decode_id(self, field: &'static str) -> Self
+    where
+        T: 'static,
+    {
+        let parse = self.parse;
+        Call {
+            request: self.request,
+            parse: Box::new(move |answer: &Answer<'_>, now| {
+                parse(answer, now).map_err(|error| match error {
+                    Error::Decode(error) => Error::Decode(error.with_id_from(field, answer.body())),
+                    other => other,
+                })
+            }),
+            data_beside_code: self.data_beside_code,
+            #[cfg(feature = "tokio")]
+            model: self.model,
+        }
+    }
+
     /// Reads `answer`: an expected status goes through the call's parse step, any other
     /// becomes [`Error::Api`] (see [`ApiRequest::error`] for `now`).
     ///
@@ -421,7 +444,8 @@ impl Call<Vec<u8>> {
 
 /// Reads the answer to `request` with `parse`, a call's step, unless the body is the bank's
 /// refusal sent with a success status ([`ApiError::is_refusal`]). A model that cannot read a
-/// body with an `errCode` says less than the refusal does, so that is the error then too.
+/// body with an `errCode` says less than the refusal does, so that is the error then too,
+/// unless the decode error names what the call made ([`DecodeError::id`]).
 pub(crate) fn read_answer<T>(
     request: &ApiRequest,
     data_beside_code: bool,
@@ -434,7 +458,10 @@ pub(crate) fn read_answer<T>(
         return refusal();
     }
     match request.noted(parse(answer, now)) {
-        Err(Error::Decode(_)) if ApiError::is_refusal(answer.status(), answer.body(), false) => {
+        Err(Error::Decode(error))
+            if error.id().is_none()
+                && ApiError::is_refusal(answer.status(), answer.body(), false) =>
+        {
             refusal()
         }
         read => read,
@@ -1079,6 +1106,13 @@ mod tests {
             for body in [r#"{"errCode":"X","id":"1"}"#, r#"{"errCode":"X","name":7}"#] {
                 assert!(matches!(strict(body), Err(Error::Api(_))), "{body}");
             }
+            // Unless the answer names what was made: its id must not be lost.
+            let made = Call::<Info>::json(request.clone())
+                .with_code_in_data()
+                .with_decode_id("id");
+            let body = br#"{"errCode":"X","errText":"no","id":"i1"}"#;
+            let error = made.finish(&answer(200, &h, body), None).unwrap_err();
+            assert!(matches!(error, Error::Decode(e) if e.id() == Some("i1")));
             // No code: an answer as any other.
             assert_eq!(loose(r#"{"errCode":null}"#).unwrap(), Loose::default());
             assert!(matches!(strict("{}"), Err(Error::Decode(_))));

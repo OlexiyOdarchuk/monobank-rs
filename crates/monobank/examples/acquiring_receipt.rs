@@ -103,7 +103,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 async fn pdf(client: &Client, invoice: &InvoiceId, file: &str) -> Result<(), Box<dyn Error>> {
     // region: pdf
     let receipt = client.receipt(invoice).await?;
-    let bytes = decode_base64(&receipt.file)?;
+    // `receipt` fails on an answer without the PDF; only `send_receipt` may give none.
+    let bytes = decode_base64(&receipt.file.unwrap_or_default())?;
     if !bytes.starts_with(b"%PDF") {
         return Err("the receipt is not a PDF".into());
     }

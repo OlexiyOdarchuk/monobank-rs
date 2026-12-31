@@ -137,6 +137,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let what = match &mismatch.kind {
             MismatchKind::Amount { local, remote } => format!("amount {local}, bank {remote}"),
             MismatchKind::Status { local, remote } => format!("status {local}, bank {remote}"),
+            // The sums agree, but a refund stands only on a row the paid one replaced.
+            MismatchKind::Refunded {
+                local,
+                remote: Some(remote),
+            } if local == remote => {
+                format!("refunded {local} on another row of the invoice: check it")
+            }
             MismatchKind::Refunded {
                 local,
                 remote: Some(remote),
@@ -149,6 +156,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             } => {
                 format!("refunded {local}, bank: refunds in another currency")
             }
+            MismatchKind::Extra { remote } => format!("paid once more: {remote}"),
             other => format!("{other:?}"),
         };
         println!("differs: {} {what}", mismatch.invoice_id);

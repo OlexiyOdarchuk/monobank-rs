@@ -1,11 +1,15 @@
 //! What the bank posts: the invoice, and how its redeliveries are recognised.
 
 use alloc::borrow::Cow;
-use core::fmt::Write as _;
+use alloc::collections::BTreeSet;
+use core::fmt::{self, Write as _};
 
 use monobank_core::webhook::{DedupKey, InvalidBody};
+use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use sha2::{Digest as _, Sha256};
 
+use crate::answer::Object;
 use crate::invoice::Invoice;
 use crate::prelude::*;
 
@@ -64,14 +68,14 @@ impl Eq for BodyDigest {}
 /// # Ok::<(), monobank_acquiring::webhook::InvalidBody>(())
 /// ```
 ///
-/// A `createdDate` or `modifiedDate` that cannot be read is `None`: an odd date does not
-/// lose an invoice.
+/// A date, or a value in `paymentInfo` such as `fee`, that cannot be read is `None`: it does
+/// not lose the invoice. A date in the year 1 is no date.
 ///
 /// # Errors
 ///
-/// [`InvalidBody`] if the body is not JSON of an invoice: a field of another type, one
-/// that came twice, or an `invoiceId`, `status`, `amount` or `ccy` that is missing or
-/// empty. It never quotes the body. The bank signed it, so it may be a payment all the
+/// [`InvalidBody`] if the body is not JSON of an invoice: an `invoiceId`, `status`,
+/// `amount` or `ccy` that is missing, empty or of another type (a `ccy` of 0 too), another
+/// amount that cannot be read, or a key that came twice at any depth. It never quotes the body. The bank signed it, so it may be a payment all the
 /// same: keep the body and alert someone, as the [`Receiver`](super::Receiver)'s
 /// `WebhookEvent::Unparsed` asks.
 pub fn parse(body: &[u8]) -> Result<Invoice, InvalidBody> {
@@ -79,33 +83,108 @@ pub fn parse(body: &[u8]) -> Result<Invoice, InvalidBody> {
 }
 
 pub(super) fn read_invoice(body: &[u8]) -> Result<Invoice, InvalidBody> {
-    let mut invoice: Invoice = serde_json::from_slice(body).map_err(InvalidBody::json)?;
-    match blank(&invoice) {
-        Some("invoiceId") => return Err(InvalidBody::new("invoiceId is empty")),
-        Some(_) => return Err(InvalidBody::new("status is empty")),
-        None => {}
-    }
+    let Object(mut invoice) =
+        serde_json::from_slice::<Object<Invoice>>(body).map_err(InvalidBody::json)?;
+    // `Invoice` takes the parts of the body that may be odd leniently, so it does not see
+    // a key repeated in them.
+    serde_json::from_slice::<NoRepeatedKeys>(body).map_err(InvalidBody::json)?;
     invoice.body_digest = BodyDigest::of(body);
     Ok(invoice)
 }
 
-/// The field without which this is no state of an invoice, if it is there and says
-/// nothing.
-fn blank(invoice: &Invoice) -> Option<&'static str> {
-    if invoice.invoice_id.as_str().trim().is_empty() {
-        Some("invoiceId")
-    } else if invoice.status.as_str().trim().is_empty() {
-        Some("status")
-    } else {
-        None
+/// Any JSON value in which no object, at any depth, has a key twice.
+struct NoRepeatedKeys;
+
+impl<'de> Deserialize<'de> for NoRepeatedKeys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Self)
     }
 }
 
-/// [`blank`] of a body that is an invoice otherwise.
+impl<'de> Visitor<'de> for NoRepeatedKeys {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JSON without repeated keys")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        let mut keys = BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !keys.insert(key) {
+                return Err(A::Error::custom("a repeated key"));
+            }
+            map.next_value::<Self>()?;
+        }
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+}
+
+/// Why `body` is not an invoice, without a value from it. The report's probe knows JSON
+/// types only; what an [`Invoice`] refuses by its own rules (a blank id or status, the
+/// currency 0) is named here.
 #[cfg(feature = "tokio")]
-pub(super) fn blank_field(body: &[u8]) -> Option<&'static str> {
-    let invoice: Invoice = serde_json::from_slice(body).ok()?;
-    blank(&invoice)
+pub(super) fn unread_reason(body: &[u8]) -> String {
+    let reason = monobank_core::report::unread_reason::<Invoice>(body);
+    let named = !reason.starts_with("body: a value") && reason.contains(": ");
+    if named {
+        return reason;
+    }
+    own_reason(body).unwrap_or(reason)
+}
+
+#[cfg(feature = "tokio")]
+fn own_reason(body: &[u8]) -> Option<String> {
+    use serde_json::Value;
+
+    let fields: serde_json::Map<String, Value> = serde_json::from_slice(body).ok()?;
+    for name in ["invoiceId", "status"] {
+        let got = match fields.get(name)? {
+            Value::String(text) if monobank_core::is_blank(text) => {
+                return Some(format!("{name}: empty"));
+            }
+            Value::String(_) => continue,
+            // An id may be a whole number.
+            Value::Number(n) if n.is_i64() || n.is_u64() => continue,
+            Value::Number(_) => "a number",
+            Value::Null => "null",
+            Value::Bool(_) => "a boolean",
+            Value::Array(_) => "an array",
+            Value::Object(_) => "an object",
+        };
+        return Some(format!("{name}: expected a string, got {got}"));
+    }
+    (fields.get("ccy")?.as_u64() == Some(0))
+        .then(|| "ccy: a value of the right type that could not be read".to_owned())
 }
 
 /// The key that tells one state of an invoice from another, so a redelivery of the
@@ -224,6 +303,7 @@ mod tests {
             r#"{"invoiceId":" ","status":"success","amount":1,"ccy":980}"#,
             r#"{"invoiceId":"i","status":" ","amount":1,"ccy":980}"#,
             r#"{"invoiceId":"i","status":"success","amount":"x","ccy":980}"#,
+            r#"["i","success",null,null,1,980]"#,
         ] {
             let err = parse(body.as_bytes()).unwrap_err();
             assert!(!format!("{err} {err:?}").contains("\"x\""), "{err:?}");

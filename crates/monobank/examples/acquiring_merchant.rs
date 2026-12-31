@@ -60,7 +60,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     for terminal in client.t2p_terminals().await? {
         // Only the id: a terminal's name may be its cashier's.
-        println!("T2P terminal {} ({})", terminal.terminal, terminal.code);
+        let id = terminal.terminal.as_deref().unwrap_or("no id");
+        println!("T2P terminal {id} ({})", terminal.code);
     }
     // endregion
 
