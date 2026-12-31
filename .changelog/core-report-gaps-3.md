@@ -12,3 +12,6 @@
 - Reports of undocumented behaviour say nothing about the value of a `gender` or
   `documentType` inside a map either: these fields describe a person, so nothing about
   their value is reported.
+- In reports a hidden field (`gender`, `documentType`) always shows as a string.
+- A behaviour already reported no longer costs building the report's shape and text again
+  for every answer.

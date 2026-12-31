@@ -130,6 +130,19 @@ fn stop_full() {
     }
 }
 
+/// What a report is known by: its signature and the shown value.
+fn key(report: &Behaviour) -> String {
+    format!("{}\0{}", report.signature(), report.value)
+}
+
+/// Whether `report` was given already; a draft will do.
+pub(crate) fn known(report: &Behaviour) -> bool {
+    lock()
+        .warned
+        .as_ref()
+        .is_some_and(|set| set.contains(&key(report)))
+}
+
 /// Gives the warn for `report` once per process: once per signature and shown value, so
 /// that two unknown values of the same class and length, which share a signature, are
 /// each named once. Then, with `autoreport`, the report may be sent. Returns whether it
@@ -138,7 +151,7 @@ pub(crate) fn notice(report: &Behaviour) -> bool {
     if stopped() {
         return false;
     }
-    let key = format!("{}\0{}", report.signature(), report.value);
+    let key = key(report);
     let new = insert(&mut lock().warned, key);
     match new {
         None => {

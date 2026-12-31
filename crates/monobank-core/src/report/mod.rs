@@ -10,6 +10,7 @@
 //! is public. Apps get the [`Report`], such as from the personal webhook's
 //! `UnparsedEvent::report`.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 
@@ -424,41 +425,39 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         let Some(tree) = tree else {
             if let Outcome::Failed(action) = outcome {
                 let what = What::Unparsed(None);
-                notice(Behaviour::new(
-                    Env::current(),
-                    what,
-                    action,
-                    seen,
-                    None,
-                    too_long,
-                ));
+                let draft = Behaviour::draft(Env::current(), what, action, seen);
+                notice_new(draft, || (None, too_long));
             }
             return;
         };
         let found = probe::probe::<T>(&tree, known);
-        let (body_shape, cut) = shape::of_tree(&tree, &found.schema);
-        let behaviour = |what: What, action: Action| {
-            let shape = Some(body_shape.clone());
-            Behaviour::new(Env::current(), what, action, seen, shape, cut)
+        // Built for the first report that is new, if any.
+        let shape = OnceCell::new();
+        let body = || {
+            let (shape, cut) = shape.get_or_init(|| shape::of_tree(&tree, &found.schema));
+            (Some(shape.clone()), *cut)
         };
-        let report = |what: What, action: Action| notice(behaviour(what, action));
+        let draft =
+            |what: What, action: Action| Behaviour::draft(Env::current(), what, action, seen);
+        let report = |what: What, action: Action| notice_new(draft(what, action), body);
         if let Outcome::Failed(action) = outcome {
-            report(What::Unparsed(found.mismatch), action);
+            report(What::Unparsed(found.mismatch.clone()), action);
             return;
         }
         // Counted after the ones already reported, so that the rest of an answer that
         // stays the same are heard of the next times.
         let mut new = 0;
-        for (path, value) in found.unknown {
+        for (path, value) in &found.unknown {
             if new == MAX_NEW_UNKNOWN {
                 break;
             }
-            let shown = !found.unshown.contains(&path);
+            let shown = !found.unshown.contains(path);
             let got = found
                 .unknown_types
                 .get(&(path.clone(), value.clone()))
                 .copied();
-            let mut noticed = behaviour(What::UnknownValue { path, value }, unknown_action);
+            let (path, value) = (path.clone(), value.clone());
+            let mut noticed = draft(What::UnknownValue { path, value }, unknown_action);
             if let Some(got) = got {
                 noticed = noticed.came_as(got);
             }
@@ -467,10 +466,11 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             } else {
                 noticed.without_value()
             };
-            new += usize::from(state::notice(&report));
+            new += usize::from(notice_new(report, body));
         }
         if new_fields {
-            for (path, got) in found.new_fields {
+            for (path, got) in &found.new_fields {
+                let (path, got) = (path.clone(), *got);
                 report(What::NewField { path, got }, Action::DecodedAsUnknown);
             }
         }
@@ -551,17 +551,13 @@ pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
         let Some(tree) = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten() else {
             return;
         };
-        let (body_shape, cut) = shape::of_tree(&tree, &HashMap::new());
         let what = What::UnexpectedStatus(tree.json_type());
         let action = Action::ReturnedApiError;
-        notice(Behaviour::new(
-            Env::current(),
-            what,
-            action,
-            seen,
-            Some(body_shape),
-            cut,
-        ));
+        let draft = Behaviour::draft(Env::current(), what, action, seen);
+        notice_new(draft, || {
+            let (shape, cut) = shape::of_tree(&tree, &HashMap::new());
+            (Some(shape), cut)
+        });
     });
 }
 
@@ -606,27 +602,22 @@ pub fn webhook_unknown_type(
     }
     state::guard(|| {
         let seen = webhook_seen(kind, via, headers, 200);
-        let tree = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten();
-        let (body_shape, cut) = match &tree {
-            Some(tree) => {
-                let (shape, cut) = shape::of_tree(tree, &HashMap::new());
-                (Some(shape), cut)
-            }
-            None => (None, body.len() > MAX_SCAN),
-        };
         let what = What::UnknownValue {
             path: path.to_owned(),
             value: value.to_owned(),
         };
         let action = Action::Answered200ToOnUnknownType;
-        notice(Behaviour::new(
-            Env::current(),
-            what,
-            action,
-            &seen,
-            body_shape,
-            cut,
-        ));
+        let draft = Behaviour::draft(Env::current(), what, action, &seen);
+        notice_new(draft, || {
+            let tree = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten();
+            match &tree {
+                Some(tree) => {
+                    let (shape, cut) = shape::of_tree(tree, &HashMap::new());
+                    (Some(shape), cut)
+                }
+                None => (None, body.len() > MAX_SCAN),
+            }
+        });
     });
 }
 
@@ -649,12 +640,14 @@ fn webhook_seen<'a>(
     }
 }
 
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "each report is made to be noticed"
-)]
-fn notice(report: Behaviour) {
-    state::notice(&report);
+/// Gives `draft` with the answer's shape, from `body`, unless it was given already:
+/// then neither the shape nor the payload is built. Returns whether it was new.
+fn notice_new(draft: Behaviour, body: impl FnOnce() -> (Option<BodyShape>, bool)) -> bool {
+    if state::known(&draft) {
+        return false;
+    }
+    let (shape, cut) = body();
+    state::notice(&draft.with_body(shape, cut))
 }
 
 #[cfg(test)]

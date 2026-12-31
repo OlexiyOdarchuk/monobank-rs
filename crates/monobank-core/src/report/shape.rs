@@ -14,7 +14,7 @@ use serde::ser::{self, Serialize};
 
 use super::probe::Schema;
 use super::tree::Node;
-use super::vocab::JsonType;
+use super::vocab::{JsonType, describes_a_person};
 use std::collections::HashMap;
 
 /// The nesting a shape records; deeper values are cut (Go's `maxShapeDepth`).
@@ -130,9 +130,22 @@ fn quote(text: &str, out: &mut String) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many shapes of a body this thread has built, for the tests to count.
+#[cfg(test)]
+pub(crate) fn built() -> usize {
+    BUILT.with(std::cell::Cell::get)
+}
+
 /// The shape of `root` against `schema` (by the probe's keys), and whether it was cut
 /// (nested deeper than a shape records). Without a schema every key is `?`.
 pub(crate) fn of_tree(root: &Node, schema: &HashMap<String, Schema>) -> (Shape, bool) {
+    #[cfg(test)]
+    BUILT.with(|built| built.set(built.get() + 1));
     let mut shape = Shape::default();
     let mut cut = false;
     read(root, Some(String::new()), schema, &mut shape, 0, &mut cut);
@@ -153,6 +166,7 @@ fn read(
         Node::Object(entries) => {
             let here = key.as_ref().and_then(|k| schema.get(k));
             for (name, value) in entries {
+                let hidden = describes_a_person(name);
                 let (name, order, child) = match here {
                     Some(Schema::Struct(fields)) => match fields.iter().position(|f| f == name) {
                         Some(order) => {
@@ -168,7 +182,11 @@ fn read(
                     None => ("?", UNKNOWN_ORDER, None),
                 };
                 if let Some(field) = shape.field(name, order) {
-                    read(value, child, schema, field, depth + 1, cut);
+                    if hidden {
+                        field.types = field.types.union(JsonType::STRING);
+                    } else {
+                        read(value, child, schema, field, depth + 1, cut);
+                    }
                 }
             }
         }
@@ -235,6 +253,7 @@ impl<'s> ShapeSerializer<'s> {
             shape,
             depth,
             next: 0,
+            hidden: false,
         })
     }
 
@@ -244,6 +263,7 @@ impl<'s> ShapeSerializer<'s> {
             shape: self.shape,
             depth: self.depth,
             next: 0,
+            hidden: false,
         }
     }
 }
@@ -254,6 +274,8 @@ struct Compound<'s> {
     depth: usize,
     /// The order of the next struct field.
     next: usize,
+    /// The map key last written names a hidden field.
+    hidden: bool,
 }
 
 impl Compound<'_> {
@@ -266,12 +288,18 @@ impl Compound<'_> {
             return Ok(());
         }
         let depth = self.depth + 1;
+        let hidden = std::mem::take(&mut self.hidden)
+            || name.is_some_and(|(name, _)| describes_a_person(name));
         let shape = match name {
             Some((name, order)) => self.shape.field(name, order),
             None if self.shape.types == JsonType::ARRAY => Some(self.shape.elem()),
             None => self.shape.field("?", UNKNOWN_ORDER),
         };
         match shape {
+            Some(shape) if hidden => {
+                shape.types = shape.types.union(JsonType::STRING);
+                Ok(())
+            }
             Some(shape) => value.serialize(ShapeSerializer { shape, depth }),
             None => Ok(()),
         }
@@ -334,8 +362,10 @@ impl ser::SerializeMap for Compound<'_> {
     type Ok = ();
     type Error = NoShape;
 
-    fn serialize_key<T: Serialize + ?Sized>(&mut self, _key: &T) -> Result<(), NoShape> {
-        // A map's keys are data.
+    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), NoShape> {
+        // A map's keys are data: only whether one names a hidden field is kept.
+        self.hidden =
+            serde_json::to_value(key).is_ok_and(|key| key.as_str().is_some_and(describes_a_person));
         Ok(())
     }
 

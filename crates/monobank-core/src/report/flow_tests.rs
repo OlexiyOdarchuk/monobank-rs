@@ -643,6 +643,89 @@ async fn at_most_four_new_unknown_values_are_reported_per_answer() {
     assert_eq!(shades(route, body, place).await.len(), 9);
 }
 
+/// A behaviour already reported costs no shape and no text again.
+#[tokio::test]
+async fn a_known_behaviour_is_not_built_again() {
+    #[derive(serde::Deserialize)]
+    struct Model {
+        #[serde(rename = "type")]
+        _kind: Shade,
+    }
+    #[derive(serde::Deserialize)]
+    struct Unfit {
+        #[serde(rename = "amount")]
+        _amount: i64,
+    }
+    let built = || (super::shape::built(), super::payload::rendered());
+    let unknown = server(
+        "/api/merchant/qr/details",
+        200,
+        r#"{"type":"blue"}"#,
+        "application/json",
+    )
+    .await;
+    let unfit = server(
+        "/api/merchant/employee/list",
+        200,
+        r#"{"amount":"x"}"#,
+        "application/json",
+    )
+    .await;
+    let unlisted = server(
+        "/api/merchant/split-receiver/list",
+        409,
+        r#"{"errCode":1}"#,
+        "application/json",
+    )
+    .await;
+    let calls = async || {
+        let _ = transport(&unknown)
+            .execute::<Model>(ApiRequest::get("/api/merchant/qr/details"), &NoAuth)
+            .await;
+        let _ = transport(&unfit)
+            .execute::<Unfit>(ApiRequest::get("/api/merchant/employee/list"), &NoAuth)
+            .await;
+        let _ = transport(&unlisted)
+            .execute::<Value>(
+                ApiRequest::get("/api/merchant/split-receiver/list"),
+                &NoAuth,
+            )
+            .await;
+    };
+
+    let before = built();
+    calls().await;
+    let first = built();
+    assert!(
+        first.0 > before.0 && first.1 > before.1,
+        "{before:?} {first:?}"
+    );
+    calls().await;
+    assert_eq!(built(), first);
+}
+
+/// The key of "already seen" is the report's own, so another field that does not decode
+/// is heard of too.
+#[tokio::test]
+async fn each_field_that_does_not_decode_is_reported() {
+    #[derive(serde::Deserialize)]
+    struct Two {
+        #[serde(rename = "amount")]
+        _amount: i64,
+        #[serde(rename = "ccy")]
+        _ccy: i64,
+    }
+    let route = "/api/merchant/subscription/status";
+    for body in [r#"{"amount":"x","ccy":1}"#, r#"{"amount":1,"ccy":"x"}"#] {
+        let server = server(route, 200, body, "application/json").await;
+        let _ = transport(&server)
+            .execute::<Two>(ApiRequest::get(route), &NoAuth)
+            .await;
+    }
+    let reports = noticed("GET /api/merchant/subscription/status", "unparsed");
+    assert_eq!(reports.len(), 2, "{reports:?}");
+}
+
 /// `Call::map_with_headers` makes a value of the model and the answer's headers, so the
 /// call's type is not the model: the reports still check the model, also after `map`.
 #[tokio::test]

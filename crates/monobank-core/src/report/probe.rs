@@ -26,7 +26,7 @@ use serde::de::{
 };
 
 use super::tree::Node;
-use super::vocab::JsonType;
+use super::vocab::{JsonType, describes_a_person};
 
 /// One step of a path inside the body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,7 +253,7 @@ fn value_path(path: &[Seg]) -> String {
         (Some(map), Some(field)) if map < field => render(path.get(field..).unwrap_or_default()).0,
         _ => return cut,
     };
-    if !super::vocab::describes_a_person(&own) {
+    if !describes_a_person(&own) {
         return cut;
     }
     if cut.is_empty() {
@@ -331,6 +331,12 @@ fn record(expected: JsonType, got: JsonType) {
             return;
         }
         let (path, in_map) = render(&state.path);
+        // A hidden field always shows as a string.
+        let got = if hidden(&state.path) {
+            JsonType::STRING
+        } else {
+            got
+        };
         state.found.mismatch = Some(Mismatch {
             path,
             expected,
@@ -377,11 +383,26 @@ fn learn(schema: Schema) {
     });
 }
 
+/// Whether `path` is at or inside a field that describes a person.
+fn hidden(path: &[Seg]) -> bool {
+    path.iter()
+        .any(|seg| matches!(seg, Seg::Name(name) if describes_a_person(name)))
+}
+
 fn new_field(key: &str, got: JsonType) {
     let _ = with(|state| {
         if state.synthetic > 0 || (state.path.is_empty() && state.known.contains(&key)) {
             return;
         }
+        // Nothing inside a hidden field is told of, and it shows as a string itself.
+        if hidden(&state.path) {
+            return;
+        }
+        let got = if describes_a_person(key) {
+            JsonType::STRING
+        } else {
+            got
+        };
         let mut path = state.path.clone();
         path.push(Seg::Unknown);
         let (path, in_map) = render(&path);
@@ -923,8 +944,8 @@ mod tests {
             paths,
             ["metadata.gender", "metadata.documentType[]", "metadata"]
         );
-        assert!(crate::report::vocab::describes_a_person(paths[0]));
-        assert!(crate::report::vocab::describes_a_person(paths[1]));
+        assert!(describes_a_person(paths[0]));
+        assert!(describes_a_person(paths[1]));
     }
 
     #[test]

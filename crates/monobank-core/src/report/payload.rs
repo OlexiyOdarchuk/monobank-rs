@@ -106,6 +106,17 @@ impl std::fmt::Debug for Via {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static RENDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many payloads this thread has written, for the tests to count.
+#[cfg(test)]
+pub(crate) fn rendered() -> usize {
+    RENDERED.with(std::cell::Cell::get)
+}
+
 /// What the SDK saw when it noticed the behaviour. A report takes from it only names
 /// from the fixed lists, the JSON types of the bodies, the status, the answer and the
 /// attempt: never a value.
@@ -194,6 +205,7 @@ pub(crate) struct Behaviour {
 
 impl Behaviour {
     /// The report of `what`, seen as `seen`, with the response body's shape.
+    #[cfg(test)]
     pub(crate) fn new(
         env: Env,
         what: What,
@@ -202,6 +214,12 @@ impl Behaviour {
         response_body: Option<Shape>,
         response_cut: bool,
     ) -> Self {
+        Self::draft(env, what, action, seen).with_body(response_body, response_cut)
+    }
+
+    /// A report without the answer's shape and without its payload: enough for the
+    /// signature, so that one already given is not built again.
+    pub(crate) fn draft(env: Env, what: What, action: Action, seen: &Seen<'_>) -> Self {
         let (place, webhook) = match seen.place {
             Place::Request { method, route } => {
                 let place = format!("{method} {route}");
@@ -256,8 +274,8 @@ impl Behaviour {
             other_headers: facts.other.min(MAX_OTHER_HEADERS),
             rate_limit: facts.rate_limit,
             retry_after: facts.retry_after,
-            response_body,
-            response_cut,
+            response_body: None,
+            response_cut: false,
             path: String::new(),
             expected: JsonType::NONE,
             is_enum: false,
@@ -311,14 +329,26 @@ impl Behaviour {
                 report.got = got;
             }
         }
-        report.fit();
         report
+    }
+
+    /// The draft with the answer's shape, its payload written.
+    pub(crate) fn with_body(mut self, body: Option<Shape>, cut: bool) -> Self {
+        self.response_body = body;
+        self.response_cut = cut;
+        self.fit();
+        self
     }
 
     /// The same report for a value that came as `got`, not as a string.
     pub(crate) fn came_as(mut self, got: JsonType) -> Self {
-        self.got = got;
-        self.fit();
+        // A hidden field always shows as a string.
+        if !vocab::describes_a_person(&self.path) {
+            self.got = got;
+        }
+        if !self.payload.is_empty() {
+            self.fit();
+        }
         self
     }
 
@@ -398,6 +428,8 @@ impl Behaviour {
     /// Renders the payload, cutting the response's body shape and then the request's
     /// until it fits [`MAX_PAYLOAD`].
     fn fit(&mut self) {
+        #[cfg(test)]
+        RENDERED.with(|rendered| rendered.set(rendered.get() + 1));
         self.response_depth = self.response_body.as_ref().map_or(0, Shape::depth) + 1;
         self.request_depth = self.request_body.as_ref().map_or(0, Shape::depth) + 1;
         loop {

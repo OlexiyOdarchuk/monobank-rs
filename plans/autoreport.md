@@ -32,7 +32,7 @@ for jars (no spec), an embedded or blocking mode (Rust has none).
 | `new-field` | a key the model does not read; only with `autoreport`, once per endpoint and model per process | `{"path":"a.b.?","type":"object"}` / the new value's type | `decoded-as-unknown` |
 
 For the fields that describe a person, `gender` and `documentType`, `got` of
-`unknown-value` is `{"type":"string"}` alone (2026-12-30, #457): nothing about their value
+every kind is `{"type":"string"}` alone (2026-12-30, #457): nothing about their value
 is sent. The golden is `unknown-value-hidden.json`, written here for Go to copy.
 
 Not reported as `unexpected-status`: 401, 403, 404 on a path with an id, 429, every 5xx,
@@ -49,6 +49,10 @@ Rules of `unknown-value` shared with Go (2026-12-30):
   process has already reported. The limits of the process (1024 seen, 20 sent an hour)
   stay.
 - Headers have no path, so a value that comes in one (`SCAApproach`) is left out.
+- A hidden field (`gender`, `documentType`) always shows as a string: in `got` and in
+  every shape of a body, whatever JSON type it came as, without keys or elements.
+- A report already given is recognised by its signature (and the shown value) before the
+  shape of the answer and the payload are built.
 
 ## SDK side (`monobank_core::report`)
 

@@ -1041,7 +1041,11 @@ a known error format) and `new-field` (a key the model does not have).
   sent, and their `got` is `{"type":"string"}` in the payload, the log line, the issue
   link and the signature. The list is `HIDDEN_VALUE_FIELDS` in the crate and
   `edge/report/hidden.json` in the Worker (a test keeps them equal), matched against the
-  last name of the path; the Worker refuses a class or a length for them.
+  last name of the path; the Worker refuses a class or a length for them. A hidden field
+  always shows as a string, whatever JSON type it came as: in `got` of every kind and in
+  every shape of a body (responses, requests, webhooks), without keys or elements.
+  A report already given is recognised by its signature and shown value before the
+  answer's shape and the payload are built.
   The statuses are those of the specs; for acquiring, of the ReDoc spec and the docs
   portal's together (`scripts/report-vocab.py`).
   `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,
