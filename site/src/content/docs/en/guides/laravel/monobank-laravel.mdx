@@ -366,7 +366,8 @@ not share it.
 20 s). If the process is killed before the handling ends, the event stays claimed until its
 lease ends, 30 s after the handling began. A repeat before that gets 503, a later one runs all
 the listeners from the beginning, so in the personal API the repeat after 60 s processes the
-event. In the same process a repeat waits for the listeners to finish, but in another one
+event. In the same process a repeat waits for the listeners for up to 3 seconds and then gets
+503, so they do not run twice at once, but in another one
 listeners that run longer than 30 s can overlap with a repeat. So make listeners
 idempotent (check the order's state before changing it) and queue long work.
 

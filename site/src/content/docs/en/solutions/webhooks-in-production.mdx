@@ -132,8 +132,15 @@ releases the event and answers 500: turn it on only if the handler can be cut of
 `await`.
 
 The ready routes run the handler in a task of its own, and it goes on even when the bank
-hung up. Once the server has stopped, wait for such handlers:
-`receiver.wait_for_handlers(timeout)` returns how many are still running.
+hung up. Before the program ends, wait for such handlers:
+`receiver.wait_for_handlers(timeout)` returns how many did not finish. With axum call it once
+the server has stopped; with actix-web after `handle.pause()` and before `handle.stop(true)`.
+If the receiver has a relay, `Relay::shutdown` comes first.
+
+Those routes let a repeat wait for as long as the bank does. If you call `handle` or `receive`
+yourself, a delivery waits for another 3 seconds at most and then gets `InProgress` (503). While
+you hold a `Pending`, the repeats of its event and the next states of its order get that 503,
+and the bank gives up after a few attempts: put slow work on a queue and confirm at once.
 
 | The receiver answers | Because |
 |---|---|

@@ -709,7 +709,8 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   `MIN_LEASE`..=`MAX_LEASE` (1 to 59 s, checked by `check_lease` in `build()`): under
   1 s a store's expiry cannot hold it, at 60 s or more a claim left by a crash still
   blocks the bank's redelivery 60 s later. Since the claim is made after the key fetch,
-  `build()` also refuses `lease + key_timeout >= 60 s` (maintainer, 2026-12-17). The dedup
+  `build()` also refuses `lease + key_timeout >= 60 s` (maintainer, 2026-12-17). The bound
+  leaves out the wait for another delivery in the process and the store's 2 s. The dedup
   window is the deduper's: `MemoryDeduper` is bounded by count (default 100 000 keys,
   maintainer, 2026-12-30, #429; about 200 bytes plus the key each; the key least recently
   asked about evicted first, a claim in force never, so it can go over its capacity while
@@ -783,9 +784,13 @@ since the resource reads the `Payload` itself), the same statuses and texts
 (`ResponseError` for `WebhookError` shares axum's text table), the same reports to
 `on_rejected`, and `run_detached` for each POST. One difference is the framework's own:
 actix-web does not drop a request whose client closes its side (it notices only when it
-writes), where axum drops it; the task finishes the delivery either way. A stopping server does
-cancel it: at the shutdown timeout each actix-web worker's runtime is dropped with its
-tasks, and the claim stays until its lease runs out. The tests of each axum router run
+writes), where axum drops it; the task finishes the delivery either way. A stopping server
+may cancel it: an actix-web worker ends as soon as it has no connections, and at the shutdown
+timeout in any case, and its runtime is dropped with its tasks. A sender that hung up normally
+keeps its connection there until the answer; one whose connection was reset does not, so its
+handler is cut at once. Hence the order `ServerHandle::pause`, `wait_for_handlers`,
+`ServerHandle::stop(true)` (`crates/monobank/tests/webhook_shutdown.rs`, real servers). axum's
+tasks are on the app's own runtime and outlive the server. The tests of each axum router run
 unchanged against the actix-web resource on a real server (business: in process, as its
 axum tests). Each receiver keeps a private `deliver` the two share, so only the reading of
 the request differs between them.
@@ -798,25 +803,42 @@ both frameworks with a marker in the headers, the body and that error.
 
 **One delivery, one run (#456).** The deduper's claim ends with its lease, so alone it lets
 a repeat start a second run while a slow handler still works. Every receiver therefore
-holds in its process, from after the signature until the event is dealt with:
+holds in its process, from after the signature until the event is dealt with (the count of
+running deliveries alone begins on arrival, before the signature, and holds nothing of the
+request):
 
 - the event, by its dedup key. A repeat waits for it and gets its result: `Duplicate` (200)
   after a success, a run of its own after a failure. It waits as long as its request lives
-  (`run_detached` keeps a sender in the request's future; dropped, the waiting ends with
+  (ready routes: `run_detached` keeps a sender in the request's future; dropped, the waiting ends with
   `InProgress` and nothing is claimed): a repeat nobody waits for is not needed, the bank
   sends another. The claim in the store, and so its lease, starts only when the waiting is
   over.
 - the payment, order or invoice, by `DedupKey::serial_key` (business payment id, installment
   order id, acquiring invoice id; `None` for personal, so transactions of one account run at
-  the same time). Two states of one object run one after the other. A waiting state goes on
-  waiting when its request ends, unlike a repeat: it is another event, and the bank may have
+  the same time). Two states of one object run one after the other. In the ready routes a
+  waiting state goes on waiting when its request ends, unlike a repeat: it is another event, and the bank may have
   spent its last attempt on it (go-monobank-sdk gives it up there). This orders nothing.
 - the last 1024 events that were handled but not recorded (`confirm` failed, timed out,
   panicked or was dropped halfway): their repeats are `Duplicate`. Without it, a repeat after
   the lease would run the handler again.
 - the number of deliveries running: `wait_for_handlers(timeout)` waits for zero and returns
-  how many are left. A detached handler outlives its request, and a stopped axum server does
-  not wait for it. It stops nothing itself: the app stops the server first.
+  how many did not finish: those left, and those cut with the runtime of their task since the
+  receiver was built (with a `warn` each). A detached handler outlives its request, and a
+  stopped axum server does not wait for it. It stops nothing itself. The order of a stop: the
+  relay (its receiver answers 503 from then on, and waiting pulls end), then with axum the
+  server and this, with actix-web `pause`, this and the server.
+
+A direct `handle` or `receive` (a receiver mounted by hand, monobank-laravel's routes) cannot
+see its request end, so there a repeat and another state wait only until 3 s after their own
+arrival, and are then `InProgress` (503; go-monobank-sdk's number too). The fetch of the
+bank's key (`key_timeout`, 3 s) runs inside the same 3 s, so the waits do not add up: with the
+2 s the claim in the store may take, a delivery reaches its handler or its 503 within the 5 s
+the personal API waits, the shortest of the APIs. Two things come on top: a longer
+`key_timeout` set by the app, and, with relay targets, 2 s for the relay's own record when its
+store hangs. While a `Pending` from `receive` is held longer, the bank's few attempts at the
+next state may all get that 503. A `Pending` holds its event and object for its lease at most,
+since nothing tells one that is slow from one that was lost, and the claim in the store ends
+then too; `Pending::handle` holds them for as long as its handler runs.
 
 The event's lock is always taken before the object's, so two deliveries cannot wait for each
 other. None of it is reached before the signature (business: token and HMAC): a forged
@@ -831,9 +853,11 @@ The places where something can stop:
 | The sender hangs up while the handler runs | The handler goes on; its result is recorded | 503 while the lease holds |
 | The sender of a waiting repeat hangs up | The repeat is given up, nothing claimed | - |
 | The handler outlives its lease | Repeats wait, one run; one `warn` when the lease ends | Claims the event: a second run beside the first. Only a longer lease or a shorter handler prevents it |
-| The handler never ends | Repeats and later states of the object wait for ever, unless `handler_timeout` is set (off by default: stopping a handler at an `await` can leave its work half done) | Runs it after the lease |
+| The handler never ends | Repeats and later states of the object wait for ever (a direct call: 503 after 3 s), unless `handler_timeout` is set (off by default: stopping a handler at an `await` can leave its work half done) | Runs it after the lease |
 | The handler fails or panics (ready routes) | Released; a waiting repeat runs it | The next delivery runs it |
 | The future of `handle` is dropped mid-handler (no task of its own) | The hold ends, the claim stays until its lease ends: 503, then a new run | The same |
+| A `Pending` from `receive` is lost | Its event and object are free again when its lease ends | The same |
+| The worker's runtime ends (actix-web) | Its handlers are cut, and `wait_for_handlers` counts them | A run after the lease |
 | The store does not answer a claim (2 s) | 503, no run. If the store did set the key, 503 until its lease ends | The same |
 | The store does not take a confirm (2 s) | Still 200; remembered, so repeats are duplicates | A second run after the lease |
 | The store does not take a release (2 s) | Still 500; 503 until the lease ends, then a run | The same |
@@ -1555,7 +1579,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   of relayed events is a core `Deduper` (default a `MemoryDeduper`; may share the
   receiver's store) claimed with the event's dedup key prefixed `relay|` and confirmed
   once queued, so a redelivery after a failed handler (`handle`, or `receive` +
-  `release`) is processed but not relayed again. With targets or a relay source, an
+  `release`) is processed but not relayed again. While the record is claimed and not
+  confirmed, the delivery is 503: the one that claimed it may have been cut off before it
+  queued anything (the store set the key, and answered past its 2 s). With targets or a relay source, an
   event whose `statementItem.time` is older than `max_event_age` (24 h) is answered
   200 and neither processed nor relayed (`receive` gives `Delivery::Stale` with the
   event; a type the SDK does not know yet is checked by `data.statementItem.time` or

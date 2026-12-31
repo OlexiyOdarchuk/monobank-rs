@@ -59,10 +59,12 @@ first and gets its result, however long the handler takes; states of one payment
 order (installment) or invoice (acquiring) run one after the other (this orders nothing). An
 event handled but not recorded is remembered (the last 1024). Between processes only the
 deduper's lease holds: 503 (`InProgress`), and a second run once a handler outlives it.
-`ReceiverBuilder::handler_timeout` stops a slow handler (off by default). After the server
-stopped, `Receiver::wait_for_handlers(timeout)` waits for handlers whose sender hung up and
-returns how many still run. While a `Pending` from `receive` lives, do not call `receive` for
-the same event in the same task: it waits.
+`ReceiverBuilder::handler_timeout` stops a slow handler (off by default). Before the program
+ends, `Receiver::wait_for_handlers(timeout)` waits for handlers whose sender hung up and
+returns how many did not finish: with axum after the server stopped, with actix-web between
+`handle.pause()` and `handle.stop(true)`; a relay's `shutdown` comes before both. In a `handle`
+or `receive` you call yourself, a delivery waits for another 3 s at most, then gets
+`InProgress` (503): hold a `Pending` briefly, put slow work on a queue.
 
 <!-- example: monobank/webhook_dedup#deduper -->
 ```rust

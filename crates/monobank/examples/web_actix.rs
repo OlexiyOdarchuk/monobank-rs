@@ -245,6 +245,7 @@ async fn serve(
     limits: StopLimits,
 ) -> std::io::Result<()> {
     let receiver = site.receiver.clone();
+    let payments = site.business.as_ref().map(|both| both.payments.clone());
     let server = HttpServer::new(move || App::new().configure(|config| site.routes(config)))
         // Reading the request's head only: a pull of the relay's API may then wait
         // 25 s, which actix-web does not cut. Nor does it cut a body that comes slowly:
@@ -264,7 +265,18 @@ async fn serve(
             // are answered 503 at once (the spec does not say whether the bank delivers
             // again). The business webhook works as usual until the next step.
             receiver.relay().shutdown(limits.relay).await;
-            // Then the server: it takes no new connections, and requests in flight finish.
+            // Then no new connections, and the handlers: a stopped worker without
+            // connections ends at once, and would cut the handler of a sender whose
+            // connection was reset.
+            handle.pause().await;
+            let handlers = async {
+                receiver.wait_for_handlers(limits.server).await;
+                if let Some(payments) = payments {
+                    payments.wait_for_handlers(limits.server).await;
+                }
+            };
+            let _ = tokio::time::timeout(limits.server, handlers).await;
+            // Then the server: requests in flight finish.
             handle.stop(true).await;
         };
         tokio::select! {
