@@ -26,7 +26,7 @@ pub(crate) const BY_ID: &str = "/api/merchant/split-receiver/get-by-id";
 #[non_exhaustive]
 pub struct SplitReceiver {
     /// The receiver's id (`id`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub id: SplitReceiverId,
     /// Its ЄДРПОУ or tax number (`edrpou`).
     #[serde(
@@ -77,7 +77,7 @@ monobank_core::string_enum! {
 #[non_exhaustive]
 pub struct SplitReceiverDetails {
     /// The receiver's id (`id`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub id: SplitReceiverId,
     /// Its ЄДРПОУ or tax number (`edrpou`).
     #[serde(

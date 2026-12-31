@@ -44,7 +44,7 @@ id_type! {
 #[doc(alias = "MerchantDetailsResponse")]
 pub struct MerchantDetails {
     /// The merchant's id (`merchantId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub merchant_id: MerchantId,
     /// The merchant's name (`merchantName`); `None` if missing or unreadable.
     #[serde(
@@ -156,6 +156,7 @@ pub struct StatementRefund {
     /// The refunded amount in minor units (`amount`).
     pub amount: i64,
     /// Its currency (`ccy`).
+    #[serde(deserialize_with = "crate::answer::currency")]
     pub ccy: Currency,
     /// When it was made (`date`); `None` if missing or unreadable.
     #[serde(
@@ -217,7 +218,11 @@ pub struct StatementSplit {
     pub profit: Option<i64>,
     /// The agent's commission on this part, when the invoice was created with
     /// `agentFeePercent` (`agentFee`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub agent_fee: Option<i64>,
 }
 
@@ -231,7 +236,7 @@ pub struct StatementSplit {
 #[doc(alias = "MerchantStatementItem")]
 pub struct StatementItem {
     /// The invoice that was paid (`invoiceId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub invoice_id: InvoiceId,
     /// Where it is (`status`: `hold`, `processing`, `success`, `failure`).
     #[serde(deserialize_with = "crate::answer::not_blank")]
@@ -264,12 +269,17 @@ pub struct StatementItem {
     pub profit_amount: Option<i64>,
     /// The agent's commission in minor units, when the invoice was created with
     /// `agentFeePercent` (`agentFee`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub agent_fee: Option<i64>,
     /// The receivers of a split payment (`splitReceiverList`).
     #[serde(default, deserialize_with = "crate::answer::null_as_default")]
     pub split_receiver_list: Vec<StatementSplit>,
     /// The currency (`ccy`).
+    #[serde(deserialize_with = "crate::answer::currency")]
     pub ccy: Currency,
     /// The authorization code (`approvalCode`).
     #[serde(
@@ -372,7 +382,7 @@ impl StatementItem {
 #[non_exhaustive]
 pub struct Submerchant {
     /// The terminal's code (`code`), for [`InvoiceRequest::submerchant`](crate::invoice::InvoiceRequest::submerchant).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub code: SubmerchantCode,
     /// The owner's ЄДРПОУ or tax number (`edrpou`); `None` if missing or unreadable.
     #[serde(
@@ -418,7 +428,7 @@ impl fmt::Debug for Submerchant {
 pub struct Employee {
     /// The employee's id in acquiring (`id`), for
     /// [`InvoiceRequest::tips_employee`](crate::invoice::InvoiceRequest::tips_employee).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub id: EmployeeId,
     /// The name the merchant gave the bank (`name`).
     pub name: String,

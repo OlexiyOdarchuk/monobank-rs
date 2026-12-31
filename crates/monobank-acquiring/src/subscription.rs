@@ -196,6 +196,9 @@ impl SubscriptionRequest {
     }
 
     /// Where the buyer goes after paying the first charge (`redirectUrl`).
+    ///
+    /// Written as `scheme://host/path`: `https://shop.ua/paid`, or your app's own
+    /// `myshop://paid`. Without the `//`, or with a space, it is refused before sending.
     pub fn redirect_url(mut self, url: impl Into<String>) -> Self {
         self.redirect_url = Some(url.into());
         self
@@ -222,7 +225,7 @@ impl SubscriptionRequest {
 #[non_exhaustive]
 pub struct CreatedSubscription {
     /// The subscription's id (`subscriptionId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub subscription_id: SubscriptionId,
     /// The page where the buyer pays the first charge (`pageUrl`).
     #[serde(deserialize_with = "crate::answer::not_blank")]
@@ -285,7 +288,7 @@ pub struct SubscriptionWalletData {
     )]
     pub card_token: Option<CardToken>,
     /// The wallet (`walletId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub wallet_id: WalletId,
     /// Where saving the card is (`status`).
     #[serde(deserialize_with = "crate::answer::not_blank")]
@@ -317,7 +320,7 @@ pub struct SubscriptionWalletData {
 #[doc(alias = "SubscriptionStatusResponse")]
 pub struct Subscription {
     /// The subscription's id (`subscriptionId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub subscription_id: SubscriptionId,
     /// Whether it still charges (`status`).
     #[serde(deserialize_with = "crate::answer::not_blank")]
@@ -341,6 +344,7 @@ pub struct Subscription {
     /// [`amount()`](Self::amount).
     pub amount: i64,
     /// The currency (`ccy`).
+    #[serde(deserialize_with = "crate::answer::currency")]
     pub ccy: Currency,
     /// How often it charges (`interval`, such as `1m`); `None` if missing or unreadable.
     #[serde(
@@ -548,6 +552,7 @@ pub struct SubscriptionPayment {
     /// The amount in minor units (`amount`).
     pub amount: i64,
     /// The currency (`ccy`).
+    #[serde(deserialize_with = "crate::answer::currency")]
     pub ccy: Currency,
     /// Where it is (`status`).
     #[serde(deserialize_with = "crate::answer::not_blank")]
@@ -648,7 +653,7 @@ impl SubscriptionListQuery {
 #[non_exhaustive]
 pub struct SubscriptionListItem {
     /// The subscription's id (`subscriptionId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub subscription_id: SubscriptionId,
     /// The amount of a charge in minor units (`amount`).
     pub amount: i64,
@@ -862,7 +867,7 @@ monobank_core::endpoints! {
             .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?)
             .query_opt("limit", query.paging.limit.map(|n| n.to_string()))
             .query_opt("page", query.paging.page.map(|n| n.to_string()));
-        answer::json(api)
+        answer::json_unless(api, |page: &SubscriptionPayments| page.payments.is_empty())
     }
 
     /// A page of the merchant's subscriptions.
@@ -895,7 +900,7 @@ monobank_core::endpoints! {
             .query_opt("page", query.paging.page.map(|n| n.to_string()))
             .query("dateFrom", rfc3339(query.date_from)?)
             .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?);
-        answer::json(api)
+        answer::json_unless(api, |page: &SubscriptionList| page.list.is_empty())
     }
 
     /// Deletes a subscription that has no charges yet (its first payment was never

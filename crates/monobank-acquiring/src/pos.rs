@@ -2,7 +2,7 @@
 //! [`Client::cancel_invoice`] cannot refund it; these calls find it by its RRN.
 
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, Call, HeaderValue, id_type};
+use monobank_core::{ApiRequest, Call, HeaderValue, StatusCode, id_type};
 use serde::{Deserialize, Serialize};
 
 use crate::answer::{self, Object};
@@ -176,7 +176,11 @@ pub struct PosRefund {
     )]
     pub rrn: Option<Rrn>,
     /// Where it is (`status`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub status: Option<PosRefundStatus>,
 }
 
@@ -243,14 +247,16 @@ monobank_core::endpoints! {
         let api = ApiRequest::post(CANCEL)
             .json(request)?
             .header("accept-language", request.language.header())
+            .expect(&[StatusCode::OK, StatusCode::NO_CONTENT])
             .changes_state(
                 "the refund may have started: no call finds it by the RRN, so send no other \
                  until a person has checked",
             );
-        // A 200 with no body is a started refund too: the portal documents no body.
+        // A 200 or 204 with no body is a started refund too: the portal documents no body.
         Call::json(api)
             .map(|body: Option<Started>| body.map(|Started(result)| result).unwrap_or_default())
-            .with_refusals()
+            // It is empty only when the body is.
+            .with_refusals(|_| false)
     }
 
     /// A POS refund of this merchant, by its id, over the last days the bank keeps.

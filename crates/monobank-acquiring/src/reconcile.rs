@@ -145,7 +145,9 @@ pub enum MismatchKind {
 /// If the statement has several rows of one invoice (a failed attempt and then a paid
 /// one), their order does not matter:
 ///
-/// - exact copies of a row count once;
+/// - rows equal in every field count once, if they have a readable `date`; rows without
+///   one are never merged. Two real payments equal in every field, the second of the
+///   `date` included, cannot be told apart from a repeated row;
 /// - a paid row (`success`) explains every `failure`, and a `hold` or `processing` with an
 ///   earlier `date`: those are not compared. One that cannot be shown to be earlier (the
 ///   same `date`, or none) is, so that a person sees it;
@@ -156,6 +158,11 @@ pub enum MismatchKind {
 /// - the refunds of all compared rows are summed. A refund that stands only on an
 ///   explained row is a [`MismatchKind::Refunded`] whatever the sum: the docs do not
 ///   describe such rows.
+///
+/// Two things pass as a match, so look at them yourself if they matter to you: two
+/// different `hold` rows that both agree with your record (it may be two holds), and a
+/// lone `failure` when your record has no status (its amount agrees, but nothing was
+/// paid). Give every record its [`status`](LocalPayment::status).
 ///
 /// The bank settles invoices made in EUR or USD in UAH (see
 /// [`Client::create_invoice`](crate::Client::create_invoice)): record what the bank
@@ -190,7 +197,7 @@ pub fn reconcile(
     for row in statement {
         let Some(mine) = local.get(&row.invoice_id) else {
             let seen = unknown.entry(&row.invoice_id).or_default();
-            if !seen.contains(&row) {
+            if row.date.is_none() || !seen.contains(&row) {
                 seen.push(row);
                 report.only_remote.push(row.clone());
             }
@@ -198,7 +205,7 @@ pub fn reconcile(
         };
         let at = *place.entry(&row.invoice_id).or_insert(invoices.len());
         match invoices.get_mut(at) {
-            Some((_, rows)) if rows.contains(&row) => {}
+            Some((_, rows)) if row.date.is_some() && rows.contains(&row) => {}
             Some((_, rows)) => rows.push(row),
             None => invoices.push((mine, vec![row])),
         }
@@ -759,15 +766,61 @@ mod tests {
         assert_eq!(report.only_remote, rows[..2]);
     }
 
+    /// Nothing tells two such rows from one row twice, so a person looks at them.
+    #[test]
+    fn rows_without_a_date_are_never_merged() {
+        let paid = || part("success", 100, None, &[]);
+        let local = HashMap::from([(
+            id("a"),
+            LocalPayment::new(uah(100)).status(InvoiceStatus::Success),
+        )]);
+        assert!(reconcile(&[paid()], &local).is_clean());
+        let report = reconcile(&[paid(), paid()], &local);
+        let kinds: Vec<_> = report.mismatches.into_iter().map(|m| m.kind).collect();
+        assert_eq!(kinds, [MismatchKind::Extra { remote: uah(100) }]);
+        assert_eq!(
+            reconcile(&[paid(), paid()], &HashMap::new())
+                .only_remote
+                .len(),
+            2
+        );
+        // The refund of each counts.
+        let refunded = || part("success", 100, None, &[50]);
+        let local = HashMap::from([(id("a"), LocalPayment::new(uah(100)).refunded(uah(50)))]);
+        let twice = reconcile(&[refunded(), refunded()], &local).mismatches;
+        let remote = Some(uah(100));
+        let both = MismatchKind::Refunded {
+            local: uah(50),
+            remote,
+        };
+        assert!(twice.iter().any(|m| m.kind == both), "{twice:?}");
+        let failed = || part("failure", 100, None, &[]);
+        assert_eq!(
+            reconcile(&[failed(), failed()], &HashMap::new())
+                .only_remote
+                .len(),
+            2
+        );
+        // Copies with a date count once.
+        let local = HashMap::from([(id("a"), LocalPayment::new(uah(100)))]);
+        let dated = || part("success", 100, Some(1), &[]);
+        assert!(reconcile(&[dated(), dated()], &local).is_clean());
+    }
+
     /// The rule written a second time, another way: nothing is sorted or picked in
     /// passing; each question is asked of all the rows. The differences as a sorted list.
     fn by_the_rule(rows: &[StatementItem], mine: &LocalPayment) -> Vec<String> {
         use std::collections::{BTreeMap, BTreeSet};
 
-        let texts: BTreeSet<String> = rows
+        let written = |row: &StatementItem| serde_json::to_string(row).unwrap();
+        let undated = |row: &&StatementItem| row.date.is_none();
+        let once: BTreeSet<String> = rows
             .iter()
-            .map(|row| serde_json::to_string(row).unwrap())
+            .filter(|row| !undated(row))
+            .map(written)
             .collect();
+        let mut texts: Vec<String> = once.into_iter().collect();
+        texts.extend(rows.iter().filter(undated).map(written));
         let rows: Vec<StatementItem> = texts
             .iter()
             .map(|text| serde_json::from_str(text).unwrap())

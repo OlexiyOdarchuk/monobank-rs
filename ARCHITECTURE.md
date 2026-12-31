@@ -1992,9 +1992,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   does not lose the id of a payment. `src/answer.rs` has the readers.
   An `errCode` in a whole 200 is `Error::Api`: for a write without an answer by
   `Call::empty` (a 204 is a success there too), for the other calls by
-  `Call::with_refusals`, in a body that the model cannot read or that has nothing more; an
-  answer with data or with the id of what was made keeps it.
-  Requests: a basket given without the builder has the builder's checks, a `webHookUrl`,
+  `Call::with_refusals`, when the model cannot read the body or reads nothing in it (no row
+  of a list, even of `[]`; no field of a model of optional fields); an answer with data or
+  with the id of what was made keeps it. An empty text is no data, and 0 is no currency.
+  Requests: a basket given without the builder is refused only for a line that
+  cannot be right (the bank does not say that it compares the lines with the amount), a `webHookUrl`,
   `chargeUrl` or `statusUrl` goes through `ensure_url_as_written`, and an address the
   browser opens (`redirectUrl`, `successUrl`, `failUrl`) too, but may have a fragment or an
   application's own scheme.

@@ -33,7 +33,7 @@ id_type! {
 #[non_exhaustive]
 pub struct T2pTerminal {
     /// The terminal's code (`code`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub code: String,
     /// Its name (`name`).
     #[serde(
@@ -133,7 +133,11 @@ pub struct T2pPayment {
     )]
     pub ccy: Option<String>,
     /// Where it is (`status`). The spec does not require it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub status: Option<T2pStatus>,
     /// The bank's id of the payment (`internalPaymentId`).
     #[serde(

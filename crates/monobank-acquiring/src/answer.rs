@@ -15,10 +15,14 @@ use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Unexpected, 
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use monobank_types::Currency;
+
+use crate::common::CardToken;
 use crate::prelude::*;
 
 /// A model read from a JSON object only. serde's derive also reads a struct from an
 /// array, so `[]` would be a model whose every optional field is missing.
+#[derive(PartialEq)]
 pub(crate) struct Object<T>(pub(crate) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
@@ -75,8 +79,22 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for ObjectVisitor<V> {
 
 /// A call whose answer is a JSON object, `T`; an error of the bank in its place is
 /// [`Error::Api`](crate::Error::Api), never a `T` with nothing in it.
-pub(crate) fn json<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<T> {
-    object(request).with_refusals()
+pub(crate) fn json<T: DeserializeOwned + PartialEq + 'static>(request: ApiRequest) -> Call<T> {
+    json_unless(request, is_like_no_answer)
+}
+
+/// [`json`] for an answer that may say something about nothing (the paging of an empty
+/// list): `says_nothing` tells whether what was asked for is missing.
+pub(crate) fn json_unless<T: DeserializeOwned + 'static>(
+    request: ApiRequest,
+    says_nothing: fn(&T) -> bool,
+) -> Call<T> {
+    object(request).with_refusals(says_nothing)
+}
+
+/// Whether `answer` is what `{}` reads as: nothing of it was there.
+fn is_like_no_answer<T: DeserializeOwned + PartialEq>(answer: &T) -> bool {
+    serde_json::from_str::<Object<T>>("{}").is_ok_and(|Object(nothing)| nothing == *answer)
 }
 
 fn object<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<T> {
@@ -93,12 +111,13 @@ pub(crate) fn of_write<T: DeserializeOwned + 'static>(
 ) -> Call<T> {
     object(request.changes_state(note))
         .with_decode_id(id)
-        .with_refusals()
+        // Its id is always there.
+        .with_refusals(|_| false)
 }
 
 /// The `{"list": [...]}` wrapper of the bank's list answers; a missing or `null` list
 /// is an empty one.
-#[derive(Deserialize)]
+#[derive(PartialEq, Deserialize)]
 #[serde(bound(deserialize = "T: Deserialize<'de>"))]
 pub(crate) struct ListBody<T> {
     #[serde(default = "Vec::new", deserialize_with = "null_as_default")]
@@ -106,7 +125,7 @@ pub(crate) struct ListBody<T> {
 }
 
 /// A call whose answer is a [`ListBody`].
-pub(crate) fn list<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<Vec<T>> {
+pub(crate) fn list<T: DeserializeOwned + PartialEq + 'static>(request: ApiRequest) -> Call<Vec<T>> {
     json(request).map(|body: ListBody<T>| body.list)
 }
 
@@ -120,8 +139,29 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// An id, a status or an address the answer is no use without: an empty or blank one is
+/// An id of the bank: a whole number is taken as its digits; an empty or blank one is
 /// refused, as a missing one is.
+pub(crate) fn id<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    text(deserializer)?.ok_or_else(|| D::Error::custom("an id that is missing or not an id"))
+}
+
+/// [`not_blank`] for a card's token.
+pub(crate) fn card_token<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<CardToken, D::Error> {
+    let token = CardToken::deserialize(deserializer)?;
+    if monobank_core::is_blank(token.expose_secret()) {
+        return Err(D::Error::custom("an empty or blank value"));
+    }
+    Ok(token)
+}
+
+/// A status or an address the answer is no use without: an empty or blank one is refused,
+/// as a missing one is.
 pub(crate) fn not_blank<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -151,21 +191,55 @@ pub(crate) fn date<'de, D: Deserializer<'de>>(
 }
 
 /// A code or a number kept as text (`errCode`, `rrn`): a whole number is taken as its
-/// digits, and anything that is neither is `None`.
+/// digits, and anything that is neither is `None`, as is an empty or blank text.
 pub(crate) fn text<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: From<String>,
 {
     Ok(match Option::<Value>::deserialize(deserializer)? {
-        Some(Value::String(text)) => Some(T::from(text)),
+        Some(Value::String(text)) if !monobank_core::is_blank(&text) => Some(T::from(text)),
         // A fraction, or a number past 64 bits, has already lost digits.
         Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(T::from(n.to_string())),
         _ => None,
     })
 }
 
-/// A field of the type `T`, or `None` for a missing, `null` or unreadable one. Not for
+/// A field of the type `T`, or `None` for a missing, `null` or blank one. An unreadable
+/// one fails the answer: for what decides about money.
+pub(crate) fn optional<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    if is_probing() {
+        return Option::<T>::deserialize(deserializer);
+    }
+    match Option::<Value>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(Value::String(text)) if monobank_core::is_blank(&text) => Ok(None),
+        Some(value) => T::deserialize(value).map(Some).map_err(D::Error::custom),
+    }
+}
+
+/// The currency of an amount. 0 is no currency.
+pub(crate) fn currency<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Currency, D::Error> {
+    let currency = Currency::deserialize(deserializer)?;
+    if currency.numeric() == 0 {
+        return Err(D::Error::custom("0 is not a currency"));
+    }
+    Ok(currency)
+}
+
+/// [`currency`], or `None` for a missing, `null` or blank one and for 0.
+pub(crate) fn optional_currency<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Currency>, D::Error> {
+    let currency: Option<Currency> = optional(deserializer)?;
+    Ok(currency.filter(|currency| currency.numeric() != 0))
+}
+
+/// A field of the type `T`, or `None` for a missing, `null`, blank or unreadable one. Not for
 /// what decides about money: there an unreadable value fails the answer.
 pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
@@ -176,7 +250,9 @@ where
         return Option::<T>::deserialize(deserializer);
     }
     let value = Option::<Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|value| T::deserialize(value).ok()))
+    Ok(value
+        .filter(|value| !value.as_str().is_some_and(monobank_core::is_blank))
+        .and_then(|value| T::deserialize(value).ok()))
 }
 
 /// [`lenient`] for a model inside another (`paymentInfo`): `[]`, which PHP writes for an
@@ -277,7 +353,7 @@ mod tests {
             rrn("18446744073709551615").as_deref(),
             Some("18446744073709551615")
         );
-        assert_eq!(rrn(r#""""#).as_deref(), Some(""));
+        assert_eq!(rrn(r#""""#), None);
         // Digits would be lost.
         for json in ["18446744073709551616", "1.5", "true", "[]", "{}", "null"] {
             assert_eq!(rrn(json), None, "{json}");

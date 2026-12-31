@@ -126,6 +126,11 @@ impl MerchantPaymInfo {
     }
 
     /// Adds a line to the basket (`basketOrder`).
+    ///
+    /// The calls that send it refuse a line that cannot be right: no name, a quantity of
+    /// 0, a negative price, a `total` that is not quantity times price. They do not check
+    /// that the lines add up to the amount, or that a line has a `code`: the bank does not
+    /// say that it refuses either. [`Basket`](crate::basket::Basket) checks both.
     #[must_use]
     pub fn basket_item(mut self, item: BasketItem) -> Self {
         self.basket_order.push(item);
@@ -149,9 +154,9 @@ const MAX_METADATA: usize = 10;
 impl MerchantPaymInfo {
     /// The rules of the spec v2412 that shape the order data: the length of
     /// `destination` and `comment`, the number of `metadata` entries, and each
-    /// discount's value (see [`Discount::check`]); then the basket against the invoice's
-    /// `amount` (see [`basket::check`]).
-    pub(crate) fn check(&self, amount: i64) -> Result<()> {
+    /// discount's value (see [`Discount::check`]); then the lines of the basket (see
+    /// [`basket::check`]).
+    pub(crate) fn check(&self) -> Result<()> {
         let too_long =
             |text: Option<&String>| text.is_some_and(|text| text.chars().count() > MAX_TEXT_CHARS);
         if too_long(self.destination.as_ref()) {
@@ -167,15 +172,15 @@ impl MerchantPaymInfo {
             .iter()
             .chain(self.basket_order.iter().flat_map(|line| &line.discounts))
             .try_for_each(Discount::check)?;
-        Ok(basket::check(self, amount)?)
+        Ok(basket::check(self)?)
     }
 }
 
 /// A line of the basket (`basketOrder[]`).
 ///
-/// `sum` is the price of one unit in minor units of the invoice's currency; the SDK
-/// does not compute `total` or check it against the invoice: give it with
-/// [`total`](Self::total) if you know it.
+/// `sum` is the price of one unit in minor units of the invoice's currency. In lines given
+/// without [`Basket`](crate::basket::Basket) the SDK does not compute `total` or compare
+/// it with the invoice's amount: give it with [`total`](Self::total) if you know it.
 ///
 /// `Debug` hides the name (a name of goods can be a buyer's: an engraving, a ticket) and
 /// the free text of `header` and `footer`, and shows only whether there is an icon.

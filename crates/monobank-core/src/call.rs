@@ -320,12 +320,12 @@ impl<T> Call<T> {
 
     /// The same call, which reads an answer, but a refusal that came whole with a success
     /// status ([`ApiError::is_refusal`](crate::ApiError::is_refusal)) is [`Error::Api`]: a
-    /// body the call cannot read, or one with nothing but `errCode` and `errText`, which a
-    /// model of optional fields would read as an answer without them. An answer that says
-    /// more keeps its data, and a decode error that names what was made
+    /// body the call cannot read, or one with an `errCode` in which `says_nothing` finds no
+    /// data (no row of a list, no field of a model whose every field is optional). An
+    /// answer with data keeps them, and a decode error that names what was made
     /// ([`DecodeError::id`]) stays. [`empty`](Call::empty) needs none of this.
     #[doc(hidden)]
-    pub fn with_refusals(self) -> Self
+    pub fn with_refusals(self, says_nothing: fn(&T) -> bool) -> Self
     where
         T: 'static,
     {
@@ -335,12 +335,17 @@ impl<T> Call<T> {
             request: self.request,
             parse: Box::new(move |answer: &Answer<'_>, now| {
                 let read = parse(answer, now);
-                let may_be_one = match &read {
-                    Ok(_) => is_only_a_refusal(answer.body()),
-                    Err(Error::Decode(error)) => error.id().is_none(),
+                let is_refusal = match &read {
+                    // Nothing was read, so an `errCode` of any shape says why.
+                    Ok(answered) => {
+                        says_nothing(answered) && ApiError::is_refusal(answer.body(), false)
+                    }
+                    Err(Error::Decode(error)) => {
+                        error.id().is_none() && ApiError::is_refusal(answer.body(), true)
+                    }
                     Err(_) => false,
                 };
-                if may_be_one && ApiError::is_refusal(answer.body(), true) {
+                if is_refusal {
                     return Err(Error::Api(refused(answer, now)));
                 }
                 read
@@ -471,12 +476,6 @@ impl Call<Vec<u8>> {
     }
 }
 
-/// Whether `body` is a JSON object of nothing but `errCode` and `errText`.
-fn is_only_a_refusal(body: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body)
-        .is_ok_and(|map| map.keys().all(|key| key == "errCode" || key == "errText"))
-}
-
 /// Reads one JSON value from an answer to `method route`; an empty body is `null`. A
 /// broken character of a text is U+FFFD, so it does not lose the whole answer.
 pub(crate) fn decode_json<T: DeserializeOwned>(
@@ -490,22 +489,25 @@ pub(crate) fn decode_json<T: DeserializeOwned>(
     } else {
         raw
     };
-    serde_json::from_slice(json)
-        .or_else(|source| {
-            // Only once it failed, so a good answer is read once.
-            repaired_text(json)
-                .and_then(|json| serde_json::from_slice(&json).ok())
-                .ok_or(source)
-        })
-        .map_err(|source| {
-            Error::Decode(DecodeError::new(
-                method,
-                route,
-                answer.status(),
-                source,
-                answer.body(),
-            ))
-        })
+    read_json(json).map_err(|source| {
+        Error::Decode(DecodeError::new(
+            method,
+            route,
+            answer.status(),
+            source,
+            answer.body(),
+        ))
+    })
+}
+
+/// Reads `json`, with each broken character of a text as U+FFFD.
+pub(crate) fn read_json<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result<T> {
+    serde_json::from_slice(json).or_else(|source| {
+        // Only once it failed, so a good answer is read once.
+        repaired_text(json)
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .ok_or(source)
+    })
 }
 
 /// `json` with U+FFFD for each byte sequence that is not UTF-8 and each escaped surrogate
@@ -885,16 +887,25 @@ mod tests {
 
         // A model of optional fields would read a refusal as an answer without them.
         let loose = |body: &str| {
-            let call: Call<Loose> = Call::json(ApiRequest::get("/x")).with_refusals();
+            let call: Call<Loose> = Call::json(ApiRequest::get("/x"))
+                .with_refusals(|loose: &Loose| loose.name.is_none());
             call.finish(&answer(200, &h, body.as_bytes()), None)
         };
-        assert!(matches!(loose(both), Err(Error::Api(_))));
+        for body in [
+            both,
+            r#"{"errCode":"NO","errText":"no","name":null}"#,
+            r#"{"errCode":"NO","traceId":"1"}"#,
+        ] {
+            assert!(matches!(loose(body), Err(Error::Api(_))), "{body}");
+        }
         assert_eq!(loose(more).unwrap().name.as_deref(), Some("A"));
         assert_eq!(loose("{}").unwrap(), Loose::default());
 
         // One that needs a field cannot read it; the id of what was made is kept.
         let strict = |body: &str| {
-            let call: Call<Info> = Call::json(post()).with_decode_id("id").with_refusals();
+            let call: Call<Info> = Call::json(post())
+                .with_decode_id("id")
+                .with_refusals(|_| false);
             call.finish(&answer(200, &h, body.as_bytes()), None)
         };
         assert!(matches!(strict(both), Err(Error::Api(_))));

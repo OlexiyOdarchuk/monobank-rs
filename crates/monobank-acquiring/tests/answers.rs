@@ -47,12 +47,8 @@ fn since() -> Timestamp {
 }
 
 /// Reads `body` as the 200 answer to `call`.
-fn read<T>(call: Result<Call<T>>, body: &str) -> Result<T> {
-    let headers = Headers::new();
-    call.unwrap().finish(
-        &Answer::new(StatusCode::OK, &headers, body.as_bytes()),
-        None,
-    )
+fn read<T>(call: Result<Call<T>>, body: impl AsRef<[u8]>) -> Result<T> {
+    answered(call, 200, body)
 }
 
 fn refused<T: Debug>(call: Result<Call<T>>, body: &str) -> DecodeError {
@@ -465,11 +461,14 @@ fn a_wrong_basket_or_address_is_refused_before_sending() {
         )
     };
     let subscription = || SubscriptionRequest::new(uah(9900), Interval::months(1));
-    assert!(calls::create_invoice(&invoice().merchant_paym_info(order(2100))).is_ok());
+    // Only `Basket` compares the lines with the amount.
+    for sum in [2100, 2000] {
+        assert!(calls::create_invoice(&invoice().merchant_paym_info(order(sum))).is_ok());
+    }
     let refused: [Option<Error>; 3] = [
-        calls::create_invoice(&invoice().merchant_paym_info(order(2000))).err(),
-        calls::payment_direct(&direct().merchant_paym_info(order(2000))).err(),
-        calls::wallet_payment(&by_token().merchant_paym_info(order(2000))).err(),
+        calls::create_invoice(&invoice().merchant_paym_info(order(-1))).err(),
+        calls::payment_direct(&direct().merchant_paym_info(order(-1))).err(),
+        calls::wallet_payment(&by_token().merchant_paym_info(order(-1))).err(),
     ];
     for error in refused {
         assert!(matches!(error, Some(Error::InvalidRequest(_))), "{error:?}");
@@ -536,11 +535,11 @@ fn a_wrong_basket_or_address_is_refused_before_sending() {
     assert!(calls::create_invoice(&invoice().redirect_url("myshop://paid")).is_ok());
 }
 
-fn answered<T>(call: Result<Call<T>>, status: u16, body: &str) -> Result<T> {
+fn answered<T>(call: Result<Call<T>>, status: u16, body: impl AsRef<[u8]>) -> Result<T> {
     let headers = Headers::new();
     let status = StatusCode::from_u16(status).unwrap();
     call.unwrap()
-        .finish(&Answer::new(status, &headers, body.as_bytes()), None)
+        .finish(&Answer::new(status, &headers, body.as_ref()), None)
 }
 
 /// Every call that changes something and has no answer body, with a word of its note.
@@ -577,6 +576,7 @@ fn a_refusal_in_a_success_status_is_an_error_for_calls_without_an_answer() {
         r#"{"errCode":"NOT_FOUND","errText":"no such thing"}"#,
         r#"{"errCode":"NOT_FOUND"}"#,
         r#"{"errCode":"NOT_FOUND","other":1}"#,
+        BROKEN_TEXT,
     ] {
         for (call, note) in without_an_answer() {
             let Err(Error::Api(error)) = answered(call, 200, body) else {
@@ -592,28 +592,92 @@ fn a_refusal_in_a_success_status_is_an_error_for_calls_without_an_answer() {
     }
 }
 
+/// A refusal whose text has half of a surrogate pair, which is not valid JSON.
+const BROKEN_TEXT: &str = r#"{"errCode":"NOT_FOUND","errText":"no \ud83d"}"#;
+
 /// The same body in place of an answer that is read: never an empty list, never a refund
 /// whose every field is missing. An answer that says more than the code keeps its data.
 #[test]
 fn a_refusal_in_place_of_an_answer_is_an_error() {
-    fn check<T: Debug>(call: Result<Call<T>>) {
-        let body = r#"{"errCode":"INTERNAL_ERROR","errText":"later"}"#;
-        match read(call, body) {
-            Err(Error::Api(error)) => assert_eq!(error.code(), Some("INTERNAL_ERROR")),
-            other => panic!("{other:?}"),
+    fn check<T: Debug>(call: impl Fn() -> Result<Call<T>>) {
+        let mut bodies: Vec<Vec<u8>> = [
+            r#"{"errCode":"NOT_FOUND","errText":"later"}"#,
+            r#"{"errCode":"NOT_FOUND"}"#,
+            r#"{"errCode":"NOT_FOUND","errText":"no","traceId":"1"}"#,
+            BROKEN_TEXT,
+        ]
+        .iter()
+        .map(|body| body.as_bytes().to_vec())
+        .collect();
+        bodies.push(b"{\"errCode\":\"NOT_FOUND\",\"errText\":\"no \xff\"}".to_vec());
+        for name in ["list", "payments", "checks", "wallet", "status", "amount"] {
+            let body = format!(r#"{{"errCode":"NOT_FOUND","errText":"no","{name}":null}}"#);
+            bodies.push(body.into_bytes());
+        }
+        for body in bodies {
+            let shown = String::from_utf8_lossy(&body).into_owned();
+            match read(call(), body) {
+                Err(Error::Api(error)) => assert_eq!(error.code(), Some("NOT_FOUND"), "{shown}"),
+                other => panic!("{shown}: {other:?}"),
+            }
         }
     }
-    check(calls::statement(&StatementQuery::since(since())));
-    check(calls::submerchants());
-    check(calls::fiscal_checks(&id()));
-    check(calls::subscriptions(&SubscriptionListQuery::new(since())));
-    check(calls::pos_cancel_status(&CancelRef::new("c")));
-    check(calls::t2p_payment_status(&ExternalPaymentId::new("e")));
-    check(calls::pos_cancel(&PosCancelRequest::new(Rrn::new("1"), 1)));
-    check(calls::cancel_invoice(&CancelRequest::full(id())));
-    check(calls::send_receipt(&id(), &Email::new("a@b.c")));
-    check(create());
-    check(direct());
+    let subscription = SubscriptionId::new("s2_x");
+    let charges = SubscriptionPaymentsQuery::new(subscription, since());
+    check(|| calls::statement(&StatementQuery::since(since())));
+    check(calls::submerchants);
+    check(calls::qr_list);
+    check(calls::split_receivers);
+    check(calls::t2p_terminals);
+    check(calls::monopay_keys);
+    check(calls::merchant_details);
+    check(|| calls::wallet(&WalletId::new("w")));
+    check(|| calls::fiscal_checks(&id()));
+    check(|| calls::subscriptions(&SubscriptionListQuery::new(since())));
+    check(|| calls::subscription_payments(&charges));
+    check(|| calls::pos_cancel_status(&CancelRef::new("c")));
+    check(|| calls::t2p_payment_status(&ExternalPaymentId::new("e")));
+    check(|| calls::pos_cancel(&PosCancelRequest::new(Rrn::new("1"), 1)));
+    check(|| calls::cancel_invoice(&CancelRequest::full(id())));
+    check(|| calls::send_receipt(&id(), &Email::new("a@b.c")));
+    check(create);
+    check(direct);
+
+    // An empty list beside a code is not "nothing there" either, whatever else is said.
+    fn empty<T: Debug>(call: Result<Call<T>>, body: &str) {
+        assert!(matches!(read(call, body), Err(Error::Api(_))), "{body}");
+    }
+    empty(
+        calls::statement(&StatementQuery::since(since())),
+        r#"{"errCode":"X","list":[]}"#,
+    );
+    empty(
+        calls::fiscal_checks(&id()),
+        r#"{"errCode":"X","checks":[],"traceId":"1"}"#,
+    );
+    empty(
+        calls::subscriptions(&SubscriptionListQuery::new(since())),
+        r#"{"errCode":"X","list":[],"pagination":{"totalPages":0}}"#,
+    );
+    empty(
+        calls::subscription_payments(&charges),
+        r#"{"errCode":"X","payments":null,"pagination":{"totalPages":3}}"#,
+    );
+    empty(
+        calls::t2p_payment_status(&ExternalPaymentId::new("e")),
+        r#"{"errCode":"X","status":"","bank":" "}"#,
+    );
+    // Without a code an empty answer is what it says, and with data it keeps them.
+    for body in [r#"{"list":[]}"#, r#"{"errCode":"","list":null}"#] {
+        let rows = read(calls::statement(&StatementQuery::since(since())), body).unwrap();
+        assert!(rows.is_empty());
+    }
+    let payment = read(
+        calls::t2p_payment_status(&ExternalPaymentId::new("e")),
+        r#"{"errCode":"X","errText":"no","status":"rejected"}"#,
+    )
+    .unwrap();
+    assert!(payment.status.is_some());
 
     let failed = r#"{"invoiceId":"p2_x","status":"failure","amount":1,"ccy":980,
         "errCode":"59","errText":"declined"}"#;
@@ -622,4 +686,86 @@ fn a_refusal_in_place_of_an_answer_is_an_error() {
     // Something was made: its id counts more than the code.
     let made = r#"{"invoiceId":"p2_x","errCode":"59","errText":"declined"}"#;
     assert_eq!(refused(direct(), made).id(), Some("p2_x"));
+}
+
+/// The bank's id is kept whatever else is odd in the answer (a number is one too).
+#[test]
+fn the_id_of_what_was_made_survives_an_odd_answer() {
+    for (body, made) in [
+        (r#"{"invoiceId":123}"#, "123"),
+        (r#"{"invoiceId":123,"errCode":"59","errText":"no"}"#, "123"),
+        (r#"{"invoiceId":"p2.x"}"#, "p2.x"),
+        (r#"{"invoiceId":"p2_x","text":"\ud83d"}"#, "p2_x"),
+    ] {
+        assert_eq!(refused(direct(), body).id(), Some(made), "{body}");
+        assert_eq!(refused(create(), body).id(), Some(made), "{body}");
+    }
+    let created = read(create(), r#"{"invoiceId":123,"pageUrl":"https://pay"}"#).unwrap();
+    assert_eq!(created.invoice_id, InvoiceId::new("123"));
+}
+
+#[test]
+fn a_204_is_a_started_pos_refund() {
+    let call = calls::pos_cancel(&PosCancelRequest::new(Rrn::new("1"), 1));
+    assert_eq!(answered(call, 204, "").unwrap().status, None);
+}
+
+/// Item 6 of the review: what is empty is missing, and 0 is no currency.
+#[test]
+fn an_empty_text_and_a_zero_currency_are_no_data() {
+    let paid = read(
+        direct(),
+        r#"{"invoiceId":"i","status":"processing","tdsUrl":"","amount":1,"ccy":0}"#,
+    )
+    .unwrap();
+    assert_eq!((paid.tds_url.as_deref(), paid.ccy), (None, None));
+    let created = read(
+        create(),
+        r#"{"invoiceId":"i","pageUrl":"https://pay","appUrl":" "}"#,
+    )
+    .unwrap();
+    assert_eq!(created.app_url, None);
+    let invoice = |more: &str, ccy: &str| {
+        read(
+            calls::invoice_status(&id()),
+            format!(r#"{{"invoiceId":"i","status":"success","amount":1,"ccy":{ccy}{more}}}"#),
+        )
+    };
+    assert!(invoice("", "980").is_ok());
+    assert!(matches!(invoice("", "0"), Err(Error::Decode(_))));
+    let wallet = r#","walletData":{"walletId":"w","status":"created","cardToken":""}"#;
+    let saved = invoice(wallet, "980").unwrap().wallet_data.unwrap();
+    assert_eq!(saved.card_token, None);
+    let refund = r#","cancelList":[{"status":"success","amount":1,"ccy":0}]"#;
+    assert_eq!(invoice(refund, "980").unwrap().cancel_list[0].ccy, None);
+    let info = r#","paymentInfo":{"rrn":"1","fee":"x","agentFee":[]}"#;
+    let info = invoice(info, "980").unwrap().payment_info.unwrap();
+    assert_eq!(
+        (info.rrn, info.fee, info.agent_fee),
+        (Some(Rrn::new("1")), None, None)
+    );
+
+    let row = r#"{"list":[{"invoiceId":"i","status":"success","amount":1,"ccy":0}]}"#;
+    refused(calls::statement(&StatementQuery::since(since())), row);
+    let charge = r#"{"payments":[{"amount":1,"ccy":0,"status":"success"}]}"#;
+    let query = SubscriptionPaymentsQuery::new(SubscriptionId::new("s"), since());
+    refused(calls::subscription_payments(&query), charge);
+
+    for token in ["\"\"", "\" \"", "null"] {
+        let body =
+            format!(r#"{{"wallet":[{{"cardToken":{token},"maskedPan":"444403******1902"}}]}}"#);
+        refused(calls::wallet(&WalletId::new("w")), &body);
+    }
+    let payment = calls::t2p_payment_status(&ExternalPaymentId::new("e"));
+    let payment = read(payment, r#"{"amount":1,"status":"","paymentType":" "}"#).unwrap();
+    assert_eq!((payment.status, payment.payment_type), (None, None));
+    let refund = calls::pos_cancel_status(&CancelRef::new("c"));
+    assert_eq!(
+        read(refund, r#"{"amount":1,"status":""}"#).unwrap().status,
+        None
+    );
+    refused(
+        calls::fiscal_checks(&id()),
+        r#"{"checks":[{"id":"c","type":"sale","status":""}]}"#,
+    );
 }

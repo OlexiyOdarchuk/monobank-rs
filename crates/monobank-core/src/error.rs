@@ -324,8 +324,8 @@ impl DecodeError {
 
     /// Keeps the id of what the call made or changed, for [`id`](Self::id) and the
     /// error's text: `field` of the answer's top level, if it is there and looks like an
-    /// id (ASCII letters, digits, `-` and `_`, at most 64). Only for the bank's own ids,
-    /// never for a credential or personal data.
+    /// id (ASCII letters, digits, `-`, `_` and `.`, at most 64; a whole number is taken as
+    /// its digits). Only for the bank's own ids, never for a credential or personal data.
     #[doc(hidden)]
     #[must_use]
     pub fn with_id_from(mut self, field: &'static str, body: &[u8]) -> Self {
@@ -333,14 +333,18 @@ impl DecodeError {
             (1..=64).contains(&text.len())
                 && text
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         };
-        self.0.id = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body)
-            .ok()
-            .and_then(|mut answer| match answer.remove(field) {
-                Some(serde_json::Value::String(id)) if is_id(&id) => Some((field, id)),
+        let answer: Option<serde_json::Map<String, serde_json::Value>> =
+            crate::call::read_json(body).ok();
+        self.0.id = answer
+            .and_then(|mut answer| match answer.remove(field)? {
+                serde_json::Value::String(id) => Some(id),
+                serde_json::Value::Number(id) if id.is_i64() || id.is_u64() => Some(id.to_string()),
                 _ => None,
-            });
+            })
+            .filter(|id| is_id(id))
+            .map(|id| (field, id));
         self
     }
 
@@ -1234,13 +1238,21 @@ mod tests {
             "{e}"
         );
         assert!(!format!("{e} {e:?}").contains("Петро"), "{e:?}");
+        for (body, id) in [
+            (r#"{"invoiceId":5}"#, "5"),
+            (r#"{"invoiceId":"p2.x"}"#, "p2.x"),
+            // Half of a surrogate pair elsewhere.
+            (r#"{"invoiceId":"p2","name":"\ud83d"}"#, "p2"),
+        ] {
+            assert_eq!(error(body).id(), Some(id), "{body}");
+        }
         let long = format!(r#"{{"invoiceId":"{}"}}"#, "a".repeat(65));
         for body in [
             "",
             "[]",
             "{}",
             r#"{"invoiceId":""}"#,
-            r#"{"invoiceId":5}"#,
+            r#"{"invoiceId":1.5}"#,
             r#"{"invoiceId":"a b"}"#,
             r#"{"invoiceId":"a\nb"}"#,
             r#"{"other":"p2"}"#,

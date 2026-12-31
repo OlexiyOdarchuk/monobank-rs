@@ -106,6 +106,11 @@ impl<R: PageRow> PageWalk<R> {
             return Ok(Vec::new());
         };
         let (rows, pagination) = answer.into_parts();
+        if let Some(current) = pagination.and_then(|p| p.current_page)
+            && current != u64::from(page)
+        {
+            return Err(self.unexpected("another page than the one asked for"));
+        }
         self.total = pagination.and_then(|p| p.total_pages).or(self.total);
         let Some(total) = self.total else {
             if rows.is_empty() {
@@ -328,6 +333,29 @@ mod tests {
         // The page number is not followed.
         let pages = (0..3).map(|_| page(&["a"], Some(1000))).collect();
         assert_eq!(walk(1, pages), (ids(&["a"]), true, vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn another_page_than_the_one_asked_for_is_an_error() {
+        let page = |id: &str, current: Option<u64>, total: u64| -> SubscriptionList {
+            serde_json::from_value(serde_json::json!({
+                "list": [{"subscriptionId": id, "amount": 1, "status": "active"}],
+                "pagination": {"totalPages": total, "currentPage": current},
+            }))
+            .unwrap()
+        };
+        let good = vec![page("a", Some(1), 2), page("b", Some(2), 2)];
+        assert_eq!(walk(1, good), (ids(&["a", "b"]), false, vec![1, 2]));
+        // The bank gives the first page again: not the end of the list.
+        let same = vec![page("a", Some(1), 2), page("a", Some(1), 2)];
+        assert_eq!(walk(1, same), (ids(&["a"]), true, vec![1, 2]));
+        assert_eq!(
+            walk(2, vec![page("a", Some(1), 2)]),
+            (vec![], true, vec![2])
+        );
+        // Not given: nothing to compare.
+        let silent = vec![page("a", None, 2), page("b", None, 2)];
+        assert_eq!(walk(1, silent), (ids(&["a", "b"]), false, vec![1, 2]));
     }
 
     #[test]

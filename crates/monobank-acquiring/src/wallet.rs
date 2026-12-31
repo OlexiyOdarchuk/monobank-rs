@@ -41,6 +41,7 @@ pub(crate) const PAYMENT: &str = "/api/merchant/wallet/payment";
 #[doc(alias = "WalletItem")]
 pub struct WalletCard {
     /// The card's token (`cardToken`).
+    #[serde(deserialize_with = "crate::answer::card_token")]
     pub card_token: CardToken,
     /// The masked card number (`maskedPan`).
     #[serde(deserialize_with = "crate::answer::not_blank")]
@@ -54,7 +55,7 @@ pub struct WalletCard {
     pub country: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(PartialEq, Deserialize)]
 pub(crate) struct WalletBody {
     #[serde(deserialize_with = "crate::answer::null_as_default")]
     wallet: Vec<WalletCard>,
@@ -154,6 +155,9 @@ impl WalletPaymentRequest {
     }
 
     /// Where the buyer goes after 3-D Secure (`redirectUrl`).
+    ///
+    /// Written as `scheme://host/path`: `https://shop.ua/paid`, or your app's own
+    /// `myshop://paid`. Without the `//`, or with a space, it is refused before sending.
     pub fn redirect_url(mut self, url: impl Into<String>) -> Self {
         self.redirect_url = Some(url.into());
         self
@@ -301,7 +305,7 @@ monobank_core::endpoints! {
     ///   `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is blank,
     ///   the amount is 0 or less, the payment type is `verification` (the bank takes
-    ///   `debit` and `hold` here), order data against the spec v2412, a wrong basket or
+    ///   `debit` and `hold` here), order data against the spec v2412, a wrong basket line or
     ///   address (as for [`create_invoice`](Self::create_invoice)), or the client is in
     ///   test mode and the basket has a split receiver; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
@@ -317,7 +321,7 @@ monobank_core::endpoints! {
         require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
         if let Some(info) = &request.merchant_paym_info {
-            info.check(request.amount.minor())?;
+            info.check()?;
         }
         check_return_url(request.redirect_url.as_deref(), "redirectUrl")?;
         check_url(request.webhook_url.as_deref(), "webHookUrl")?;

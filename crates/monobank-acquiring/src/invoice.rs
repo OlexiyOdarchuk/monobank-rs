@@ -230,6 +230,9 @@ impl InvoiceRequest {
     }
 
     /// Where the buyer's browser goes after the payment, success or not (`redirectUrl`).
+    ///
+    /// Written as `scheme://host/path`: `https://shop.ua/paid`, or your app's own
+    /// `myshop://paid`. Without the `//`, or with a space, it is refused before sending.
     pub fn redirect_url(mut self, url: impl Into<String>) -> Self {
         self.redirect_url = Some(url.into());
         self
@@ -341,7 +344,7 @@ impl InvoiceRequest {
 #[doc(alias = "InvoiceCreateResponse")]
 pub struct CreatedInvoice {
     /// The invoice's id (`invoiceId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub invoice_id: InvoiceId,
     /// The payment page to send the buyer to (`pageUrl`).
     #[serde(deserialize_with = "crate::answer::not_blank")]
@@ -461,7 +464,11 @@ pub struct PaymentInfo {
     )]
     pub payment_method: Option<PaymentMethod>,
     /// The acquiring fee in minor units (`fee`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub fee: Option<i64>,
     /// The country of the card's bank, ISO 3166-1 numeric (`country`, `"804"`).
     #[serde(
@@ -471,7 +478,11 @@ pub struct PaymentInfo {
     )]
     pub country: Option<String>,
     /// The agent's fee in minor units (`agentFee`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub agent_fee: Option<i64>,
 }
 
@@ -503,7 +514,11 @@ pub struct CancelOperation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<i64>,
     /// Its currency (`ccy`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::optional_currency",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub ccy: Option<Currency>,
     /// When the refund was asked for (`createdDate`); `None` if missing or unreadable.
     #[serde(
@@ -593,7 +608,7 @@ pub struct WalletData {
     pub card_token: Option<CardToken>,
     /// The wallet (`walletId`): keep this one once [`status`](Self::status) is
     /// `created`, not the one you sent.
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub wallet_id: WalletId,
     /// Where saving the card is (`status`).
     #[serde(deserialize_with = "crate::answer::not_blank")]
@@ -633,7 +648,7 @@ pub struct TipsInfo {
 #[doc(alias = "InvoiceStatusResponse")]
 pub struct Invoice {
     /// The invoice's id (`invoiceId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub invoice_id: InvoiceId,
     /// Where the invoice is (`status`).
     #[serde(deserialize_with = "crate::answer::not_blank")]
@@ -657,6 +672,7 @@ pub struct Invoice {
     pub amount: i64,
     /// The currency (`ccy`). For an invoice made in EUR or USD the amounts here are
     /// in UAH, as the bank settles it (see [`Client::create_invoice`]).
+    #[serde(deserialize_with = "crate::answer::currency")]
     pub ccy: Currency,
     /// The amount after payment and refunds, in minor units (`finalAmount`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1061,6 +1077,9 @@ impl DirectPaymentRequest {
 
     /// Where the buyer goes after 3-D Secure (`redirectUrl`); required with
     /// [`InitiationKind::Client`] (the SDK refuses the payment without it).
+    ///
+    /// Written as `scheme://host/path`: `https://shop.ua/paid`, or your app's own
+    /// `myshop://paid`. Without the `//`, or with a space, it is refused before sending.
     pub fn redirect_url(mut self, url: impl Into<String>) -> Self {
         self.redirect_url = Some(url.into());
         self
@@ -1127,7 +1146,7 @@ monobank_core::string_enum! {
 #[doc(alias = "MerchantWalletPaymentResponse")]
 pub struct PaymentResult {
     /// The invoice of the payment (`invoiceId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub invoice_id: InvoiceId,
     /// A 3-D Secure page to send the buyer to (`tdsUrl`), when the bank needs it.
     #[serde(
@@ -1628,11 +1647,13 @@ monobank_core::string_enum! {
 #[non_exhaustive]
 pub struct FiscalCheck {
     /// The check's id (`id`).
+    #[serde(deserialize_with = "crate::answer::id")]
     pub id: String,
     /// Sale or return (`type`).
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "crate::answer::not_blank")]
     pub kind: FiscalCheckType,
     /// Where it is (`status`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub status: FiscalCheckStatus,
     /// Why, for people (`statusDescription`).
     #[serde(
@@ -1724,6 +1745,7 @@ fn check_verification_saves_the_card(
 }
 
 /// A [`Receipt`] whose PDF is there: what is asked for when no letter is.
+#[derive(PartialEq)]
 pub(crate) struct ReceiptWithFile(Receipt);
 
 impl<'de> Deserialize<'de> for ReceiptWithFile {
@@ -1738,7 +1760,7 @@ impl<'de> Deserialize<'de> for ReceiptWithFile {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(PartialEq, Deserialize)]
 pub(crate) struct FiscalChecks {
     #[serde(default, deserialize_with = "crate::answer::null_as_default")]
     checks: Vec<FiscalCheck>,
@@ -1802,9 +1824,9 @@ monobank_core::endpoints! {
     ///   not know); a verification without `saveCardData.saveCard: true`; order data
     ///   against the spec v2412 (a `destination` or `comment` over 280 characters, more
     ///   than 10 `metadata` entries, a discount `value` under 0.01 or with more than two
-    ///   decimals, or a `VALUE` discount that is not whole kopiykas); a basket with a wrong
-    ///   line or lines that do not add up to the amount, checked as
-    ///   [`Basket::build`](crate::basket::Basket::build) does; an address that is not a
+    ///   decimals, or a `VALUE` discount that is not whole kopiykas); a line of the
+    ///   basket that cannot be right (see
+    ///   [`basket_item`](crate::order::MerchantPaymInfo::basket_item)); an address that is not a
     ///   URL or that a parser reads another way than it is written; the token cannot be
     ///   sent; or the client is in test mode and the basket has a split receiver; nothing
     ///   was sent. The amount checks match go-monobank-sdk: the bank refuses such
@@ -1842,7 +1864,7 @@ monobank_core::endpoints! {
             request.save_card_data.as_ref(),
         )?;
         if let Some(info) = &request.merchant_paym_info {
-            info.check(request.amount)?;
+            info.check()?;
         }
         check_return_url(request.redirect_url.as_deref(), "redirectUrl")?;
         check_return_url(request.success_url.as_deref(), "successUrl")?;
@@ -2036,9 +2058,9 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
     ///   less, the payment type is `verification` (the bank takes `debit` and `hold`
     ///   here), [`InitiationKind::Client`] without a redirect URL, order data against
-    ///   the spec v2412, a wrong basket or address (as for
-    ///   [`create_invoice`](Self::create_invoice)), the token cannot be sent, or the client is in test mode and the basket has a split
-    ///   receiver; nothing was sent.
+    ///   the spec v2412, a wrong basket line or address (as for
+    ///   [`create_invoice`](Self::create_invoice)), the token cannot be sent, or the
+    ///   client is in test mode and the basket has a split receiver; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -2052,7 +2074,7 @@ monobank_core::endpoints! {
         require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
         if let Some(info) = &request.merchant_paym_info {
-            info.check(request.amount.minor())?;
+            info.check()?;
         }
         // Compared by value, so `Unknown("client")` is checked as `client`.
         let by_client = request

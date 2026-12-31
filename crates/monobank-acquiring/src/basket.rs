@@ -116,54 +116,33 @@ impl Basket {
     }
 }
 
-/// [`Basket::build`]'s checks for the lines of an order made without it. No line at all
-/// is an order without a basket. Nothing is filled in: a line without a `total` may be
-/// rounded either way, so the amount must lie between the two sums. An amount of 0 (a
-/// card check) is not compared.
-pub(crate) fn check(info: &MerchantPaymInfo, amount: i64) -> Result<(), BasketError> {
-    let lines = &info.basket_order;
-    let (mut least, mut most) = (0_i128, 0_i128);
-    for (index, item) in lines.iter().enumerate() {
-        let total = line_total(item).map_err(|problem| BasketError::new(Some(index), problem))?;
-        least += item.total.map_or(total.floor, i128::from);
-        most += item.total.map_or(total.ceil, i128::from);
+/// The checks for the lines of an order made without [`Basket`]: only what cannot be
+/// right (no name, no quantity, a negative price, a `total` that is not the line's). The
+/// bank does not say that it refuses a blank `code` or lines that do not add up to the
+/// amount, so only the builder checks those.
+pub(crate) fn check(info: &MerchantPaymInfo) -> Result<(), BasketError> {
+    for (index, item) in info.basket_order.iter().enumerate() {
+        line_total(item).map_err(|problem| BasketError::new(Some(index), problem))?;
     }
-    let discounted =
-        !info.discounts.is_empty() || lines.iter().any(|item| !item.discounts.is_empty());
-    let amount_i128 = i128::from(amount);
-    if lines.is_empty() || discounted || amount == 0 || (least..=most).contains(&amount_i128) {
-        return Ok(());
-    }
-    let lines = if amount_i128 < least { least } else { most };
-    Err(BasketError::new(
-        None,
-        BasketProblem::AmountMismatch { lines, amount },
-    ))
+    Ok(())
 }
 
-/// Checks one line and fills in its total.
+/// Checks one line of the builder and fills in its total.
 fn checked_line(mut item: BasketItem) -> Result<BasketItem, BasketProblem> {
     let total = line_total(&item)?;
+    if item.code.trim().is_empty() {
+        return Err(BasketProblem::NoCode);
+    }
     if item.total.is_none() {
-        item.total = Some(total.half_up);
+        item.total = Some(total);
     }
     Ok(item)
 }
 
-/// `qty × sum` of a line, rounded each way.
-struct LineTotal {
-    floor: i128,
-    ceil: i128,
-    half_up: i64,
-}
-
-/// Checks one line, its own `total` included.
-fn line_total(item: &BasketItem) -> Result<LineTotal, BasketProblem> {
+/// Checks one line, its own `total` included, and gives `qty × sum`, rounded half up.
+fn line_total(item: &BasketItem) -> Result<i64, BasketProblem> {
     if item.name.trim().is_empty() {
         return Err(BasketProblem::NoName);
-    }
-    if item.code.trim().is_empty() {
-        return Err(BasketProblem::NoCode);
     }
     if item.qty.is_zero() {
         return Err(BasketProblem::ZeroQuantity);
@@ -181,15 +160,10 @@ fn line_total(item: &BasketItem) -> Result<LineTotal, BasketProblem> {
     {
         return Err(BasketProblem::WrongTotal);
     }
-    let half_up = i64::try_from((exact + 500) / 1000).map_err(|_| BasketProblem::TooLarge)?;
-    Ok(LineTotal {
-        floor,
-        ceil,
-        half_up,
-    })
+    i64::try_from((exact + 500) / 1000).map_err(|_| BasketProblem::TooLarge)
 }
 
-/// Why [`Basket::build`] refused a basket.
+/// Why [`Basket::build`], or a call given lines without it, refused a basket.
 ///
 /// `Display` names the line by its place (from 0) and the problem, never a sum, name,
 /// code or anything else from the basket. The sums of an amount that does not match are
@@ -444,71 +418,36 @@ mod tests {
         assert!(Basket::new().item(item).build(uah(3990)).is_ok());
     }
 
+    /// Only what cannot be right: the bank does not say that it compares the lines with
+    /// the amount, or that it needs a `code`.
     #[test]
-    fn lines_given_without_the_builder_are_checked_alike() {
+    fn lines_given_without_the_builder_are_checked_only_for_what_cannot_be_right() {
         let order = |lines: Vec<BasketItem>| {
             let mut info = MerchantPaymInfo::new();
             info.basket_order = lines;
             info
         };
-        let refused = |info: &MerchantPaymInfo, amount| {
-            let error = check(info, amount).unwrap_err();
-            (error.line(), error.problem().clone())
-        };
-        assert_eq!(check(&order(vec![]), 4200), Ok(()));
-        let good = order(vec![line("2", 2100), line("1", 0)]);
-        assert_eq!(check(&good, 4200), Ok(()));
-        // A card check takes no money, whatever it is for.
-        assert_eq!(check(&good, 0), Ok(()));
-        for amount in [4199, 4201] {
-            let lines = 4200;
-            assert_eq!(
-                refused(&good, amount),
-                (None, BasketProblem::AmountMismatch { lines, amount })
-            );
+        let no_code = BasketItem::new("n", Decimal::from(1), 1, " ");
+        for good in [
+            vec![],
+            vec![line("2", 2100), line("1", 0)],
+            vec![line("0.285", 100).total(28), line("0.285", 100).total(29)],
+            vec![no_code],
+        ] {
+            assert_eq!(check(&order(good)), Ok(()));
         }
         for (bad, problem) in [
             (
                 BasketItem::new(" ", Decimal::from(1), 1, "c"),
                 BasketProblem::NoName,
             ),
-            (
-                BasketItem::new("n", Decimal::from(1), 1, " "),
-                BasketProblem::NoCode,
-            ),
             (line("0", 1), BasketProblem::ZeroQuantity),
             (line("1", -1), BasketProblem::NegativePrice),
             (line("2", 2100).total(4201), BasketProblem::WrongTotal),
         ] {
-            assert_eq!(
-                refused(&order(vec![line("1", 1), bad]), 2),
-                (Some(1), problem)
-            );
+            let error = check(&order(vec![line("1", 1), bad])).unwrap_err();
+            assert_eq!((error.line(), error.problem()), (Some(1), &problem));
         }
-        // 0.285 × 100 = 28.5, twice: 56 to 58, unless the line says which.
-        let half = || line("0.285", 100);
-        for (amount, fits) in [(55, false), (56, true), (57, true), (58, true), (59, false)] {
-            assert_eq!(
-                check(&order(vec![half(), half()]), amount).is_ok(),
-                fits,
-                "{amount}"
-            );
-        }
-        let said = order(vec![half().total(28), half().total(28)]);
-        assert!(check(&said, 56).is_ok() && check(&said, 57).is_err());
-        // What a discount does to the amount is left open.
-        let discount = Discount::new(
-            DiscountType::Discount,
-            DiscountMode::Percent,
-            "5".parse().unwrap(),
-        );
-        let mut whole = good;
-        whole.discounts.push(discount.clone());
-        assert_eq!(check(&whole, 3990), Ok(()));
-        assert_eq!(
-            check(&order(vec![line("2", 2100).discount(discount)]), 3990),
-            Ok(())
-        );
     }
 
     proptest! {
@@ -525,12 +464,7 @@ mod tests {
                 .iter()
                 .map(|(qty, sum)| (i64::from(*qty) * sum + 500) / 1000)
                 .sum();
-            let mut info = basket.build(uah(amount)).unwrap();
-            prop_assert_eq!(check(&info, amount), Ok(()));
-            for item in &mut info.basket_order {
-                item.total = None;
-            }
-            prop_assert_eq!(check(&info, amount), Ok(()));
+            prop_assert_eq!(check(&basket.build(uah(amount)).unwrap()), Ok(()));
         }
     }
 

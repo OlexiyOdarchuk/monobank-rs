@@ -70,7 +70,8 @@ guessing:
 The statement may have several rows of one invoice, such as a failed attempt and then a
 paid one. Their order does not matter:
 
-- Exact copies of a row count once.
+- Exact copies of a row count once. Rows without a date are never merged. Two real
+  payments equal in everything, the second included, cannot be told from a repeated row.
 - A paid row explains every failed one, and a `hold` or `processing` with an earlier
   `date`: those are not compared. Without a paid row, all rows are.
 - Of several paid rows, the one that fits your record best is compared. Each other one is

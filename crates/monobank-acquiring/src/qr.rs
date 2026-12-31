@@ -58,10 +58,10 @@ monobank_core::string_enum! {
 #[doc(alias = "QrListItem")]
 pub struct QrCashDesk {
     /// The cash desk's id (`qrId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub qr_id: QrId,
     /// Its short id (`shortQrId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub short_qr_id: ShortQrId,
     /// Who sets the amount (`amountType`).
     pub amount_type: QrAmountType,
@@ -87,7 +87,7 @@ impl fmt::Debug for QrCashDesk {
 #[doc(alias = "QrDetailsResponse")]
 pub struct QrDetails {
     /// Its short id (`shortQrId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub short_qr_id: ShortQrId,
     /// The invoice to pay, when an amount is set (`invoiceId`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,7 +96,11 @@ pub struct QrDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<i64>,
     /// Its currency (`ccy`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::optional_currency",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub ccy: Option<Currency>,
 }
 

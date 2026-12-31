@@ -103,7 +103,7 @@ impl MonopayKeyImport {
 #[non_exhaustive]
 pub struct MonopayKey {
     /// The key's id (`keyId`).
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     pub key_id: MonopayKeyId,
     /// The public key, base64 of PEM (`keyValue`).
     #[serde(
@@ -152,14 +152,14 @@ impl fmt::Debug for MonopayKey {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImportResult {
-    #[serde(deserialize_with = "crate::answer::not_blank")]
+    #[serde(deserialize_with = "crate::answer::id")]
     key_id: MonopayKeyId,
 }
 
-#[derive(Deserialize)]
+#[derive(PartialEq, Deserialize)]
 pub(crate) struct ResultBody<T> {
     result: T,
 }

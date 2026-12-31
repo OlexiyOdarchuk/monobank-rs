@@ -37,9 +37,10 @@ guide shows [how to run it](/rust/en/guides/acquiring/testing/#test-token).
   is not.
 - A basket (`MerchantPaymInfo::basket_item`) is required with a connected cash
   register. `destination` and `comment` take at most 280 characters, `metadata` at most 10
-  entries; the SDK checks this before sending. It also checks that every line of the basket
-  has a name, a code, a quantity and a right total, and that the lines add up to the amount
-  unless there is a discount.
+  entries; the SDK checks this before sending. It also refuses a line of the basket
+  without a name or a quantity, with a negative price or a wrong total. `Basket` checks
+  more: a code on every line, and that the lines add up to the amount unless there is a
+  discount.
 - `create_invoice` is sent once. If its answer was lost, or the buyer wants to pay again,
   see [A new attempt](#5-a-new-attempt).
 
