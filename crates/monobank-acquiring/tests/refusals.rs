@@ -250,3 +250,53 @@ fn metadata_may_have_a_key_twice() {
         "{error}"
     );
 }
+
+/// What may stand beside an `errCode` in the four calls that read it as data: the bank's
+/// words about the error do not make a repeated one data, anything else does. A single code
+/// in an answer that is no invoice is a refusal with all of them.
+#[test]
+fn what_stands_beside_a_code_that_is_data() {
+    let invoice = InvoiceId::new("i");
+    let ask = |body: &str| {
+        [
+            finish(calls::invoice_status(&invoice), body).map(drop),
+            finish(calls::sync_payment(&sync()), body).map(drop),
+            finish(calls::payment_direct(&direct()), body).map(drop),
+            finish(calls::wallet_payment(&wallet_payment()), body).map(drop),
+        ]
+    };
+    let refused = |result: &Result<()>, code: &str| matches!(result, Err(Error::Api(error)) if error.code() == Some(code));
+    for (beside, describes) in [
+        (r#""message":"no""#, true),
+        (r#""errText":"no""#, true),
+        (r#""traceId":"t""#, true),
+        (r#""errText":"no","message":"no","Trace-Id":"t""#, true),
+        (r#""failureReason":"no""#, false),
+        (r#""other":"no""#, false),
+        (r#""message":"no","other":1"#, false),
+    ] {
+        for body in [
+            format!(r#"{{"errCode":"Q7",{beside}}}"#),
+            format!(r#"{{{beside},"errCode":"Q7"}}"#),
+        ] {
+            for result in ask(&body) {
+                assert!(refused(&result, "Q7"), "{body}: {result:?}");
+            }
+        }
+        for body in [
+            format!(r#"{{"errCode":"Q6","errCode":"Q7",{beside}}}"#),
+            format!(r#"{{"errCode":"Q7",{beside},"errCode":null}}"#),
+        ] {
+            for result in ask(&body) {
+                if describes {
+                    assert!(refused(&result, "Q7"), "{body}: {result:?}");
+                } else {
+                    let Err(Error::Decode(error)) = &result else {
+                        panic!("{body}: {result:?}");
+                    };
+                    assert!(error.to_string().contains("a repeated field `errCode`"));
+                }
+            }
+        }
+    }
+}

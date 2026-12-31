@@ -1152,8 +1152,14 @@ impl Said {
         let is_success = status.is_success();
         let told = |key: &str| answer.all(key).any(is_told);
         let twice = |key: &str| answer.all(key).nth(1).is_some();
-        // In a success the two others are empty here, so whatever they hold is no data.
-        let describes = |key: &str| describes_error(key) || (is_success && REFUSING.contains(&key));
+        let code_twice = is_success && twice("errCode");
+        let describes = |key: &str| {
+            describes_error(key)
+                // In a success the two others are empty here, so whatever they hold is no data.
+                || (is_success && REFUSING.contains(&key))
+                // Beside a single code it is left to the model, which may have a `message`.
+                || (code_twice && key == "message")
+        };
         Self {
             is_success,
             code: told("errCode"),
