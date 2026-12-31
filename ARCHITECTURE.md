@@ -504,7 +504,7 @@ path (filled in, no query; only through `path()`, as ids can identify a person),
 of what a call made, from a success that is a refusal or has a status the call does not
 expect; only for the calls that name its field with `Call::with_answer_id`, by the rules and
 in the words of `DecodeError::id`; never `tokenRequestId` or monoКЕП's `requestId`, which
-must not get into a log and are in the body only), and the raw body
+must not get into a log and are in the body only; a consent's id is in the body only too), and the raw body
 truncated to 4 KiB (the error also keeps a longer body short of 64 KiB whole, behind a
 hidden accessor, for Open Banking's `client_messages`). `Display` shows `description`,
 `code` and `trace_id` (at most 128 characters; no other header) with control characters,

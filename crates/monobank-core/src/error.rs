@@ -267,7 +267,7 @@ impl From<SignatureError> for Error {
 
 /// The bank's id of what a call made or changed: `field` of `answer`'s top level, or of an
 /// object there (`result.keyId`), if it is there and looks like an id (ASCII letters,
-/// digits, `-`, `_` and `.`, at most 64; a whole number is taken as its digits). It goes into
+/// digits, `-`, `_` and `.`, at most 70; a whole number is taken as its digits). It goes into
 /// the texts of errors, so only for the bank's own ids, never for a credential or personal
 /// data.
 fn bank_id(field: &str, answer: &serde_json::Value) -> Option<String> {
@@ -276,7 +276,7 @@ fn bank_id(field: &str, answer: &serde_json::Value) -> Option<String> {
         serde_json::Value::Number(id) if id.is_i64() || id.is_u64() => id.to_string(),
         _ => return None,
     };
-    let is_id = (1..=64).contains(&id.len())
+    let is_id = (1..=70).contains(&id.len())
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
@@ -360,7 +360,8 @@ impl DecodeError {
 
     /// The bank's id of what the call made or changed (an invoice, say), when the answer
     /// had it although the rest could not be read: read its state by this id before you
-    /// repeat the call. Only calls that create something fill it in.
+    /// repeat the call. Only calls whose answer names what they made or changed fill it in,
+    /// and only when the id is no secret.
     #[must_use]
     pub fn id(&self) -> Option<&str> {
         self.0.id.as_ref().map(|(_, id)| id.as_str())
@@ -626,8 +627,9 @@ impl core::error::Error for ResponseTooLarge {}
 ///   user (often in Ukrainian). Programs should branch on [`status`](Self::status) and
 ///   [`code`](Self::code), not on the text.
 /// - **Log?** `Display` and `Debug` are safe to log: status, method, the path
-///   template of the call ([`route`](Self::route), no ids), code, description and
-///   [`trace_id`](Self::trace_id), which the bank's support asks for; no filled path,
+///   template of the call ([`route`](Self::route), no ids), code, description, the
+///   [`id`](Self::id) of what the call made and [`trace_id`](Self::trace_id), which the
+///   bank's support asks for; no filled path,
 ///   query string or body. [`body`](Self::body) is for debugging: it may
 ///   hold personal data.
 #[derive(Clone)]
@@ -830,10 +832,10 @@ impl ApiError {
         self.0.trace_id.as_deref()
     }
 
-    /// The bank's id of what the call made (an invoice, a payment), when the bank refused
+    /// The bank's id of what the call made or changed (an invoice, a payment), when the bank refused
     /// with a success status (`errCode`) but sent the id too, or answered with a success
     /// status the call does not expect: read its state by this id before you repeat the call.
-    /// Only calls that create something fill it in, and only when the id is no secret.
+    /// Only calls whose answer names it fill it in, and only when the id is no secret.
     /// `Display` ends with it.
     #[must_use]
     pub fn id(&self) -> Option<&str> {
@@ -1348,7 +1350,11 @@ mod tests {
             let e = error(&format!(r#"{{"invoiceId":"p2","errCode":{none}}}"#));
             assert!(!e.to_string().contains("errCode"), "{e}");
         }
-        let long = format!(r#"{{"invoiceId":"{}"}}"#, "a".repeat(65));
+        // Open Banking's `paymentId` has up to 70 characters (its spec).
+        let id = "a".repeat(70);
+        let longest = error(&format!(r#"{{"invoiceId":"{id}"}}"#));
+        assert_eq!(longest.id(), Some(id.as_str()));
+        let long = format!(r#"{{"invoiceId":"{}"}}"#, "a".repeat(71));
         for body in [
             "",
             "[]",

@@ -88,7 +88,7 @@ Such a refusal of a call that creates something does not prove that nothing was 
 bank sent an id beside the code (of an invoice, a payment, a salary registry, an installment
 order), `ApiError::id()` has it: read the state by it before you repeat the call. The SDK
 keeps the ids of an access request (`tokenRequestId`) and of a monoКЕП signing request
-(`requestId`) out of the error's text; they are only in `ApiError::body()`, so do not log it.
+(`requestId`) out of the error's text; they are only in `ApiError::body()`, so do not log it. A consent's id is in the body only too.
 
 Timeouts and the proxy are settings of the client builder: `timeout` (one attempt, 60 s by
 default), `connect_timeout` (10 s), `proxy("http://host:port")` (without it the

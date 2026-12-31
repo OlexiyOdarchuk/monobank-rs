@@ -343,7 +343,8 @@ endpoints! {
     ///
     /// When the call returns an error after the request was sent
     /// ([`Error::Transport`](crate::Error::Transport),
-    /// [`Error::Api`](crate::Error::Api) with a 5xx status that outlived the retries,
+    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx status that outlived the retries, a
+    /// 200 with an `errCode`, or a 4xx to a repeat after an attempt that may have arrived,
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge)), the bank may have
     /// the payment: call again **with the same key**, or look it up with

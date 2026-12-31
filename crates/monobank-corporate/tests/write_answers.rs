@@ -7,10 +7,10 @@ mod support;
 
 use std::path::Path;
 
-use monobank_core::write_answers::{Bank, Repeat::Never, Reply, Table};
+use monobank_core::write_answers::{Bank, Repeat::Never, Reply, Table, hides_what_was_made};
 use monobank_corporate::signature::{Document, DocumentType, SignatureRequest, SignatureRequestId};
 use monobank_corporate::{
-    AccessRequest, Client, CompanyUpdate, Error, Registration, RequestId, SendId, blocking,
+    AccessRequest, Client, CompanyUpdate, Registration, RequestId, SendId, blocking,
 };
 
 #[tokio::test]
@@ -56,7 +56,6 @@ async fn every_write_says_whether_it_may_have_been_done() {
     table.finish(
         &src,
         &[
-            "registration_status",
             "settings",
             "grants",
             "access_status",
@@ -65,6 +64,7 @@ async fn every_write_says_whether_it_may_have_been_done() {
             "signature_status",
             "statement",
         ],
+        &["registration_status"],
     );
 
     // The bank refuses, but sends the id of what it made. It opens a person's data or names
@@ -87,21 +87,7 @@ async fn every_write_says_whether_it_may_have_been_done() {
                 for (_, result, _) in monobank_core::__with_both!(bank,
                     std::slice::from_ref(&reply), client, blocking; $call($arg))
                 {
-                    let error = result.unwrap_err();
-                    let shown = format!("{error} {error:?} {error:#?}");
-                    assert!(!shown.contains("made-1"), "{shown}");
-                    let body = match &error {
-                        Error::Api(e) => {
-                            assert_eq!(e.id(), None);
-                            e.body()
-                        }
-                        Error::Decode(e) => {
-                            assert_eq!(e.id(), None);
-                            e.body()
-                        }
-                        _ => panic!("{error:?}"),
-                    };
-                    assert!(body.contains("made-1"), "{body}");
+                    hides_what_was_made(&result);
                 }
             }
         )*};

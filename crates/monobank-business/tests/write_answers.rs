@@ -104,8 +104,8 @@ async fn every_write_says_whether_it_may_have_been_done() {
             "salary_contact",
             "salary_registry_types",
             "salary_registry_status",
-            "search_salary_registry_recipients",
         ],
+        &["search_salary_registry_recipients"],
     );
 
     // The bank refuses, but sends the id of what it made.

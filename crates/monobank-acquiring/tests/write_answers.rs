@@ -52,9 +52,9 @@ async fn every_write_says_whether_it_may_have_been_done() {
         finalize_invoice(&FinalizeRequest::new(id.clone(), 3000)) =>
             Never, 200, r#"{"status":"success"}"#;
         remove_invoice(&id) => Never, 200;
-        payment_direct(&direct) => Never, 200, r#"{"invoiceId":"i","status":"processing"}"#;
+        payment_direct(&direct) => Never, 200, r#"{"invoiceId":"i","status":"processing"}"#, CODE_IS_DATA;
         sync_payment(&sync) =>
-            Never, 200, r#"{"invoiceId":"i","status":"success","amount":4200,"ccy":980}"#;
+            Never, 200, r#"{"invoiceId":"i","status":"success","amount":4200,"ccy":980}"#, CODE_IS_DATA;
         // A GET, but the bank sends a letter each time.
         send_receipt(&id, &Email::new("buyer@example.com")) => Never, 200, r"{}";
         monopay_import_key(&MonopayKeyImport::new("LS0t").name("shop")) =>
@@ -69,7 +69,7 @@ async fn every_write_says_whether_it_may_have_been_done() {
         cancel_subscription(&subscription, Some(100)) => Never, 200;
         // A repeat's answer cannot be told from the one to a wrong token.
         delete_card(&card) => Never, 200;
-        wallet_payment(&by_token) => Never, 200, r#"{"invoiceId":"i","status":"processing"}"#;
+        wallet_payment(&by_token) => Never, 200, r#"{"invoiceId":"i","status":"processing"}"#, CODE_IS_DATA;
     );
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     table.finish(
@@ -96,6 +96,7 @@ async fn every_write_says_whether_it_may_have_been_done() {
             "t2p_payment_status",
             "wallet",
         ],
+        &[],
     );
 
     // The bank refuses, but sends the id of what it made.

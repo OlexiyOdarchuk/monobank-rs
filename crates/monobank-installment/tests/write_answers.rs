@@ -55,6 +55,7 @@ async fn every_write_says_whether_it_may_have_been_done() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     table.finish(
         &src,
+        &[],
         &[
             "order_state",
             "order_data",

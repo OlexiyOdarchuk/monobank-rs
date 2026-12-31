@@ -170,7 +170,13 @@ pub struct Write {
     pub status: u16,
     /// Its answer, `None` for a call that returns nothing.
     pub answer: Option<&'static str>,
+    /// Whether an `errCode` beside that answer is part of it
+    /// ([`Call::with_code_in_data`](crate::Call::with_code_in_data)).
+    pub code_is_data: bool,
 }
+
+/// The mark of a call whose answer explains a payment by its `errCode`.
+pub const CODE_IS_DATA: bool = true;
 
 /// The kind of a result.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -230,6 +236,21 @@ impl Write {
         if self.status != 204 {
             let refusal = r#"{"errCode":"X","errText":"no"}"#;
             case("refusal", &[success(refusal)], (Refused, NOTED, 1));
+            if let Some(answer) = self.answer {
+                let mut answer: serde_json::Value = serde_json::from_str(answer).unwrap();
+                let fields = answer.as_object_mut().unwrap();
+                fields.insert("errCode".into(), "X".into());
+                let expected = if self.code_is_data {
+                    (Done, PLAIN, 1)
+                } else {
+                    (Refused, NOTED, 1)
+                };
+                case(
+                    "refusal beside the answer",
+                    &[success(&answer.to_string())],
+                    expected,
+                );
+            }
             let unread = match self.answer {
                 Some(_) => (Unread, NOTED, 1),
                 None => (Done, PLAIN, 1),
@@ -360,18 +381,77 @@ impl Table {
         }
     }
 
-    /// Fails if a result was wrong, or if a call under `src` is neither in the table nor in
-    /// `reads`.
-    pub fn finish(&self, src: &Path, reads: &[&str]) {
+    /// Fails if a result was wrong, if a call under `src` is neither in the table nor among
+    /// the reads, or if one of `reads` is not a `GET`. `reading_posts` are the calls that
+    /// only read although they are not.
+    pub fn finish(&self, src: &Path, reads: &[&str], reading_posts: &[&str]) {
         let calls = crate::report::__calls_in(src);
-        let listed = |call: &str| self.names.iter().chain(reads).any(|name| *name == call);
+        let listed = |call: &str| {
+            let reads = reads.iter().chain(reading_posts);
+            self.names.iter().chain(reads).any(|name| *name == call)
+        };
         let missing: Vec<_> = calls.iter().filter(|call| !listed(call)).collect();
         assert!(
             !calls.is_empty() && missing.is_empty(),
             "add these calls to the table, or to the reads: {missing:#?}"
         );
+        let mut texts = Vec::new();
+        texts_under(src, &mut texts);
+        for (names, only_get) in [(reads, true), (reading_posts, false)] {
+            for name in names {
+                let methods = methods_of(name, &texts);
+                assert!(
+                    !methods.is_empty() && methods.iter().all(|m| *m == "GET") == only_get,
+                    "`{name}` is listed as a read, but its methods are {methods:?}"
+                );
+            }
+        }
         assert!(self.wrong.is_empty(), "{:#?}", self.wrong);
     }
+}
+
+fn texts_under(path: &Path, texts: &mut Vec<String>) {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path).unwrap() {
+            texts_under(&entry.unwrap().path(), texts);
+        }
+    } else if path.extension().is_some_and(|e| e == "rs") {
+        texts.push(std::fs::read_to_string(path).unwrap());
+    }
+}
+
+/// The HTTP methods of the call `name`: those that start a line of its
+/// documentation in backticks, and those its body builds a request with.
+fn methods_of(name: &str, texts: &[String]) -> Vec<&'static str> {
+    const METHODS: [(&str, &str, &str); 5] = [
+        ("GET", "/// `GET ", "ApiRequest::get("),
+        ("POST", "/// `POST ", "ApiRequest::post("),
+        ("PUT", "/// `PUT ", "ApiRequest::put("),
+        ("PATCH", "/// `PATCH ", "ApiRequest::patch("),
+        ("DELETE", "/// `DELETE ", "ApiRequest::delete("),
+    ];
+    let of_name = format!("fn {name}(");
+    let mut found = Vec::new();
+    for text in texts {
+        for (at, _) in text.match_indices(&of_name) {
+            let (above, below) = text.split_at(at);
+            let (above, visibility) = above.rsplit_once('\n').unwrap_or(("", above));
+            if !visibility.trim_start().starts_with("pub ") {
+                continue;
+            }
+            let docs = above.lines().rev().map(str::trim_start);
+            let docs = docs.take_while(|line| !line.is_empty() && !line.starts_with('}'));
+            let indent = visibility.len() - visibility.trim_start().len();
+            let end = format!("{}}}", " ".repeat(indent));
+            let body = below.lines().take_while(|line| *line != end);
+            let of_call: Vec<&str> = docs.chain(body).collect();
+            found.extend(METHODS.iter().filter_map(|(method, doc, code)| {
+                let has = |line: &&str| line.starts_with(doc) || line.contains(code);
+                of_call.iter().any(has).then_some(*method)
+            }));
+        }
+    }
+    found
 }
 
 /// Fails unless `result` is the refusal `X` whose id is `made-1` in `field`, and says that
@@ -385,6 +465,20 @@ pub fn names_what_was_made(result: &Result<(), Error>, field: &str) {
             && shown.ends_with(&format!("; the answer has {field} made-1")),
         "{field}: {result:?}"
     );
+}
+
+/// Fails unless `result` is an error whose body has the id `made-1` while its text, its
+/// `Debug` and its `id` do not.
+pub fn hides_what_was_made(result: &Result<(), Error>) {
+    let error = result.as_ref().unwrap_err();
+    let shown = format!("{error} {error:?} {error:#?}");
+    assert!(!shown.contains("made-1"), "{shown}");
+    let (id, body) = match error {
+        Error::Api(e) => (e.id(), e.body()),
+        Error::Decode(e) => (e.id(), e.body()),
+        _ => (None, Default::default()),
+    };
+    assert!(id.is_none() && body.contains("made-1"), "{id:?}: {body}");
 }
 
 /// A client of the bank: the builder with the settings every test here needs.
@@ -417,7 +511,8 @@ macro_rules! __with_both {
 }
 
 /// Runs the table over the calls of one client: how each may be repeated, the status of its
-/// success and its answer, if it reads one. [`Table::finish`](crate::write_answers::Table::finish)
+/// success and its answer, if it reads one, with `CODE_IS_DATA` after it if an `errCode` beside
+/// it is part of it. [`Table::finish`](crate::write_answers::Table::finish)
 /// then gives the verdict.
 ///
 /// ```ignore
@@ -430,12 +525,14 @@ macro_rules! __with_both {
 #[macro_export]
 macro_rules! __every_write_answers {
     ($table:expr, $bank:expr, $client:expr, $blocking:expr;
-     $($name:ident($($arg:expr),*) => $repeat:expr, $status:literal $(, $answer:literal)?;)*) => {$(
+     $($name:ident($($arg:expr),*) => $repeat:expr, $status:literal
+       $(, $answer:literal $(, $code_is_data:ident)?)?;)*) => {$(
         let write = $crate::write_answers::Write {
             name: ::core::stringify!($name),
             repeat: $repeat,
             status: $status,
             answer: ::core::option::Option::None$(.or(::core::option::Option::Some($answer)))?,
+            code_is_data: false $($(|| $crate::write_answers::$code_is_data)?)?,
         };
         $table.add(&write);
         for case in write.cases() {
