@@ -585,9 +585,9 @@ size, and the limit also counts what a user's HTTP client decompresses.
   write that reads no answer (`Call::empty`). Otherwise the whole values in the part that came
   (`read_start`: at the top and one object deep; a number at the very end may be cut and does not
   count) still give the error the bank's code and the id of what was made (`TransportError::id`),
-  never the result. Without a complete
-  value, also when nothing of an announced body came, it is the error: what is lost could
-  have been an `errCode`. A body that is really empty (`Content-Length: 0`, a finished chunked
+  never the result. As such a write is not repeated, no later attempt can lose that id. Without a
+  complete value, also when nothing of an announced body came, it is the error: what is lost
+  could have been an `errCode`. A body that is really empty (`Content-Length: 0`, a finished chunked
   one, 204) is a success. An answer past the size limit is not asked again; to a write its
   error says that the operation may have been done.
 - A refusal the bank sends with a success status (`ApiError::is_refusal`; one rule for reads

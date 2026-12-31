@@ -575,10 +575,13 @@ macro_rules! __names_what_was_made {
     ($bank:expr, $client:expr, $blocking:expr, $status:literal;
      $($name:ident($($arg:expr),*) => $field:literal;)*) => {$(
         for (reply, code) in $crate::write_answers::made($status, $field) {
-            let replies = ::core::slice::from_ref(&reply);
-            for (_, result, _) in $crate::__with_both!(
-                $bank, replies, $client, $blocking; $name($($arg),*)
+            // A second request, with a key too, would lose the id to this answer.
+            let lost = $crate::write_answers::Reply::new($status, r#"{"a":"#).cut();
+            let replies = [reply, lost];
+            for (_, result, requests) in $crate::__with_both!(
+                $bank, &replies, $client, $blocking; $name($($arg),*)
             ) {
+                ::core::assert_eq!(requests.len(), 1, "{}", ::core::stringify!($name));
                 $crate::write_answers::names_what_was_made(&result, $field, code);
             }
         }

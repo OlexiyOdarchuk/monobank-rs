@@ -199,3 +199,41 @@ async fn a_5xx_is_repeated_when_the_call_may_be() {
         }
     }
 }
+
+// The id of what was made is in a success, and a write is never repeated after one: so no
+// later attempt can lose it, however many came before.
+#[tokio::test]
+async fn the_id_of_what_was_made_outlives_the_attempts() {
+    let bank = Bank::default();
+    let call = || keyed().with_answer_id("id");
+    let failed = Reply::new(500, "");
+    let lost = Reply::new(200, r#"{"a":"#).cut();
+    for made in [
+        Reply::new(200, r#"{"id":"made-1","a":"#).cut(),
+        Reply::new(200, r#"{"errCode":"X","id":"made-1"}"#),
+        Reply::new(200, r#"{"errCode":"X","id":"made-1","a":"#).cut(),
+        Reply::new(202, r#"{"id":"made-1"}"#),
+    ] {
+        for before in 0..=2 {
+            // One client after the other: each gets the whole script.
+            let mut script = vec![failed.clone(); before];
+            script.push(made.clone());
+            let sent = script.len();
+            script.extend(script.clone());
+            script.push(lost.clone());
+            bank.answers(&script);
+            for result in both(bank.url(), call, no_auth).await {
+                let error = result.unwrap_err();
+                let id = match &error {
+                    Error::Api(e) => e.id(),
+                    Error::Transport(e) => e.id(),
+                    _ => None,
+                };
+                assert_eq!(id, Some("made-1"), "{before}: {error:?}");
+                assert!(error.to_string().ends_with("id made-1"), "{error}");
+                assert!(error.may_have_been_done());
+            }
+            assert_eq!(bank.requests().len(), 2 * sent);
+        }
+    }
+}
