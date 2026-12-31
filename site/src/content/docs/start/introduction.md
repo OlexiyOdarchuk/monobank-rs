@@ -1,21 +1,21 @@
 ---
 title: "Rust SDK для API monobank: що в ньому є"
-description: "Що вміє monobank-rs: один крейт із фічею на кожен API monobank, гроші цілими числами, повтори без дублювання платежів, лімітер запитів і зв'язок із Go SDK."
+description: "Що вміє monobank-rs: один крейт із фічею на кожен API monobank, посібники до кожного API й пакет для Laravel for Rust, гроші цілими числами, повтори без дублювання платежів і лімітер запитів."
 sidebar:
   order: 1
   label: "Вступ"
 counterpart: start/introduction
 ---
 
-monobank-rs є Rust SDK для публічних API [monobank](https://monobank.ua), з асинхронними й
+Це monobank-rs, Rust SDK для публічних API [monobank](https://monobank.ua) з асинхронними й
 блокувальними клієнтами.
 SDK **неофіційний**: банк його не створював і не схвалював.
 
-З API банку легко почати, а от у продакшні вилазять подробиці. Виписка за раз віддає не
-більше 500 рядків і не має курсора. Відповідь `502` може прийти, коли банк уже створив
-платіж. Вебхук, на який ви не відповіли вчасно, приходить ще раз через 60 і через 600
-секунд. Більшість лімітів становлять один запит на хвилину на токен, а за надто часті запити
-банк блокує IP-адресу приблизно на добу. Документація банку про щось мовчить, а десь
+З API банку легко почати, а от у продакшні вилазять подробиці. У персональному API виписка
+за раз віддає не більше 500 рядків і не має курсора, запитувати її можна раз на хвилину на
+токен, а вебхук, на який ви не відповіли вчасно, приходить ще раз через 60 і через 600
+секунд. У будь-якому API відповідь `502` може прийти, коли банк уже створив платіж, а за
+надто часті запити банк може заблокувати вашу IP-адресу приблизно на добу. Документація банку про щось мовчить, а десь
 помиляється. SDK бере ці речі на себе, а цей сайт прямо пише, де документація неповна.
 
 ## Встановлення
@@ -39,17 +39,52 @@ cargo add monobank --features acquiring   # те саме й еквайринг
 | `rustls` (типово), `native-tls` | | TLS-бібліотека HTTP-клієнта. |
 | `axum` | | Готовий обробник вебхуків для axum. |
 | `actix-web` | | Готовий обробник вебхуків для actix-web 4. |
+| `reqwest-0_13` | | `configure_reqwest_0_13` у кожному будівнику клієнта: дає налаштувати клієнт reqwest 0.13, який створює SDK. Тільки для асинхронного клієнта. |
+| `k256-0_14` | | Перетворення `PublicKey` з `personal` і `corporate` у `k256::PublicKey` (k256 0.14) і назад. |
+| `autoreport` | | Релізні збірки надсилають у трекер SDK звіти про незадокументовану поведінку API (назви й типи JSON, без значень). Без цієї фічі SDK лише пише в лог попередження з посиланням, за яким можна повідомити самостійно. Тільки для асинхронного клієнта. |
+
+Якщо ви вимкнули типові фічі, назвіть клієнт самі, `tokio` або `blocking`: фіча API чи TLS сама
+клієнта не дає.
 
 Спільне для всіх API лежить у корені крейта: `monobank::{Error, Result, Money, Currency,
 Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, а весь модуль про гроші доступний як
 `monobank::types`. Кожен модуль ще й реекспортує все, що потрібно його викликам, тож
 програмі з одним API вистачить `use monobank::personal::...`. Потрібен Rust 1.89 або новіший.
 
-Посібники на цьому сайті поки що охоплюють публічні запити й персональний API. Для інших
-API почніть із довідника на [docs.rs](https://docs.rs/monobank); посібники до них
-з'являтимуться тут.
+Для застосунку на [Laravel for Rust](https://laravel.com/rust/docs) є окремий крейт,
+`monobank-laravel`: він створює клієнти зі змінних `MONOBANK_*` і передає вебхуки слухачам
+як події. Йому потрібен Rust 1.99 або новіший, див.
+[monobank у Laravel for Rust](/rust/guides/laravel/monobank-laravel/).
 
 Не знаєте, який API банку вам потрібен? Гляньте [Який API обрати](/rust/start/choosing-an-api/).
+
+## Посібники
+
+Кожен посібник розв'язує одну задачу, а основний код у ньому взято з прикладу, який збирає CI.
+
+| API | Посібники |
+|---|---|
+| Персональний API й публічні запити | [Курси валют](/rust/guides/personal/rates/), [рахунки й баланс](/rust/guides/personal/client-info/), [виписка за період](/rust/guides/personal/statements/), [місяць за категоріями](/rust/guides/personal/month-by-mcc/), [вебхук про операції](/rust/guides/personal/webhooks/), [один вебхук для кількох програм](/rust/guides/personal/webhook-relay/), [платежі з картки](/rust/guides/personal/payments/), [банки](/rust/guides/personal/jars/), [оплата на банку](/rust/guides/personal/jar-payments/) |
+| Еквайринг | [Прийом оплати](/rust/guides/acquiring/accept-payment/), [очікування статусу](/rust/guides/acquiring/wait-for-status/), [холди](/rust/guides/acquiring/holds/), [повернення](/rust/guides/acquiring/refunds/), [збережені картки](/rust/guides/acquiring/saved-cards/), [підписки](/rust/guides/acquiring/subscriptions/), [QR-каса](/rust/guides/acquiring/qr-desk/), [розщеплення](/rust/guides/acquiring/split/), [квитанції й чеки](/rust/guides/acquiring/receipts/), [звірка](/rust/guides/acquiring/reconcile/), [мерчант і термінали](/rust/guides/acquiring/merchant/), [кнопка monopay](/rust/guides/acquiring/monopay-button/), [тестування](/rust/guides/acquiring/testing/) |
+| Бізнес (corp-api) | [Рахунки й виписка](/rust/guides/business/statement/), [платежі](/rust/guides/business/payments/), [зарплата](/rust/guides/business/salary/), [розрахункові листи](/rust/guides/business/payslips/), [вебхук платежів](/rust/guides/business/webhook/) |
+| API провайдерів | [Компанія](/rust/guides/corporate/provider/), [доступ до клієнта](/rust/guides/corporate/client-access/), [підписання документів (monoКЕП)](/rust/guides/corporate/signature/) |
+| Покупка частинами | [Замовлення](/rust/guides/installment/order/), [після створення](/rust/guides/installment/lifecycle/), [QR на касі](/rust/guides/installment/qr-cart/), [гарантійні листи й звіт](/rust/guides/installment/guarantee/) |
+| Open Banking | [Згода й залишки](/rust/guides/openbanking/accounts/), [платіж](/rust/guides/openbanking/payment/) |
+| Laravel for Rust | [monobank у Laravel for Rust](/rust/guides/laravel/monobank-laravel/), [баланс і транзакції](/rust/guides/laravel/personal/), [оплата карткою](/rust/guides/laravel/acquiring/), [вебхуки corp-api](/rust/guides/laravel/business/), [Покупка частинами](/rust/guides/laravel/installment/), [провайдери й Open Banking](/rust/guides/laravel/corporate-and-openbanking/), [власні клієнти](/rust/guides/laravel/own-services/) |
+
+Розділ «Для продакшну» про те, що важливо для всіх API:
+[помилки й повтори](/rust/solutions/errors-and-retries/),
+[ліміти запитів](/rust/solutions/rate-limits/),
+[гроші та валюти](/rust/solutions/money-and-currencies/),
+[коди помилок](/rust/solutions/error-codes/),
+[вебхуки](/rust/solutions/webhooks-in-production/),
+[безпека й приватність](/rust/solutions/security/),
+[HTTP-клієнт і TLS](/rust/solutions/http-and-tls/),
+[синхронні виклики](/rust/solutions/blocking/) і
+[SDK у вебзастосунку](/rust/solutions/web-frameworks/).
+Як перевірити свій код без банку, пояснює сторінка [Локальні тести](/rust/start/testkit/).
+На [карті методів](/rust/endpoints/) є адреси API банку з методом SDK для кожної й
+посиланням на документацію банку.
 
 ## Що SDK робить за вас
 
@@ -65,8 +100,8 @@ API почніть із довідника на [docs.rs](https://docs.rs/monoba
   [Гроші та валюти](/rust/solutions/money-and-currencies/).
 - **Секрети не потрапляють у логи.** Токен лежить у `Secret`; імена, IBAN і номери карток
   у `Debug` замасковані; у тексті помилки немає ні тіла відповіді, ні рядка запиту.
-- **Нові значення від банку не ламають розбір.** Статус чи поле, яке банк додасть завтра,
-  прийде як `Unknown(..)`, а не як помилка розбору о третій ночі.
+- **Нові значення від банку не ламають розбір.** Статус, який банк додасть завтра,
+  прийде як `Unknown(..)`, а нове поле SDK пропустить: помилки розбору не буде.
 
 ## Довідник на docs.rs
 

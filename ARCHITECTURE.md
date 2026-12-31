@@ -716,7 +716,9 @@ ends with `Error::Decode` after rows without any `totalPages`, three empty pages
 with more promised (as go-monobank-sdk; #454), three times the same page, or another
 `currentPage` than the one asked for (a first page that says one less sets the count from 0
 for the walk). A subscription
-that comes on two pages is given once by its id, a charge by its `chargedAt` and all else.
+that comes on two pages is given once by its id, a charge by the instant of its `chargedAt`
+and all else; a charge whose time is no instant is given every time it comes, as nothing
+tells it from another (agreed with go-monobank-sdk).
 Corporate grants follow `nextCursor` and stop when a cursor repeats (see "Per-API notes").
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
@@ -1276,8 +1278,10 @@ a known error format) and `new-field` (a key the model does not have).
 - Detection. The transport decodes as before, inside a thread-local watch that
   `string_enum!` marks when it makes an `Unknown`. Only when the decode failed, or the
   watch saw an unknown value, or (with `autoreport`) on the first success per endpoint and
-  model in the process (lock-free slots per route: `client_info` and `mono_id` share an
-  endpoint and are each checked), the body is read again into a tree and the model's own `Deserialize` is
+  model, and again on the first one an hour or more after the last such look, so that a
+  service which runs for weeks notices a field added later (lock-free slots per route: `client_info` and `mono_id` share an
+  endpoint and are each checked; a body over 256 KiB, or one that cannot be read into the
+  tree, takes no look), the body is read again into a tree and the model's own `Deserialize` is
   driven over it by a probe deserializer, which records the field names the model asks
   for, the first mismatch (path of names, expected and found JSON type), unknown enum
   values and keys the model lacks. So the models need no list or derive of their own.
@@ -1286,6 +1290,9 @@ a known error format) and `new-field` (a key the model does not have).
   documents for another call, `MissingData`). A call may name top-level keys its
   endpoint documents and its model does not read, which are then not new: the other
   answer of `GET /personal/client-info`, what the jar page sends besides `JarPage`.
+  `errCode` and `errText` at the top of a body are never new, on any endpoint or webhook;
+  deeper they are keys like any other. One answer or delivery reports at most 4 new
+  fields, not counting those the process has already reported; the rest at the next look.
   An access end that is not a time (`AccessEnd::Unknown`) and an unreadable
   `GrantInfo::granted_at` are reported as `unknown-value` without the value; `got.type` is
   the JSON type it came as (`integer` for a number), with the class and length of its
@@ -1304,6 +1311,12 @@ a known error format) and `new-field` (a key the model does not have).
   name, a map's key, every key of an error body), whose name the report no longer has, and
   in the Worker a path cut at a map, which names the map (the SDK still knows the field of
   an `unparsed` report there).
+  The names are compared without letter case. The path ends at a hidden field (with the
+  `[]` of its lists); a decode failure inside one is told as the field itself, with its
+  type in the model.
+  A body that ends in the middle of a JSON value broke off on the way and gives no report.
+  A new key whose value is `null` is not counted, as it has no type to tell; in a list it
+  counts if any row has a value.
   A report already given is recognised by its signature and shown value before the
   answer's shape and the payload are built. The reason of an `unparsed` report on a hidden
   field says "was a value, which the SDK could not read". After a failed decode for which
@@ -1318,8 +1331,16 @@ a known error format) and `new-field` (a key the model does not have).
   error format on a route whose list has no 4xx at all (the same rule in Go, #457): the
   spec says nothing there about mistakes in a request, and that is the ordinary answer
   to one.
-  An empty string in an enum field (or in a statement event's `type`) is not reported:
-  the bank documents empty fields; a blank one is reported. One answer or delivery
+  An empty or blank string (white space only) in an enum field (or in a statement event's
+  `type`) is not reported: the bank documents empty fields. In a field the call can't do
+  without (an id, a status, a link), a blank one did not come: the warn says it was
+  missing, and nothing is sent, as for a field that is not there.
+  Acquiring's `ccy` is an integer to a report, whatever form the SDK reads: a code as text
+  (`"980"`, `"UAH"`) is read and not reported, anything else that is no code is
+  `unparsed` with that expected type and the JSON type that came. A required `ccy` that is
+  `null`, blank or 0 did not come.
+  An answer to a call with the bank's `errCode` that lacks a field gives the error only,
+  no warn: the code says why. One answer or delivery
   reports at most 4 unknown values, not counting those the process has already reported;
   no more than its first 256 are looked at.
   A value that comes in a header (`ASPSP-SCA-Approach`) has no path and is left out, as

@@ -29,7 +29,7 @@ for jars (no spec), an embedded or blocking mode (Rust has none).
 | `unknown-value` | a `string_enum!` decoded into `Unknown(_)` | `{"enum":true,"path":..,"type":"string"}` / `{"class":..,"length":..,"type":..}`: `type` is what the value came as, `string` but for a time that came as something else | `decoded-as-unknown`, `answered-200-to-OnUnknownType` |
 | `unparsed` | a 2xx body or a signed webhook body that does not decode | the first field that does not fit, its expected and actual JSON type | `returned-decode-error`, `answered-200-to-OnUnparsed`, `answered-400`, `answered-500` |
 | `unexpected-status` | a status the spec does not list for the endpoint, or an error body in no known format | `{"path":"","type":"object"}` / the body's JSON type | `returned-api-error` |
-| `new-field` | a key the model does not read; only with `autoreport`, once per endpoint and model per process | `{"path":"a.b.?","type":"object"}` / the new value's type | `decoded-as-unknown` |
+| `new-field` | a key the model does not read; only with `autoreport`, per endpoint and model on the first good answer, then at most once an hour; not a `null` | `{"path":"a.b.?","type":"object"}` / the new value's type | `decoded-as-unknown` |
 
 For the fields that describe a person, `gender` and `documentType`, `got` of
 every kind is `{"type":"string"}` alone (2026-12-30, #457): nothing about their value
@@ -43,8 +43,9 @@ Nor a 400 with a known error format on a route whose list has no 4xx at all (202
 
 Rules of `unknown-value` shared with Go (2026-12-30):
 
-- An empty string in an enum field is not reported (the bank documents empty fields, in
-  monoID for one); the value stays `Unknown("")`, and a string of spaces is reported.
+- An empty or blank (white space only) string in an enum field is not reported (the bank
+  documents empty fields, in monoID for one); the value stays `Unknown(..)` with the text
+  as it came.
 - No more than the first 256 unknown values of an answer are looked at.
 - At most 4 unknown values per answer or delivery, counted after leaving out those the
   process has already reported. The limits of the process (1024 seen, 20 sent an hour)
@@ -58,6 +59,28 @@ Rules of `unknown-value` shared with Go (2026-12-30):
   not read".
 - A decode error for which no field is named: the body is read for it at most once a
   minute.
+
+More rules shared with Go (2026-12-31):
+
+- New fields are looked for on the first good answer of an endpoint and model, then at
+  most once an hour since the last look; the same report still goes out once per process.
+- A body over 256 KiB, or one that cannot be looked at, does not use up the hourly look.
+- `errCode` and `errText` at the top level are known keys everywhere; deeper they are new
+  like any other.
+- At most 4 new `new-field` reports per answer, counted after those already reported.
+- An optional `ccy` that is blank, `null` or 0 in an answer that decodes says nothing.
+- A new key whose value is `null` is not counted; in a list it counts if any row has a
+  value, with that value's type.
+- A body that ends in the middle of a JSON value gives no warn and no report.
+- A hidden field is always shown as a string: the path ends at it, its names are compared
+  without letter case, and a mismatch inside it is told as the field itself.
+- A blank value in a field the call can't do without did not come: a warn that names the
+  field as missing, no report.
+- Acquiring's `ccy` (not the T2P status, where it is text): the expected type is always
+  `integer`; codes as text are read and give no report; anything else that is no code is
+  `unparsed` with the JSON type that came. A required one that is missing, `null`, blank
+  or 0 did not come.
+- An answer with `errCode` that lacks a field gives the error only.
 
 ## SDK side (`monobank_core::report`)
 
@@ -121,7 +144,7 @@ of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of i
 decodes with `serde_json::from_slice`. `string_enum!`'s `Deserialize` sets a
 thread-local flag when it makes `Unknown`. After the decode, the transport looks at the
 flag and at the result; only when something happened (or, with `autoreport`, on the
-first answer of each endpoint and model, for new fields: lock-free slots per vocabulary
+first answer of each endpoint and model and then at most once an hour, for new fields: lock-free slots per vocabulary
 route, so the hot path takes no lock and formats nothing) it reads the body again with the probe
 and builds the reports. `send_attempts` builds the `unexpected-status` report from the
 final error. The request body's shape comes from `ApiRequest::json`, which also writes

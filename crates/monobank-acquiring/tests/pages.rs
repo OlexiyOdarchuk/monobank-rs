@@ -201,3 +201,48 @@ async fn every_charge_of_a_subscription() {
     let amounts: Vec<i64> = on_async.iter().map(|payment| payment.amount).collect();
     assert_eq!(amounts, [9, 8, 7]);
 }
+
+/// A charge has no id: the instant of its time names it, however the time is written. One
+/// whose time is no instant has nothing to be told by, so it is given every time it comes:
+/// two real charges of a day could look the same.
+#[tokio::test]
+async fn a_charge_is_told_from_another_by_the_instant_of_its_time() {
+    let charges = |rows: &[(i64, &str)]| {
+        let rows: Vec<String> = rows
+            .iter()
+            .map(|(amount, at)| {
+                format!(r#"{{"amount":{amount},"ccy":980,"status":"success","chargedAt":"{at}"}}"#)
+            })
+            .collect();
+        format!(
+            r#"{{"payments":[{}],"pagination":{{"totalPages":2}}}}"#,
+            rows.join(",")
+        )
+    };
+    let (server, client) = setup().await;
+    let first = charges(&[
+        (1, "2026-01-09T10:00Z"),
+        (2, "2026-01-08"),
+        (3, "0001-01-01T00:00:00Z"),
+        (4, "soon"),
+        (5, "2026-01-05T00:00:00Z"),
+    ]);
+    let second = charges(&[
+        (1, "2026-01-09T12:00:00+02:00"),
+        (2, "2026-01-08"),
+        (3, "0001-01-01T00:00:00Z"),
+        (4, "soon"),
+        (5, "2026-01-05T00:00:00Z"),
+        (6, "2026-01-04T00:00:00Z"),
+    ]);
+    page(&server, PAYMENTS, 1, &first).await;
+    page(&server, PAYMENTS, 2, &second).await;
+    let query = SubscriptionPaymentsQuery::new(SubscriptionId::new("s2_x"), since());
+    let all: Vec<_> = client
+        .subscription_payments_stream(&query)
+        .try_collect()
+        .await
+        .unwrap();
+    let amounts: Vec<i64> = all.iter().map(|payment| payment.amount).collect();
+    assert_eq!(amounts, [1, 2, 3, 4, 5, 2, 3, 4, 6]);
+}

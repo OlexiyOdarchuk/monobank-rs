@@ -50,17 +50,16 @@ impl Page for SubscriptionPayments {
 }
 
 impl PageRow for SubscriptionPayment {
-    /// The bank gives a charge no id: its time names it, with all else the same.
+    /// The bank gives a charge no id: the instant of its time names it, with all else
+    /// the same. A time that is no instant names nothing.
     fn key(&self) -> Option<String> {
-        let at = self.charged_at.as_deref()?;
-        (!monobank_core::is_blank(at)).then(|| {
-            format!(
-                "{at} {} {} {}",
-                self.status,
-                self.amount,
-                self.ccy.numeric()
-            )
-        })
+        let at = self.charged_at_timestamp()?;
+        Some(format!(
+            "{at} {} {} {}",
+            self.status,
+            self.amount,
+            self.ccy.numeric()
+        ))
     }
 }
 
@@ -417,14 +416,14 @@ mod tests {
         let mut walk = PageWalk::new("/payments", 1);
         // Two alike on one page are two; without a time nothing tells a charge apart.
         let first = page(vec![
-            charge(Some("2026-01-01"), "failed"),
-            charge(Some("2026-01-01"), "failed"),
+            charge(Some("2026-01-01T00:00:00Z"), "failed"),
+            charge(Some("2026-01-01T00:00:00Z"), "failed"),
             charge(None, "success"),
         ]);
         assert_eq!(walk.take(first).unwrap().len(), 3);
         let second = page(vec![
-            charge(Some("2026-01-01"), "failed"),
-            charge(Some("2026-01-01"), "success"),
+            charge(Some("2026-01-01T00:00:00Z"), "failed"),
+            charge(Some("2026-01-01T00:00:00Z"), "success"),
             charge(None, "success"),
         ]);
         assert_eq!(walk.take(second).unwrap().len(), 2);

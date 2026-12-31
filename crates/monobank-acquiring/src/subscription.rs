@@ -1039,8 +1039,10 @@ impl Client {
     /// [`subscription_payments`](Self::subscription_payments);
     /// [official docs](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--payments))
     /// as [`subscriptions_stream`](Self::subscriptions_stream) does. The bank gives a
-    /// charge no id: one that comes on two pages is given once if its `chargedAt` and all
-    /// else are the same.
+    /// charge no id: one that comes on two pages is given once if the instant of its
+    /// `chargedAt`, however written, and all else are the same. One whose time is no
+    /// instant ([`charged_at_timestamp`](SubscriptionPayment::charged_at_timestamp) is
+    /// `None`) is given every time it comes.
     ///
     /// # Errors
     ///
@@ -1091,7 +1093,8 @@ impl blocking::Client {
     /// form of the async client's `subscription_payments_stream`. Calls
     /// `GET /api/merchant/subscription/payments?page=..` as
     /// [`subscriptions_stream`](Self::subscriptions_stream) does. A charge that comes on
-    /// two pages is given once if its `chargedAt` and all else are the same.
+    /// two pages is given once if the instant of its `chargedAt` and all else are the
+    /// same; one whose time is no instant is given every time it comes.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--payments).
     ///
     /// # Errors
