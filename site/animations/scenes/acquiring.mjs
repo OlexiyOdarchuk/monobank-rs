@@ -10,7 +10,7 @@
 //   5 the status, asked at any time                        invoice_status
 //   6 the refund, only if one is needed: the money goes
 //     back to the buyer                                    cancel_invoice
-// The strip below has a sign for every step, the sixth apart from the others, so the still
+// The strip below has a sign for every step that lights when the step begins, the sixth apart from the others, so the still
 // reads as the whole flow.
 import { READY, Scene, at, bare, coin, envelope, floor, glass, lines, ln, ok, slip, solid } from '../lib.mjs';
 
@@ -85,12 +85,12 @@ export default function acquiring() {
   const step = (i, t) => done[i].to(t, t + 0.35, { s: 1, o: 1 }, 'back');
 
   // ---- 1: the invoice.
+  step(0, READY - 0.2);
   let t = way.call(inv, READY); // 4.35
-  step(0, t - 0.4);
 
   // ---- 2: the address of its page comes back, and the gopher sends the buyer there.
-  t = way.answer(0, pg, t + 0.1);
   step(1, t + 0.1);
+  t = way.answer(0, pg, t + 0.1);
   t += 0.55;
   way.swing(pg, t);
   g.look.to(t - 0.2, t, { x: 8, y: -6 });
@@ -102,21 +102,21 @@ export default function acquiring() {
 
   // ---- 3: the buyer pays.
   t += 0.7;
+  step(2, t);
   pay.set(t, { x: 40, y: 170, r: 18 }).to(t + 0.02, t + 0.5, { x: 0, y: -41, r: 0, o: 1 }, 'out').to(t + 0.95, t + 1.2, { x: 40, y: 170, r: 18, o: 0 }, 'in');
   press.to(t + 0.62, t + 0.7, { s: 0.88 }, 'out').to(t + 0.7, t + 0.85, { s: 1, o: 0 });
   button.to(t + 0.65, t + 0.9, { o: 1 });
   t += 1.1;
   money.set(t, { s: 0.6 }).to(t + 0.02, t + 0.25, { o: 1, s: 1, y: PHONE[1] - 150 }, 'out').toss(t + 0.25, t + 0.85, { x: BANK, y: 236 }, 60).to(t + 0.85, t + 1.0, { y: 340 }, 'in').set(t + 1.01, { o: 0 });
   bk.land(t + 0.93);
-  step(2, t + 1.0);
 
   // ---- 4: the bank tells the shop: first the seal, then the gopher, then the answer.
+  step(3, t + 1.6);
   t = way.arrive(1, ev, t + 1.6);
   f.face.to(t - 0.5, t - 0.2, { x: 0, y: -14 });
   f.blink(t + 0.35);
   checked.to(t + 0.6, t + 0.9, { o: 1, s: 1 }, 'back');
   t = way.handOn(ev, t + 1.3);
-  step(3, t + 0.1);
   ev.to(t + 0.7, t + 0.95, { o: 0, s: 0.5 }, 'in');
   g.hop(t + 1.0, 16);
   t += 1.6;
@@ -124,22 +124,22 @@ export default function acquiring() {
   heard.set(t + 1.42, { s: 1 });
 
   // ---- 5: the status, and its answer.
+  step(4, t + 1.3);
   t = way.call(ask, t + 1.5);
   t = way.answer(2, status, t);
-  step(4, t);
   status.to(t + 0.7, t + 0.9, { o: 0, s: 0.4 }, 'in');
 
   // ---- 6: the refund, after a while.
+  step(5, t + 1.2);
   t = way.call(undo, t + 1.4);
   t = bk.send(t, 3, returned, [PHONE[0] - 6, PHONE[1] - 160], 70, 0.65);
   returned.to(t, t + 0.12, { y: PHONE[1] - 144 }, 'in');
   phone.to(t + 0.1, t + 0.2, { y: 5 }, 'out').to(t + 0.2, t + 0.5, { y: 0 }, 'back');
   button.to(t + 0.2, t + 0.45, { o: 0 });
   repaid.to(t + 0.2, t + 0.45, { o: 1 });
-  step(5, t + 0.3);
   f.face.to(t, t + 0.3, { x: 0, y: 0 });
   g.look.to(t, t + 0.3, { x: 0, y: 0 });
   f.blink(t + 1);
-  s.cast = { g, ev, checked, heard, hand, over: f.top, calls: [inv, ask, undo], answers: [pg, status], button, repaid, returned };
+  s.cast = { g, ev, checked, heard, hand, over: f.top, calls: [inv, ask, undo], answers: [pg, status], done, pay, button, repaid, returned };
   return s;
 }

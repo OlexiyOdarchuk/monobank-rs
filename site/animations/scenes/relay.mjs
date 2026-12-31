@@ -6,16 +6,18 @@
 //     is a triangle, so nothing is queued for it (a neutral sign, its tray stays empty);
 //     the filter of the third lets it through;
 //   the gopher, your own handler, gets the event;
-//   the bank has its answer. It does not wait for the targets.
-// Then the copies go out. The third program is down: its copy is sent again after 60 s (one
-// turn of the clock) and is taken.
+//   the bank has its answer when the handler is done. It does not wait for the targets.
+// Every target has a task of its own that starts as soon as something is queued for it, beside
+// the handler: the first copy arrives while the gopher still works. The third program is
+// down: the bank has its answer long before that copy is taken, 60 s later (one turn of
+// the clock).
 // The still is the outcome.
 import { READY, Scene, at, bare, dial, envelope, floor, hand, ln, no, ok, screen, solid } from '../lib.mjs';
 
 const FLOOR = 484;
 const BANK = 92;
 const ROWS = [84, 249, 414];
-const START = 372; // the line to the targets: from Ferris, over the gopher
+const START = 300; // the line to the targets: up from what Ferris holds, over the gopher
 const FORK = 648; // where it splits
 const PLATE = 736;
 const TRAY = 850;
@@ -30,12 +32,12 @@ const nothing = (r = 20) => `<circle r="${r}" ${solid('faint')}/><path d="M${-r 
 const plate = (inside) => `<rect x="-27" y="-52" width="54" height="104" rx="10" ${ln()}/>${inside}`;
 
 export default function relay() {
-  const s = new Scene({ name: 'relay', viewBox: [0, 0, 1112, 520], duration: 19 });
+  const s = new Scene({ name: 'relay', viewBox: [0, 0, 1112, 520], duration: 18 });
   s.add(floor(20, 590, FLOOR));
 
   // The line to the targets: Ferris feeds it, and it splits in three.
   s.add(
-    `<path d="M${START} ${ROWS[1]}H${APP - 80}M${FORK - 26} ${ROWS[1]}q26 0 26-26V${ROWS[0] + 26}q0-26 26-26H${APP - 80}M${FORK - 26} ${ROWS[1]}q26 0 26 26V${ROWS[2] - 26}q0 26 26 26H${APP - 80}" ${bare({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`,
+    `<path d="M${START} 326V${ROWS[1] + 26}q0-26 26-26H${APP - 80}M${FORK - 26} ${ROWS[1]}q26 0 26-26V${ROWS[0] + 26}q0-26 26-26H${APP - 80}M${FORK - 26} ${ROWS[1]}q26 0 26 26V${ROWS[2] - 26}q0 26 26 26H${APP - 80}" ${bare({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`,
   );
 
   // The three programs. The third is down first: a dashed ghost of itself.
@@ -63,7 +65,7 @@ export default function relay() {
   const checked = s.part({ x: 44, y: -30, o: 0, s: 0.4 }, ok());
   s.add(bk.back, bk.front);
 
-  const f = s.ferris(300, FLOOR, 250);
+  const f = s.ferris(START, FLOOR, 250);
   const g = s.gopher(524, FLOOR, 200);
   const { top } = f;
   const paw = { x: g.pawL[0] - 18, y: g.pawL[1] - 6, r: 0, s: 0.8 };
@@ -104,7 +106,7 @@ export default function relay() {
   t += 1.4; // 3.85
   f.face.to(t - 0.1, t + 0.2, { x: 24, y: -14 });
   f.clawR.to(t, t + 0.15, { r: -84 }).to(t + 0.15, t + 0.4, { r: -58 }, 'out');
-  for (const c of copies) c.set(t, { x: top[0], y: top[1], s: 1, o: 1 }).toss(t + 0.02, t + 0.5, { x: START + 20, y: ROWS[1] }, 30).to(t + 0.5, t + 1.1, { x: FORK }, 'in');
+  for (const c of copies) c.set(t, { x: top[0], y: top[1], s: 1, o: 1 }).to(t + 0.02, t + 0.35, { y: ROWS[1] + 26 }, 'in').to(t + 0.35, t + 0.45, { x: START + 20, y: ROWS[1] }, 'lin').to(t + 0.45, t + 1.1, { x: FORK }, 'lin');
   t += 1.1;
   copies.forEach((c, i) => {
     const [way, row] = i ? [-1, ROWS[2]] : [1, ROWS[0]];
@@ -123,39 +125,39 @@ export default function relay() {
   ev.toss(t + 0.3, t + 0.85, paw, 50);
   checked.to(t + 0.85, t + 1.05, { o: 0, s: 0.4 }, 'in');
   g.root.catch(t + 0.85);
-  g.hop(t + 1.5, 16);
+  g.hop(t + 1.6, 16);
+  g.armR.to(t + 1.1, t + 1.3, { r: -22 }).to(t + 1.3, t + 1.5, { r: 8 }).to(t + 1.5, t + 1.7, { r: -22 }).to(t + 1.7, t + 2.0, { r: 0 });
+  // He is still at it when the first program takes its copy.
+  const early = t + 1.15;
+  copies[0].to(early, early + 0.2, { x: TRAY - 10 }).to(early + 0.2, early + 0.65, { x: APP, y: ROWS[0] + 13, s: 0.9 }, 'out');
+  apps[0].to(early + 0.4, early + 0.5, { x: 7 }, 'out').to(early + 0.5, early + 0.8, { x: 0 }, 'back');
+  signs[0].to(early + 0.55, early + 0.85, { o: 1, s: 1 }, 'back');
 
-  // ---- The answer to the bank.
-  t += 2.2; // 9.25
+  // ---- He is done: the answer to the bank, whatever the targets do.
+  t += 2.8; // 9.85
   f.face.to(t - 0.4, t - 0.1, { x: -20, y: -8 }).to(t + 1.2, t + 1.5, { x: 0, y: 0 });
   g.look.to(t - 0.1, t + 0.2, { x: 0, y: 0 });
   answer.set(t, { o: 1, x: top[0] - 80, y: top[1] + 30 }).toss(t + 0.05, t + 0.65, { x: bk.sign[0], y: bk.sign[1], s: 1 }, 60).set(t + 0.7, { o: 0, x: top[0], y: top[1], s: 0.8 });
   answered.set(t + 0.65, { o: 1, s: 1.25 }).to(t + 0.67, t + 0.9, { s: 1 });
 
-  // ---- Now the queues: the first program takes its copy.
-  t += 1.5; // 10.75
-  copies[0].to(t, t + 0.2, { x: TRAY - 10 }).to(t + 0.2, t + 0.65, { x: APP, y: ROWS[0] + 13, s: 0.9 }, 'out');
-  apps[0].to(t + 0.4, t + 0.5, { x: 7 }, 'out').to(t + 0.5, t + 0.8, { x: 0 }, 'back');
-  signs[0].to(t + 0.6, t + 0.9, { o: 1, s: 1 }, 'back');
-
   // ---- The third is down.
-  t += 1.4; // 12.15
+  t += 1.5; // 11.35
   copies[1].to(t, t + 0.2, { x: TRAY - 10 }).to(t + 0.2, t + 0.5, { x: APP - 126, y: ROWS[2] }, 'in').to(t + 0.55, t + 1.0, { x: TRAY, y: ROWS[2] + 10 }, 'out');
   apps[2].to(t + 0.48, t + 0.58, { x: 5 }, 'out').to(t + 0.58, t + 0.83, { x: 0 }, 'back');
   down.to(t + 0.5, t + 0.8, { o: 1, s: 1 }, 'back').to(t + 3.0, t + 3.2, { o: 0, s: 0.4 }, 'in');
 
   // ---- A minute; the program comes back, and the copy is sent again.
-  t += 1.2; // 13.35
+  t += 1.2; // 12.55
   clock.to(t, t + 0.2, { s: 1.15 }, 'out').to(t + 2.0, t + 2.3, { s: 1 });
   minute.to(t, t + 0.2, { s: 1.15 }, 'out').to(t + 0.2, t + 2.0, { r: 360 }).to(t + 2.0, t + 2.3, { s: 1 }).set(t + 2.35, { r: 0 });
   apps[2].up.to(t + 1.8, t + 2.1, { o: 1 });
   apps[2].lamp.to(t + 1.8, t + 2.1, { o: 1 });
   apps[2].down.to(t + 1.8, t + 2.1, { o: 0 });
-  t += 2.5; // 15.85
+  t += 2.5; // 15.05
   copies[1].to(t, t + 0.2, { x: TRAY - 10 }).to(t + 0.2, t + 0.65, { x: APP, y: ROWS[2] + 13, s: 0.9 }, 'out');
   apps[2].to(t + 0.45, t + 0.55, { x: 7 }, 'out').to(t + 0.55, t + 0.85, { x: 0 }, 'back');
   signs[2].to(t + 0.6, t + 0.9, { o: 1, s: 1 }, 'back');
   f.blink(t + 1.3);
-  s.cast = { g, ev, paw, checked, copies, answered, signs, tray: TRAY, app: APP };
+  s.cast = { g, ev, paw, checked, copies, ghost: apps[2].down, answered, signs, tray: TRAY, app: APP };
   return s;
 }

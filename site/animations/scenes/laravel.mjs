@@ -1,7 +1,7 @@
 // A webhook in a Laravel for Rust app (guides/laravel/monobank-laravel, "Webhooks"), with a
 // `#[listener(queued)]`. The app is a house with one door in its wall:
-//   a sealed letter from somewhere else, without the secret segment of the path (the key),
-//     finds no door: 404. (A bad seal at the right address would be a 401.)
+//   a letter from somebody else, without the secret segment of the path (the key), comes to
+//     another address, the roof: no door there, 404;
 //   the bank's event carries the key, so it gets in; Ferris, the route, checks the seal;
 //   he puts the event on the queue, and the bank has its answer at once;
 //   later a worker takes the job, and the listener (the gears) runs.
@@ -11,6 +11,7 @@ import { READY, Scene, at, bare, dial, envelope, floor, hand, ln, no, ok, solid 
 const FLOOR = 440;
 const WALL = 292;
 const ROOF = 104;
+const ROOFTOP = 900; // where the stranger's letter ends, far from the bank
 const DOOR = 258; // the middle of the door in the wall
 const BELT = 352;
 const MACHINE = 968;
@@ -19,13 +20,15 @@ const slot = (i) => 634 + i * 92;
 const keyhole = (x, y, color) => `<circle cx="${x}" cy="${y}" r="8" ${solid(color)}/><path d="M${x} ${y}v15" stroke="var(--${color})" stroke-width="8" stroke-linecap="round"/>`;
 /** The secret segment: a key that hangs from the event. */
 const key = () => `<path d="M0 0H26M18 0v9M26 0v11" fill="none" stroke="var(--card-chip)" stroke-width="6" stroke-linecap="round"/><circle cx="-7" r="9" fill="none" stroke="var(--card-chip)" stroke-width="6"/>`;
+/** Somebody's letter: in outline, without the bank's seal. */
+const stranger = () => `<rect x="-44" y="-30" width="88" height="60" rx="7" ${ln()}/><path d="M-40-25 0 8 40-25" ${bare({ 'stroke-width': 4 })}/>`;
 /** A gear with `n` teeth. */
 const gear = (r, n) =>
   Array.from({ length: n }, (_, i) => `<rect x="-6" y="${-r - 9}" width="12" height="14" rx="3" transform="rotate(${(i * 360) / n})" ${solid()}/>`).join('') +
   `<circle r="${r}" ${ln()}/><circle r="6" ${solid()}/>`;
 
 export default function laravel() {
-  const s = new Scene({ name: 'laravel', viewBox: [0, 60, 1112, 420], duration: 15.5 });
+  const s = new Scene({ name: 'laravel', viewBox: [0, 0, 1112, 480], duration: 15.5 });
   s.add(floor(8, 1104, FLOOR));
 
   // The house: a roof over the wall with the door, the queue and the worker.
@@ -45,7 +48,7 @@ export default function laravel() {
 
   const bk = s.bank(92, FLOOR, envelope());
   s.add(bk.back);
-  const lost = s.part({ x: 234, y: FLOOR - 32, r: -7 }, envelope());
+  const lost = s.part({ x: ROOFTOP, y: ROOF - 36 }, stranger());
   const f = s.ferris(446, FLOOR, 236);
   s.add(f.back);
   // The worker: a machine that takes a job from the belt; its gears are the listener.
@@ -61,7 +64,7 @@ export default function laravel() {
   // The door is in front of what goes through it.
   const door = s.part({}, `<rect x="-11" y="-46" width="22" height="92" rx="6" ${ln()}/>${keyhole(0, -6, 'ink-lines')}`);
   s.add(at(WALL, DOOR, door.svg), lost);
-  const wrong = s.mover({ x: 272, y: FLOOR - 68 }, no(17));
+  const wrong = s.mover({ x: ROOFTOP + 46, y: ROOF - 68 }, no(17));
   const answered = s.mover({ x: bk.sign[0], y: bk.sign[1] }, ok(18));
   const answer = s.mover({ x: f.top[0], y: f.top[1], o: 0 }, ok(17));
   const ran = s.mover({ x: MACHINE + 82, y: FLOOR - 160 }, ok());
@@ -69,10 +72,10 @@ export default function laravel() {
   s.clear([wrong, answered, ran], { s: 0.4, o: 0 });
   s.clear([lost]);
 
-  // ---- A letter without the key, and not from the bank's side: there is no such address.
-  lost.set(READY - 0.4, { x: 214, y: 10, r: -14, o: 1 }).to(READY, READY + 0.55, { x: 240, y: 338, r: 6 }, 'in');
-  lost.to(READY + 0.55, READY + 0.63, { sx: 0.86 }, 'out').to(READY + 0.63, READY + 0.8, { x: 216, sx: 1, r: -4 }, 'out').to(READY + 0.8, READY + 1.1, { x: 234, y: FLOOR - 32, r: -7 }, 'in');
-  wrong.to(READY + 0.7, READY + 1.0, { o: 1, s: 1 }, 'back');
+  // ---- A letter without the key, and not from the bank: there is no such address.
+  lost.set(READY - 0.4, { x: 1010, y: -50, r: 24, o: 1 }).to(READY, READY + 0.5, { x: 936, y: ROOF - 38, r: 6 }, 'in');
+  lost.toss(READY + 0.5, READY + 0.85, { x: ROOFTOP, y: ROOF - 36, r: 0 }, 16);
+  wrong.to(READY + 0.95, READY + 1.25, { o: 1, s: 1 }, 'back');
 
   // ---- The bank's event has it.
   tag.set(3.2, { o: 1 });
@@ -114,5 +117,6 @@ export default function laravel() {
   // A full turn is where it began.
   big.set(t + 1.85, { r: 0 });
   small.set(t + 1.85, { r: 22 });
+  s.cast = { lost, wrong, ev, tag, door, seen, answer, answered, minute, big, ran, over: f.top, belt: slot(0) };
   return s;
 }

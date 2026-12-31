@@ -1,6 +1,6 @@
 // A long statement (guides/personal/statements): one call of the API covers at most 31
 // days, returns at most 500 rows and may be made once a minute. The band at the top is the
-// period, the oldest day on the left, a bar for the transactions of a day. The frame is one
+// period, the oldest day on the left, the bars how many transactions there were. The frame is one
 // call: it goes from the newest window to the oldest. When a page has landed the clock makes
 // one turn, a minute, then the frame moves on, and the next call is made.
 // The third window is busy: its page comes back full to the brim, so there may be more.
@@ -125,6 +125,6 @@ export default function statement() {
   });
   g.hop(t, 24);
   g.look.to(t, t + 0.3, { x: 0, y: 0 });
-  s.cast = { g };
+  s.cast = { g, minute, from, to, pages, pile, read, left: LEFT, window: WINDOW };
   return s;
 }

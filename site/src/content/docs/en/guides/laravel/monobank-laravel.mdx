@@ -165,13 +165,13 @@ size and repeats, and a new event goes to your listeners.
 
 <Animation
   name="laravel"
-  alt="Animation: the app is a house with one door in its wall. A sealed envelope without a key falls from above, not from the bank, hits the wall below the door and drops, with a cross. The bank's sealed envelope has a key: the door opens, Ferris the crab catches the envelope, and a tick shows that the seal is good. He puts it on a conveyor belt, and then a tick flies back to the bank. A clock on the wall turns, the belt takes the envelope into a machine, its gears turn, and a tick appears."
+  alt="Animation: the app is a house with one door in its wall. A plain letter without a seal or a key falls from above, far from the bank, and stays on the roof, where there is no door, with a cross. The bank's sealed envelope has a key: the door opens, Ferris the crab catches the envelope, and a tick shows that the seal is good. He puts it on a conveyor belt, and then a tick flies back to the bank. A clock on the wall turns, the belt takes the envelope into a machine, its gears turn, and a tick appears."
 >
   Ferris is the package, the gears are your listener. The personal and acquiring routes
-  end in a secret segment (the key): a request with another last segment gets 404, and a
-  bad signature at the right address gets 401 (the seal). The event goes to a
-  `#[listener(queued)]`: its job is put on the queue, and the bank gets its 200. A
-  worker runs the listener later (the clock).
+  end in a secret segment (the key): a request with another last segment gets 404.
+  Ferris checks the event's signature and puts the job of your `#[listener(queued)]` on
+  the queue (the belt), the bank gets its 200, and a worker runs the listener later (the
+  clock).
 </Animation>
 
 ### The corp-api webhook

@@ -154,11 +154,8 @@ does, and the retries then wait for it too.
 >
   Ferris is the SDK, the gopher is your code, the box on the right is the payee's. The
   payment was made, but its answer was lost (the question mark), and the SDK would not
-  stop a second one. So first find out what became of it: in acquiring by the
-  `reference` in the statement, in the business API by the `externalReference`; the
-  personal API has no such lookup, and the final status comes to your webhook. A repeat
-  is safe only with the same key: the `Idempotency-Key` in the business API, the
-  `externalId` in the personal one, which the bank refuses again for 24 hours.
+  stop a second one. So first find out what became of the first (the magnifier): the
+  picture shows acquiring and the business API, where you can look it up.
 </Animation>
 
 For a payment or another call that changes something at the bank:
@@ -170,6 +167,14 @@ For a payment or another call that changes something at the bank:
   error's text says the same.
 - `false` means that the bank did not carry the request out: it refused (a 429 or another
   `4xx`), or nothing was sent. For a read it is always `false`.
+- How to look up a payment whose answer was lost depends on the API:
+  - acquiring: by your `reference` in the statement, see
+    [A new attempt](/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt);
+  - the business API: by your `externalReference`, or repeat the call with the same
+    `Idempotency-Key`, see [Payments](/rust/en/guides/business/payments/#the-key-and-repeats);
+  - the personal API has no such lookup. The final status, with your `externalId`, comes to
+    `callback_url`, or to the token's webhook only if one is set. A repeat with the same
+    `externalId` does not pay twice: the bank refuses a repeated `externalId` for 24 hours.
 - Calls that take an `IdempotencyKey` make a repeat safe: the bank remembers the key with
   the result, and a second request with the same key returns the first result. Make one key
   per operation, **store it with the operation**, and send the same key when you repeat

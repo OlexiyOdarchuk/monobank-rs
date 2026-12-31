@@ -68,13 +68,14 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo test -p monobank-acquiring --all-features \
 
 <Animation
   name="test-mode"
-  alt="Animation: the gopher hands three slips to Ferris the crab, who stands by a post with a flask, the sign of the test mode. The invoice goes on to the bank, and a tick comes back over Ferris to the gopher. At the slip with a coin split in two Ferris shakes his head and a cross appears; on a board a switch flips from off to on and a lock closes under it, and the slip goes back. The receipt comes back in the same way; its board shows an empty dashed outline."
+  alt="Animation: the gopher hands three slips to Ferris the crab, who stands by a post with a flask, the sign of the test mode. The invoice goes on to the bank, and a tick comes back over Ferris to the gopher. At the slip with a coin split in two Ferris shakes his head and a cross appears; a board comes down with a switch that is on and a closed lock, and the slip goes back. The receipt comes back in the same way; its board shows an empty dashed outline."
 >
-  Ferris is the SDK, the gopher is your code; the flask marks test mode. A `Mode::Test`
-  client sends the invoice as usual and refuses the split and the receipt itself: the
-  bank never sees them. The boards show why. Developers report that a split can switch
-  the token's split mode on for good (the lock), and receipts do not work with a test
-  token (the empty outline).
+  Ferris is the SDK in test mode (the flask), the gopher is your code. Ferris sends the
+  invoice as usual and refuses two calls himself, so the bank never sees them; the
+  boards show what the bank would have done. A split, one payment divided among several
+  receivers, may switch the token's split mode on for good (the lock), as developers
+  report. A receipt does not come for a test token (the empty outline), as monobank's
+  docs say.
 </Animation>
 
 ### What `Mode::Test` cannot do

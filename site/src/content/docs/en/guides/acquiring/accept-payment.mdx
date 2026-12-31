@@ -24,13 +24,13 @@ guide shows [how to run it](/rust/en/guides/acquiring/testing/#test-token).
 
 <Animation
   name="acquiring"
-  alt="Animation with four actors in a row: the gopher as the shop, Ferris the crab as the SDK, the bank and the buyer's phone, and a strip of six signs below, the sixth apart from the others. The gopher throws an invoice to Ferris, who passes it to the bank. The payment page comes back over Ferris to the gopher, and he sends it to the phone. A card is put to the page, its button turns green, and a coin goes to the bank. The bank throws a sealed envelope to Ferris, a tick shows that the seal is good, the envelope goes on to the gopher, and then a tick goes to the bank. The gopher sends a magnifying glass over Ferris and gets a tick back the same way. Last, he sends a slip with a turned arrow, a coin goes from the bank back to the phone, and the green button changes to a turned arrow."
+  alt="Animation with four actors in a row: the gopher as the shop, Ferris the crab as the SDK, the bank and the buyer's phone, and a strip of six signs below, the sixth apart from the others. The gopher throws an invoice to Ferris, who passes it to the bank. The payment page comes back over Ferris to the gopher, and he sends it to the phone. A card is put to the page, a tick appears on its button, and a coin goes to the bank. The bank throws a sealed envelope to Ferris, a tick shows that the seal is good, the envelope goes on to the gopher, and then a tick goes to the bank. The gopher sends a magnifying glass over Ferris and gets a tick back the same way. Last, he sends a slip with a turned arrow, a coin goes from the bank back to the phone, and the tick on the button changes to a turned arrow."
 >
-  Ferris is the SDK, the gopher is your shop's code. The signs below are the steps: the
-  invoice, the payment page, to which your code sends the buyer, the card payment, the
-  webhook and the status, which you can ask for at any time. The receiver checks the
-  webhook's signature before your code gets it, and answers the bank after your code.
-  The refund stands apart, as it is made only if needed: `cancel_invoice`, see
+  Ferris is the SDK, the gopher is your shop's code; a sign below lights when its step
+  begins: the invoice, the payment page, to which your code sends the buyer, the card
+  payment, the webhook and the status, which you can ask for at any time. Ferris checks
+  the webhook's signature before your code gets it, and answers the bank after your
+  code. The refund is optional: `cancel_invoice`, see
   [Refunds](/rust/en/guides/acquiring/refunds/).
 </Animation>
 

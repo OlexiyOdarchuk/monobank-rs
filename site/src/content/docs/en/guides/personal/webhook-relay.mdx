@@ -20,14 +20,14 @@ filter. This is the relay of protocol `relay/1`, the same as in go-monobank-sdk.
 
 <Animation
   name="relay"
-  alt="Animation: a bank throws one sealed envelope marked with a white triangle to Ferris the crab, who catches it, and a tick shows that its seal is good. Ferris sends copies along a line that splits in three. One copy goes into the first tray. The second branch has a plate with a round hole: a grey sign with a dash appears there, and its tray stays empty. Another copy passes a plate with a triangle into the third tray. Then Ferris hands the envelope to the gopher, and after that a tick goes back to the bank. Now the first copy reaches its program. The third program is down: a cross appears, the copy waits in its tray while a clock makes one turn, the program comes back, and the copy arrives."
+  alt="Animation: a bank throws one sealed envelope marked with a triangle to Ferris the crab, who catches it, and a tick shows that its seal is good. Copies go from Ferris along a line that splits in three. One copy goes into the first tray. The second branch has a plate with a round hole: a grey sign with a dash appears there, and its tray stays empty. Another copy passes a plate with a triangle into the third tray. Then Ferris hands the envelope to the gopher. While the gopher still works, the first copy reaches its program. When he is done, a tick goes back to the bank. The third program is down: a cross appears, the copy waits in its tray while a clock makes one turn, the program comes back, and the copy arrives."
 >
-  Ferris is the SDK, the gopher is your own handler. The receiver checks the signature,
-  queues a copy for every target whose filter lets the event through, runs your handler
-  and answers the bank, without waiting for the targets. A plate is a filter: the
-  triangle passes, the circle does not, so nothing is queued for the second target; the
-  first has no filter. The third target is down: its copy goes out again 60 s later (one
-  turn of the clock).
+  Ferris (the SDK) checks the signature, queues a copy for every target (the windows on
+  the right: your other services) whose filter lets the event through, and gives the
+  event to the gopher, your own handler. The targets get their copies beside the
+  handler, and the answer to the bank waits only for the handler. A plate is a filter:
+  the triangle passes, the circle does not; the third target is down, so its copy goes
+  out again 60 s later (one turn of the clock).
 </Animation>
 
 ## Add targets

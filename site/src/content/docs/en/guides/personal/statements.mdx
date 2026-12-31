@@ -40,13 +40,13 @@ twice. `statement_stream` does all of it.
 
 <Animation
   name="statement"
-  alt="Animation: at the top, a chart with a bar for each day of a long period, the oldest days on the left. A frame marks the newest of its four parts. The gopher hands a request with a small chart to Ferris the crab, who passes it to the bank. The bank throws a page with a few rows to Ferris, that part of the chart turns dark, and the page lands on a pile beside the gopher. Before each next page a clock makes one turn, then the frame moves to an older part. The page for the busiest part comes full to a red line, and only the newer half of that part turns dark: the frame closes in on the rest and asks for it again. In the end the whole chart is dark and five pages are on the pile."
+  alt="Animation: at the top, a bar chart of the transactions over a long period, the oldest on the left. A frame marks the newest of its four parts. The gopher hands a request with a small chart to Ferris the crab, who passes it to the bank. The bank throws a page with a few rows to Ferris, that part of the chart stands out from the rest, and the page lands on a pile beside the gopher. Before each next page a clock makes one turn, then the frame moves to an older part. The page for the busiest part comes full to a red line, and only the newer half of that part stands out: the frame closes in on the rest and asks for it again. In the end the whole chart stands out and five pages are on the pile."
 >
-  Ferris is the SDK, the gopher is your code; each bar is a day's number of
-  transactions. One call covers at most 31 days and returns at most 500 rows, the newest
-  ones (the red line). So `statement_stream` goes window by window from the newest to
+  Ferris is the SDK, the gopher is your code; the bars show how many transactions there
+  were over time. One call covers at most 31 days and returns at most 500 rows (the red
+  line), the newest ones, so `statement_stream` goes window by window from the newest to
   the oldest and waits 60 s between its calls (one turn of the clock). A window that
-  came back full may have more rows, so the stream asks for its older part again.
+  came back full may have more rows, so the stream asks for the rest of it.
 </Animation>
 
 ## Stream a long period
