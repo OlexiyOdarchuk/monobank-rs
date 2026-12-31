@@ -2,6 +2,10 @@
 //! and the contract agreed with go-monobank-sdk (#231, its "HTTP API" docs), whose tests
 //! these follow case by case.
 
+mod addresses;
+mod interop;
+mod parity;
+
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -809,7 +813,7 @@ async fn call_with(
         &method,
         path,
         &headers,
-        body.as_bytes(),
+        || std::future::ready(Some(body)),
         peer.map(|p| p.parse().unwrap()),
     )
     .await
@@ -935,7 +939,7 @@ async fn without_the_api_every_path_is_404_and_stopping_is_503() {
             &Method::GET,
             path,
             &HeaderMap::new(),
-            b"",
+            || std::future::ready(Some(b"")),
             None,
         )
         .await
@@ -949,9 +953,17 @@ async fn without_the_api_every_path_is_404_and_stopping_is_503() {
         ("/relay/v1/info", Method::POST, 503, "SHUTTING_DOWN"),
         ("/bank/sync", Method::GET, 404, "NOT_FOUND"),
     ] {
-        let response = serve(Some(&api), true, &method, path, &token(ADMIN), b"", None)
-            .await
-            .into_response();
+        let response = serve(
+            Some(&api),
+            true,
+            &method,
+            path,
+            &token(ADMIN),
+            || std::future::ready(Some(b"")),
+            None,
+        )
+        .await
+        .into_response();
         assert_eq!(response.status(), status, "{path}");
         let body: Value = serde_json::from_slice(response.body()).unwrap();
         assert_eq!(body["errCode"], want);
@@ -1143,8 +1155,8 @@ async fn name_and_expiry_bounds_in_post_and_patch() {
         (format!(r#"{{"name":"{}"}}"#, "a".repeat(257)), 400),
         (format!(r#"{{"name":"{}"}}"#, "ї".repeat(128)), 200),
         (format!(r#"{{"name":"{}"}}"#, "ї".repeat(129)), 400),
-        (r#"{"expiresAt":253402300799}"#.to_owned(), 200),
-        (r#"{"expiresAt":253402300800}"#.to_owned(), 400),
+        (r#"{"expiresAt":253402207200}"#.to_owned(), 200),
+        (r#"{"expiresAt":253402207201}"#.to_owned(), 400),
         (r#"{"expiresAt":9223372036854775807}"#.to_owned(), 400),
         (r#"{"expiresAt":1800000000}"#.to_owned(), 400),
         (r#"{"expiresAt":1800000001}"#.to_owned(), 200),
@@ -5902,7 +5914,7 @@ async fn no_lock_is_held_while_a_warning_is_logged() {
         "the queue of a target is full",
         "holds 1024 events",
         "the target's filter",
-        "the key's permissions",
+        "the key's scope",
         "was paused",
         "removed, or its key",
         "the key was revoked or expired",
@@ -6122,14 +6134,17 @@ impl Retrying {
         let lines = self.lines.0.lock().unwrap();
         let warnings = lines.iter().map(|line| {
             assert!(line.starts_with("WARN"), "{line}");
-            assert!(line.contains(self.target.id().as_str()), "{line}");
+            let id = self.target.id().as_str();
+            assert!(line.contains(id), "{line}");
+            // Without the id: it is random, and may have a short word in it.
+            let rest = line.replace(id, "<id>");
             for secret in ["PRIVATE", "tickets.example", "https", &self.key, "jar"] {
-                assert!(!line.contains(secret), "{line}");
+                assert!(!rest.contains(secret), "{secret} in {line}");
             }
             let one = Lines(Arc::new(Mutex::new(vec![line.clone()])));
             let reason = match line {
                 line if line.contains("reason=\"the target's filter\"") => "filter",
-                line if line.contains("reason=\"the key's permissions\"") => "key",
+                line if line.contains("reason=\"the key's scope\"") => "key",
                 _ => "gone",
             };
             (reason, lost(&one))

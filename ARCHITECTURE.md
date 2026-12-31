@@ -1259,7 +1259,8 @@ a known error format) and `new-field` (a key the model does not have).
   so the token would go there and errors would name it. Base and proxy URLs, webhook and
   callback URLs, relay targets and Laravel's `monobank:webhook` all go through it.
 - A webhook URL of corp-api and of the personal API, and a payment's callback URL, are sent
-  to the bank as written, so they must also have nothing the parser would correct or drop
+  to the bank as written, and a relay's target is stored and compared as written, so they
+  must also have nothing the parser would correct or drop
   (`ensure_url_as_written`): no user name or password, fragment, backslash, space, line
   break or other control character, no `%` without two hex digits after it, no short
   or look-alike host and no dot segments. Without `std` there are no Unicode tables: its
@@ -1590,7 +1591,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (`Unparsed`) is relayed by its body, with the record key `relay-body|<SHA-256>`.
   Forwarding is byte-exact: the bank's body,
   `X-Sign` and `X-Key-Id`, plus `X-Mono-Relay-Hops` (incoming + 1; malformed or 4 and
-  up: processed, not relayed), `Content-Type: application/json` and `User-Agent:
+  up: processed, not relayed; at most nine digits), `Content-Type: application/json` and `User-Agent:
   monobank-relay/<version>`; reqwest adds `Accept: */*`. Its own reqwest client: no
   redirects, `no_proxy()`, 5 s for connect, TLS and the status line, then up to 4 KiB
   of the answer read in what is left of the 5 s. `2xx` delivered; network error,
@@ -1625,7 +1626,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   event; a type the SDK does not know yet is checked by `data.statementItem.time` or
   `data.time` if it has one). Static targets
   are trusted: `https`, `http` to loopback, or any `http` with
-  `allow_insecure_relay_targets`; no user info or fragment; `Debug` shows only the
+  `allow_insecure_relay_targets`; written as the parser reads them
+  (`ensure_url_as_written`); `Debug` shows only the
   origin. `Filter` follows the note's table and rules
   (unknown field, `null`, wrong type, out of range, an amount above `i64::MAX`,
   unknown category, a list with no values, `mcc` range with `from > to`, `minAmount >
@@ -1650,16 +1652,18 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   relay's `api_url`. The bank's key always comes from the receiver's `key_client`, whatever the
   source; a test checks the relay API is never asked for `/bank/sync`.
   The relay's HTTP API (#56, `relay/api/`), its wire behaviour matched with
-  go-monobank-sdk #231: `relay_api(RelayApi)` on the builder (the ingress URL, an
-  optional admin secret of at least 32 characters not in the key form, kept only as its
-  SHA-256; `account_token_check(client)` with `account_client_id` or a bank source,
+  go-monobank-sdk #231: `relay_api(RelayApi)` on the builder (the ingress URL, its host and port in the
+  form of a target added over HTTP (`check_ingress_url`), an
+  optional admin secret of at least 32 characters not in the key form, of what `TokenAuth`
+  sends, kept only as its SHA-256; `account_token_check(client)` with `account_client_id` or a bank source,
   where a value that cannot be a monobank token (over 128 bytes, or a byte outside
   `A-Z a-z 0-9 - _ . ~ + / =`) is refused without asking the bank, a rule shared with
   go-monobank-sdk (2026-12-23);
   `state_file`, `trusted_proxies` as IPs or CIDR text, `max_keys`, 256 by default);
   `Relay::serve(method, path_and_query, &headers, &body, client_addr) ->
   http::Response<Bytes>`, framework-free, and with `axum` `Receiver::relay_api_router`
-  (reads 64 KiB + 1 of the body and the peer from `ConnectInfo`), with `actix-web`
+  (the peer from `ConnectInfo`; the credential and the route are checked first, then
+  64 KiB + 1 of the body is read, through the crate's `Relay::serve_reading`), with `actix-web`
   `Receiver::relay_api_actix_service`, a `Route` for `App::default_service` (the same
   read; the peer from the connection, which actix-web always has); in code
   `Relay::issue_key`, `keys`, `update_key`, `revoke_key`, with their own `KeyError`
@@ -1703,7 +1707,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   unknown field (`unknown field "<name>"`, cut to 64 characters, then escaped as a JSON
   string, as filter errors and go-monobank-sdk name it), `scope` by the strict
   `Filter` reader on its own bytes, `maxTargets` 1..=2^31−1 as digits, `expiresAt`
-  digits up to 253402300799 or `null`, `name` up to 256 bytes. Keys (`keys.rs`): only
+  digits up to 253402207200 (`jiff::Timestamp::MAX`) or `null`, `name` up to 256 bytes. Keys (`keys.rs`): only
   their SHA-256 is kept, in memory or in the state file (`state_file(path)` as in Go, no
   store trait: maintainer, 2026-12-23; `state.rs`, `0600`, temp file,
   fsync, rename, fsync of the directory; loading tidies temps, refuses unknown fields
@@ -1731,7 +1735,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   back, created, filter, a revision for `adopt_existing`'s rollback) around the
   delivery side's `Target`. Static targets are registrations too, kept by the `Relay`
   and copied into the API's map, never saved. URLs are parsed as Go's `net/url` parses
-  them, the text kept as sent (`TargetUrl::raw`), compared after lowercasing scheme and
+  them, then checked by `ensure_url_as_written`, the text kept as sent (`TargetUrl::raw`),
+  compared after lowercasing scheme and
   host and dropping the default port. Targets of keys use a reqwest client whose DNS
   resolver (`CheckingResolver`) refuses a name with any address the relay/1 list
   forbids; the account and admin get another that allows private addresses with

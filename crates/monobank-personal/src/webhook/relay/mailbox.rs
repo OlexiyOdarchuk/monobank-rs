@@ -3,7 +3,7 @@
 //! with its next cursor. In memory only. The state machine here takes the time as an
 //! input and does no I/O; the waiting is in the API.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -199,16 +199,19 @@ impl Boxes {
         lost
     }
 
-    /// Drops the oldest events of the mailbox holding the most bytes until all of
-    /// them hold at most `cap`. Returns how many each mailbox lost.
-    fn enforce(&mut self, cap: usize) -> HashMap<KeyId, u64> {
-        let mut lost: HashMap<KeyId, u64> = HashMap::new();
+    /// Drops the oldest events of the mailbox holding the most bytes (of equal ones, the
+    /// first by key id) until all of them hold at most `cap`. Returns how many each
+    /// mailbox lost, by key id.
+    fn enforce(&mut self, cap: usize) -> BTreeMap<KeyId, u64> {
+        let mut lost: BTreeMap<KeyId, u64> = BTreeMap::new();
         while self.total > cap {
             let Some(key) = self
                 .boxes
                 .iter()
                 .filter(|(_, m)| !m.events.is_empty())
-                .max_by_key(|(_, m)| m.bytes)
+                .max_by(|(a_key, a), (b_key, b)| {
+                    a.bytes.cmp(&b.bytes).then_with(|| b_key.cmp(a_key))
+                })
                 .map(|(key, _)| key.clone())
             else {
                 break;
@@ -752,6 +755,27 @@ mod tests {
         assert_eq!(boxes.total(), 7, "efgh and ijk");
         let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
         assert_eq!(body(&turn.step(None, now, all)), "efgh");
+    }
+
+    /// A map's own order would pick at random; many runs, as each map has its own seed.
+    #[test]
+    fn of_equally_large_mailboxes_the_first_key_loses_first() {
+        for _ in 0..32 {
+            let boxes = Mailboxes::new(12);
+            let now = Instant::now();
+            for n in [3, 1, 2] {
+                drop(boxes.begin(&key(n), now, || Some(E1.to_owned())));
+                boxes.push(&[key(n)], &event("abcd"), now, &mut Notices::default());
+            }
+            drop(boxes.begin(&key(0), now, || Some(E2.to_owned())));
+            // One byte over the cap: one of the three large mailboxes makes room.
+            boxes.push(&[key(0)], &event("x"), now, &mut Notices::default());
+            assert_eq!([0, 1, 2, 3].map(|n| boxes.dropped(&key(n))), [0, 1, 0, 0]);
+            // Four bytes more: the next in order.
+            boxes.push(&[key(0)], &event("yzw"), now, &mut Notices::default());
+            boxes.push(&[key(1)], &event("v"), now, &mut Notices::default());
+            assert_eq!([0, 1, 2, 3].map(|n| boxes.dropped(&key(n))), [1, 1, 0, 0]);
+        }
     }
 
     #[test]

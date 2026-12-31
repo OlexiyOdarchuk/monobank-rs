@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, header};
-use monobank_core::{Error, InvalidRequest, Result, Secret};
+use monobank_core::{Error, InvalidRequest, Result, Secret, ensure_url_as_written};
 use serde::Serialize;
 use tokio::time::Instant;
 
@@ -31,6 +31,7 @@ pub use self::keys::{IssuedKey, KeyError, KeyId, KeyInfo, KeyRequest, KeyUpdate}
 use self::pull::{CURSOR_HEADER, PATH_EVENTS};
 pub(crate) use self::targets::Gets;
 pub use self::targets::{DEFAULT_FAILURE_TTL, DEFAULT_MAX_TARGETS};
+use super::address::check_ingress_url;
 use super::mailbox::{DEFAULT_MAILBOX_BYTES, Mailboxes};
 
 /// The keys and targets of a relay, for the delivery tasks.
@@ -130,6 +131,11 @@ impl RelayApi {
     /// receiver's webhook URL), is `ingress_url`. With nothing else set, only relay
     /// keys are accepted, keys are issued only in code
     /// ([`Relay::issue_key`](super::Relay::issue_key)), and they live in memory.
+    ///
+    /// The host and the port are written as for targets added over HTTP: an IP address in
+    /// canonical form, a name in ASCII (an international one in its `xn--` form), a port
+    /// without leading zeros; the receiver's `build` refuses any other. A local address,
+    /// any port and plain `http` are allowed.
     pub fn new(ingress_url: impl Into<String>) -> Self {
         Self {
             ingress_url: ingress_url.into(),
@@ -147,8 +153,11 @@ impl RelayApi {
     }
 
     /// The operator's credential: everything over `/relay/v1` without the bank token.
-    /// At least 32 characters and not in the form of a relay key; the relay keeps only
-    /// its SHA-256. An empty secret is no secret.
+    /// At least 32 characters and not in the form of a relay key, with only what this
+    /// SDK's client sends as a token: visible ASCII, and no whitespace at either end (a
+    /// line break from a file, say). The receiver's `build` refuses any other, which no
+    /// request could match. The relay keeps only its SHA-256. An empty secret is no
+    /// secret.
     ///
     /// The admin's targets in the state file belong to the admin, not to one value of
     /// the secret: a new value keeps them working, while options without the secret
@@ -322,12 +331,11 @@ impl RelayApi {
         statics: &[Registration],
         clock: Clock,
     ) -> Result<Api> {
-        TargetUrl::parse(&self.ingress_url, true).map_err(|_| {
-            invalid(
-                "relay_api: the ingress URL must be an absolute URL with a host, without a \
-                 user name, password or fragment",
-            )
-        })?;
+        check_ingress_url(&self.ingress_url)
+            .map_err(|rule| invalid(format!("relay_api: the ingress URL: {rule}")))?;
+        ensure_url_as_written(&self.ingress_url, "relay_api: the ingress URL")?;
+        TargetUrl::parse(&self.ingress_url, true)
+            .map_err(|_| invalid("relay_api: the ingress URL must be an http or https URL"))?;
         if self.max_keys == 0 {
             return Err(invalid("relay_api: max_keys must be at least 1"));
         }
@@ -356,6 +364,22 @@ impl RelayApi {
                 if parse_key(value.as_bytes()).is_some() {
                     return Err(invalid(
                         "relay_api: the admin secret has the form of a relay key",
+                    ));
+                }
+                // What `TokenAuth` refuses to send, so it could never arrive.
+                if value.trim().len() != value.len() {
+                    return Err(invalid(
+                        "relay_api: the admin secret has whitespace at its start or end (a \
+                         line break from a file, say): remove it",
+                    ));
+                }
+                // By the bytes, not by `HeaderValue::from_str`: which values that takes
+                // depends on the version of `http`. A space or a tab inside is sent.
+                let sent = |b: u8| b == b'\t' || (b' '..=b'~').contains(&b);
+                if !value.bytes().all(sent) {
+                    return Err(invalid(
+                        "relay_api: the admin secret has characters other than visible \
+                         ASCII, which no client sends as X-Token",
                     ));
                 }
                 Some(sha256(value.as_bytes()))
@@ -805,6 +829,16 @@ impl Route<'_> {
         }
     }
 
+    /// Whether the answer depends on the request's body; any other body is not read.
+    fn reads_body(self, method: &Method) -> bool {
+        match self {
+            Self::Webhook => true,
+            Self::Targets | Self::Keys => *method == Method::POST,
+            Self::Target(_) | Self::Key(_) => *method == Method::PATCH,
+            Self::Info | Self::Whoami | Self::ClientInfo | Self::Events => false,
+        }
+    }
+
     fn takes(self, method: &Method) -> bool {
         self.allow().split(", ").any(|m| m == method.as_str())
     }
@@ -909,14 +943,16 @@ fn whoami(credential: &Credential) -> Answer {
 }
 
 impl Api {
-    /// Answers one request to a path that is not `/bank/*`.
-    async fn answer(
+    /// Answers one request to a path that is not `/bank/*`. `read_body` is called only
+    /// once the route, the method and the credential are accepted, and only when the
+    /// answer needs the body; its `None` is a body that did not arrive whole.
+    async fn answer<B: AsRef<[u8]>, Fut: Future<Output = Option<B>>>(
         &self,
         method: &Method,
         path: &str,
         query: Option<&str>,
         headers: &HeaderMap,
-        body: &[u8],
+        read_body: impl FnOnce() -> Fut,
         peer: Option<IpAddr>,
     ) -> Answer {
         let Some(route) = Route::read(path) else {
@@ -947,7 +983,21 @@ impl Api {
             return Answer::Refused(Refusal::not_allowed());
         }
         // The body is read only now: its error texts, which may quote a field's name,
-        // go only to a credential that is accepted.
+        // go only to a credential that is accepted. A key revoked while it arrives is
+        // refused by the change itself, which looks at the key again.
+        let body = if route.reads_body(method) {
+            let Some(body) = read_body().await else {
+                return Answer::Refused(Refusal::new(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "BAD_REQUEST",
+                    "the body did not arrive whole",
+                ));
+            };
+            Some(body)
+        } else {
+            None
+        };
+        let body = body.as_ref().map(AsRef::as_ref).unwrap_or_default();
         let done = match (route, method) {
             (Route::Whoami | Route::Info, _) => return whoami(&credential),
             (Route::Webhook, _) => return self.set_webhook(&credential, body).await,
@@ -1111,14 +1161,15 @@ fn unauthorized() -> Refusal {
     )
 }
 
-/// Answers a request to the API: what [`Relay::serve`] does.
-async fn serve(
+/// Answers a request to the API: what [`Relay::serve`] does. For `read_body` see
+/// [`Api::answer`].
+async fn serve<B: AsRef<[u8]>, Fut: Future<Output = Option<B>>>(
     api: Option<&Api>,
     stopping: bool,
     method: &Method,
     path_and_query: &str,
     headers: &HeaderMap,
-    body: &[u8],
+    read_body: impl FnOnce() -> Fut,
     peer: Option<IpAddr>,
 ) -> Answer {
     let Some(path) = decode_path(path_and_query) else {
@@ -1139,29 +1190,45 @@ async fn serve(
         ));
     }
     let query = path_and_query.split_once('?').map(|(_, query)| query);
-    api.answer(method, &path, query, headers, body, peer).await
+    api.answer(method, &path, query, headers, read_body, peer)
+        .await
 }
 
 impl Relay {
-    /// The API's answer to a request whose body did not arrive whole (too slow, or the
-    /// stream broke): the ready routes send it, since [`serve`](Self::serve) takes a
-    /// whole body.
+    /// [`serve`](Self::serve) for the ready routes, whose body has not arrived yet:
+    /// `read_body` reads it, once the route and the credential are accepted (see
+    /// [`Api::answer`]). `None`, a body that is too slow or breaks, is answered 408.
     #[cfg(any(feature = "axum", feature = "actix-web"))]
-    pub(crate) fn incomplete_body() -> Response<Bytes> {
-        Answer::Refused(Refusal::new(
-            StatusCode::REQUEST_TIMEOUT,
-            "BAD_REQUEST",
-            "the body did not arrive whole",
-        ))
+    pub(crate) async fn serve_reading<B: AsRef<[u8]>, Fut: Future<Output = Option<B>>>(
+        &self,
+        method: &Method,
+        path_and_query: &str,
+        headers: &HeaderMap,
+        read_body: impl FnOnce() -> Fut,
+        client_addr: Option<IpAddr>,
+    ) -> Response<Bytes> {
+        serve(
+            self.api.as_ref(),
+            self.is_shutting_down(),
+            method,
+            path_and_query,
+            headers,
+            read_body,
+            client_addr,
+        )
+        .await
         .into_response()
     }
 
     /// Answers a request to the relay's HTTP API (protocol `relay/1`), for any HTTP
     /// server: `method`, the request target's path and query (`/relay/v1/keys?x=1`),
-    /// its headers and body, and the client's address (the direct peer; `None` when
+    /// its headers and whole body, and the client's address (the direct peer; `None` when
     /// your server does not know it, then all such requests share one counter of failed
     /// credentials). The answer always carries `X-Mono-Relay: 1` and
     /// `Cache-Control: no-store`.
+    ///
+    /// Check the size limit while you read the body, not after: a body over 64 KiB is
+    /// `400 BAD_REQUEST`, so no more than 64 KiB and one byte of it is ever needed.
     ///
     /// Serve it at the root of the API host (monobank SDKs drop a base URL's path); it
     /// may be the ingress's host, with the webhook on its own path. Without
@@ -1209,7 +1276,7 @@ impl Relay {
             &method,
             path_and_query,
             headers,
-            body,
+            || std::future::ready(Some(body)),
             client_addr,
         )
         .await
@@ -1272,7 +1339,8 @@ impl Relay {
     ///
     /// [`KeyError::NoApi`]; [`KeyError::NotFound`] for a key the relay does not hold
     /// (an expired key is gone, as a revoked one is); [`KeyError::Invalid`] or
-    /// [`KeyError::Scope`]; [`KeyError::State`] when the state file could not be
+    /// [`KeyError::Scope`] for a change out of bounds, fewer targets than the key has
+    /// included; [`KeyError::State`] when the state file could not be
     /// written (the key is unchanged).
     #[doc(alias = "relay/v1/keys/{id}")]
     pub async fn update_key(

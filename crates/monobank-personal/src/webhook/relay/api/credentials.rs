@@ -203,10 +203,9 @@ pub(super) fn client_addr(
     let hops: Vec<Option<&str>> = headers
         .get_all("x-forwarded-for")
         .iter()
-        .flat_map(|value| match value.to_str() {
-            Ok(text) => text.split(',').map(Some).collect::<Vec<_>>(),
-            Err(_) => vec![None],
-        })
+        // Each hop by itself: bytes a client put in front leave the proxies' own readable.
+        .flat_map(|value| value.as_bytes().split(|&b| b == b','))
+        .map(|hop| std::str::from_utf8(hop).ok())
         .collect();
     let mut last = peer;
     for hop in hops.iter().rev() {
