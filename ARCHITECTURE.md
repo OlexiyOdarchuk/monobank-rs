@@ -618,8 +618,12 @@ answer, newest first, no cursor; the stream re-anchors `to` at the oldest row an
 duplicates by id (observed by the Go SDK and now in the personal spec; transaction ids are
 unique, also across a client's accounts, monobank's support said on 2026-12-23). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
-`monobank-business` below). Salary contacts follow offsets and `hasMore`;
-subscriptions have their own cursors.
+`monobank-business` below). Salary contacts follow offsets and `hasMore`.
+Subscriptions and their charges (`monobank-acquiring`, `pages.rs`) follow `page` up to the
+last `totalPages` the bank gave: an empty page before it does not end the list, and the walk
+ends with `Error::Decode` after rows without any `totalPages`, three empty pages in a row
+with more promised (as go-monobank-sdk; #454), or three times the same page. A subscription
+that comes on two pages is given once by its id, a charge by its `chargedAt` and all else.
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
 seconds, both ends included, and walks windows of at most 31 days (an hour under the
@@ -1851,6 +1855,20 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   2026-12-23, the owner may overrule), basket
   builder with sum checks, statement reconciliation, subscription health
   classification.
+  What an answer must have (#454, the same rule in go-monobank-sdk): the answer to a write
+  its id and status, a row of money also amount and currency, none of them blank; without
+  one it is `Error::Decode`, whose text says that the operation may have been done and names
+  the id if the answer had one (`DecodeError::id`). Everything else is an `Option`, `None`
+  for missing, `null` and unreadable (dates among them: maintainer, 2026-12-30), and a code
+  sent as a number is read as text. An answer that is `[]` instead of an object is an error;
+  a nested part that is (`paymentInfo`, `summary`, `pagination`) is `None`, so an odd detail
+  does not lose the id of a payment. `src/answer.rs` has the readers.
+  Requests: a basket given without the builder has the builder's checks, a `webHookUrl`,
+  `chargeUrl` or `statusUrl` goes through `ensure_url_as_written`, and an address the
+  browser opens (`redirectUrl`, `successUrl`, `failUrl`) too, but may have a fragment or an
+  application's own scheme.
+  `subscriptions_stream` and `subscription_payments_stream` read every page: see
+  "Pagination".
   Tips and employees (`EmployeeId`, `Employee`, `employees()`,
   `InvoiceRequest::tips_employee`, `TipsInfo`, `Invoice::tips_info` and `tips()`) are
   `#[deprecated]` and kept (owner, 2026-12-23, #201): they are gone from the bank's
@@ -1912,14 +1930,19 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
   through the client (limiter and retries count against it), a read still running at
   the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an
-  error; a 429 is waited out (`Retry-After`, or twice the interval), a transport error
+  error; a 408 or 429 is waited out (`Retry-After`, or twice the interval), a transport error
   or 5xx is read again after one interval, any other error ends the poll; a pause past
   the deadline (or past what `Instant` holds) ends it with `TimedOut(last)`. `Basket::build`
   computes totals in i128 from thousandths, fills a missing one half up, accepts a
   given one rounded either way, and compares the sum with the amount unless a
   discount is present. `reconcile` compares amount with currency, status (`reversed`
-  matches a fully refunded `success`) and the summed `cancelList`, using the latest
-  row by `date` when an invoice has several.
+  matches a fully refunded `success`) and the summed `cancelList`. Of several rows of one
+  invoice (#454) exact copies count once; a `success` explains every `failure` and each
+  `hold` or `processing` with an earlier `date`, which are then not compared; all other rows
+  are, the refunds of all of them summed; of several `success` rows the one that fits the
+  record best is compared and each other is `MismatchKind::Extra`. A refund that stands only
+  on an explained row is a `Refunded` mismatch even when the sums agree. The verdict does not
+  depend on the order of the rows: a property test compares it with a second implementation.
   Observed in monobank's developer chat (noted 2026-12-17) and written in the crate
   docs: EUR and USD invoices are settled, reported and refunded in UAH; split mode on
   a test token cannot be switched off; the bank answers 400 `VPN_BLOCKED` from hosts

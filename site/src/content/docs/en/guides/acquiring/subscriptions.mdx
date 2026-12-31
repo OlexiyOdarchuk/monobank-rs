@@ -39,12 +39,14 @@ cargo run -p monobank --features acquiring --example acquiring_subscription -- s
 ## 2. Decide on access
 
 `subscription_status` gives the subscription, its next charge date and the card it
-charges; `subscription_payments` gives its charges from a date on, a page at a time.
+charges; `subscription_payments_stream` gives its charges from a date on, reading every
+page.
 
 <Example example="monobank/acquiring_subscription#status" />
 
 Pass the number of successful charges (`summary.total_paid`) to `classify_charge`.
-The example uses zero if the summary is missing. Until the first successful
+If the bank sends no count, the example uses zero only when none of the charges it read
+went through. Until the first successful
 charge, a pending, failed or unknown charge gives no access or grace period.
 A successful charge counts even before the summary catches up: if the list has one, pass
 at least 1.
@@ -63,6 +65,8 @@ at least 1.
   so it does not show that the current interval is paid. If no charge is listed, the
   summary and the card decide.
 - `classify_charge` does not see a cancelled subscription: check its status first.
+  `classify_subscription` reads the subscription itself, for when there is no charge at
+  hand: it also says `Cancelled`.
 - After a failed charge the bank charges again at the next interval. It does not say
   whether it retries sooner.
 - `Ending` is counted from the last paid charge's `charged_at` and the interval, as
@@ -81,9 +85,11 @@ at least 1.
 
 <Example example="monobank/acquiring_subscription#list" />
 
-`subscriptions` and `subscription_payments` read 20 items a page unless you give
-`limit`; `page` counts from 1, and `pagination` says how many there are. The list has no
-currency per row: read the subscription for it.
+`subscriptions_stream` and `subscription_payments_stream` read page after page as you ask
+for more (the blocking client's are iterators). An error is the last item, also when the
+bank's answers do not say where the list ends. `subscriptions` and `subscription_payments`
+read one page: 20 items unless you give `limit`; `page` counts from 1, and `pagination` says
+how many there are. The list has no currency per row: read the subscription for it.
 
 ## 4. Stop a subscription
 
@@ -100,7 +106,8 @@ currency per row: read the subscription for it.
 ## Links
 
 - Rustdoc: [`subscription`](https://docs.rs/monobank/latest/monobank/acquiring/subscription/index.html),
-  [`classify_charge`](https://docs.rs/monobank/latest/monobank/acquiring/subscription/fn.classify_charge.html).
+  [`classify_charge`](https://docs.rs/monobank/latest/monobank/acquiring/subscription/fn.classify_charge.html),
+  [`classify_subscription`](https://docs.rs/monobank/latest/monobank/acquiring/subscription/fn.classify_subscription.html).
 - The bank: [subscription/create](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--create),
   [status](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--status),
   [payments](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--payments),

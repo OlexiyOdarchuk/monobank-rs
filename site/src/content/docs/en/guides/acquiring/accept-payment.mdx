@@ -32,10 +32,14 @@ guide shows [how to run it](/rust/en/guides/acquiring/testing/#test-token).
 - `webhook_url` is the full address, secret segment included. `validity` is how long
   the page can be paid: 24 hours by default, at most 30 days.
 - `redirect_url` is where the browser goes after paying. The return proves nothing:
-  anyone can open that address, and the buyer may never come back.
+  anyone can open that address, and the buyer may never come back. An address with a space
+  or without `https://` is refused before sending; one of your own app (`myshop://paid`)
+  is not.
 - A basket (`MerchantPaymInfo::basket_item`) is required with a connected cash
   register. `destination` and `comment` take at most 280 characters, `metadata` at most 10
-  entries; the SDK checks this before sending.
+  entries; the SDK checks this before sending. It also checks that every line of the basket
+  has a name, a code, a quantity and a right total, and that the lines add up to the amount
+  unless there is a discount.
 - `create_invoice` is sent once. If its answer was lost, or the buyer wants to pay again,
   see [A new attempt](#5-a-new-attempt).
 
@@ -101,6 +105,9 @@ row's date is the time of the payment), with the same submerchant `code` if you 
 | `hold`, `processing` | Not final: follow the invoice by its id |
 | `failure` | Closed, if this `reference` was sent exactly once; otherwise keep looking |
 | none, or the statement could not be read | Still unknown: look again later |
+
+If the error is `Error::Decode` and its `id()` is not `None`, the bank gave the invoice's
+id: read that invoice instead of the statement.
 
 Nothing found, or a read failed: **do not charge again**, look again later. If it stays
 unknown, a person checks the web cabinet or asks the bank's support before anything is sent

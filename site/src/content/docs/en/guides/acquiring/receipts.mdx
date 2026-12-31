@@ -28,7 +28,8 @@ cargo run -p monobank --features acquiring --example acquiring_receipt -- checks
 
 ## 1. The receipt as a PDF
 
-`receipt` returns the PDF, base64-encoded, in `file`:
+`receipt` returns the PDF, base64-encoded, in `file`; an answer without it is
+`Error::Decode`, not an empty receipt:
 
 <Example example="monobank/acquiring_receipt#pdf" />
 
