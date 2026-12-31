@@ -184,7 +184,7 @@ number for check.gov.ua, comes only with `DONE` and `REVERSED`, and not at once.
 
 Registry amounts are in hryvnias only, 0.01 to 100 000 000.00 UAH per person; the bank
 gets them in kopiyky. Another currency, an account that is not an IBAN, a tax number that is
-not 10 digits, an empty registry type, an empty name or recipient's full name in a registry
+not 10 digits (a person without one is given by a document's type and number: `Document`), an empty registry type, an empty name or recipient's full name in a registry
 made in one call, a control character in a text, a `to` before `from`, or a key that is not
 a UUID give `Error::InvalidRequest`, and nothing is sent. 429 means the company's
 request limit is spent.

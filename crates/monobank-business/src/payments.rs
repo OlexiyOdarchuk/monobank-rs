@@ -13,8 +13,8 @@ use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{
-    ExternalReference, Iban, PaymentId, invalid, not_blank, require_iban, require_lines,
-    require_text,
+    ExternalReference, Iban, PaymentId, invalid, no_control, not_blank, require_iban, require_id,
+    require_lines, require_text,
 };
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted};
@@ -203,8 +203,9 @@ impl PaymentRequest {
         self
     }
 
-    /// More about a budget payment (`additionalInfo`, 6 to 130 characters, no line
-    /// break).
+    /// More about a budget payment (`additionalInfo`, 6 to 130 characters). The spec's
+    /// pattern `.{6,130}` takes any character but a line break: LF, CR, U+2028 and U+2029.
+    /// Every other control character passes, a tab too.
     pub fn additional_info(mut self, info: impl Into<String>) -> Self {
         self.additional_info = Some(info.into());
         self
@@ -234,7 +235,7 @@ impl PaymentRequest {
             "the payment purpose (destination) must have 6 to 420 characters",
         )?;
         if let Some(code) = &self.pay_code {
-            require_text(code, "the payment code (payCode)")?;
+            no_control(code, "the payment code (payCode)")?;
             check_length(
                 code,
                 3..=3,
@@ -244,13 +245,10 @@ impl PaymentRequest {
         if let Some(info) = &self.additional_info {
             const WHAT: &str = "additionalInfo must have 6 to 130 characters and no line break";
             check_length(info, 6..=130, WHAT)?;
-            // `.` of the spec's pattern matches none of these.
+            // The spec's pattern is `.{6,130}`, and `.` is any character but the line
+            // terminators of ECMA-262: these four. Every other control character passes.
             if info.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
                 return Err(invalid(WHAT));
-            }
-            // `.` matches U+0085, so only the ASCII ones are refused here.
-            if info.contains(|c: char| c.is_ascii_control()) {
-                return Err(invalid("additionalInfo has a control character"));
             }
         }
         if let Some(reference) = &self.external_reference {
@@ -387,8 +385,9 @@ endpoints! {
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not in
     ///   hryvnias or not 1 to 10 000 000 000 kopiyky, an account is not an IBAN, a given
-    ///   text is empty or blank or has a control character (the purpose may have line breaks
-    ///   and tabs), the receiver's code and name are swapped (see
+    ///   text is empty or blank (a blank `payCode` or `additionalInfo` is left to the bank if its length fits) or
+    ///   has a control character (the purpose may have line breaks and tabs, `additionalInfo`
+    ///   any but a line break), the receiver's code and name are swapped (see
     ///   [`PaymentReceiver::new`]), or a text is outside its length (purpose 6 to 420
     ///   characters, `payCode` 3, `additionalInfo` 6 to 130 and no line break,
     ///   `externalReference` 3 to 256, the payer's name 3 to 240); nothing was sent.
@@ -489,7 +488,7 @@ endpoints! {
     #[doc(alias = "/ext/v1/payment/{id}/state")]
     #[doc(alias = "get-payment-state")]
     pub fn payment_state(&self, id: &PaymentId) -> PaymentStatus {
-        require_text(id.as_str(), "the payment id")?;
+        require_id(id.as_str(), "the payment id")?;
         ApiRequest::get(STATE).param("id", id.as_str())
     }
 
@@ -512,7 +511,7 @@ endpoints! {
         &self,
         reference: &ExternalReference,
     ) -> PaymentStatus {
-        require_text(reference.as_str(), "the external reference")?;
+        require_id(reference.as_str(), "the external reference")?;
         ApiRequest::get(STATE_BY_REFERENCE).query("externalReference", reference.as_str())
     }
 }

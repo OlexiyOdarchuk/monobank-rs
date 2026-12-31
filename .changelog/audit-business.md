@@ -1,8 +1,8 @@
 ### Changed
 
 - `business` refuses before sending: an account that does not have the form of an IBAN, a tax
-  number (`Inn`) that is not 10 digits, a blank `payCode`, payer's name, contact's name or card
-  number, a control character in a text (a payment's purpose may have line breaks and tabs), a
+  number (`Inn`) that is not 10 digits, a blank payer's name, a control character in a
+  text (a payment's purpose may have line breaks and tabs), a
   date with a year out of 1 to 9999, and a
   `PaymentReceiver` with the code and the name swapped.
 - `payslip_pdf` returns only a document that begins with `%PDF-`; anything else is

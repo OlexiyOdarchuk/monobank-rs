@@ -19,9 +19,9 @@ use monobank_business::salary::{
 use monobank_business::statement::StatementQuery;
 use monobank_business::{
     CardNumber, Currency, Document, DocumentType, Error, ExternalReference, Iban, IdempotencyKey,
-    Inn, Money, PaymentId, Timestamp, calls,
+    Inn, Money, Page, PaymentId, PersonId, Timestamp, calls,
 };
-use monobank_core::Call;
+use monobank_core::{ApiRequest, Call};
 
 const SENDER: &str = "UA293220010000026000000000001";
 const RECEIVER: &str = "UA213223130000026007233566001";
@@ -49,6 +49,10 @@ fn taken<T>(call: Result<Call<T>, Error>, value: &str) {
     if let Err(error) = call {
         panic!("{value:?}: {error}");
     }
+}
+
+fn january() -> Period {
+    Period::new(2026, 1).unwrap()
 }
 
 fn hryvnia() -> Money {
@@ -263,27 +267,201 @@ fn a_purpose_may_have_lines_and_tabs() {
     }
 }
 
+/// `additionalInfo` has the pattern `.{6,130}`: in ECMA-262, the dialect of the spec's
+/// patterns, `.` is any character but the line terminators LF, CR, U+2028 and U+2029.
 #[test]
-fn a_blank_text_is_refused() {
-    let good = || pay_to("21133352", "ТОВ Приклад");
-    refused(pay(&good().pay_code("   ")), "   ");
-    taken(pay(&good().pay_code("058")), "058");
-    refused(
-        pay(&good().ultimate_debit(UltimateDebit::new("3096889974", "   "))),
-        "   ",
-    );
-    let person = || Inn::new("3096889974").into();
-    for (last, first) in [("", "Петро"), ("Петренко", " "), ("\u{a0}", "Петро")] {
-        let contact = NewSalaryContact::new(last, first, person());
-        refused(calls::create_salary_contact(&contact), "Петр");
+fn additional_info_is_what_its_pattern_takes() {
+    let info = |text: &str| pay(&pay_to("21133352", "ТОВ Приклад").additional_info(text));
+    for good in ['\t', '\u{b}', '\u{c}', '\u{85}', '\0', '\u{1b}', '\u{a0}'] {
+        let text = format!("Грудень{good}2026");
+        taken(info(&text), &text);
     }
-    let card = NewSalaryContact::new("Петренко", "Петро", person()).pan(CardNumber::new(" "));
-    refused(calls::create_salary_contact(&card), " ");
+    taken(info("      "), "      ");
+    for bad in ['\n', '\r', '\u{2028}', '\u{2029}'] {
+        let text = format!("Грудень{bad}2026");
+        refused(info(&text), &text);
+    }
+}
+
+/// The spec says nothing against a blank one: left to the bank.
+#[test]
+fn a_blank_pay_code_name_or_card_is_the_banks_to_refuse() {
+    let good = || pay_to("21133352", "ТОВ Приклад");
+    taken(pay(&good().pay_code("   ")), "   ");
+    taken(pay(&good().pay_code("058")), "058");
+    // Its length is in the spec: 3.
+    for bad in ["", "  ", "    "] {
+        refused(pay(&good().pay_code(bad)), bad);
+    }
+    let person = || Inn::new("3096889974").into();
+    for (last, first) in [("", "Петро"), ("Петренко", " "), ("\u{a0}", "")] {
+        let contact = NewSalaryContact::new(last, first, person());
+        taken(calls::create_salary_contact(&contact), last);
+    }
+    for card in ["", " "] {
+        let contact =
+            NewSalaryContact::new("Петренко", "Петро", person()).pan(CardNumber::new(card));
+        taken(calls::create_salary_contact(&contact), card);
+    }
+}
+
+#[test]
+fn a_blank_payer_is_refused() {
+    let payment =
+        pay_to("21133352", "ТОВ Приклад").ultimate_debit(UltimateDebit::new("3096889974", "   "));
+    refused(pay(&payment), "   ");
+}
+
+/// `inn`: "ІПН (РНОКПП) отримувача, якщо не вказано документ". A person without one goes by
+/// `documentType` and `documentNumber` alone, and the refusal of a wrong `inn` says so.
+#[test]
+fn a_person_without_a_tax_number_goes_by_a_document() {
+    let (from, to) = (date(2026, 1, 1), date(2026, 1, 31));
+    let recipient = |person: PersonId| {
+        SalaryRecipient::new(person, Iban::new(RECEIVER), hryvnia())
+            .full_name("Петренко Петро Петрович")
+    };
+    let search = |person: PersonId| {
+        calls::search_salary_registry_recipients(&RecipientSearch::new(
+            RegistryReference::new("reg-1").into(),
+            person,
+        ))
+    };
+    let contact = |person: PersonId| {
+        calls::create_salary_contact(&NewSalaryContact::new("Петренко", "Петро", person))
+    };
+    let document = || PersonId::from(Document::new(DocumentType::IdCard, "000123456"));
+    let json = |request: &ApiRequest| -> serde_json::Value {
+        serde_json::from_slice(request.body_bytes().unwrap()).unwrap()
+    };
+    let bodies = [
+        json(
+            registry("З", from, to, recipient(document()))
+                .unwrap()
+                .request(),
+        )["recipients"][0]
+            .clone(),
+        json(
+            batch("reg-1", "З", from, recipient(document()))
+                .unwrap()
+                .request(),
+        )["recipients"][0]
+            .clone(),
+        json(search(document()).unwrap().request()),
+        json(contact(document()).unwrap().request()),
+    ];
+    for body in bodies {
+        assert_eq!(body["documentType"], "ID_CARD");
+        assert_eq!(body["documentNumber"], "000123456");
+        assert_eq!(body.get("inn"), None);
+    }
+
+    let wrong = || PersonId::from(Inn::new("АБ123456"));
+    for text in [
+        refused(registry("З", from, to, recipient(wrong())), "АБ123456"),
+        refused(batch("reg-1", "З", from, recipient(wrong())), "АБ123456"),
+        refused(search(wrong()), "АБ123456"),
+        refused(contact(wrong()), "АБ123456"),
+    ] {
+        for field in ["inn", "documentType", "documentNumber"] {
+            assert!(text.contains(field), "{text}");
+        }
+    }
+}
+
+/// What exists may have been made under an odd id, by an older version too: a lookup takes
+/// it, encoded. Only what cannot be sent is refused.
+#[test]
+fn a_lookup_takes_an_id_with_control_characters() {
+    let path = |call: &ApiRequest| call.path_and_query().unwrap();
+    let odd = "a\n\u{0}\u{85}/b?";
+    // RFC 3986: the UTF-8 bytes as %XX, `/` and `?` of the id included.
+    let encoded = "a%0A%00%C2%85%2Fb%3F";
+    let reference = || ExternalReference::new(odd);
+    for (call, sent) in [
+        (
+            calls::payment_state(&PaymentId::new(odd)).map(|c| path(c.request())),
+            format!("/ext/v1/payment/{encoded}/state"),
+        ),
+        (
+            calls::payment_state_by_reference(&reference()).map(|c| path(c.request())),
+            format!("/ext/v1/payment/state?externalReference={encoded}"),
+        ),
+        (
+            calls::statement_payment(&reference().into()).map(|c| path(c.request())),
+            format!("/ext/v1/statement?externalReference={encoded}"),
+        ),
+        (
+            calls::statement_payment(&PaymentId::new(odd).into()).map(|c| path(c.request())),
+            format!("/ext/v1/statement?id={encoded}"),
+        ),
+        (
+            calls::payslip_pdf(&Identification::new(odd), january()).map(|c| path(c.request())),
+            format!("/ext/v1/payslips/pdf?identification={encoded}&period=2026-01"),
+        ),
+        (
+            calls::search_salary_contacts(odd, Page::default()).map(|c| path(c.request())),
+            format!("/ext/v1/salary-contacts/search?query={encoded}&limit=100&offset=0"),
+        ),
+    ] {
+        assert_eq!(call.unwrap(), sent);
+    }
+
+    let json = |request: &ApiRequest| -> serde_json::Value {
+        serde_json::from_slice(request.body_bytes().unwrap()).unwrap()
+    };
+    let finalize = calls::finalize_salary_registry(&RegistryReference::new(odd)).unwrap();
+    assert_eq!(json(finalize.request())["registryReference"], odd);
+    let delete = calls::delete_payslips(january(), &[Identification::new(odd)]).unwrap();
+    assert_eq!(json(delete.request())["identifications"][0], odd);
+    let search = calls::search_salary_registry_recipients(&RecipientSearch::new(
+        RegistryReference::new(odd).into(),
+        Document::new(DocumentType::IdCard, odd).series(odd).into(),
+    ))
+    .unwrap();
+    let search = json(search.request());
+    for field in ["registryReference", "documentNumber", "documentSeries"] {
+        assert_eq!(search[field], odd, "{field}");
+    }
+
+    for blank in ["", " ", "\n"] {
+        refused(calls::payment_state(&PaymentId::new(blank)), blank);
+        let reference = || ExternalReference::new(blank);
+        refused(calls::payment_state_by_reference(&reference()), blank);
+        refused(calls::statement_payment(&reference().into()), blank);
+        refused(
+            calls::payslip_pdf(&Identification::new(blank), january()),
+            blank,
+        );
+        refused(
+            calls::finalize_salary_registry(&RegistryReference::new(blank)),
+            blank,
+        );
+        refused(
+            calls::search_salary_registry_recipients(&RecipientSearch::new(
+                RegistryReference::new(blank).into(),
+                Inn::new("3096889974").into(),
+            )),
+            blank,
+        );
+        refused(
+            calls::delete_payslips(january(), &[Identification::new(blank)]),
+            blank,
+        );
+    }
+    // A dot segment would change the path.
+    for dots in [".", ".."] {
+        let call = calls::payment_state(&PaymentId::new(dots)).unwrap();
+        assert!(matches!(
+            call.request().path_and_query(),
+            Err(Error::InvalidRequest(_))
+        ));
+    }
 }
 
 #[test]
 fn control_characters_are_refused() {
-    for control in ['\0', '\u{1}', '\n', '\u{7f}', '\u{85}'] {
+    for control in ['\0', '\u{1}', '\n', '\r', '\t', '\u{7f}', '\u{85}'] {
         let odd = format!("Секрет{control}1");
         let odd = odd.as_str();
         let good = || pay_to("21133352", "ТОВ Приклад");
@@ -295,14 +473,10 @@ fn control_characters_are_refused() {
             odd,
             hryvnia(),
         ));
-        if control == '\n' {
+        if matches!(control, '\n' | '\r' | '\t') {
             taken(purpose, odd);
         } else {
             refused(purpose, odd);
-        }
-        // The spec's pattern `.{6,130}` takes U+0085.
-        if control != '\u{85}' {
-            refused(pay(&good().additional_info(odd)), odd);
         }
         refused(pay(&good().pay_code(format!("1{control}2"))), odd);
         refused(
@@ -322,6 +496,7 @@ fn control_characters_are_refused() {
             NewSalaryContact::new(odd, "Петро", person()),
             NewSalaryContact::new("Петренко", odd, person()),
             NewSalaryContact::new("Петренко", "Петро", person()).middle_name(odd),
+            NewSalaryContact::new("Петренко", "Петро", person()).pan(CardNumber::new(odd)),
             NewSalaryContact::new("Петренко", "Петро", document().series(odd).into()),
             NewSalaryContact::new(
                 "Петренко",
@@ -342,16 +517,7 @@ fn control_characters_are_refused() {
         );
         refused(batch(odd, "З", from, person()), odd);
         refused(batch("reg-1", odd, from, person()), odd);
-        refused(
-            calls::finalize_salary_registry(&RegistryReference::new(odd)),
-            odd,
-        );
 
-        refused(calls::payment_state(&PaymentId::new(odd)), odd);
-        refused(
-            calls::statement_payment(&ExternalReference::new(odd).into()),
-            odd,
-        );
         let payslip = |id: &str, line: PayslipAttribute| {
             calls::upload_payslips(&PayslipBatch::new(
                 Period::new(2026, 1).unwrap(),
@@ -359,17 +525,17 @@ fn control_characters_are_refused() {
             ))
         };
         refused(payslip(odd, PayslipAttribute::new("Премія", "1", 1)), odd);
-        refused(payslip("1", PayslipAttribute::new(odd, "1", 1)), odd);
-        refused(
-            payslip("1", PayslipAttribute::new("Премія", "1", 1).suffix(odd)),
-            odd,
-        );
-        // The value is any text of the payslip: it may have lines.
-        let value = payslip("1", PayslipAttribute::new("Премія", odd, 1));
-        if control == '\n' {
-            taken(value, odd);
-        } else {
-            refused(value, odd);
+        // The lines are "довільні": each text of them may have line breaks and tabs.
+        for line in [
+            PayslipAttribute::new(odd, "1", 1),
+            PayslipAttribute::new("Премія", "1", 1).suffix(odd),
+            PayslipAttribute::new("Премія", odd, 1),
+        ] {
+            if matches!(control, '\n' | '\r' | '\t') {
+                taken(payslip("1", line), odd);
+            } else {
+                refused(payslip("1", line), odd);
+            }
         }
     }
 }

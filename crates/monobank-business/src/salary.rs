@@ -18,8 +18,8 @@ use crate::client::Client;
 use crate::common::{
     CardNumber, Document, DocumentType, Iban, Identity, Inn, MaskedPan, Page, PersonId,
     check_period, check_row_iban, empty, has_control, invalid, invalid_row, is_uuid, lenient,
-    lenient_or_default, lenient_time, no_control, not_blank, require_iban, require_text,
-    require_uuid_key,
+    lenient_or_default, lenient_time, no_control, not_blank, require_iban, require_id,
+    require_text, require_uuid_key,
 };
 #[cfg(feature = "tokio")]
 use crate::pages;
@@ -275,8 +275,8 @@ impl NewSalaryContact {
     }
 
     fn check(&self) -> Result<()> {
-        require_text(&self.last_name, "the contact's last name (lastName)")?;
-        require_text(&self.first_name, "the contact's first name (firstName)")?;
+        no_control(&self.last_name, "the contact's last name (lastName)")?;
+        no_control(&self.first_name, "the contact's first name (firstName)")?;
         if let Some(name) = &self.middle_name {
             no_control(name, "the contact's patronymic (middleName)")?;
         }
@@ -285,7 +285,7 @@ impl NewSalaryContact {
             require_iban(iban, "the contact's account (iban)")?;
         }
         if let Some(pan) = &self.pan {
-            require_text(pan.as_str(), "the contact's card number (pan)")?;
+            no_control(pan.as_str(), "the contact's card number (pan)")?;
         }
         Ok(())
     }
@@ -1126,8 +1126,7 @@ endpoints! {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `query` has 1 or 2
-    ///   characters, spaces included (`minLength: 3` of the spec), or a control
-    ///   character, or the page's limit is not 1 to 500; nothing was sent.
+    ///   characters, spaces included (`minLength: 3` of the spec), or the page's limit is not 1 to 500; nothing was sent.
     /// - As [`salary_contacts`](crate::LinkClient::salary_contacts).
     #[doc(alias = "/ext/v1/salary-contacts/search")]
     #[doc(alias = "search-salary-contacts")]
@@ -1142,7 +1141,6 @@ endpoints! {
                 "a contact search query has at least 3 characters, or is empty",
             ));
         }
-        no_control(query, "the contact search query")?;
         page.check()?;
         ApiRequest::get(CONTACTS_SEARCH)
             .query_opt("query", (!query.is_empty()).then_some(query))
@@ -1183,10 +1181,9 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the last or the first
-    ///   name, or a given document number, document kind or card number is blank; a given
-    ///   tax number is not 10 digits; a given account is not an IBAN; or a text has a
-    ///   control character. Nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): a given document
+    ///   number or document kind is blank; a given tax number is not 10 digits; a given account is not an IBAN; or a text has a
+    ///   control character. Nothing was sent. A blank name or card number is left to the bank.
     /// - [`Error::Api`](crate::Error::Api): 400 for data the bank refuses; otherwise as
     ///   [`salary_contacts`](crate::LinkClient::salary_contacts).
     /// - [`Error::Transport`](crate::Error::Transport),
@@ -1464,6 +1461,10 @@ endpoints! {
     /// lost: [`state`](SalaryRegistryBatchAccepted::state) is `None`. Read
     /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) before you go on.
     ///
+    /// A reference with a control character is refused here, though a lookup or
+    /// [`finalize_salary_registry`](crate::LinkClient::finalize_salary_registry) takes it:
+    /// the first batch makes the registry under it.
+    ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,
@@ -1554,7 +1555,7 @@ endpoints! {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `reference` is
-    ///   empty or has a control character; nothing was sent.
+    ///   empty or blank; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400, 403 as the spec lists them. After a 5xx
     ///   the registry may have been finalized, see above.
     /// - [`Error::Transport`](crate::Error::Transport),
@@ -1563,7 +1564,7 @@ endpoints! {
     #[doc(alias = "/ext/v2/payments/salary/registries/finalize")]
     #[doc(alias = "finalize-salary-registry-batch")]
     pub fn finalize_salary_registry(&self, reference: &RegistryReference) -> () {
-        require_text(reference.as_str(), "the registry reference")?;
+        require_id(reference.as_str(), "the registry reference")?;
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
@@ -1590,8 +1591,8 @@ endpoints! {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the registry id is
-    ///   not a UUID, the reference or the document number is empty or has a control
-    ///   character, or the tax number is not 10 digits; nothing was sent.
+    ///   not a UUID, the reference or the document number is empty or blank, or
+    ///   the tax number is not 10 digits; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api), with these
     ///   [`code`](crate::ApiError::code)s ([`error_code`](crate::error_code)):
     ///   - 400 [`VALIDATION_ERROR`](crate::error_code::VALIDATION_ERROR): the registry
@@ -1636,10 +1637,10 @@ endpoints! {
         match &search.registry {
             RegistryLookup::Id(id) => require_uuid(id.as_str(), "a salary registry id is a UUID")?,
             RegistryLookup::Reference(reference) => {
-                require_text(reference.as_str(), "the registry reference")?;
+                require_id(reference.as_str(), "the registry reference")?;
             }
         }
-        search.person.check().map_err(invalid)?;
+        search.person.check_lookup().map_err(invalid)?;
         // It only reads: a repeat finds the same rows.
         ApiRequest::post(RECIPIENTS_SEARCH)
             .json(search)?

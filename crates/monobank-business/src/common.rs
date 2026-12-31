@@ -202,16 +202,36 @@ pub enum PersonId {
 }
 
 impl PersonId {
-    /// Refuses a tax number that is not 10 digits (the spec's `inn` of the recipient
-    /// search: "РНОКПП (ІПН) одержувача, 10 цифр"), a blank document number or kind (the
-    /// bank reads an empty string as "not given" and answers with a vague 400), and a
-    /// control character.
+    /// [`check_lookup`](Self::check_lookup) for a person to store: no control character
+    /// either.
     pub(crate) fn check(&self) -> core::result::Result<(), &'static str> {
+        self.check_lookup()?;
+        match self {
+            Self::Document(document)
+                if [document.kind.as_str(), &document.number]
+                    .into_iter()
+                    .chain(document.series.as_deref())
+                    .any(has_control) =>
+            {
+                Err("a person's document has a control character")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuses a tax number that is not 10 digits (the spec's `inn` of the recipient
+    /// search: "РНОКПП (ІПН) одержувача, 10 цифр", and `VALIDATION_ERROR` when "`inn` не
+    /// складається з 10 цифр"; the other calls have the same field) and a blank document number or kind (the
+    /// bank reads an empty string as "not given" and answers with a vague 400).
+    pub(crate) fn check_lookup(&self) -> core::result::Result<(), &'static str> {
         match self {
             Self::Inn(inn) => {
                 let inn = inn.as_str();
                 if inn.len() != 10 || !inn.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return Err("a person's tax number is not 10 digits");
+                    return Err(
+                        "a person's tax number (inn) is not 10 digits: a person without one is \
+                         given by a document (documentType and documentNumber)",
+                    );
                 }
             }
             Self::Document(document) => {
@@ -220,13 +240,6 @@ impl PersonId {
                 }
                 if monobank_core::is_blank(&document.number) {
                     return Err("a person's document number is empty");
-                }
-                if [document.kind.as_str(), &document.number]
-                    .into_iter()
-                    .chain(document.series.as_deref())
-                    .any(has_control)
-                {
-                    return Err("a person's document has a control character");
                 }
             }
         }
@@ -678,8 +691,9 @@ pub(crate) fn invalid_row(row: &str, index: usize, rule: &str) -> Error {
     Error::InvalidRequest(InvalidRequest::new(format!("{row} {}: {rule}", index + 1)))
 }
 
-/// Whether `value` has a control character: no name, code, id or line of a payment has
-/// one, and a NUL or a line break inside is a mistake of the caller's.
+/// Whether `value` has a control character: no name, code or id that is about to be made
+/// has one, and a NUL or a line break inside is a mistake of the caller's. Not for the id of
+/// what exists already: see [`require_id`].
 pub(crate) fn has_control(value: &str) -> bool {
     value.chars().any(char::is_control)
 }
@@ -691,21 +705,27 @@ pub(crate) fn has_control_but_lines(value: &str) -> bool {
         .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
-/// Refuses an id or a text, named `what`, that is blank or has a control character: in a
-/// path or a query a blank one would get a vague 400 or reach another endpoint.
-pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
+/// Refuses the id, named `what`, of something to find or to act on if it is blank: that would
+/// get a vague 400 or reach another endpoint. Any other is sent, encoded: a payment or a
+/// registry may have been made under an id with a control character.
+pub(crate) fn require_id(value: &str, what: &'static str) -> Result<()> {
     if monobank_core::is_blank(value) {
         Err(refusal(what, "is empty or blank"))
     } else {
-        no_control(value, what)
+        Ok(())
     }
+}
+
+/// Refuses a text, named `what`, that is blank or has a control character.
+pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
+    require_id(value, what)?;
+    no_control(value, what)
 }
 
 /// [`require_text`] for a text that may have lines and tabs.
 pub(crate) fn require_lines(value: &str, what: &'static str) -> Result<()> {
-    if monobank_core::is_blank(value) {
-        Err(refusal(what, "is empty or blank"))
-    } else if has_control_but_lines(value) {
+    require_id(value, what)?;
+    if has_control_but_lines(value) {
         Err(refusal(what, "has a control character"))
     } else {
         Ok(())

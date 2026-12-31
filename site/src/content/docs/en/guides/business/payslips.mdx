@@ -119,7 +119,7 @@ attempt.
 
 | What you see | Why |
 |---|---|
-| `Error::InvalidRequest` | An empty or too long identification, a payslip without lines, a line without a name, more than 1000 employees; nothing was sent |
+| `Error::InvalidRequest` | An empty or too long identification, a payslip without lines, a line without a name, more than 1000 employees, a control character in a text (the lines of a payslip may have line breaks and tabs); nothing was sent |
 | `Error::Api` 400 | The bank refused the data |
 | `Error::Api` 401 | A wrong token (the spec says 401 here, not 403) |
 | `Error::Api` 404 | Nothing uploaded for that month, or no such payslip |
