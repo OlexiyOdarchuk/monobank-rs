@@ -6,7 +6,8 @@ use core::fmt;
 use monobank_core::{Error, InvalidRequest};
 use monobank_types::Money;
 
-use crate::order::{BasketItem, Discount, MerchantPaymInfo};
+use crate::common::Decimal;
+use crate::order::{BasketItem, Discount, FiscalItem, MerchantPaymInfo};
 use crate::prelude::*;
 
 /// Builds the goods of an order (`basketOrder`) and checks them against the invoice's
@@ -139,22 +140,35 @@ fn checked_line(mut item: BasketItem) -> Result<BasketItem, BasketProblem> {
     Ok(item)
 }
 
+/// The checks of [`check`] for the goods of a refund or a capture (`items`).
+pub(crate) fn check_items(items: &[FiscalItem]) -> Result<(), BasketError> {
+    for (index, item) in items.iter().enumerate() {
+        priced(&item.name, item.qty, item.sum, None)
+            .map_err(|problem| BasketError::new(Some(index), problem))?;
+    }
+    Ok(())
+}
+
 /// Checks one line, its own `total` included, and gives `qty × sum`, rounded half up.
 fn line_total(item: &BasketItem) -> Result<i64, BasketProblem> {
-    if item.name.trim().is_empty() {
+    priced(&item.name, item.qty, item.sum, item.total)
+}
+
+fn priced(name: &str, qty: Decimal, sum: i64, total: Option<i64>) -> Result<i64, BasketProblem> {
+    if name.trim().is_empty() {
         return Err(BasketProblem::NoName);
     }
-    if item.qty.is_zero() {
+    if qty.is_zero() {
         return Err(BasketProblem::ZeroQuantity);
     }
-    if item.sum < 0 {
+    if sum < 0 {
         return Err(BasketProblem::NegativePrice);
     }
     // qty < 10^15 thousandths and sum < 2^63: the product fits in 128 bits.
-    let exact = i128::from(item.qty.thousandths()) * i128::from(item.sum);
+    let exact = i128::from(qty.thousandths()) * i128::from(sum);
     let floor = exact / 1000;
     let ceil = floor + i128::from(exact % 1000 != 0);
-    if let Some(total) = item.total.map(i128::from)
+    if let Some(total) = total.map(i128::from)
         && total != floor
         && total != ceil
     {
@@ -254,7 +268,6 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::Decimal;
     use crate::order::{DiscountMode, DiscountType};
 
     fn uah(minor: i64) -> Money {

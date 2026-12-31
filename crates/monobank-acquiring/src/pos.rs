@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use monobank_core::{ApiRequest, Call, HeaderValue, StatusCode, id_type};
 use serde::{Deserialize, Serialize};
 
-use crate::answer::{self, Object};
+use crate::answer::{self, Object, Tells};
 #[cfg(feature = "blocking")]
 use crate::blocking;
 #[cfg(feature = "tokio")]
@@ -76,11 +76,15 @@ impl PosCancelRequest {
     }
 }
 
-/// What [`Client::pos_cancel`] returns: the refund was started, not done. An empty
-/// answer reads as empty fields.
+/// What [`Client::pos_cancel`] returns: how starting the refund went, not whether the
+/// money went back. An answer without a body reads as empty fields.
+///
+/// Look at [`status`](Self::status): the docs' example of a started refund is `ok`, and they
+/// name no other value, so take another one for "not known", not for a refund.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
+#[must_use = "the bank may have refused the refund: look at `status`"]
 pub struct PosCancelResult {
     /// The status of starting it (`status`; the portal's example is `ok`).
     #[serde(
@@ -184,6 +188,15 @@ pub struct PosRefund {
     pub status: Option<PosRefundStatus>,
 }
 
+impl Tells for PosRefund {
+    fn tells(&self) -> bool {
+        self.status.is_some()
+            || self.amount.is_some()
+            || self.cancel_ref.is_some()
+            || self.original_tran_id.is_some()
+    }
+}
+
 impl PosRefund {
     /// [`create_time`](Self::create_time) as an instant, if it is a date-time with a UTC
     /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
@@ -271,12 +284,16 @@ monobank_core::endpoints! {
     ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `cancel` is blank;
     ///   nothing was sent.
+    /// - [`Error::Decode`](crate::Error::Decode): also an answer about another refund, or
+    ///   one with no status, id or amount.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/pos-transaction-cancel/status")]
     pub fn pos_cancel_status(&self, cancel: &CancelRef) -> PosRefund {
         require_id(cancel.as_str(), "the refund id is empty")?;
-        answer::json(ApiRequest::get(CANCEL_STATUS).query("cancelRef", cancel.as_str()))
+        let api = ApiRequest::get(CANCEL_STATUS).query("cancelRef", cancel.as_str());
+        answer::about(answer::telling(api), "cancelRef", cancel.as_str(), |refund: &PosRefund| {
+            refund.cancel_ref.as_ref().map(CancelRef::as_str)
+        })
     }
 }

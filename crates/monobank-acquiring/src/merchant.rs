@@ -367,6 +367,14 @@ impl StatementItem {
     }
 }
 
+/// The statement's `{"list": [...]}`. The list must be there: an answer without it would read
+/// as "no payments". `null` is an empty one, as elsewhere in the bank's answers.
+#[derive(Deserialize)]
+struct StatementBody {
+    #[serde(deserialize_with = "crate::answer::null_as_default")]
+    list: Vec<StatementItem>,
+}
+
 /// A submerchant's terminal, from [`Client::submerchants`].
 ///
 /// `Debug` hides the owner's name, tax code and IBAN: a submerchant may be a person.
@@ -506,8 +514,9 @@ monobank_core::endpoints! {
     ///   `FORBIDDEN`; 429 `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `from` is not after
     ///   1970-01-01T00:00:00Z, or `to` is before `from`; nothing was sent.
+    /// - [`Error::Decode`](crate::Error::Decode): also an answer without its `list`, which
+    ///   is not the same as no operations.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     ///
     /// # Examples
@@ -542,7 +551,7 @@ monobank_core::endpoints! {
             .query("from", from.to_string())
             .query_opt("to", to.map(|to| to.to_string()))
             .query_opt("code", query.code.as_ref().map(SubmerchantCode::as_str));
-        answer::list(api)
+        answer::json(api).map(|body: StatementBody| body.list)
     }
 
     /// The submerchants' terminals, for the few merchants who must name one when they

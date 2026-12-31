@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use monobank_core::__private::{
     is_probing, leniently, note_missing, note_not_integer, note_not_string, note_unknown_unshown,
 };
-use monobank_core::{ApiRequest, Call};
+use monobank_core::{ApiRequest, Call, DecodeError, Method, StatusCode};
 use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -101,7 +101,7 @@ pub(crate) fn of_write<T: DeserializeOwned + 'static>(
 }
 
 /// The `{"list": [...]}` wrapper of the bank's list answers; a missing or `null` list
-/// is an empty one.
+/// is an empty one. The statement has its own wrapper: there a missing list is an error.
 #[derive(Deserialize)]
 #[serde(bound(deserialize = "T: Deserialize<'de>"))]
 pub(crate) struct ListBody<T> {
@@ -112,6 +112,58 @@ pub(crate) struct ListBody<T> {
 /// A call whose answer is a [`ListBody`].
 pub(crate) fn list<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<Vec<T>> {
     json(request).map(|body: ListBody<T>| body.list)
+}
+
+/// An answer whose spec requires no field, but which says something only with one of them.
+pub(crate) trait Tells {
+    /// Whether it has a status, an id or an amount.
+    fn tells(&self) -> bool;
+}
+
+/// A `T` that [tells](Tells::tells) something: `{}` and `{"message": ...}` do not.
+pub(crate) struct Telling<T>(T);
+
+impl<'de, T: Deserialize<'de> + Tells> Deserialize<'de> for Telling<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let Object(answer) = Object::<T>::deserialize(deserializer)?;
+        if answer.tells() {
+            Ok(Self(answer))
+        } else {
+            Err(D::Error::missing_field("status"))
+        }
+    }
+}
+
+/// A call whose answer is a [`Telling`] one.
+pub(crate) fn telling<T: DeserializeOwned + Tells + 'static>(request: ApiRequest) -> Call<T> {
+    json(request).map(|Telling(answer)| answer)
+}
+
+/// `call`, refused as undecodable when its answer names another object in `field` than the
+/// one `asked` for. `id_of` gives the answer's id, `None` if it did not come. The error
+/// names the other id, so only for the bank's own ones.
+pub(crate) fn about<T: 'static>(
+    call: Call<T>,
+    field: &'static str,
+    asked: &str,
+    id_of: fn(&T) -> Option<&str>,
+) -> Call<T> {
+    let route = call.request().route();
+    let asked = asked.to_owned();
+    call.and_then(move |answer| match id_of(&answer) {
+        Some(id) if id != asked => {
+            let named = serde_json::json!({ field: id }).to_string();
+            let error = another_object(route).with_id_from(field, named.as_bytes());
+            Err(monobank_core::Error::Decode(error))
+        }
+        _ => Ok(answer),
+    })
+}
+
+/// The answer to a read of `route` is about another object. No body is kept.
+pub(crate) fn another_object(route: &'static str) -> DecodeError {
+    let source = serde_json::Error::custom("the answer is about another object than asked for");
+    DecodeError::new(Method::GET, route, StatusCode::OK, source, b"")
 }
 
 /// `null` read as the default value, like a missing field: the bank writes

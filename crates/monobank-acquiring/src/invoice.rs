@@ -15,6 +15,7 @@ use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
 use crate::answer;
+use crate::basket::check_items;
 #[cfg(feature = "blocking")]
 use crate::blocking;
 #[cfg(feature = "tokio")]
@@ -25,7 +26,8 @@ use crate::common::{
     SaveCardData, SplitReceiverId, SubmerchantCode, WalletId,
 };
 use crate::common::{
-    check_return_url, check_url, require_id, require_no_verification, require_positive,
+    check_return_url, check_url, require_currency, require_id, require_no_verification,
+    require_positive,
 };
 use crate::prelude::*;
 // Deprecated, but the SDK still sends and reads tips while the bank takes them.
@@ -873,17 +875,26 @@ impl CancelRequest {
 
     /// Adds goods to the fiscal receipt of the refund (`items`); required when the
     /// merchant has a cash register (ПРРО) connected, and with `splitReceiverId` in a
-    /// partial refund of a split payment.
+    /// partial refund of a split payment. Checked as a line of a basket is: a name, a
+    /// quantity above 0, a price that is not negative.
     pub fn item(mut self, item: FiscalItem) -> Self {
         self.items.push(item);
         self
     }
 }
 
-/// What [`Client::cancel_invoice`] returns: the refund was accepted, not done.
+/// What [`Client::cancel_invoice`] returns: where the refund is by now. Look at
+/// [`status`](Self::status): a refund the bank refused comes as a value too, not as an
+/// error.
+///
+/// - `success`: the money goes back.
+/// - `processing`: not known yet; its outcome comes in the invoice's
+///   [`cancel_list`](Invoice::cancel_list).
+/// - `failure`: the refund was not made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
+#[must_use = "a refund the bank refused is a value too: look at `status`"]
 #[doc(alias = "InvoiceCancelResponse")]
 pub struct CancelResult {
     /// Where the refund is (`status`).
@@ -933,7 +944,7 @@ impl FinalizeRequest {
     }
 
     /// Adds goods to the fiscal receipt (`items`), for a capture of less than the
-    /// payment.
+    /// payment. Checked as those of [`CancelRequest::item`].
     pub fn item(mut self, item: FiscalItem) -> Self {
         self.items.push(item);
         self
@@ -948,12 +959,15 @@ monobank_core::string_enum! {
     }
 }
 
-/// What [`Client::finalize_invoice`] returns.
+/// What [`Client::finalize_invoice`] returns. Only `success` says that the bank accepted the
+/// capture: the spec names no other [`status`](Self::status), so another one is a capture
+/// that is not known to be accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+#[must_use = "only `success` means that the capture was accepted: look at `status`"]
 #[doc(alias = "InvoiceFinalizeResponse")]
 pub struct FinalizeResult {
-    /// `success`: the capture was accepted (`status`).
+    /// `success`: the capture was accepted, not yet done (`status`).
     #[serde(deserialize_with = "crate::answer::not_blank")]
     pub status: FinalizeStatus,
 }
@@ -980,6 +994,10 @@ pub struct CardData {
 
 impl CardData {
     /// The card number (`pan`), its expiry as `MMYY` (`exp`) and its CVV2 (`cvv`).
+    ///
+    /// Digits only, without spaces: 12 to 19 in the number, 4 in the expiry, 3 in the CVV2.
+    /// [`Client::payment_direct`] refuses anything else before sending, so values in the
+    /// wrong order never leave.
     #[must_use]
     pub fn new(pan: impl Into<Secret>, exp: impl Into<Secret>, cvv: impl Into<Secret>) -> Self {
         Self {
@@ -987,6 +1005,12 @@ impl CardData {
             exp: exp.into(),
             cvv: cvv.into(),
         }
+    }
+
+    fn check(&self) -> Result<()> {
+        check_pan(&self.pan)?;
+        check_expiry(&self.exp)?;
+        check_cvv(&self.cvv)
     }
 }
 
@@ -997,6 +1021,50 @@ impl core::fmt::Debug for CardData {
             .field("exp", &Redacted)
             .field("cvv", &Redacted)
             .finish()
+    }
+}
+
+/// Whether `text` is digits only, as many as `len` allows. The checks below never show the
+/// value.
+fn is_digits(text: &str, len: core::ops::RangeInclusive<usize>) -> bool {
+    len.contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A card number has 12 to 19 digits (ISO/IEC 7812).
+fn check_pan(pan: &Secret) -> Result<()> {
+    if is_digits(pan.expose_secret(), 12..=19) {
+        Ok(())
+    } else {
+        Err(InvalidRequest::new("pan must be the card number: 12 to 19 digits, no spaces").into())
+    }
+}
+
+/// `MMYY`. Whether the card has expired is the bank's to say.
+fn check_expiry(exp: &Secret) -> Result<()> {
+    let exp = exp.expose_secret();
+    let month = exp.get(..2).and_then(|month| month.parse::<u8>().ok());
+    if is_digits(exp, 4..=4) && month.is_some_and(|month| (1..=12).contains(&month)) {
+        Ok(())
+    } else {
+        Err(InvalidRequest::new("exp must be the expiry as MMYY, the month from 01 to 12").into())
+    }
+}
+
+/// Visa and Mastercard, which acquiring takes, print 3 digits.
+fn check_cvv(cvv: &Secret) -> Result<()> {
+    if is_digits(cvv.expose_secret(), 3..=3) {
+        Ok(())
+    } else {
+        Err(InvalidRequest::new("cvv must be 3 digits").into())
+    }
+}
+
+/// 2 digits, or 3 as Mastercard also writes it; never the 4 of an expiry.
+fn check_eci(eci: &str) -> Result<()> {
+    if is_digits(eci, 1..=3) {
+        Ok(())
+    } else {
+        Err(InvalidRequest::new("eciIndicator must be 1 to 3 digits").into())
     }
 }
 
@@ -1253,6 +1321,10 @@ pub struct SyncCardData {
 impl SyncCardData {
     /// The card number (`pan`) of `kind` (`type`), its expiry as `MMYY` (`exp`), and
     /// the Electronic Commerce Indicator of its authentication (`eciIndicator`).
+    ///
+    /// Digits only: 12 to 19 in the number, 4 in the expiry, 1 to 3 in the indicator, 3 in
+    /// the [`cvv`](Self::cvv). [`Client::sync_payment`] refuses anything else before
+    /// sending.
     pub fn new(
         pan: impl Into<Secret>,
         kind: CardNumberType,
@@ -1273,6 +1345,13 @@ impl SyncCardData {
             sst: None,
             tid: None,
         }
+    }
+
+    fn check(&self) -> Result<()> {
+        check_pan(&self.pan)?;
+        check_expiry(&self.exp)?;
+        check_eci(&self.eci_indicator)?;
+        self.cvv.as_ref().map_or(Ok(()), check_cvv)
     }
 
     /// The CVV2 (`cvv`).
@@ -1359,6 +1438,9 @@ pub struct DeviceTokenData {
 impl DeviceTokenData {
     /// The device token (`token`), its expiry as `MMYY` (`exp`) and the Electronic
     /// Commerce Indicator (`eciIndicator`).
+    ///
+    /// The expiry is 4 digits and the indicator 1 to 3: [`Client::sync_payment`] refuses
+    /// anything else, and a blank token, before sending.
     pub fn new(
         token: impl Into<Secret>,
         exp: impl Into<Secret>,
@@ -1370,6 +1452,12 @@ impl DeviceTokenData {
             eci_indicator: eci_indicator.into(),
             cryptogram: None,
         }
+    }
+
+    fn check(&self) -> Result<()> {
+        require_id(self.token.expose_secret(), "the device token is empty")?;
+        check_expiry(&self.exp)?;
+        check_eci(&self.eci_indicator)
     }
 
     /// The TAVV cryptogram (`cryptogram`).
@@ -1439,7 +1527,8 @@ impl SyncPaymentRequest {
         }
     }
 
-    /// Your reference (`merchantPaymInfo.reference`).
+    /// Your reference (`merchantPaymInfo.reference`). Give each attempt its own: it finds
+    /// the payment in the [`statement`](Client::statement) when the answer is lost.
     pub fn reference(mut self, reference: impl Into<String>) -> Self {
         self.reference = Some(reference.into());
         self
@@ -1534,6 +1623,15 @@ impl<'a> From<&'a DeviceTokenData> for DeviceTokenBody<'a> {
             exp: &data.exp,
             eci_indicator: &data.eci_indicator,
             cryptogram: data.cryptogram.as_ref(),
+        }
+    }
+}
+
+impl SyncPaymentSource {
+    fn check(&self) -> Result<()> {
+        match self {
+            Self::Card(card) => card.check(),
+            Self::ApplePay(data) | Self::GooglePay(data) => data.check(),
         }
     }
 }
@@ -1819,14 +1917,14 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount does not
     ///   fit the payment type (0 or less for `debit`, also when no type is set, and
     ///   `hold`; anything but 0 for `verification`; less than 0 for a type the SDK does
-    ///   not know); a verification without `saveCardData.saveCard: true`; order data
+    ///   not know); the currency 0; a verification without `saveCardData.saveCard: true`; order data
     ///   against the spec v2412 (a `destination` or `comment` over 280 characters, more
     ///   than 10 `metadata` entries, a discount `value` under 0.01 or with more than two
     ///   decimals, or a `VALUE` discount that is not whole kopiykas); a line of the
     ///   basket that cannot be right (see
     ///   [`basket_item`](crate::order::MerchantPaymInfo::basket_item)); an address that is not a
-    ///   URL or that a parser reads another way than it is written; the token cannot be
-    ///   sent; or the client is in test mode and the basket has a split receiver; nothing
+    ///   URL or that a parser reads another way than it is written; a `webHookUrl` that is
+    ///   not `https` or `http`; the token cannot be sent; or the client is in test mode and the basket has a split receiver; nothing
     ///   was sent. The amount checks match go-monobank-sdk: the bank refuses such
     ///   amounts.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the invoice may
@@ -1857,6 +1955,7 @@ monobank_core::endpoints! {
     #[doc(alias = "create")]
     pub fn create_invoice(&self, request: &InvoiceRequest) -> CreatedInvoice {
         check_invoice_amount(request.payment_type.as_ref(), request.amount)?;
+        require_currency(request.ccy)?;
         check_verification_saves_the_card(
             request.payment_type.as_ref(),
             request.save_card_data.as_ref(),
@@ -1887,8 +1986,8 @@ monobank_core::endpoints! {
     ///   `NOT_FOUND` (no such invoice); 429 `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `invoice` is blank;
     ///   nothing was sent.
+    /// - [`Error::Decode`](crate::Error::Decode): also an answer about another invoice.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/invoice/status")]
     #[doc(alias = "status")]
@@ -1896,7 +1995,10 @@ monobank_core::endpoints! {
         require_id(invoice.as_str(), "the invoice id is empty")?;
         let api = ApiRequest::get(STATUS).query("invoiceId", invoice.as_str());
         // `errCode` of an invoice: why its payment failed.
-        answer::json(api).with_code_in_data()
+        let call = answer::json(api).with_code_in_data();
+        answer::about(call, "invoiceId", invoice.as_str(), |answer: &Invoice| {
+            Some(answer.invoice_id.as_str())
+        })
     }
 
     /// Refunds a paid invoice, in full or in part.
@@ -1904,8 +2006,10 @@ monobank_core::endpoints! {
     /// `POST /api/merchant/invoice/cancel`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--cancel).
     ///
-    /// The answer says the refund was accepted; its outcome comes in the invoice's
-    /// [`cancel_list`](Invoice::cancel_list). Not retried: a repeat could refund twice.
+    /// **`Ok` is not yet a refund**: look at the [`status`](CancelResult::status).
+    /// `processing` is a refund under way, whose outcome comes in the invoice's
+    /// [`cancel_list`](Invoice::cancel_list), and `failure` one that was not made. Not
+    /// retried: a repeat could refund twice.
     ///
     /// A payment in EUR or USD is refunded in UAH, as it was settled (see
     /// [`create_invoice`](Client::create_invoice)). Refunding a EUR payment made with
@@ -1933,7 +2037,8 @@ monobank_core::endpoints! {
     ///   `TMR`; 500 `CANCEL_NOT_AVAILABLE` (this payment cannot be refunded) or
     ///   `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the invoice id is
-    ///   blank, or a partial amount is 0 or less; nothing was sent.
+    ///   blank, a partial amount is 0 or less, or the goods of an
+    ///   [`item`](CancelRequest::item) cannot be right; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the refund may have
     ///   been accepted.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -1950,6 +2055,7 @@ monobank_core::endpoints! {
                 "a partial refund must be positive; use CancelRequest::full to refund all",
             )?;
         }
+        check_items(&request.items)?;
         answer::of_write(ApiRequest::post(CANCEL).json(request)?, MAY_BE_REFUNDED, "invoiceId")
     }
 
@@ -1958,8 +2064,9 @@ monobank_core::endpoints! {
     /// `POST /api/merchant/invoice/finalize`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--finalize).
     ///
-    /// The answer says the capture was accepted; the invoice's status says when it is
-    /// done. Not retried.
+    /// The answer `success` says the capture was accepted; the invoice's status says when
+    /// it is done. The spec names no other answer: take another
+    /// [`status`](FinalizeResult::status) for an unknown outcome. Not retried.
     ///
     /// # Unknown outcome
     ///
@@ -1967,15 +2074,21 @@ monobank_core::endpoints! {
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
     /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
-    /// the hold may have been captured: read [`invoice_status`](Client::invoice_status), and
-    /// repeat the call only while it still says `hold`.
+    /// the hold may have been captured: read [`invoice_status`](Client::invoice_status).
+    /// `success` means that it was. **`hold` in a read soon after does not mean that it was
+    /// not**: a capture that was accepted takes a while. Send no other one on it; wait for the
+    /// webhook or for the status to change ([`poll_invoice`](Client::poll_invoice)
+    /// waits through `hold`). If it stays `hold`, let a person look in the merchant's
+    /// cabinet or ask the bank before you capture again: the docs do not say what a second
+    /// capture does.
     ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
     ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the invoice id is
-    ///   blank, or the amount is 0 or less; nothing was sent.
+    ///   blank, the amount is 0 or less, or the goods of an
+    ///   [`item`](FinalizeRequest::item) cannot be right; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the capture may have
     ///   been accepted.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -1987,6 +2100,7 @@ monobank_core::endpoints! {
     pub fn finalize_invoice(&self, request: &FinalizeRequest) -> FinalizeResult {
         require_id(request.invoice_id.as_str(), "the invoice id is empty")?;
         require_positive(request.amount, "the amount to capture must be positive")?;
+        check_items(&request.items)?;
         answer::of_write(ApiRequest::post(FINALIZE).json(request)?, MAY_BE_CAPTURED, "invoiceId")
     }
 
@@ -2056,7 +2170,8 @@ monobank_core::endpoints! {
     ///   `INVALID_MERCHANT_PAYM_INFO`; 403 `FORBIDDEN`; 429 `TMR`; 500
     ///   `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
-    ///   less, the payment type is `verification` (the bank takes `debit` and `hold`
+    ///   less, the currency is 0, a value of the [card](CardData::new) has not its shape, the
+    ///   payment type is `verification` (the bank takes `debit` and `hold`
     ///   here), [`InitiationKind::Client`] without a redirect URL, order data against
     ///   the spec v2412, a wrong basket line or address (as for
     ///   [`create_invoice`](Self::create_invoice)), the token cannot be sent, or the
@@ -2073,6 +2188,8 @@ monobank_core::endpoints! {
         // Before the amount: a verification has none, and the type is what is wrong.
         require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
+        require_currency(request.amount.currency())?;
+        request.card.check()?;
         if let Some(info) = &request.merchant_paym_info {
             info.check()?;
         }
@@ -2131,9 +2248,10 @@ monobank_core::endpoints! {
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
     /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
-    /// the card may have been charged: do not call it again. The request has no `reference`:
-    /// look for the payment by its amount and time in the [`statement`](Client::statement),
-    /// and let a person check before you charge again. An id in the error
+    /// the card may have been charged: do not call it again. Look for the payment in the
+    /// [`statement`](Client::statement) by its [`reference`](SyncPaymentRequest::reference)
+    /// (always give one: without it there are only the amount and the time to go by), and
+    /// let a person check before you charge again. An id in the error
     /// ([`DecodeError::id`](crate::DecodeError::id)) names the invoice to read instead.
     ///
     /// # Errors
@@ -2141,7 +2259,9 @@ monobank_core::endpoints! {
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
     ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
-    ///   less, or the token cannot be sent; nothing was sent.
+    ///   less, the currency is 0, a value of the [card](SyncCardData::new) or
+    ///   [device token](DeviceTokenData::new) has not its shape, or the token cannot be sent;
+    ///   nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -2151,6 +2271,8 @@ monobank_core::endpoints! {
     #[doc(alias = "/api/merchant/invoice/sync-payment")]
     pub fn sync_payment(&self, request: &SyncPaymentRequest) -> Invoice {
         require_positive(request.amount.minor(), "the amount must be positive")?;
+        require_currency(request.amount.currency())?;
+        request.source.check()?;
         answer::of_write(ApiRequest::post(SYNC_PAYMENT).json(&request.body())?, MAY_BE_CHARGED, "invoiceId")
     }
 

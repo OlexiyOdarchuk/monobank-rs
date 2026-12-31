@@ -162,7 +162,8 @@ fn the_bank_calls_only_web_addresses() {
     let hooks = |url: &str| -> [Result<()>; 5] {
         let card = CardData::new(PAN, EXP, CVV);
         let token = WalletPaymentSource::Card(CardToken::new("67XZtXdR4NpKU3"));
-        let subscription = |hooks| SubscriptionRequest::new(uah(), Interval::days(1)).webhooks(hooks);
+        let subscription =
+            |hooks| SubscriptionRequest::new(uah(), Interval::days(1)).webhooks(hooks);
         [
             calls::create_invoice(&InvoiceRequest::new(uah()).webhook_url(url)).map(drop),
             calls::payment_direct(&DirectPaymentRequest::new(uah(), card).webhook_url(url))
@@ -184,7 +185,11 @@ fn the_bank_calls_only_web_addresses() {
     ] {
         assert!(hooks(url).iter().all(Result::is_ok), "{url}");
     }
-    for url in ["myshop://hook", "ftp://shop.example/hook", "ws://shop.example"] {
+    for url in [
+        "myshop://hook",
+        "ftp://shop.example/hook",
+        "ws://shop.example",
+    ] {
         for refusal in hooks(url) {
             let text = refusal.unwrap_err().to_string();
             assert!(text.contains("http") && !text.contains("shop"), "{text}");
@@ -202,7 +207,9 @@ fn currency_0_is_refused() {
     let source = SyncPaymentSource::Card(SyncCardData::new(PAN, CardNumberType::Fpan, EXP, "02"));
     for text in [
         refused(calls::create_invoice(&InvoiceRequest::new(none))),
-        refused(calls::payment_direct(&DirectPaymentRequest::new(none, card))),
+        refused(calls::payment_direct(&DirectPaymentRequest::new(
+            none, card,
+        ))),
         refused(calls::sync_payment(&SyncPaymentRequest::new(none, source))),
         refused(calls::wallet_payment(&WalletPaymentRequest::new(
             token,

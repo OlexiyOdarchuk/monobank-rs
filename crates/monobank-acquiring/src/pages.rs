@@ -550,7 +550,11 @@ mod tests {
         };
         let all = ids(&["a", "b", "c", "d"]);
         for last in [&["c", "d"][..], &["d"], &["b", "c"], &[]] {
-            assert_eq!(shrank(last), (all.clone(), false, vec![1, 2, 3]), "{last:?}");
+            assert_eq!(
+                shrank(last),
+                (all.clone(), false, vec![1, 2, 3]),
+                "{last:?}"
+            );
         }
         for last in [&["e"][..], &["d", "e"]] {
             assert_eq!(shrank(last), (all.clone(), true, vec![1, 2, 3]), "{last:?}");
