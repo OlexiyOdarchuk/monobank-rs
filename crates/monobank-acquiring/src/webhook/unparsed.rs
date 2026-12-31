@@ -273,7 +273,7 @@ mod tests {
             ),
             (
                 paid_but("980", r#"980,"new":{"x":1,"x":2}"#),
-                "the body could not be decoded",
+                "the body has a key twice",
             ),
             (paid_but("4200", r#"4200,"amount":1"#), "amount: repeated"),
             (
@@ -298,6 +298,27 @@ mod tests {
     }
 
     #[test]
+    fn only_what_is_no_json_is_said_to_be_none() {
+        let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
+        for (body, reason) in [
+            (
+                paid_but("980", &format!(r#"980,"new":{deep},"x":1,"x":2"#)),
+                "the body has a key twice",
+            ),
+            (
+                paid_but("980", &format!(r#"980,"paymentInfo":{{"new":{deep}}}"#)),
+                "the body could not be decoded",
+            ),
+            (PAID.replace('}', r#","x":1,"x":2"#), "the body is not JSON"),
+        ] {
+            let WebhookEvent::Unparsed(event) = WebhookEvent::from_verified(body.as_bytes()) else {
+                panic!("{reason}")
+            };
+            assert_eq!(event.reason(), reason);
+        }
+    }
+
+    #[test]
     fn an_odd_date_does_not_lose_the_invoice() {
         for date in [
             "",
@@ -318,6 +339,30 @@ mod tests {
             WebhookEvent::from_verified(body.as_bytes()).as_invoice(),
             None
         );
+    }
+
+    #[test]
+    fn a_refund_with_a_currency_that_cannot_be_is_no_whole_invoice() {
+        let read = |ccy: &str| {
+            let refund = format!(r#"{{"status":"success","amount":4200,"ccy":{ccy}}}"#);
+            let body = paid_but("980", &format!(r#"980,"cancelList":[{refund}]"#));
+            WebhookEvent::from_verified(body.as_bytes())
+                .as_invoice()
+                .is_some()
+        };
+        assert!(read("980"));
+        assert!(!read("-5"));
+        assert!(!read("3000000000"));
+    }
+
+    #[test]
+    fn what_nobody_reads_does_not_lose_the_invoice() {
+        let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
+        for value in ["1e400", r#""\ud800""#, &deep, r#"[{"a":1},{"a":1}]"#] {
+            let body = paid_but("980", &format!(r#"980,"new":{value}"#));
+            let event = WebhookEvent::from_verified(body.as_bytes());
+            assert!(event.as_invoice().is_some(), "{value}");
+        }
     }
 
     #[test]

@@ -132,6 +132,7 @@ impl Subject for Business {
             but(r#","status":"PENDING""#, ""),
             but(r#""PENDING""#, "null"),
             but(r#""payment":{"#, r#""payment":{},"payment":{"#),
+            but(r#""version":1"#, r#""version":1,"version":1"#),
             but(r#""amount":1500.00"#, r#""amount":1500.00,"amount":1.00"#),
             but(
                 r#""id":"payment-1""#,
