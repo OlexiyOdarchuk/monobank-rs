@@ -23,7 +23,7 @@ use jiff::SignedDuration;
 use monobank::acquiring::invoice::{Invoice, InvoiceRequest, InvoiceStatus};
 use monobank::acquiring::merchant::{StatementItem, StatementQuery};
 use monobank::acquiring::order::MerchantPaymInfo;
-use monobank::acquiring::poll::{PollOptions, PollOutcome};
+use monobank::acquiring::poll::{PollOptions, PollOutcome, PollTimeout};
 use monobank::acquiring::qr::{QrAmountType, QrCashDesk};
 use monobank::acquiring::{Client, InvoiceId, Mode, Timestamp, error_code};
 use monobank::{Currency, Money};
@@ -39,13 +39,12 @@ fn pick_desk<'a>(desks: &'a [QrCashDesk], wanted: &str) -> Result<&'a QrCashDesk
         .iter()
         .find(|desk| desk.short_qr_id.as_str() == wanted || desk.qr_id.as_str() == wanted)
         .ok_or_else(|| format!("no QR cash desk {wanted}"))?;
-    if desk.amount_type != QrAmountType::Merchant {
-        return Err(format!(
-            "on desk {wanted} the amount is not the merchant's to set ({})",
-            desk.amount_type
-        ));
+    match &desk.amount_type {
+        Some(QrAmountType::Merchant) => Ok(desk),
+        other => Err(format!(
+            "on desk {wanted} the amount is not known to be the merchant's to set ({other:?})"
+        )),
     }
-    Ok(desk)
 }
 // endregion
 
@@ -192,10 +191,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 async fn list(client: &Client) -> Result<(), Box<dyn Error>> {
     // region: list
     for desk in client.qr_list().await? {
-        println!(
-            "{} ({}): {} {}",
-            desk.short_qr_id, desk.qr_id, desk.amount_type, desk.page_url
-        );
+        let sets = desk.amount_type.as_ref().map_or("?", QrAmountType::as_str);
+        let page = desk.page_url.as_deref().unwrap_or("no page");
+        println!("{} ({}): {sets} {page}", desk.short_qr_id, desk.qr_id);
     }
     // endregion
     Ok(())
@@ -252,7 +250,9 @@ async fn charge(
         }
         // Nobody started paying: free the desk for the next purchase, unless another
         // invoice has taken it in the meantime (reset clears whatever is on it).
-        PollOutcome::TimedOut(Some(last)) if last.status == InvoiceStatus::Created => {
+        PollOutcome::TimedOut(PollTimeout {
+            last: Some(last), ..
+        }) if last.status == InvoiceStatus::Created => {
             let details = client.qr_details(&desk.qr_id).await.inspect_err(|_| {
                 println!(
                     "the amount may still be on the desk: run `reset {}`",
@@ -516,7 +516,7 @@ mod tests {
         }
         assert_eq!(
             pick_desk(&desks, "OBJE").unwrap().amount_type,
-            QrAmountType::Merchant
+            Some(QrAmountType::Merchant)
         );
     }
 }

@@ -68,7 +68,13 @@ in it) leave the outcome unknown, not failed; a 429 is a refusal, nothing was do
 - Still unknown: a person checks the web cabinet or asks the bank's support before anything
   is sent again. Only a lost `create_invoice` without `qr_id` may simply be made anew, never
   `wallet_payment`, `payment_direct` or `sync_payment`: they charge at once.
-- `finalize_invoice`: read the invoice before trying again.
+- `finalize_invoice`: read the invoice before trying again. `success` there means captured,
+  but `hold` soon after does not mean refused: wait until it changes (a webhook or
+  `poll_invoice`), and if it stays, a person checks the web cabinet or asks the bank before
+  another capture.
+- `Ok` from `cancel_invoice`, `finalize_invoice` and `pos_cancel` is not success: branch on
+  `status` (a refused refund is `failure` there). `WRONG_CANCEL_AMOUNT` does not prove an
+  earlier refund: read `cancel_list`.
 - An error of these calls names what was made, if the answer had its id:
   `DecodeError::id()`, and `ApiError::id()` when the bank wrote an `errCode` beside it.
 - `cancel_subscription` with a refund: read `subscription_status`; no field shows the
@@ -191,7 +197,10 @@ fn router(
 The bank sends an `expired` webhook only for a hold not finalized in time and for an
 invoice made with `saveCardData`; for the other invoices only a status read shows they
 expired. `poll_invoice` reads until the invoice ends or the timeout passes, and keeps
-reading after 408, 429, 5xx and transport errors.
+reading after 408, 429, 5xx (not 501, 505) and transport errors that may pass (a refused certificate ends
+it at once). `PollOutcome::TimedOut` has the `last` state and the last `error`;
+`PollError` has the `error` that ended the poll and the `last` state, and `?` turns it into
+`Error`.
 
 <!-- example: monobank/acquiring_poll#poll -->
 ```rust
@@ -212,17 +221,22 @@ anything else a refund.
 ```rust
 match settle(invoice.amount, &ORDER, &missing)? {
     Settle::Capture(amount) => {
-        client
-            .finalize_invoice(&FinalizeRequest::new(invoice.invoice_id.clone(), amount))
-            .await?;
+        let request = FinalizeRequest::new(invoice.invoice_id.clone(), amount);
+        let answer = client.finalize_invoice(&request).await?;
+        if answer.status != FinalizeStatus::Success {
+            return Err(format!("the capture is not known: {}", answer.status).into());
+        }
         println!("capturing {}", Money::new(amount, Currency::UAH));
     }
     Settle::Release => {
         // Before the capture, a cancel releases the blocked money (a reversal).
-        client
-            .cancel_invoice(&CancelRequest::full(invoice.invoice_id.clone()))
-            .await?;
-        println!("releasing the hold");
+        let request = CancelRequest::full(invoice.invoice_id.clone());
+        let answer = client.cancel_invoice(&request).await?;
+        // A refusal is an answer too, not an error.
+        if answer.status == CancelStatus::Failure {
+            return Err("the bank refused to release the hold".into());
+        }
+        println!("releasing the hold: {}", answer.status);
     }
 }
 ```
@@ -289,7 +303,8 @@ its card's state and `summary.total_paid`; if that is `None`, look for a paid ch
 starts access. A failed renewal can qualify for a grace period.
 
 - Check the subscription's status first: `classify_charge` does not see a cancelled one.
-  `classify_subscription` reads the subscription itself, `Cancelled` included.
+  `classify_subscription` reads the subscription itself, `Cancelled` included; without a
+  known payment it never grants access.
 - Read every charge with `subscription_payments_stream` (no documented order) and compare
   the dates. Charges do not show refunds.
 - `summary.total_paid` counts all paid charges ever, not whether this interval is paid.
@@ -309,7 +324,8 @@ println!(
 
 ## Reconciliation
 
-`reconcile` is a pure function over a statement and your records (`LocalPayment`); its
+`reconcile` is a pure function over a statement and your records
+(`LocalPayment::new(amount, status)`; `success` for an order treated as paid); its
 report has `only_remote`, `only_local` and `mismatches` (`Amount`, `Status`, `Refunded`,
 `Extra`). Several rows of one invoice: a paid one explains failed ones and older holds;
 `Extra` is a second payment. A `Refunded` with equal sums is a refund on an explained row:

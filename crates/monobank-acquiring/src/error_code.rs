@@ -4,13 +4,26 @@
 //! The list is open: the bank may send a code that is not here, and
 //! [`ApiError::code`](crate::ApiError::code) gives it as is.
 //!
+//! A code can have more than one meaning. [`WRONG_CANCEL_AMOUNT`] is a payment already
+//! refunded, and also a plain wrong amount, so it never shows that the money went back: the
+//! invoice does.
+//!
 //! ```
+//! use monobank_acquiring::invoice::{CancelStatus, Invoice};
 //! use monobank_acquiring::{Error, error_code};
 //!
-//! fn already_refunded(err: &Error) -> bool {
+//! /// The bank refused the refund: read the invoice (`invoice_status`) before you decide.
+//! fn read_the_invoice(err: &Error) -> bool {
 //!     matches!(err, Error::Api(api) if api.code() == Some(error_code::WRONG_CANCEL_AMOUNT))
 //! }
-//! # let _ = already_refunded;
+//!
+//! /// Whether the invoice shows the refund you sent with this `ext_ref` as made.
+//! fn is_refunded(invoice: &Invoice, ext_ref: &str) -> bool {
+//!     invoice.cancel_list.iter().any(|refund| {
+//!         refund.ext_ref.as_deref() == Some(ext_ref) && refund.status == CancelStatus::Success
+//!     })
+//! }
+//! # let _ = (read_the_invoice, is_refunded);
 //! ```
 
 /// 400: the request is wrong.
@@ -24,7 +37,8 @@ pub const INVALID_MERCHANT_PAYM_INFO: &str = "INVALID_MERCHANT_PAYM_INFO";
 pub const ORDER_IN_PROGRESS: &str = "ORDER_IN_PROGRESS";
 /// 400: a hold was paid but not finalized yet.
 pub const HOLD_INVOICE_NOT_FINALIZED: &str = "HOLD_INVOICE_NOT_FINALIZED";
-/// 400: a refund of a wrong amount, or of a payment already refunded.
+/// 400: a refund of a wrong amount, or of a payment already refunded. Not a proof of a
+/// refund: read the invoice's [`cancel_list`](crate::invoice::Invoice::cancel_list).
 pub const WRONG_CANCEL_AMOUNT: &str = "WRONG_CANCEL_AMOUNT";
 /// 400: the card token was not found.
 pub const TOKEN_NOT_FOUND: &str = "TOKEN_NOT_FOUND";

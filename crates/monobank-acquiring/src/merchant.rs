@@ -383,8 +383,14 @@ pub struct Submerchant {
         skip_serializing_if = "Option::is_none"
     )]
     pub edrpou: Option<String>,
-    /// The owner's IBAN (`iban`).
-    pub iban: Iban,
+    /// The owner's IBAN (`iban`). The spec requires it; `None` if it is missing or
+    /// unreadable, so that one terminal does not lose the list.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub iban: Option<Iban>,
     /// The owner's name (`owner`).
     #[serde(
         default,
@@ -500,8 +506,9 @@ monobank_core::endpoints! {
     ///   `FORBIDDEN`; 429 `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `from` is not after
     ///   1970-01-01T00:00:00Z, or `to` is before `from`; nothing was sent.
+    /// - [`Error::Decode`](crate::Error::Decode): also an answer without its `list`, which
+    ///   is not the same as no operations.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     ///
     /// # Examples
@@ -549,7 +556,8 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// As [`merchant_details`](Client::merchant_details).
+    /// As [`merchant_details`](Client::merchant_details). An answer without its `list` is an
+    /// [`Error::Decode`](crate::Error::Decode).
     #[doc(alias = "/api/merchant/submerchant/list")]
     pub fn submerchants(&self) -> Vec<Submerchant> {
         answer::list(ApiRequest::get(SUBMERCHANTS))
@@ -565,7 +573,8 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// As [`merchant_details`](Client::merchant_details).
+    /// As [`merchant_details`](Client::merchant_details). An answer without its `list` is an
+    /// [`Error::Decode`](crate::Error::Decode).
     #[doc(alias = "/api/merchant/employee/list")]
     #[deprecated(
         since = "1.0.0",
