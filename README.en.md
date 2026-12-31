@@ -189,7 +189,8 @@ a field the model does not have), the SDK logs it once at `warn` (target
 prefilled issue in this repository. The sentence and the link hold the endpoint, the
 names of the fields and their JSON types; for an unknown enum value they show the value
 itself only when it is a short plain word (letters, digits and `_`, at most 32 bytes,
-fewer than 5 digits), otherwise `?`. Read the link before you submit it: opening it
+fewer than 5 digits), otherwise `?`. For the hidden fields (`gender`, `documentType`) and a
+time the SDK cannot read, no value is shown at all. Read the link before you submit it: opening it
 sends nothing. The warn cannot be switched off other than through your logger's filter.
 
 With the `autoreport` feature (off by default) the SDK also sends such a report to

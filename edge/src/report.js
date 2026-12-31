@@ -569,35 +569,44 @@ const known = new Map();
 const KNOWN_LASTS = 10 * MINUTE;
 const MAX_KNOWN = 5000;
 
-// What is being stored right now: equal reports wait for it and get its result. Not for
-// ever: a request that is cancelled may leave its promise unsettled.
+// What is being stored right now, and since when; an equal report is not waited for, as a
+// promise must not be shared between requests. An entry older than a minute no longer
+// counts, and beyond the cap the oldest goes.
 const storing = new Map();
 const STORING_LASTS = MINUTE;
+export const MAX_STORING = 1000;
 
-async function record(env, report, now) {
+// 'kept', 'full' (the queue has no place for it) or 'storing' (an equal report is being
+// stored, so nothing is known yet). ctx.waitUntil keeps the store going when the request
+// ends before it.
+async function record(env, ctx, report, now) {
   const sig = await signature(report);
   const repo = REPOS[report.sdk.split(' ')[0]];
   const key = `${repo}|${sig}`;
   const today = day(now);
   const memo = `${today}|${key}|${report.sdk}`;
-  if (now - known.get(memo) < KNOWN_LASTS) return true;
-  const running = storing.get(memo);
-  if (running && now - running.since < STORING_LASTS) return running.kept;
-  const own = { since: now };
-  storing.set(memo, own);
-  own.kept = (async () => {
+  if (now - known.get(memo) < KNOWN_LASTS) return 'kept';
+  for (const [other, since] of storing) {
+    if (now - since < STORING_LASTS) break;
+    storing.delete(other);
+  }
+  if (now - storing.get(memo) < STORING_LASTS) return 'storing';
+  storing.delete(memo);
+  if (storing.size >= MAX_STORING) storing.delete(storing.keys().next().value);
+  storing.set(memo, now);
+  const stored = (async () => {
     try {
-      const kept = await keep(env, key, sig, repo, report, today);
-      if (kept) {
-        if (known.size >= MAX_KNOWN) known.clear();
-        known.set(memo, now);
-      }
-      return kept;
+      if (!(await keep(env, key, sig, repo, report, today))) return 'full';
+      if (known.size >= MAX_KNOWN) known.clear();
+      known.set(memo, now);
+      return 'kept';
     } finally {
-      if (storing.get(memo) === own) storing.delete(memo);
+      if (storing.get(memo) === now) storing.delete(memo);
     }
   })();
-  return own.kept;
+  // A failure is the request's to answer.
+  ctx?.waitUntil(stored.catch(() => {}));
+  return stored;
 }
 
 function configured(env) {
@@ -833,7 +842,7 @@ async function readCapped(stream, cap) {
   return bytes;
 }
 
-export async function handleReport(request, env, now = Date.now()) {
+export async function handleReport(request, env, ctx, now = Date.now()) {
   if (request.method !== 'POST') return answer(405, 'Method not allowed', { allow: 'POST' });
   const type = (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
   if (type !== 'application/json') return answer(415, 'A report is application/json');
@@ -852,6 +861,8 @@ export async function handleReport(request, env, now = Date.now()) {
     return answer(400, 'Rejected: payload is outside the shared vocabulary');
   }
   // The SDKs send a report once and only log the answer, so a refusal says what happened.
-  if (!(await record(env, report, now))) return answer(503, 'Too many reports are waiting', { 'retry-after': '86400' });
+  const outcome = await record(env, ctx, report, now);
+  if (outcome === 'storing') return answer(503, 'The report is being stored', { 'retry-after': '60' });
+  if (outcome === 'full') return answer(503, 'Too many reports are waiting', { 'retry-after': '86400' });
   return answer(202, 'Accepted');
 }

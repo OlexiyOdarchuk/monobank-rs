@@ -11,8 +11,9 @@
 //! a value from a request or an answer (ids, amounts, names, IBANs), because the issue
 //! is public. The one exception is an unknown enum value: the message and the link show
 //! it when it is a short plain word (letters, digits and `_`, at most 32 bytes, fewer
-//! than 5 digits), otherwise `?`. Apps get the [`Report`], such as from the personal webhook's
-//! `UnparsedEvent::report`.
+//! than 5 digits), otherwise `?`. For a hidden field (`gender`, `documentType`) and a time
+//! the SDK cannot read, no value is shown at all. Apps get the [`Report`], such as from the
+//! personal webhook's `UnparsedEvent::report`.
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -89,8 +90,9 @@ pub const KIND_UNPARSED: &str = "unparsed";
 /// The form's `kind` for a value the SDK does not know, such as a business webhook's
 /// `X-Bank-Event-Type`. The message and the link show an unknown value only when it is a
 /// short plain word (letters, digits and `_`, at most 32 bytes, fewer than 5 digits),
-/// otherwise `?`; a business webhook's report gives only its class and length. Not part of
-/// the API.
+/// otherwise `?`; for a hidden field (`gender`, `documentType`) and a time the SDK cannot
+/// read, no value is shown at all. A business webhook's report gives only its class and
+/// length. Not part of the API.
 #[doc(hidden)]
 pub const KIND_UNKNOWN_VALUE: &str = "unknown-value";
 
@@ -286,7 +288,9 @@ fn percent_encode(text: &str, out: &mut String) {
 /// A message for the developer asking to report what the SDK saw, and a link that opens
 /// a prefilled issue. Neither holds a value from the request or the answer, except an
 /// unknown enum value that is a short plain word (letters, digits and `_`, at most 32
-/// bytes, fewer than 5 digits); any other shows as `?`. `Display` is the message.
+/// bytes, fewer than 5 digits); any other shows as `?`. For a hidden field (`gender`,
+/// `documentType`) and a time the SDK cannot read, no value is shown at all. `Display` is
+/// the message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     message: String,

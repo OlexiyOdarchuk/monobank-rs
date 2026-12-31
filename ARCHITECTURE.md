@@ -1383,7 +1383,8 @@ a known error format) and `new-field` (a key the model does not have).
   not a plain release (a pre-release tag, or `0.0.0`, the workspace's version between
   releases), a debug build, a process cargo started (`CARGO` or `CARGO_MANIFEST_DIR`
   set: `cargo test --release`), a client with an overridden base URL (a mock server) or one
-  whose HTTP client the app adjusts (its proxy is unseen). Only the final application
+  whose HTTP client the app adjusts (its proxy is unseen), nor from business webhooks and
+  installment callbacks (their secret comes from the application). Only the final application
   should turn it on: Cargo unifies features across the build.
 - Every part comes from a closed vocabulary: `src/report/vocabulary.json` (endpoints with
   their client and documented statuses, and the JSON names) is the crate's copy of
