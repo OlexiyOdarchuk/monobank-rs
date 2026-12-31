@@ -383,8 +383,14 @@ pub struct Submerchant {
         skip_serializing_if = "Option::is_none"
     )]
     pub edrpou: Option<String>,
-    /// The owner's IBAN (`iban`).
-    pub iban: Iban,
+    /// The owner's IBAN (`iban`). The spec requires it; `None` if it is missing or
+    /// unreadable, so that one terminal does not lose the list.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub iban: Option<Iban>,
     /// The owner's name (`owner`).
     #[serde(
         default,

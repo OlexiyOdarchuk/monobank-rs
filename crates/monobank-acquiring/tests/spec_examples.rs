@@ -329,8 +329,8 @@ async fn qr_list_decodes_the_spec_example() {
     let desk = &desks[0];
     assert_eq!(desk.short_qr_id, ShortQrId::new("OBJE"));
     assert_eq!(desk.qr_id, QrId::new("XJ_DiM4rTd5V"));
-    assert_eq!(desk.amount_type, QrAmountType::Merchant);
-    assert_eq!(desk.page_url, "https://pay.mbnk.biz/XJ_DiM4rTd5V");
+    assert_eq!(desk.amount_type, Some(QrAmountType::Merchant));
+    assert_eq!(desk.page_url.as_deref(), Some("https://pay.mbnk.biz/XJ_DiM4rTd5V"));
     assert_reads_all_in::<QrCashDesk>(LIST, "list");
 }
 
