@@ -618,8 +618,9 @@ refreshes, and webhook handlers serving requests in parallel.
 Paginators return `impl Stream<Item = Result<T, Error>>` (lazy, stop on drop, no
 background task). Personal and corporate statements: 31-day windows, at most 500 rows per
 answer, newest first, no cursor; the stream re-anchors `to` at the oldest row and drops
-duplicates by id (observed by the Go SDK and now in the personal spec; transaction ids are
-unique, also across a client's accounts, monobank's support said on 2026-12-23). corp-api statements
+the rows it gave at that second (observed by the Go SDK and now in the personal spec, which
+says to drop duplicates by id; transaction ids are unique, also across a client's accounts,
+monobank's support said on 2026-12-23). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
 `monobank-business` below). Salary contacts follow offsets and `hasMore`;
 subscriptions have their own cursors.
@@ -635,16 +636,34 @@ relies on one observed behaviour: an answer with more matches than it holds keep
 answer; an answer that reaches below the window's `from` is complete whatever its
 length. The oldest row of a full answer is found by time, not by position. A full
 answer with nothing new (500 or more rows in one second, so some may be missing) ends
-the stream with `Error::PageOverflow`, instead of looping; older rows can be fetched
+the stream with `Error::PageOverflow`, instead of looping, after the rows that did come
+(the pagers of all APIs give it from `next_call`, not in place of an answer's rows); older rows can be fetched
 with a range ending a second before it. `to = None` is resolved when the stream is
 first polled. The walk starts at `to` (or now), cut to now + 1 h (#233, as
 go-monobank-sdk): a window that starts in the future gets the corporate spec's 400
 `Value 'from' must be before current time`, and the hour covers a client clock that is
-behind. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
+behind. With `to = None` no second yet to come is asked for. A row may still come in the
+last second of a walk, and more rows before a `to` that was still ahead, so a later walk
+goes on from `to`, or from the time of the first poll if that is earlier, and not from the
+second after it: the docs of every stream say so, and `StatementPager::resume_from` gives
+the time in all three crates. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
 `statement_walk_end` since #276, shared with `monobank-business`). At most one answer
-and the ids of one second are held. A property test against a fake bank (any answer
-order, bursts of rows at window edges) checks that every row comes once, or the overflow is
+and what tells apart the rows of one second are held. A property test against a fake bank
+(any answer order, another one in each answer, bursts of rows at window edges, ids shared
+and missing) checks that every row comes as often as the bank has it, or the overflow is
 real.
+
+Which rows of the next answer are the ones already given (#450; the personal, corporate and
+corp-api streams alike): only rows at the second where the full answer was cut, since only
+that second is asked again. Each row given drops at most one row there, matched in three
+passes, each over what the pass before left: an equal row; the same id and amount; the same id
+and sign of the amount (a hold may close with another amount between two answers). In
+corp-api the `reverse` flag must be the same too; the personal API has none, but a reversal's
+amount has the other sign. A row with an empty id matches only an equal one. An id alone is
+not enough: nothing says which id a reversal has, and an id seen at another second would drop
+a row without an error. Whole rows alone are not enough either: `hold`, a balance or a receipt
+number may change between two answers, and one row would come twice. Fed one row at a time,
+`row` holds back a row that needs a later pass, and `end_answer` returns those that are new.
 
 ### Webhooks
 
@@ -1116,10 +1135,12 @@ a known error format) and `new-field` (a key the model does not have).
   and `https:\x` are `InvalidRequest`, unquoted. The parser would read `x` as the host,
   so the token would go there and errors would name it. Base and proxy URLs, webhook and
   callback URLs, relay targets and Laravel's `monobank:webhook` all go through it.
-- A webhook URL of corp-api is sent to the bank as written, so it must also have nothing
-  the parser would correct or drop (`ensure_url_as_written`): no user name or password,
-  fragment, backslash, space, line break or other control character, or `%` without two
-  hex digits.
+- A webhook URL of corp-api and of the personal API, and a payment's callback URL, are sent
+  to the bank as written, so they must also have nothing the parser would correct or drop
+  (`ensure_url_as_written`): no user name or password, fragment, backslash, space, line
+  break or other control character, no `%` without two hex digits after it, no short
+  or look-alike host and no dot segments. Without `std` there are no Unicode tables: its
+  text part (`ensure_url_text_as_written`) runs, and only plain ASCII hosts pass.
 - The SDK's own HTTP client does not follow redirects: a redirect would carry `X-Token`
   and signatures to wherever it points. A 3xx comes back as `ApiError`.
 - Signature checks are mandatory in receivers; HMAC compared in constant time; ECDSA
@@ -1185,7 +1206,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 ## Per-API notes (details belong to each crate's issue)
 
 - **personal**: `/bank/currency` + `Rates::convert` (direct pair or cross through UAH,
-  buy/sell side by direction, rounded once; rates are per major unit, so the decimals
+  buy/sell side by direction, rounded once; a rate below zero is
+  `ConvertError::NegativeRate`, not a reason to take the cross rate; a row without a readable
+  `date` has `None`, so it does not fail the table (#450); rates are per major unit, so the decimals
   of both currencies count: JPY has none); `/bank/sync` server key (secp256k1,
   uncompressed point). Public jars in their own module `monobank_personal::jar` with
   their own `JarClient` that needs no token: by long id (`/bank/jar/{id}`) and by short
@@ -1194,7 +1217,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   answers 400 `{"errCode":"DEFAULT_ERROR","errText":"invalid alias"}` (not 404);
   `/bank/jar`'s `jarId` is the short id of the share link; `send.monobank.ua` sends the
   long id as `extJarId` and the currency as text (`"980"`), and some errors with
-  HTTP 200 (read as `ApiError` with status 200). `JarClient` holds two transports
+  HTTP 200 (read as `ApiError` with status 200, for either id: an answer with a non-empty
+  `errCode` is an error whatever else it has). A page without a field only a jar has
+  (`jarAmount`, `jarGoal`, `jarStatus`, a long id) is `Error::MissingData`: `{}`, or the
+  page of a person, whose link looks the same (#450). `JarClient` holds two transports
   made from one `TransportBuilder`: the clone shares the rate limiter; each transport
   builds its own HTTP client (two hosts, two pools).
   Jar calls give the jar's id as the limiter key. `/bank/jar` answered 429 `TMR` once
@@ -1243,7 +1269,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `row` and `end_answer` for one row at a time, so a device never holds an answer);
   `statement_stream` and corporate's are a small async loop around it that paces and
   fetches, and the property test checks that the machine, fed either way, gives the
-  stream's rows and calls. Its seen ids are a `BTreeSet`. Features (#164): `std`
+  stream's rows and calls. Features (#164): `std`
   (default), `tokio` (default: the async clients, `statement_stream`, the webhook
   receiver and the relay), `blocking` (`blocking::{Client, PublicClient, JarClient}` on
   core's ureq transport, each endpoint's blocking form written by `endpoints!`, and
@@ -1292,7 +1318,22 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   only `operationAmount` gets it (`operation_amount()`); `amount` and `balance` take
   the account's currency from the caller (`amount_in`), and cashback has no currency
   attached. `managedClients[].tin` is read as
-  a string or a number (the spec's example is a number). `Debug` masks client,
+  a string or a number (the spec's example is a number), and so is a row's `counterEdrpou`.
+  Which fields an answer must have (maintainer, 2026-12-30, for all APIs; #450): an answer to
+  a write its id and status, a statement row its `id`, `time`, `amount` and `currencyCode`,
+  and in the other models the id (a rate's two currencies, the bank key's id and key). Any
+  other field may be absent, `null` or of another form, and is then `None` (a text or a list of
+  cards empty): `crate::wire::readable`. What cannot be read must not look like real data:
+  `closed` of a public jar is `None`, not `false`; a payment's `legs` are `None` when one
+  debit cannot be read, not a shorter list; a card mask that cannot be read is left out,
+  since the others are still right. The lists of accounts,
+  jars and managed clients read `null` as empty, but fail on another form, which would hide
+  accounts. `create_payment` goes further: a missing `status` does not lose the id. An
+  unreadable field is not reported as undocumented behaviour: a report of kind `unparsed`
+  says that the answer failed, and the format has no action for one that did not. An unknown
+  value or a new field inside such a field (`payer`, `receiver`, `legs`) is reported with
+  its place: under the probe `readable` reads the value itself, not a copy
+  (`__private::leniently`). `Debug` masks client,
   account, jar and send ids, IBANs (country + last 4), card masks (last 4), names
   (first letter), the webhook URL's path, the TIN, a statement row's description,
   comment, receipt number, invoice id, balance and counterparty, and a jar's title
@@ -1309,7 +1350,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   token has one webhook, so that turns delivery off for every program on the token,
   a relay included. `ClientInfo::is_adult` is present with grant `A` and redacted in
   `Debug`.
-  Client payments require separate activation for the token. Creation, status
+  Client payments require separate activation for the token. `create_payment` never loses the
+  `paymentId` of a payment that was made (#450): it is the only field of the answer that must
+  be readable, the others are `None` when missing or odd (`status` too), and an answer
+  without a usable id is `Error::Decode` whose text says that the action may have been done.
+  `Debug` of payments hides card masks and the amounts of `legs`. Creation, status
   and cancellation are POSTs; creation and cancellation are not replayed once sent,
   status is retried as a read (#262). An empty `PaymentId` is refused before
   sending, as go-monobank-sdk's `ErrEmptyID`. The callback
@@ -1537,7 +1582,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   their SHA-256 is kept, in memory or in the state file (`state_file(path)` as in Go, no
   store trait: maintainer, 2026-12-23; `state.rs`, `0600`, temp file,
   fsync, rename, fsync of the directory; loading tidies temps, refuses unknown fields
-  and drops expired keys); changes are one at a time behind a tokio mutex held over
+  and drops expired keys; a stored target whose URL the relay cannot use, or that the
+  options no longer allow, is held back with a `warn` and stays in the file, #450);
+  changes are one at a time behind a tokio mutex held over
   the file write, run in a spawned task on the blocking pool so a dropped request
   cannot stop between the write and the change in memory; issue and update write
   first, revoke takes effect at once and comes back if the write fails (`500
@@ -1697,14 +1744,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `ultimateDebit.name` 3–240; #193). An empty or
   `{}` 200 answer to a call that returns an id is a decode error, and so is a blank id,
   payment state or registry status; for a call that changes something the error's text
-  says it may have been done (`Call::may_have_applied` in core). Ids that the spec
+  says it may have been done (core does it for every call that is not a read). Ids that the spec
   types as UUIDs are checked, so a value like `search` cannot turn
   `/salary-contacts/{id}` into another endpoint. A statement row needs only `id`,
   `time` and `amount`; an unknown or missing `currencyCode` or `status` is `None`, so
   one odd row cannot fail a page. Lists, flags and descriptions sent as `null` read as
   missing; amounts and required ids do not.
   `statement_stream` has no cursor to follow: it narrows the period past each full
-  page of 500, re-asks the boundary second and drops ids it has yielded, and reads the
+  page of 500, re-asks the boundary second and drops the rows it has yielded there (the
+  rule is under "Pagination"), and reads the
   order (oldest or newest first) from the answers rather than from `direction`
   (deprecated). No call spans more than 31 days, the two extra seconds included (the
   spec gives no limit; personal's is 31 days and 1 hour); a longer period is read in
@@ -1713,8 +1761,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   no 400 for a future window, but oldest first a far `to` cost one empty call per 31
   days. Whether `{from}` and `{to}` are included is
   not documented (the spec's example suggests `{to}` is), so the stream sends
-  `from - 1` (0 stays 0) and `to + 1` and drops rows outside the period, which is
-  right either way; a row at
+  `from - 1` (0 stays 0) and `to + 1` and drops rows outside the period; `to + 1` is left
+  out when it is yet to come (`to` is now or later), unless a single second is asked for.
+  Only `to` itself is treated so: a window that a page or the 31 days cut before a `to`
+  ahead of a slow clock still goes out with its next second. So a bank that leaves `{to}` out gives the rows of the current second only to a later
+  walk (#450, as go-monobank-sdk); a row at
   such a second shows the bank includes that bound, and from then on it is sent
   exactly (a full answer with such rows is asked again). It never sends `from == to`
   (go-monobank-sdk's B8: the bank answers 400; `statement` refuses it before sending,
@@ -2111,7 +2162,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | An old signed event replayed to a relaying receiver | Older than `max_event_age` (24 h): 200, not processed, not relayed. |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |
 | 500 or more rows in one second | `Error::PageOverflow` ends the stream (some rows of that second may be missing); no endless loop. |
-| A readable answer without the data the call is for (`mono_id` on an access without permission `d`) | `Error::MissingData`, not retried and not reported as undocumented behaviour. |
+| A payment was created, but the answer has no readable `paymentId` | `Error::Decode` whose text says that the action may have been done; not sent again. |
+| A readable answer without the data the call is for (`mono_id` on an access without permission `d`, `by_short_id` on a person's page) | `Error::MissingData`, not retried and not reported as undocumented behaviour. |
 | Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's (in `monobank-laravel`, `CacheDeduper` on a shared cache store), and its unfinished claims run out with their leases. |
 
 ## Tests

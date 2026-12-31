@@ -36,6 +36,53 @@ pub fn ensure_explicit_host(url: &str, what: &str) -> Result<()> {
     }
 }
 
+/// The part of [`ensure_url_as_written`] that does not look at the letters of the host, so
+/// it needs no Unicode tables and no `std`: a caller without them refuses every host but a
+/// plain ASCII one itself.
+///
+/// # Errors
+///
+/// [`Error::InvalidRequest`], which never quotes the URL.
+#[doc(hidden)]
+pub fn ensure_url_text_as_written(url: &str, what: &str) -> Result<()> {
+    ensure_explicit_host(url, what)?;
+    let refuse = |rule: &str| Err(Error::invalid(format!("{what} must not have {rule}")));
+    // The parser trims these at the ends, drops tabs and line breaks, and encodes a space.
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return refuse("spaces, line breaks or other control characters");
+    }
+    // Read as `/` by the parser.
+    if url.contains('\\') {
+        return refuse("backslashes");
+    }
+    // Never sent in a request.
+    if url.contains('#') {
+        return refuse("a fragment (`#`)");
+    }
+    // The authority ends at the first `/` or `?` after `//`. The text is looked at, not the
+    // parsed URL: the parser drops an empty user name (`https://@host`).
+    let authority = url
+        .split_once("//")
+        .map(|(_, rest)| rest.split(['/', '?']).next().unwrap_or(rest));
+    if authority.is_some_and(|authority| authority.contains('@')) {
+        return refuse("a user name or password");
+    }
+    // A `%` that starts no escape is left to whoever reads the URL next to guess.
+    let escapes_end_well = url.split('%').skip(1).all(|after| {
+        matches!(after.as_bytes(), [a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
+    });
+    if !escapes_end_well {
+        return refuse("a `%` without two hex digits after it");
+    }
+    let path = url.split_once("//").map_or("", |(_, rest)| rest);
+    let path = path.split('?').next().unwrap_or_default();
+    // The first piece is the host, which is never a dot segment.
+    if path.split('/').skip(1).any(is_dot_segment) {
+        return refuse("`.` or `..` in the path");
+    }
+    Ok(())
+}
+
 /// The check of a URL the SDK sends on as written, such as a webhook address: the bank
 /// gets the text and not what was parsed from it, so what is checked after parsing must
 /// be what the text says. [`ensure_explicit_host`], and nothing that makes the parser
@@ -66,38 +113,12 @@ pub fn ensure_explicit_host(url: &str, what: &str) -> Result<()> {
 #[doc(hidden)]
 #[cfg(feature = "__url-check")]
 pub fn ensure_url_as_written(url: &str, what: &str) -> Result<()> {
-    ensure_explicit_host(url, what)?;
+    ensure_url_text_as_written(url, what)?;
     let refuse = |rule: &str| Err(Error::invalid(format!("{what} must not have {rule}")));
-    // The parser trims these at the ends, drops tabs and line breaks, and encodes a space.
-    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return refuse("spaces, line breaks or other control characters");
-    }
-    // Read as `/` by the parser.
-    if url.contains('\\') {
-        return refuse("backslashes");
-    }
-    // Never sent in a request.
-    if url.contains('#') {
-        return refuse("a fragment (`#`)");
-    }
-    // The authority ends at the first `/` or `?` after `//`. The text is looked at, not the
-    // parsed URL: the parser drops an empty user name (`https://@host`).
-    let authority = url
-        .split_once("//")
-        .map(|(_, rest)| rest.split(['/', '?']).next().unwrap_or(rest));
-    if authority.is_some_and(|authority| authority.contains('@')) {
-        return refuse("a user name or password");
-    }
-    // A `%` that starts no escape is left to whoever reads the URL next to guess.
-    let escapes_end_well = url.split('%').skip(1).all(|after| {
-        matches!(after.as_bytes(), [a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
-    });
-    if !escapes_end_well {
-        return refuse("a `%` without two hex digits after it");
-    }
     // `ensure_explicit_host` saw `//`; the authority ends at `/` or `?`.
-    let rest = url.split_once("//").map_or("", |(_, rest)| rest);
-    let authority = authority.unwrap_or_default();
+    let authority = url.split_once("//").map_or("", |(_, rest)| {
+        rest.split(['/', '?']).next().unwrap_or(rest)
+    });
     if authority
         .chars()
         .any(|c| is_format(c) || matches!(c, '\u{3002}' | '\u{ff01}'..='\u{ff5e}' | '\u{ff61}'))
@@ -112,11 +133,6 @@ pub fn ensure_url_as_written(url: &str, what: &str) -> Result<()> {
     }
     if !is_the_host_as_read(authority) {
         return refuse("an IP address in a short or numeric form");
-    }
-    let path = rest.get(authority.len()..).unwrap_or_default();
-    let path = path.split('?').next().unwrap_or_default();
-    if path.split('/').any(is_dot_segment) {
-        return refuse("`.` or `..` in the path");
     }
     Ok(())
 }
@@ -180,7 +196,6 @@ fn host_labels_read_as_written(authority: &str) -> bool {
         })
 }
 
-#[cfg(feature = "__url-check")]
 /// `.` or `..` as the parser reads them, which it removes from a path.
 fn is_dot_segment(segment: &str) -> bool {
     let mut rest = segment;

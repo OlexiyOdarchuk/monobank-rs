@@ -239,11 +239,11 @@ pub use retry::{is_retryable_status, retry_after};
 #[doc(hidden)]
 #[cfg(feature = "tokio")]
 pub use transport::{ApiResponse, Transport, TransportBuilder};
-#[doc(hidden)]
-pub use url_text::ensure_explicit_host;
 #[cfg(feature = "__url-check")]
 #[doc(hidden)]
 pub use url_text::ensure_url_as_written;
+#[doc(hidden)]
+pub use url_text::{ensure_explicit_host, ensure_url_text_as_written};
 #[doc(hidden)]
 pub use walk::statement_walk_end;
 
@@ -274,6 +274,28 @@ pub mod __private {
         crate::report::__note_unknown(value);
         #[cfg(not(feature = "tokio"))]
         let _ = value;
+    }
+
+    /// Whether a report of undocumented behaviour reads the body now, to find what in it
+    /// is new. A decoder that reads a copy of a value then reads the value itself, in
+    /// [`leniently`], or the report cannot say where in the body it is.
+    #[inline]
+    #[must_use]
+    pub fn probing() -> bool {
+        #[cfg(feature = "tokio")]
+        return crate::report::__probing();
+        #[cfg(not(feature = "tokio"))]
+        return false;
+    }
+
+    /// Runs `read`, which reads a field that may be of any form: what does not fit there
+    /// does not fail the body, and a report does not say so.
+    #[inline]
+    pub fn leniently<R>(read: impl FnOnce() -> R) -> R {
+        #[cfg(feature = "tokio")]
+        return crate::report::__leniently(read);
+        #[cfg(not(feature = "tokio"))]
+        return read();
     }
 
     /// As [`note_unknown`], for an enum whose values a report leaves out.

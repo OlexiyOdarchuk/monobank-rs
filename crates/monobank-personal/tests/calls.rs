@@ -66,7 +66,7 @@ fn client_info_is_a_get_without_a_body_or_a_key() {
     assert_eq!(info.client_id.as_str(), "3MSaMMtczs");
     assert_eq!(
         info.accounts[0].balance(),
-        Money::new(10_000_000, Currency::UAH)
+        Some(Money::new(10_000_000, Currency::UAH))
     );
 }
 
