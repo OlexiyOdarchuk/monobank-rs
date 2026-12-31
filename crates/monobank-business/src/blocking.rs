@@ -36,12 +36,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use monobank_core::blocking::{Transport, TransportBuilder};
-use monobank_core::{Call, Result, Secret, TokenAuth};
+use monobank_core::{Call, Result, Rows, Secret, TokenAuth};
 
 use crate::common::{Iban, Page};
 use crate::pages::ContactWalk;
-use crate::salary::SalaryContact;
-use crate::salary::{CONTACTS, CONTACTS_SEARCH};
+use crate::salary::{
+    CONTACTS, CONTACTS_SEARCH, SalaryContact, SalaryContactPage, contacts_page, search_page,
+};
 use crate::statement::StatementItem;
 use crate::{Timestamp, calls};
 
@@ -176,7 +177,10 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// An error is the iterator's last item; the operations before it are correct.
+    /// The operations given are correct. An error is the iterator's last item, but for
+    /// [`Error::Row`](crate::Error::Row): one operation cannot be read, and the iterator goes
+    /// on. The others are then not the whole statement: do not reconcile them, and do not
+    /// move your mark of how far you have read past that one.
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `account` is empty,
     ///   `from` is before 1970, `to` is before `from`, or `from` is more than an hour
@@ -185,7 +189,8 @@ impl Client {
     ///   share one second, so some of them may be missing; every operation of every
     ///   other second came before it.
     /// - [`Error::Decode`](crate::Error::Decode): an answer is not sorted by time or
-    ///   has an operation outside the period asked.
+    ///   has an operation outside the period asked, or a full one has operations without a
+    ///   time that can be read.
     /// - The errors of [`statement`](Self::statement), from any of its calls.
     ///
     /// ```no_run
@@ -231,13 +236,15 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// The errors of [`salary_contacts`](Self::salary_contacts), as the last item.
+    /// A contact that cannot be read is an [`Error::Row`](crate::Error::Row) item, and the
+    /// iterator goes on; the contacts are then not the whole list. Any other error, one of
+    /// [`salary_contacts`](Self::salary_contacts), is the last item.
     #[doc(alias = "/ext/v1/salary-contacts")]
     pub fn salary_contacts_stream(
         &self,
     ) -> impl Iterator<Item = Result<SalaryContact>> + Send + 'static {
         let client = self.clone();
-        contact_rows(CONTACTS, move |page| client.salary_contacts(page))
+        contact_rows(CONTACTS, move |page| client.send(contacts_page(page)?))
     }
 
     /// The salary contacts that match `query`, one at a time: the blocking form of the
@@ -251,8 +258,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// The errors of [`search_salary_contacts`](Self::search_salary_contacts), as the
-    /// last item.
+    /// An [`Error::Row`](crate::Error::Row) for a contact that cannot be read; the iterator
+    /// goes on. Any other error, one of
+    /// [`search_salary_contacts`](Self::search_salary_contacts), is the last item.
     #[doc(alias = "/ext/v1/salary-contacts/search")]
     pub fn search_salary_contacts_stream(
         &self,
@@ -261,7 +269,7 @@ impl Client {
         let client = self.clone();
         let query = query.to_owned();
         contact_rows(CONTACTS_SEARCH, move |page| {
-            client.search_salary_contacts(&query, page)
+            client.send(search_page(&query, page)?)
         })
     }
 }
@@ -274,7 +282,7 @@ struct StatementRows {
     from: Timestamp,
     to: Option<Timestamp>,
     pager: Option<calls::StatementPager>,
-    rows: std::vec::IntoIter<StatementItem>,
+    rows: std::vec::IntoIter<Result<StatementItem>>,
     done: bool,
 }
 
@@ -295,10 +303,10 @@ impl StatementRows {
         };
         let call = match pager.next_call()? {
             Ok(call) => call,
-            Err(overflow) => return Some(Err(overflow)),
+            Err(e) => return Some(Err(e)),
         };
-        let rows = self.client.send(call).and_then(|answer| pager.take(answer));
-        Some(rows.map(|rows| self.rows = rows.into_iter()))
+        let answer = self.client.send(call);
+        Some(answer.map(|answer| self.rows = pager.take(answer).into_iter()))
     }
 }
 
@@ -308,7 +316,7 @@ impl Iterator for StatementRows {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some(row) = self.rows.next() {
-                return Some(Ok(row));
+                return Some(row);
             }
             if self.done {
                 return None;
@@ -331,14 +339,14 @@ fn contact_rows<F>(
     mut fetch: F,
 ) -> impl Iterator<Item = Result<SalaryContact>> + Send + 'static
 where
-    F: FnMut(Page) -> Result<crate::salary::SalaryContactPage> + Send + 'static,
+    F: FnMut(Page) -> Result<Rows<SalaryContactPage>> + Send + 'static,
 {
     let mut walk = ContactWalk::new(Page::MAX_LIMIT, route);
     let mut rows = Vec::new().into_iter();
     std::iter::from_fn(move || {
         loop {
             if let Some(row) = rows.next() {
-                return Some(Ok(row));
+                return Some(row);
             }
             let page = walk.next_page()?;
             match fetch(page).and_then(|answer| walk.take(answer)) {

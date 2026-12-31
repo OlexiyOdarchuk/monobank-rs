@@ -3,6 +3,7 @@
 use core::fmt;
 
 use jiff::Timestamp;
+use monobank_core::ListOf;
 use monobank_core::serde_helpers::unix_seconds;
 use monobank_types::{Currency, Mcc, Money};
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,20 @@ use serde::{Deserialize, Serialize};
 use crate::client_info::Iban;
 use crate::prelude::*;
 use crate::redact::Redacted;
+
+/// The rows of a statement answer, for reading them one by one. Public (hidden) for
+/// `monobank-corporate`.
+pub const STATEMENT_ROWS: [ListOf; 1] = [ListOf::new::<StatementItem>("").with_time(row_time)];
+
+/// The time of a row that cannot be read: it keeps the walk's place.
+fn row_time(row: &str) -> Option<i64> {
+    #[derive(Deserialize)]
+    struct Time {
+        #[serde(with = "unix_seconds")]
+        time: Timestamp,
+    }
+    Some(serde_json::from_str::<Time>(row).ok()?.time.as_second())
+}
 
 monobank_core::id_type! {
     /// The id of a statement row (`id`), unique per transaction.

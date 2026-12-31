@@ -63,11 +63,20 @@ async fn an_unreadable_row_does_not_hide_the_others() {
     let rows = walk(&client, None).await;
     assert_eq!(masks(&rows), ["a", "b", "c"]);
     assert_eq!(rows.len(), 5, "{rows:?}");
-    for (index, number) in [(1, "item 2 "), (3, "item 4 ")] {
-        let Err(error @ Error::Decode(_)) = &rows[index] else {
+    for (index, number, field) in [(1, 2, None), (3, 4, Some("requestIdMask"))] {
+        let Err(error @ Error::Row(row)) = &rows[index] else {
             panic!("{:?}", rows[index]);
         };
-        assert!(error.to_string().contains(number), "{error}");
+        assert_eq!((row.number(), row.field()), (number, field));
+        assert_eq!(row.list(), Some("grants"));
+        assert_eq!(row.route(), Some("/personal/corp/grants"));
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("row {number} of `grants`")),
+            "{error}"
+        );
+        assert!(!error.may_have_been_done());
     }
     #[cfg(feature = "blocking")]
     {
@@ -86,6 +95,22 @@ async fn an_unreadable_row_does_not_hide_the_others() {
         assert_eq!(blocking.len(), 5);
         assert!(blocking[1].is_err() && blocking[3].is_err(), "{blocking:?}");
     }
+}
+
+/// The bank gives one page with one cursor for ever, and a row of it cannot be read.
+#[tokio::test]
+async fn the_same_page_with_an_unreadable_row_ends_the_walk() {
+    let (server, client) = setup().await;
+    let same = json!({ "grants": [{"requestIdMask": "a"}, null], "nextCursor": "c1" });
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(same))
+        .mount(&server)
+        .await;
+    let rows = walk(&client, None).await;
+    assert_eq!(masks(&rows), ["a", "a"]);
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert!(matches!(rows[4], Err(Error::Decode(_))), "{rows:?}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }
 
 #[tokio::test]

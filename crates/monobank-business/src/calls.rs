@@ -44,22 +44,27 @@ pub use crate::statement::statement_calls::*;
 #[cfg(feature = "std")]
 pub use crate::webhooks::webhooks_calls::*;
 
-use monobank_core::ApiRequest;
+use monobank_core::{ApiRequest, Rows};
 
 use crate::common::Iban;
 use crate::pages::{STATEMENT_PAGE_ROWS, STATEMENT_ROUTE};
 use crate::prelude::*;
-use crate::statement::StatementItem;
+use crate::statement::{STATEMENT_ROWS, StatementItem};
 
 /// One call of the statement walk: `[from, to]` in Unix seconds, `from < to`, a page
-/// of the most rows the spec allows, in the bank's default order.
-pub(crate) fn statement_window(account: &Iban, from: i64, to: i64) -> Call<Vec<StatementItem>> {
-    Call::json(
+/// of the most rows the spec allows, in the bank's default order, its rows read one by one.
+pub(crate) fn statement_window(
+    account: &Iban,
+    from: i64,
+    to: i64,
+) -> Call<Rows<Vec<StatementItem>>> {
+    Call::json_rows(
         ApiRequest::get(STATEMENT_ROUTE)
             .param("account", account.as_str())
             .param("from", from.to_string())
             .param("to", to.to_string())
             .query("limit", STATEMENT_PAGE_ROWS.to_string()),
+        STATEMENT_ROWS,
     )
 }
 

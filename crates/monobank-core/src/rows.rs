@@ -191,6 +191,15 @@ impl<P> Rows<P> {
     pub fn into_parts(self) -> (P, Vec<RowError>) {
         (self.page, self.lost)
     }
+
+    /// The same rows, their page made into something else.
+    #[doc(hidden)]
+    pub fn map<Q>(self, f: impl FnOnce(P) -> Q) -> Rows<Q> {
+        Rows {
+            page: f(self.page),
+            lost: self.lost,
+        }
+    }
 }
 
 impl<T> Rows<Vec<T>> {
@@ -291,11 +300,7 @@ impl ListOf {
     /// # Errors
     ///
     /// It is not an `R`, which is to be the type the list is made with.
-    pub fn read<R: DeserializeOwned>(
-        &self,
-        number: usize,
-        row: &[u8],
-    ) -> Result<R, RowError> {
+    pub fn read<R: DeserializeOwned>(&self, number: usize, row: &[u8]) -> Result<R, RowError> {
         let text = repaired_text(row);
         let text = text.as_deref().unwrap_or(row);
         let text = core::str::from_utf8(text).unwrap_or_default().trim_ascii();
@@ -347,12 +352,12 @@ pub(crate) fn read_rows<P: DeserializeOwned>(
 ) -> serde_json::Result<Rows<P>> {
     // Most answers have no such row, and then one pass is enough.
     let whole = match read_json::<P>(body) {
-        Ok(page) => return Ok(Rows::from(page)),
-        Err(error) => error,
+        Ok(page) if !may_have_list_rows(body) => return Ok(Rows::from(page)),
+        read => read,
     };
     let repaired = repaired_text(body);
     let Ok(text) = core::str::from_utf8(repaired.as_deref().unwrap_or(body)) else {
-        return Err(whole);
+        return whole.map(Rows::from);
     };
     let mut lost = Vec::new();
     // What goes in the place of a part of the text: the rows of a list that can be read.
@@ -384,7 +389,7 @@ pub(crate) fn read_rows<P: DeserializeOwned>(
         }
     }
     if lost.is_empty() {
-        return Err(whole);
+        return whole.map(Rows::from);
     }
     parts.sort_by_key(|(start, ..)| *start);
     let mut rest = String::with_capacity(text.len());
@@ -397,8 +402,22 @@ pub(crate) fn read_rows<P: DeserializeOwned>(
     rest.push_str(text.get(at..).unwrap_or_default());
     match serde_json::from_str(&rest) {
         Ok(page) => Ok(Rows { page, lost }),
-        Err(_) => Err(whole),
+        Err(error) => Err(whole.err().unwrap_or(error)),
     }
+}
+
+/// Whether a row may be a list, of which `serde` reads a struct field by field: a list that
+/// begins another one, or comes after a comma. Also `true` for such a text, which costs only
+/// time.
+pub(crate) fn may_have_list_rows(body: &[u8]) -> bool {
+    let mut before = 0;
+    body.iter().any(|&byte| {
+        let found = byte == b'[' && matches!(before, b'[' | b',');
+        if !byte.is_ascii_whitespace() {
+            before = byte;
+        }
+        found
+    })
 }
 
 /// Where `part`, a slice of `text`, starts in it.
@@ -426,10 +445,7 @@ fn field<'a>(object: &'a str, key: &str) -> Option<&'a str> {
             f.write_str("an object")
         }
 
-        fn visit_map<A: MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> Result<Self::Value, A::Error> {
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut found = None;
             while let Some(key) = map.next_key::<String>()? {
                 if key != self.0 {
@@ -523,6 +539,8 @@ mod tests {
         ("7", RowErrorKind::NotAnObject, None),
         (r#""a""#, RowErrorKind::NotAnObject, None),
         ("[]", RowErrorKind::NotAnObject, None),
+        // `serde` reads a struct from this one, field by field.
+        (r#"["a",5,null,null,[]]"#, RowErrorKind::NotAnObject, None),
         ("{}", RowErrorKind::MissingField, Some("id")),
         (r#"{"id":"a"}"#, RowErrorKind::MissingField, Some("time")),
         (
@@ -539,6 +557,17 @@ mod tests {
             r#"{"id":"a","time":5,"time":5}"#,
             RowErrorKind::RepeatedField,
             Some("time"),
+        ),
+        // Behind another field that does not fit.
+        (
+            r#"{"id":7,"time":"x","paidSum":{"value":1,"value":1}}"#,
+            RowErrorKind::RepeatedField,
+            Some("paidSum.value"),
+        ),
+        (
+            r#"{"id":7,"time":"x"}"#,
+            RowErrorKind::Unreadable,
+            Some("id"),
         ),
         (
             r#"{"id":"a","time":5,"paidSum":{}}"#,
@@ -661,6 +690,11 @@ mod tests {
             assert_eq!((row.number(), row.kind()), (2, *kind), "{bad}");
             assert_eq!(row.field(), *field, "{bad}");
         }
+        let array = r#"[["a",5,null,null,[]]]"#;
+        assert_eq!(
+            whole(array).row().unwrap().kind(),
+            RowErrorKind::NotAnObject
+        );
         assert_eq!(whole("{}").row(), None);
         let text = whole(&format!("[{},{{\"id\":\"a\"}}]", good("x"))).to_string();
         assert!(

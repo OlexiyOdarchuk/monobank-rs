@@ -465,7 +465,7 @@ async fn an_unreadable_grant_fails_the_page_and_is_named_by_its_number() {
             panic!("{body}: {error:?}");
         };
         let text = format!("{error} {error:?}");
-        assert!(text.contains("item 2 of the list"), "{text}");
+        assert!(text.contains("row 2 of `grants`"), "{text}");
         assert!(!text.contains("Шевченко"), "{text}");
     }
 }

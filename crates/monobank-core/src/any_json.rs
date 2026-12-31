@@ -163,23 +163,35 @@ impl AnyJson {
     }
 
     /// Why the value, an object, is no `T`: the kind and the field, with the ones it is
-    /// inside of. Only names that the model has.
+    /// inside of. Only names that the model has. A repeated field counts before anything else
+    /// that does not fit, as in [`loosely`](Self::loosely).
     pub(crate) fn misfit<T: DeserializeOwned>(&self) -> (RowErrorKind, Option<String>) {
         let pass = Pass::default();
-        let read = T::deserialize(Reader {
-            json: self,
-            pass: &pass,
-        });
-        let (kind, last) = match read {
-            Err(Misread::Repeated(field)) => (RowErrorKind::RepeatedField, Some(field)),
-            Err(Misread::Missing(field)) => (RowErrorKind::MissingField, Some(field)),
-            Err(Misread::Other(_)) => (RowErrorKind::Unreadable, None),
-            Ok(_) => return (RowErrorKind::Unreadable, None),
-        };
-        let mut path = pass.path.take();
-        path.reverse();
-        path.extend(last);
-        (kind, (!path.is_empty()).then(|| path.join(".")))
+        let mut first = None;
+        loop {
+            let read = T::deserialize(Reader {
+                json: self,
+                pass: &pass,
+            });
+            let (kind, last) = match read {
+                Err(Misread::Repeated(field)) => (RowErrorKind::RepeatedField, Some(field)),
+                Err(Misread::Missing(field)) => (RowErrorKind::MissingField, Some(field)),
+                Err(Misread::Other(_)) | Ok(_) => (RowErrorKind::Unreadable, None),
+            };
+            let mut path = pass.path.take();
+            path.reverse();
+            path.extend(last);
+            let why = (kind, (!path.is_empty()).then(|| path.join(".")));
+            if kind == RowErrorKind::RepeatedField {
+                return why;
+            }
+            let first = first.get_or_insert(why);
+            let mut left_out = pass.left_out.borrow_mut();
+            match pass.failed.take() {
+                Some(at) if left_out.len() < MAX_LEFT_OUT => left_out.push(at),
+                _ => return core::mem::replace(first, (kind, None)),
+            }
+        }
     }
 }
 

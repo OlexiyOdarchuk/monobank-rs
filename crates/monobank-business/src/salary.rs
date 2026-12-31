@@ -7,7 +7,11 @@ use core::fmt;
 use futures_util::Stream;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, Call, IdempotencyKey, Result, RetryClass, endpoints, id_type};
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+use monobank_core::Rows;
+use monobank_core::{
+    ApiRequest, Call, IdempotencyKey, ListOf, Result, RetryClass, endpoints, id_type,
+};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -1067,6 +1071,41 @@ impl fmt::Debug for RecipientSearchResult {
     }
 }
 
+const CONTACT_ROWS: [ListOf; 1] = [ListOf::new::<SalaryContact>("contacts")];
+
+fn contacts_request(page: Page) -> Result<ApiRequest> {
+    page.check()?;
+    Ok(ApiRequest::get(CONTACTS)
+        .query("limit", page.limit.to_string())
+        .query("offset", page.offset.to_string()))
+}
+
+fn search_request(query: &str, page: Page) -> Result<ApiRequest> {
+    // `minLength` counts characters as they are: no trimming.
+    if (1..3).contains(&query.chars().count()) {
+        return Err(invalid(
+            "a contact search query has at least 3 characters, or is empty",
+        ));
+    }
+    page.check()?;
+    Ok(ApiRequest::get(CONTACTS_SEARCH)
+        .query_opt("query", (!query.is_empty()).then_some(query))
+        .query("limit", page.limit.to_string())
+        .query("offset", page.offset.to_string()))
+}
+
+/// The calls of the contact streams: `salary_contacts` and `search_salary_contacts`, the
+/// rows read one by one.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+pub(crate) fn contacts_page(page: Page) -> Result<Call<Rows<SalaryContactPage>>> {
+    Ok(Call::json_rows(contacts_request(page)?, CONTACT_ROWS))
+}
+
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+pub(crate) fn search_page(query: &str, page: Page) -> Result<Call<Rows<SalaryContactPage>>> {
+    Ok(Call::json_rows(search_request(query, page)?, CONTACT_ROWS))
+}
+
 endpoints! {
     /// The pure forms of the salary endpoints, gathered in [`calls`](crate::calls).
     pub(crate) mod salary_calls;
@@ -1107,10 +1146,7 @@ endpoints! {
     )]
     #[doc(alias = "get-salary-contacts")]
     pub fn salary_contacts(&self, page: Page) -> SalaryContactPage {
-        page.check()?;
-        ApiRequest::get(CONTACTS)
-            .query("limit", page.limit.to_string())
-            .query("offset", page.offset.to_string())
+        Call::json(contacts_request(page)?).naming_rows(CONTACT_ROWS)
     }
 
     /// A page of the salary contacts that match `query`: a tax number, a document's
@@ -1135,17 +1171,7 @@ endpoints! {
         query: &str,
         page: Page,
     ) -> SalaryContactPage {
-        // `minLength` counts characters as they are: no trimming.
-        if (1..3).contains(&query.chars().count()) {
-            return Err(invalid(
-                "a contact search query has at least 3 characters, or is empty",
-            ));
-        }
-        page.check()?;
-        ApiRequest::get(CONTACTS_SEARCH)
-            .query_opt("query", (!query.is_empty()).then_some(query))
-            .query("limit", page.limit.to_string())
-            .query("offset", page.offset.to_string())
+        Call::json(search_request(query, page)?).naming_rows(CONTACT_ROWS)
     }
 
     /// One salary contact by id.
@@ -1402,7 +1428,8 @@ endpoints! {
     #[doc(alias = "/ext/v1/payments/salary/registries/types")]
     #[doc(alias = "get-salary-registries-types")]
     pub fn salary_registry_types(&self) -> Vec<SalaryRegistryType> {
-        ApiRequest::get(REGISTRY_TYPES)
+        let request = ApiRequest::get(REGISTRY_TYPES);
+        Call::json(request).naming_rows([ListOf::new::<SalaryRegistryType>("")])
     }
 
     /// The status of a salary registry.
@@ -1637,9 +1664,10 @@ endpoints! {
         }
         search.person.check_lookup().map_err(invalid)?;
         // It only reads: a repeat finds the same rows.
-        ApiRequest::post(RECIPIENTS_SEARCH)
+        let request = ApiRequest::post(RECIPIENTS_SEARCH)
             .json(search)?
-            .retry(RetryClass::Safe)
+            .retry(RetryClass::Safe);
+        Call::json(request).naming_rows([ListOf::new::<RegistryRecipient>("recipients")])
     }
 }
 
@@ -1661,7 +1689,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// An error of any call is the stream's last item; the errors are those of
+    /// A contact that cannot be read is an [`Error::Row`](crate::Error::Row) item, and the
+    /// stream goes on: the contacts are then not the whole list. (`try_collect` stops there.)
+    /// Any other error is the stream's last item; the errors are those of
     /// [`salary_contacts`](Self::salary_contacts).
     ///
     /// # Examples
@@ -1683,7 +1713,7 @@ impl Client {
         let client = self.clone();
         pages::contact_rows(Page::MAX_LIMIT, CONTACTS, move |page| {
             let client = client.clone();
-            async move { client.salary_contacts(page).await }
+            async move { client.send(contacts_page(page)?).await }
         })
     }
 
@@ -1696,7 +1726,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// An error of any call is the stream's last item; the errors are those of
+    /// As [`salary_contacts_stream`](Self::salary_contacts_stream): an
+    /// [`Error::Row`](crate::Error::Row) stands for one contact, any other error is the
+    /// stream's last item. The errors are those of
     /// [`search_salary_contacts`](Self::search_salary_contacts).
     #[doc(alias = "/ext/v1/salary-contacts/search")]
     pub fn search_salary_contacts_stream(
@@ -1708,7 +1740,7 @@ impl Client {
         pages::contact_rows(Page::MAX_LIMIT, CONTACTS_SEARCH, move |page| {
             let client = client.clone();
             let query = query.clone();
-            async move { client.search_salary_contacts(&query, page).await }
+            async move { client.send(search_page(&query, page)?).await }
         })
     }
 }

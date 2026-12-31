@@ -15,7 +15,7 @@ use crate::any_json::{AnyJson, repeated_field};
 use crate::error::{DecodeError, Error, Result, Said};
 use crate::id::is_same_id;
 use crate::request::ApiRequest;
-use crate::rows::{ListOf, Rows, read_rows};
+use crate::rows::{ListOf, Rows, may_have_list_rows, read_rows};
 use crate::wire::{Headers, Method, StatusCode};
 
 /// The answer to a [`Call`] as a front-end received it: the status, the headers and the
@@ -469,27 +469,34 @@ impl<T: DeserializeOwned + 'static> Call<T> {
 }
 
 impl<T: DeserializeOwned + 'static> Call<T> {
-    /// The same call, whose decode error names the row of `lists` that cannot be read. For a
-    /// call made with [`json`](Self::json), before its `T` is made into something else.
+    /// The same call, which fails if a row of `lists` cannot be read, and whose decode error
+    /// names that row. For a call made with [`json`](Self::json), before its `T` is made into
+    /// something else.
     #[doc(hidden)]
     pub fn naming_rows(self, lists: impl AsRef<[ListOf]> + Send + Sync + 'static) -> Self {
         let parse = self.parse;
         let call = (*self.request.method(), self.request.route());
         Self {
             parse: Box::new(move |answer: &Answer<'_>, now| {
-                parse(answer, now).map_err(|error| match error {
-                    Error::Decode(error) => {
-                        let read = read_rows::<T>(answer.body(), lists.as_ref(), call);
-                        let lost = read
-                            .ok()
-                            .and_then(|rows| rows.into_parts().1.into_iter().next());
-                        Error::Decode(match lost {
-                            Some(row) => error.with_row(row),
-                            None => error,
-                        })
+                let read = parse(answer, now);
+                match &read {
+                    Err(Error::Decode(_)) => {}
+                    Ok(_) if may_have_list_rows(answer.body()) => {}
+                    _ => return read,
+                }
+                let rows = read_rows::<T>(answer.body(), lists.as_ref(), call);
+                let lost = rows.map(|rows| rows.into_parts().1.into_iter().next());
+                let Ok(Some(row)) = lost else {
+                    return read;
+                };
+                let error = match read {
+                    Err(Error::Decode(error)) => error,
+                    _ => {
+                        let source = serde::de::Error::custom("a row is not an object");
+                        DecodeError::new(call.0, call.1, answer.status(), source, answer.body())
                     }
-                    other => other,
-                })
+                };
+                Err(Error::Decode(error.with_row(row)))
             }),
             ..self
         }

@@ -1,7 +1,7 @@
 //! The company's accounts and their balances.
 
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, endpoints};
+use monobank_core::{ApiRequest, Call, ListOf, endpoints};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
@@ -135,7 +135,7 @@ endpoints! {
     #[doc(alias = "/ext/v1/accounts")]
     #[doc(alias = "get-all-accounts")]
     pub fn accounts(&self) -> Vec<Account> {
-        ApiRequest::get(ACCOUNTS)
+        Call::json(ApiRequest::get(ACCOUNTS)).naming_rows([ListOf::new::<Account>("")])
     }
 
     /// One account by its IBAN.
@@ -203,9 +203,10 @@ endpoints! {
     ) -> Vec<DailyBalance> {
         require_iban(iban, "the account")?;
         check_period(from, to, "the balance period ends before it starts")?;
-        ApiRequest::get(BALANCES)
+        let request = ApiRequest::get(BALANCES)
             .param("iban", iban.as_str())
             .query("dateFrom", from.to_string())
-            .query("dateTo", to.to_string())
+            .query("dateTo", to.to_string());
+        Call::json(request).naming_rows([ListOf::new::<DailyBalance>("")])
     }
 }

@@ -517,7 +517,7 @@ mod with_tokio {
 
     use futures_util::Stream;
     use jiff::Timestamp;
-    use monobank_core::{Call, Result, Secret, TokenAuth, Transport, TransportBuilder};
+    use monobank_core::{Call, Result, Rows, Secret, TokenAuth, Transport, TransportBuilder};
 
     use super::{DEFAULT_STATEMENT_PACING, webhook_call};
     use crate::calls;
@@ -670,7 +670,9 @@ mod with_tokio {
         ///   [`VPN_BLOCKED`](crate::ApiError::is_vpn_blocked), 401 or 403 for denied access,
         ///   429 when called more than once in 60 s.
         /// - [`Error::Transport`]: no answer.
-        /// - [`Error::Decode`]: the answer has another shape.
+        /// - [`Error::Decode`]: the answer has another shape, or one of its rows cannot be
+        ///   read ([`DecodeError::row`](crate::DecodeError::row) says which); the stream gives
+        ///   the other rows.
         /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
         ///   proxy or a wrong base URL, not the bank).
         ///
@@ -709,7 +711,7 @@ mod with_tokio {
             account: &AccountId,
             from: i64,
             to: i64,
-        ) -> Result<Vec<StatementItem>> {
+        ) -> Result<Rows<Vec<StatementItem>>> {
             self.send(calls::statement_window(account, from, to)).await
         }
 
@@ -724,7 +726,9 @@ mod with_tokio {
         ///   and leaves older ones out (observed). Following the spec, the stream asks
         ///   the window again up to the oldest row's second and drops the
         ///   rows already yielded at that second: one for each yielded, with the same id
-        ///   and amount or (a hold that closed) another amount of the same sign. So a
+        ///   and amount or (a hold that closed) another amount of the same sign, or 0. If the
+        ///   answer has more such rows than were yielded, one of them is new and nothing says
+        ///   which: they all come, a row twice rather than a row lost. So a
         ///   reversal under the payment's id comes too, though
         ///   transaction ids are unique, monobank's support said on 2026-12-23. The order
         ///   of the rows inside an answer is not relied on.
@@ -752,8 +756,11 @@ mod with_tokio {
         ///
         /// # Errors
         ///
-        /// An error is the stream's last item; the rows before it are correct, so a new
-        /// stream can go on from the time of the last row.
+        /// The rows given are correct. An error is the stream's last item, and a new stream
+        /// can go on from the time of the last row; but for [`Error::Row`]: one row cannot be
+        /// read, and the stream goes on. The other rows are then not the whole statement: do
+        /// not reconcile them, and do not move your mark of how far you have read past that
+        /// row. (`try_next().await?` and `try_collect` stop there.)
         ///
         /// - [`Error::InvalidRequest`]: `from` is at or before 1970-01-01T00:00:00Z, `to`
         ///   is before `from`, or `from` is after the end of the walk (`to`, now with
@@ -765,6 +772,9 @@ mod with_tokio {
         /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
         ///   that second may be missing. Older rows can be fetched with a stream that ends
         ///   a second before [`at`](crate::PageOverflow::at).
+        /// - [`Error::Decode`]: an answer that is no list; or, after its rows, a full one
+        ///   that does not say where the next would start, as rows in it have no time that
+        ///   can be read.
         /// - [`Error::ResponseTooLarge`]: an answer is past the size limit the SDK reads (a
         ///   proxy or a wrong base URL, not the bank).
         /// - The errors of [`statement`](Self::statement), from any of its calls.

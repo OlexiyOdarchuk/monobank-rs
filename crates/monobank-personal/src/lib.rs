@@ -232,7 +232,7 @@ pub use monobank_core::IntervalLimiter;
 pub use monobank_core::RateLimiter;
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, InvalidRequest, PageOverflow, RateLimitContext,
-    ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
+    ResponseTooLarge, Result, RetryPolicy, RowError, RowErrorKind, Rows, Secret, TransportError,
 };
 pub use monobank_types::{Category, Currency, Mcc, Money};
 
@@ -274,6 +274,7 @@ pub mod __private {
     #[cfg(feature = "blocking")]
     pub use crate::pages::statement_rows_blocking;
     pub use crate::pages::{Walk as StatementWalk, check_window};
+    pub use crate::statement::STATEMENT_ROWS;
 }
 
 #[cfg(test)]

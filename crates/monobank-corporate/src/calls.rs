@@ -35,7 +35,8 @@ pub use crate::endpoints::endpoint_calls::*;
 pub use crate::endpoints::{
     StatementPager, cancel_registration, register, registration_status, statement,
 };
-pub use crate::grants::{GrantsAnswer, GrantsPager};
+pub use crate::grants::GrantsPager;
+pub use monobank_personal::calls::statement_row;
 
 use monobank_core::{ApiRequest, Headers, Result};
 

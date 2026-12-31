@@ -196,7 +196,7 @@ pub use monobank_types as types;
 
 pub use monobank_core::{
     ApiError, DecodeError, Error, IdempotencyKey, Method, PageOverflow, ResponseTooLarge, Result,
-    RetryPolicy, Secret, SignatureError, StatusCode, TransportError,
+    RetryPolicy, RowError, RowErrorKind, Rows, Secret, SignatureError, StatusCode, TransportError,
 };
 pub use monobank_types::{Currency, Mcc, Money};
 

@@ -4,10 +4,10 @@
 //! to now) and the statement walk are written by hand below the list.
 
 use monobank_core::{
-    Answer, ApiError, ApiRequest, Call, DecodeError, Error, Method, Result, RetryClass, StatusCode,
-    decode_json, read_json,
+    Answer, ApiError, ApiRequest, Call, DecodeError, Error, Method, Object as OnlyObject, Result,
+    RetryClass, RowError, Rows, StatusCode, decode_json, read_json,
 };
-use monobank_personal::__private::{StatementWalk, check_window};
+use monobank_personal::__private::{STATEMENT_ROWS, StatementWalk, check_window};
 use monobank_personal::{AccountId, StatementItem};
 use serde::Serialize;
 
@@ -24,7 +24,7 @@ use crate::company::{
     RegistrationStatus, RenameStatus, Settings, StatusOnly,
 };
 use crate::errors::is_pending;
-use crate::grants::{GrantsAnswer, GrantsShape};
+use crate::grants::GRANT_ROWS;
 use crate::key::CorporateKey;
 use crate::prelude::*;
 use crate::signature::{SignatureCreated, SignatureRequest, SignatureRequestId, SignatureStatus};
@@ -128,12 +128,15 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`] for a limit outside 1..=100 or a blank cursor.
     /// - [`Error::Api`] for 400, 403, 404 or 429.
     /// - [`Error::Decode`]: an answer without `grants`, or with a row that cannot be
-    ///   read; the error names the row's number, and the walk gives the other rows.
+    ///   read; [`DecodeError::row`](crate::DecodeError::row) says which, and the walk gives
+    ///   the other rows.
     /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/corp/grants")]
     pub fn grants(&self, limit: Option<u8>, cursor: Option<&GrantCursor>) -> GrantsPage {
         let request = grants_request(limit, cursor)?;
-        Call::new(request, read_grants_page).with_model_on::<GrantsShape>(StatusCode::OK)
+        let page: Call<OnlyObject<GrantsPage>> = Call::json(request).naming_rows(GRANT_ROWS);
+        page.map(|OnlyObject(page)| page)
+            .with_model_on::<GrantsPage>(StatusCode::OK)
     }
 
     /// Sets the company's webhook: where the bank POSTs every new transaction of every
@@ -705,36 +708,16 @@ fn read_signature_status(answer: &Answer<'_>, id: &SignatureRequestId) -> Result
     Ok(status)
 }
 
-fn read_grants_answer(answer: &Answer<'_>) -> Result<GrantsAnswer> {
-    require_object(Method::GET, GRANTS, answer)?;
-    decode_json(Method::GET, GRANTS, answer)
-}
-
-/// The answer of `GET /personal/corp/grants` as one page: a row that is not a grant
-/// fails it, and the error names the row.
-fn read_grants_page(answer: &Answer<'_>) -> Result<GrantsPage> {
-    read_grants_answer(answer)?.into_page().map_err(|row| {
-        let number = row.number;
-        DecodeError::new(
-            Method::GET,
-            GRANTS,
-            answer.status(),
-            row.why(),
-            answer.body(),
-        )
-        .with_item(number)
-        .into()
-    })
-}
-
 /// The call of one page in a walk: the same request as `grants`, its rows left for the
 /// walk to read one by one.
 pub(crate) fn grants_walk_call(
     limit: Option<u8>,
     cursor: Option<&GrantCursor>,
-) -> Result<Call<GrantsAnswer>> {
+) -> Result<Call<Rows<GrantsPage>>> {
     let request = grants_request(limit, cursor)?;
-    Ok(Call::new(request, read_grants_answer).with_model_on::<GrantsShape>(StatusCode::OK))
+    let page: Call<Rows<OnlyObject<GrantsPage>>> = Call::json_rows(request, GRANT_ROWS);
+    let page = page.map(|rows| rows.map(|OnlyObject(page)| page));
+    Ok(page.with_model_on::<GrantsPage>(StatusCode::OK))
 }
 
 /// `POST /personal/corp/webhook` with `{"webHookUrl": url}`; the answer's body is not
@@ -949,23 +932,23 @@ pub fn statement(
             .param("account", account.as_str())
             .param("from", from.to_string())
             .limiter_key(statement_key(request_id, account));
-        return Ok(Call::json(with_request_id(request, request_id)?));
+        return Ok(Call::json(with_request_id(request, request_id)?).naming_rows(STATEMENT_ROWS));
     };
-    statement_window(request_id, account, from, to.as_second())
+    let request = window_request(request_id, account, from, to.as_second());
+    Ok(Call::json(with_request_id(request, request_id)?).naming_rows(STATEMENT_ROWS))
 }
 
 /// One call for `[from, to]` in Unix seconds, `from < to`, within the bank's limit: a
-/// window of the statement stream.
+/// window of the statement stream, its rows read one by one.
 pub(crate) fn statement_window(
     request_id: &RequestId,
     account: &AccountId,
     from: i64,
     to: i64,
-) -> Result<Call<Vec<StatementItem>>> {
-    Ok(Call::json(with_request_id(
-        window_request(request_id, account, from, to),
-        request_id,
-    )?))
+) -> Result<Call<Rows<Vec<StatementItem>>>> {
+    let request = window_request(request_id, account, from, to);
+    let request = with_request_id(request, request_id)?;
+    Ok(Call::json_rows(request, STATEMENT_ROWS))
 }
 
 fn statement_key(request_id: &RequestId, account: &AccountId) -> String {
@@ -1023,9 +1006,13 @@ fn window_request(request_id: &RequestId, account: &AccountId, from: i64, to: i6
 ///     let call = call?;
 ///     // Sign and send `call.request()`, read the answer with `call.finish(..)`.
 ///     # let _ = call;
-///     let answer = Vec::new();
+///     let answer = monobank_corporate::Rows::default();
 ///     for row in pager.take(answer) {
-///         println!("{} {}", row.time, row.amount);
+///         match row {
+///             Ok(row) => println!("{} {}", row.time, row.amount),
+///             // One row is missing, and the walk goes on.
+///             Err(error) => eprintln!("{error}"),
+///         }
 ///     }
 /// }
 /// # Ok(())
@@ -1093,12 +1080,14 @@ impl StatementPager {
     /// # Errors
     ///
     /// [`Error::PageOverflow`], once, as the end of the walk: 500 rows or more share one
-    /// second, so some rows of it may be missing.
-    pub fn next_call(&mut self) -> Option<Result<Call<Vec<StatementItem>>>> {
+    /// second, so some rows of it may be missing. [`Error::Decode`], once and as the end too,
+    /// after a full answer that does not say where the next would start, as rows in it have no
+    /// time that can be read.
+    pub fn next_call(&mut self) -> Option<Result<Call<Rows<Vec<StatementItem>>>>> {
         Some(self.walk.next_call()?.map(|(from, to)| {
             let request = window_request(&self.request_id, &self.account, from, to)
                 .header(X_REQUEST_ID, self.request_id.as_str().to_owned());
-            Call::json(request)
+            Call::json_rows(request, STATEMENT_ROWS)
         }))
     }
 
@@ -1106,7 +1095,11 @@ impl StatementPager {
     /// Ignored (`false`) when no call is waiting for its answer. A row that may be one
     /// given out before, changed since, is held back (`false`) for
     /// [`end_answer`](Self::end_answer).
-    pub fn row(&mut self, row: &StatementItem) -> bool {
+    ///
+    /// Give it a row that cannot be read as well, as an `Err`
+    /// ([`calls::statement_row`](crate::calls::statement_row) makes one): it counts towards a
+    /// full answer, and without it the walk would skip rows.
+    pub fn row(&mut self, row: core::result::Result<&StatementItem, &RowError>) -> bool {
         self.walk.row(row)
     }
 
@@ -1116,8 +1109,9 @@ impl StatementPager {
         self.walk.end_answer()
     }
 
-    /// The answer to the last call, whole: its new rows, newest first.
-    pub fn take(&mut self, answer: Vec<StatementItem>) -> Vec<StatementItem> {
+    /// The answer to the last call, whole: an [`Error::Row`] for each row that cannot be
+    /// read, then its new rows, newest first.
+    pub fn take(&mut self, answer: Rows<Vec<StatementItem>>) -> Vec<Result<StatementItem>> {
         self.walk.take(answer)
     }
 }
