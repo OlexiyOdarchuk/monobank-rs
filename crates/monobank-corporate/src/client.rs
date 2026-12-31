@@ -1,5 +1,6 @@
 //! The client of the providers API: every call, signed with the company's key.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,7 +17,7 @@ use crate::auth::CorporateAuth;
 use crate::client_info::ClientInfo;
 use crate::company::{Registration, RegistrationState, RegistrationStatus};
 use crate::key::CorporateKey;
-use crate::{Timestamp, calls, endpoints};
+use crate::{GrantInfo, Timestamp, calls, endpoints};
 
 /// The API's address (the spec's only server).
 pub(crate) const API_BASE_URL: &str = "https://api.monobank.ua";
@@ -191,6 +192,86 @@ impl Client {
         self.send(calls::cancel_registration(&self.key)?).await
     }
 
+    // ---- All grants: the walk over the pages --------------------------------------
+
+    /// Every active grant of the company, newest first: the pages of
+    /// [`grants`](Self::grants) one after another, `limit` grants a page (1 to 100;
+    /// `None` for the bank's 100).
+    ///
+    /// `GET /personal/corp/grants`.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1grants/get).
+    /// Lazy: a page is asked for when its grants are needed; dropping the stream stops
+    /// it. The bank allows 10 requests a minute per key and the SDK does not pace them:
+    /// for more than ten pages, give the client a
+    /// [`RateLimiter`](monobank_core::RateLimiter). Each page is repeated after a
+    /// temporary failure, as [`grants`](Self::grants) is. The pages are not a snapshot:
+    /// a grant given or revoked during the walk can change what it sees.
+    ///
+    /// # Errors
+    ///
+    /// A row that cannot be read is an [`Error::Decode`] item naming its number on the
+    /// page, and the stream goes on: the other grants and the next pages still come.
+    /// (`try_collect` and `?` stop there.) Any other error is the stream's last item.
+    /// The grants given are correct.
+    ///
+    /// - [`Error::InvalidRequest`] for a limit outside 1..=100; nothing is sent.
+    /// - [`Error::Api`], [`Error::Transport`], [`Error::ResponseTooLarge`]: as
+    ///   [`grants`](Self::grants).
+    /// - [`Error::Decode`]: an unreadable page or row; or, after that page's grants, a
+    ///   `nextCursor` the bank has given before, or a walk of 100 000 pages.
+    ///
+    /// ```no_run
+    /// use futures_util::TryStreamExt as _;
+    /// use monobank_corporate::Client;
+    ///
+    /// # async fn run(client: Client) -> monobank_corporate::Result<()> {
+    /// let grants: Vec<_> = client.grants_stream(None).try_collect().await?;
+    /// println!("{} active grants", grants.len());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/personal/corp/grants")]
+    pub fn grants_stream(
+        &self,
+        limit: Option<u8>,
+    ) -> impl Stream<Item = Result<GrantInfo>> + Send + 'static {
+        // The pager of a bad limit is its error, given once.
+        let (pager, failure) = match calls::GrantsPager::new(limit) {
+            Ok(pager) => (Some(pager), None),
+            Err(error) => (None, Some(error)),
+        };
+        let state = (
+            self.clone(),
+            pager,
+            failure,
+            VecDeque::<Result<GrantInfo>>::new(),
+        );
+        futures_util::stream::unfold(
+            state,
+            |(client, mut pager, mut failure, mut grants)| async move {
+                loop {
+                    if let Some(grant) = grants.pop_front() {
+                        return Some((grant, (client, pager, failure, grants)));
+                    }
+                    if let Some(error) = failure.take() {
+                        return Some((Err(error), (client, None, None, grants)));
+                    }
+                    let page = match pager.as_mut()?.next_call()? {
+                        Ok(call) => client.send(call).await,
+                        Err(error) => Err(error),
+                    };
+                    match (page, pager.as_mut()) {
+                        (Ok(page), Some(walk)) => grants.extend(walk.take(page)),
+                        (Err(error), _) => {
+                            return Some((Err(error), (client, None, None, grants)));
+                        }
+                        (Ok(_), None) => return None,
+                    }
+                }
+            },
+        )
+    }
+
     // ---- A client's statement: the pure forms take the time ------------------------
 
     /// A client's transactions on an account or jar from `from` to `to`, at most 31 days
@@ -248,8 +329,9 @@ impl Client {
     /// Calls `GET /personal/statement/{account}/{from}/{to}` (see
     /// [`statement`](Self::statement)) as often as needed, the way the personal API's
     /// stream does: windows of at most 31 days, the newest first; when an answer is
-    /// full (500 rows) the window is asked again up to its oldest row, and rows already
-    /// given are dropped by id. It relies on the bank keeping the newest rows of a full
+    /// full (500 rows) the window is asked again up to the oldest row's second, and the
+    /// rows already given at that second are dropped: one for each given, with the same
+    /// id and amount or (a hold that closed) another amount of the same sign. It relies on the bank keeping the newest rows of a full
     /// answer (observed on the personal API; the spec says to repeat with `to` at the
     /// oldest row's time). The order of rows inside an answer is not relied on.
     ///
@@ -267,6 +349,8 @@ impl Client {
     /// To go on later, start the next stream at `to`, or at the time just before the
     /// first poll if that is earlier or `to` is `None`; not at the second after it, as a
     /// row may still come in that second. Skip the rows you already have.
+    /// If your clock may be ahead of the bank's, start a little earlier: you skip the
+    /// rows you already have anyway.
     ///
     /// # Errors
     ///

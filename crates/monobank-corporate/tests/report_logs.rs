@@ -147,7 +147,7 @@ async fn an_unreadable_access_end_leaves_the_next_field_as_it_is() {
         "GET",
         "/personal/corp/grants",
         200,
-        r#"{"grants":[{"expiresAt":"soonish","name":5}]}"#,
+        r#"{"grants":[{"expiresAt":"soonish","requestIdMask":5}]}"#,
     )
     .await;
 
@@ -156,6 +156,6 @@ async fn an_unreadable_access_end_leaves_the_next_field_as_it_is() {
     assert!(matches!(err, Error::Decode(_)), "{err:?}");
     let seen = reports.0.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "{seen:#?}");
-    assert!(seen[0].contains("grants[].name"), "{seen:?}");
+    assert!(seen[0].contains("grants[].requestIdMask"), "{seen:?}");
     assert!(!seen[0].contains("enum"), "{seen:?}");
 }
