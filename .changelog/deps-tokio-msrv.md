@@ -1,0 +1,1 @@
+- Keep `tokio` at 1.54 in the lock file while its `parking_lot` feature needs Rust 1.95, so that the build with the minimum Rust version (1.89) stays green; update `thiserror` to 2.0.27.

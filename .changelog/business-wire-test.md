@@ -1,0 +1,1 @@
+- Tests: a flaky `monobank-business` test server now says that it closes the connection.

@@ -205,11 +205,13 @@ async fn an_announced_body_that_never_comes_is_not_an_empty_one() {
         "200 OK\r\nContent-Length: 500\r\n\r\n",
         "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
     ];
+    // The server closes after one answer. Unsaid, the next request can go out on the pooled
+    // connection as it closes, and is reset. The lost ones end their connection anyway.
     const EMPTY: [&str; 4] = [
-        "200 OK\r\nContent-Length: 0\r\n\r\n",
-        "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-        "204 No Content\r\n\r\n",
-        "204 No Content\r\nContent-Length: 0\r\n\r\n",
+        "200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        "200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "204 No Content\r\nConnection: close\r\n\r\n",
+        "204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
     ];
     for (answers, fails) in [(&LOST[..], true), (&EMPTY[..], false)] {
         for answer in answers {
