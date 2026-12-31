@@ -185,7 +185,7 @@ pub(crate) fn repeat_says(request: &ApiRequest, status: StatusCode) -> bool {
 /// The verdict on an answer with `status` to an attempt of `request`, given that an
 /// earlier one may have reached the bank. For a request whose crate said what that means
 /// ([`ApiRequest::gone_if_repeated`], [`ApiRequest::unknown_if_repeated`]): a 404 with an
-/// empty or JSON body says the object of a single delete is gone; any other 404 may come
+/// empty body or a JSON object says the object of a single delete is gone; any other 404 may come
 /// from a gateway, and any other 4xx may only mean that the earlier attempt worked, so
 /// the error says so. A 4xx to a call with an idempotency key says so too: a caller who
 /// reads it as a clean refusal could pay again with a new key. `whole` is `false` for a

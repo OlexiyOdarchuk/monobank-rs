@@ -94,10 +94,15 @@ fn breaking_server(rest: &'static str) -> String {
 
 /// A server that answers every request with `answer` and closes the connection.
 fn answering_server(answer: String) -> String {
+    answering_in_turn(vec![answer])
+}
+
+/// As [`answering_server`], with the next of `answers` each time and then the last one.
+fn answering_in_turn(answers: Vec<String>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
+        for (i, stream) in listener.incoming().enumerate() {
             let mut stream = stream.unwrap();
             // The whole request first: closing with unread data resets the connection.
             let mut request = Vec::new();
@@ -118,6 +123,7 @@ fn answering_server(answer: String) -> String {
                     break;
                 }
             }
+            let answer = answers.get(i).or_else(|| answers.last()).unwrap();
             stream.write_all(answer.as_bytes()).unwrap();
         }
     });
@@ -397,6 +403,49 @@ async fn a_refused_repeat_of_a_keyed_call_says_the_earlier_attempt_may_have_work
 async fn an_answer_that_cannot_be_read_says_to_repeat_with_the_same_key() {
     for text in preparing(&[200], "{}").await {
         assert!(text.contains("may have been done"), "{text}");
+        assert!(text.contains("same idempotency key"), "{text}");
+    }
+}
+
+/// The status of a refusal still says it is one when its body is cut off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_off_refusal_of_a_repeated_keyed_call_says_the_same() {
+    let server = || {
+        answering_in_turn(vec![
+            "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_owned(),
+            "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 500\r\n\r\n{"
+                .to_owned(),
+        ])
+    };
+    let retry = || RetryPolicy::default().base_delay(Duration::from_millis(1));
+    let key = || IdempotencyKey::from_str(KEY).unwrap();
+    let client = Client::builder(TOKEN)
+        .base_url(server())
+        .retry(retry())
+        .build()
+        .unwrap();
+    let first = client.prepare_payment(&payment(), &key()).await;
+    let url = server();
+    let second = tokio::task::spawn_blocking(move || {
+        blocking::Client::builder(TOKEN)
+            .base_url(url)
+            .retry(retry())
+            .build()
+            .unwrap()
+            .prepare_payment(&payment(), &key())
+    })
+    .await
+    .unwrap();
+    for result in [first, second] {
+        let Err(Error::Api(error)) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(error.status().as_u16(), 403);
+        let text = error.to_string();
+        assert!(
+            text.contains("an earlier attempt may have been carried out"),
+            "{text}"
+        );
         assert!(text.contains("same idempotency key"), "{text}");
     }
 }
