@@ -104,10 +104,10 @@ const HTML_TTL = 300;
 const FONT_TTL = 604800;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     let response;
     try {
-      response = await route(request, env ?? {});
+      response = await route(request, env ?? {}, ctx);
     } catch {
       response = new URL(request.url).pathname === REPORT_PATH
         ? text('Reports are not taken right now\n', 503, request, 'no-store')
@@ -123,7 +123,7 @@ export default {
   },
 };
 
-async function route(request, env) {
+async function route(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname;
   // The host is served over HTTPS only (HSTS), so addresses written into redirects,
@@ -134,7 +134,7 @@ async function route(request, env) {
   const alias = ALIASES.get(url.hostname);
   if (alias) return redirect(`${alias}${path}${url.search}`, 301);
 
-  if (path === REPORT_PATH) return handleReport(request, env);
+  if (path === REPORT_PATH) return handleReport(request, env, ctx);
 
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method not allowed\n', {
