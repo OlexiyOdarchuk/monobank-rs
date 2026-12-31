@@ -67,12 +67,14 @@ pub(crate) enum Repeat404 {
     Unknown(&'static str),
 }
 
-/// Whether an attempt answered with `status` may have made its change: a success (one the
-/// call cannot read or does not expect), 408 or 5xx. A 429 is a refusal, as any other
-/// 4xx: the bank did not carry the request out. The one place that says so, for the text
-/// of an error and for what a repeat may assume of the attempt before it.
+/// Whether an attempt answered with `status` may have made its change: every status but a 4xx
+/// other than 408. A 4xx, 429 too, is a refusal: the bank did not carry the request out. No
+/// other status says so: not a success (one the call cannot read or does not expect), a 5xx,
+/// a 3xx (the SDK does not follow it, and a 303 is often the answer to a `POST` that was
+/// done), nor one that HTTP does not have as a last answer (101, 600). The one place that
+/// says so, for the text of an error and for what a repeat may assume of the attempt before it.
 pub(crate) fn may_have_been_done(status: StatusCode) -> bool {
-    status.is_success() || status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT
+    !status.is_client_error() || status == StatusCode::REQUEST_TIMEOUT
 }
 
 /// One request to an API: what to send, which statuses mean success, whether it may be
@@ -122,6 +124,8 @@ pub struct ApiRequest {
     pub(crate) max_body: Option<usize>,
     /// Marked with [`changes_state`](Self::changes_state).
     changes: bool,
+    /// Marked with [`only_reads`](Self::only_reads).
+    reads: bool,
     /// The call's own words for an outcome left unknown.
     change_note: Option<&'static str>,
     pub(crate) repeat_404: Option<Repeat404>,
@@ -177,6 +181,7 @@ impl ApiRequest {
             limiter_key: None,
             max_body: None,
             changes: false,
+            reads: false,
             change_note: None,
             repeat_404: None,
             answer_id: None,
@@ -307,8 +312,8 @@ impl ApiRequest {
 
     /// For a `DELETE` of the one object the path names, opted into repeats. "Repeated"
     /// below means after an attempt that may have reached the bank: a lost or broken
-    /// answer, a timeout after sending, 408 or 5xx. A refused connection and a 429 are
-    /// not such attempts.
+    /// answer, a timeout after sending, or any status but a 4xx other than 408 (a 3xx and
+    /// a 5xx, then). A refused connection and a 429 are not such attempts.
     ///
     /// - A repeated 404 with an empty body or a JSON object means the object is gone:
     ///   success.
@@ -364,8 +369,9 @@ impl ApiRequest {
     /// Marks a call that changes something, and gives it its own words for an outcome
     /// left unknown (`note`; `None` keeps the general sentence). The error's text then
     /// ends with them when the answer breaks off, times out, is past the size limit or
-    /// cannot be read, on 408, 5xx or a success the request does not expect, and on any 4xx
-    /// (429 too) or 3xx after an earlier attempt that may have reached the bank.
+    /// cannot be read, on a status the request does not expect that is no refusal (any but a
+    /// 4xx other than 408), and on any 4xx (429 too) after an earlier attempt that may have
+    /// reached the bank.
     ///
     /// A request whose class is not [`RetryClass::Safe`] counts as such a call without
     /// this. Mark a change whose class is `Safe` (a repeated `DELETE`), and one with
@@ -377,13 +383,26 @@ impl ApiRequest {
         self
     }
 
-    /// Whether the call may change something: marked so, or of any class but `Safe`. One
-    /// with a key counts too: a loop around the SDK may make a new key.
-    pub(crate) fn is_write(&self) -> bool {
-        self.changes || self.retry != RetryClass::Safe
+    /// Marks a request as one that only reads, so its errors say nothing of an outcome
+    /// left unknown. Needed only for a read whose class is not [`RetryClass::Safe`], such
+    /// as one its caller repeats itself: the method does not tell, as acquiring mails a
+    /// receipt with a `GET`.
+    #[doc(hidden)]
+    pub fn only_reads(mut self) -> Self {
+        self.reads = true;
+        self
     }
 
-    /// The words of the call for an outcome left unknown: `None` for a read.
+    /// Whether the call may change something: marked so, or of any class but `Safe` and
+    /// not marked as one that [only reads](Self::only_reads). One
+    /// with a key counts too: a loop around the SDK may make a new key.
+    pub(crate) fn is_write(&self) -> bool {
+        self.changes || (!self.reads && self.retry != RetryClass::Safe)
+    }
+
+    /// The words of the call for an outcome left unknown: `None` for a read. An error that
+    /// has them is the one whose [`Error::may_have_been_done`] is true: nothing else sets it,
+    /// so the text and the answer of that method cannot differ.
     pub(crate) fn unknown_note(&self) -> Option<&'static str> {
         if !self.is_write() {
             return None;
@@ -404,16 +423,16 @@ impl ApiRequest {
             return read;
         };
         read.map_err(|error| match error {
+            // Words that the call's step gave tell the outcome (a rename the bank declined).
             Error::Decode(e) if self.change_note.is_some() || !e.has_note() => {
-                Error::Decode(e.with_note(note))
+                Error::Decode(e.left_open(note))
             }
             other => other,
         })
     }
 
     /// [`unknown_note`](Self::unknown_note), if an answer with `status` leaves open
-    /// whether a change was made: a success whose body is not read or not expected, 408
-    /// or 5xx. Every other status is a refusal.
+    /// whether a change was made: any but a 4xx refusal ([`may_have_been_done`]).
     pub(crate) fn note_for(&self, status: StatusCode) -> Option<&'static str> {
         self.unknown_note().filter(|_| may_have_been_done(status))
     }
@@ -550,7 +569,7 @@ impl ApiRequest {
         let mut error =
             ResponseTooLarge::new(self.method, self.route, status, self.read_limit(status));
         if let Some(note) = self.note_for(status) {
-            error = error.with_note(note);
+            error = error.left_open(note);
         }
         Error::ResponseTooLarge(error)
     }
@@ -568,13 +587,11 @@ impl ApiRequest {
     ) -> ApiError {
         let path = self.path().unwrap_or_else(|_| String::from(self.route));
         let mut error = ApiError::from_answer(self.method, self.route, &path, answer, now);
-        if let Some(field) = self.answer_id
-            && answer.status().is_success()
-        {
-            error = error.with_id_from(field, answer.body());
+        if answer.status().is_success() {
+            error = error.with_found_in(self.answer_id, answer.body());
         }
         match self.note_for(answer.status()) {
-            Some(note) if !self.says_nothing_done(answer) => error.with_note(note),
+            Some(note) if !self.says_nothing_done(answer) => error.left_open(note),
             _ => error,
         }
     }
@@ -589,7 +606,7 @@ impl ApiRequest {
 
     /// Whether a front-end repeats the request after `error`: it may be repeated
     /// ([`is_replay_safe`](Self::is_replay_safe)), the status is one that passes (429,
-    /// 500, 502, 503, 504), and the answer is not the bank's edge refusing the address
+    /// a 5xx but 501 and 505), and the answer is not the bank's edge refusing the address
     /// ([`ApiError::is_edge_block`]). The [`RetryPolicy`](crate::RetryPolicy) then says
     /// whether attempts are left and how long to wait.
     #[must_use]

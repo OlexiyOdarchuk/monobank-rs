@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use jiff::civil::date;
-use monobank_core::write_answers::{Bank, Repeat::Never, Reply, Table, names_what_was_made};
+use monobank_core::write_answers::{Bank, Repeat::Never, Table};
 use monobank_installment::order::{
     CreateOrderRequest, OrderInvoice, Product, RefundMethod, ReturnRequest, SalesChannel,
 };
@@ -70,19 +70,9 @@ async fn every_write_says_whether_it_may_have_been_done() {
         ],
     );
 
-    // The bank refuses, but sends the id of what it made.
-    let made = |field| {
-        let body = format!(r#"{{"errCode":"X","errText":"no","{field}":"made-1"}}"#);
-        [Reply::new(201, body)]
-    };
-    for (_, result, _) in monobank_core::__with_both!(bank, &made("order_id"), client, blocking;
-        create_order(&order))
-    {
-        names_what_was_made(&result, "order_id");
-    }
-    for (_, result, _) in monobank_core::__with_both!(bank, &made("id"), client, blocking;
-        create_qr_cart(&cart))
-    {
-        names_what_was_made(&result, "id");
-    }
+    // The answer has no result, but the id of what was made.
+    monobank_core::__names_what_was_made!(bank, client, blocking, 201;
+        create_order(&order) => "order_id";
+        create_qr_cart(&cart) => "id";
+    );
 }

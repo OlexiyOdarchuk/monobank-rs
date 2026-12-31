@@ -21,8 +21,8 @@ use crate::error::{Error, Result};
 use crate::front::{
     BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat,
     announced_too_large, answer, broken_answer, check_max_response_size, check_proxy_url,
-    checked_base_url, is_loopback, judge, request_headers, request_span, request_url,
-    transport_failure, unread, url_origin, user_agent_value,
+    checked_base_url, is_loopback, judge, record_attempt, record_outcome, request_headers,
+    request_span, request_url, transport_failure, unread, url_origin, user_agent_value,
 };
 use crate::limit::{BlockingRateLimiter, RateLimitContext};
 use crate::proxy_env::{EnvProxy, proxy_for};
@@ -135,8 +135,14 @@ impl Transport {
             .set_default_max_body(self.inner.max_response_size);
         let span = request_span(call.request());
         let _entered = span.enter();
+        let result = self.run_call(call, auth, &span);
+        record_outcome(&span, &result);
+        result
+    }
+
+    fn run_call<T>(&self, call: Call<T>, auth: &dyn Authorizer, span: &tracing::Span) -> Result<T> {
         let (status, headers, body, lost) =
-            self.send_attempts(call.request(), call.data_beside_code(), auth, &span)?;
+            self.send_attempts(call.request(), call.data_beside_code(), auth, span)?;
         // The time, as for an unexpected status: an API that answers some errors with an
         // expected status may send a `Retry-After` date in them (`Call::new_at`).
         let read = call.parse_at(
@@ -174,7 +180,7 @@ impl Transport {
         // Whether an earlier attempt may have reached the bank: a later 404 then says less.
         let mut went_out = false;
         run_blocking(&inner.retry, admit, |attempt| {
-            span.record("attempt", attempt);
+            record_attempt(span, attempt);
             let mut attempt_headers = headers.clone();
             if let Err(e) = auth.authorize(&mut SignableRequest::new(
                 &method,
@@ -183,7 +189,7 @@ impl Transport {
                 body,
                 &mut attempt_headers,
             )) {
-                return Attempt::Done(Err(e));
+                return Attempt::NotSent(e);
             }
             let mut builder = http::Request::builder()
                 .method(http::Method::from(method))
@@ -193,9 +199,9 @@ impl Transport {
                 http::HeaderMap::try_from(&attempt_headers),
             ) {
                 (Some(slot), Ok(map)) => *slot = map,
-                (_, Err(e)) => return Attempt::Done(Err(e)),
+                (_, Err(e)) => return Attempt::NotSent(e),
                 (None, Ok(_)) => {
-                    return Attempt::Done(Err(Error::invalid("the request could not be built")));
+                    return Attempt::NotSent(Error::invalid("the request could not be built"));
                 }
             }
             // A POST, PUT or PATCH without a body goes with `Content-Length: 0`: ureq

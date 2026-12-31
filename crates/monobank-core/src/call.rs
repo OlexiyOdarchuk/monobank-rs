@@ -154,7 +154,8 @@ impl<T> Call<T> {
     /// The same call, whose answer may have an `errCode` of its own beside its data: an
     /// acquiring invoice says so why its payment failed.
     ///
-    /// Without this any `errCode` that is not empty makes a success the bank's refusal
+    /// It is about `errCode` alone: an `errorCode` or `errorDescription` that is not empty
+    /// refuses any call. Without this any `errCode` that is not empty makes a success the bank's refusal
     /// ([`Error::Api`]), whatever stands beside it: a model whose fields may all be missing
     /// would read `{"errCode": ..., "message": ...}` as an empty answer. With it the refusal
     /// is one that has no data beside the code, or that the call cannot read, so the model
@@ -411,9 +412,13 @@ impl Call<()> {
     /// A call that needs only the status: for an endpoint whose success has no body, or
     /// one that says nothing.
     ///
-    /// The body of a success is looked at only for a refusal, which some APIs send with a
-    /// success status: a JSON object with an `errCode` that is not empty is
-    /// [`Error::Api`](crate::Error::Api). Any other body is a success, whatever it is.
+    /// A body that is empty or one whole JSON value is a success, unless the value is a
+    /// refusal, which some APIs send with a success status: a JSON object with an `errCode`,
+    /// `errorCode` or `errorDescription` that is not empty is
+    /// [`Error::Api`](crate::Error::Api). Anything else (a page, plain text) is not the bank's
+    /// answer: [`Error::Decode`](crate::Error::Decode), whose
+    /// [`may_have_been_done`](crate::Error::may_have_been_done) is true for a call that
+    /// changes something.
     ///
     /// If the body breaks off before one complete JSON value came, the call fails with
     /// [`Error::Transport`](crate::Error::Transport)
@@ -426,12 +431,19 @@ impl Call<()> {
     /// # fn main() -> monobank_core::Result<()> {
     /// let call = Call::empty(ApiRequest::delete("/x/{id}").param("id", "1"));
     /// let headers = Headers::new();
-    /// call.finish(&Answer::new(StatusCode::OK, &headers, b"<deleted>"), None)?;
+    /// call.finish(&Answer::new(StatusCode::OK, &headers, b""), None)?;
+    ///
+    /// let call = Call::empty(ApiRequest::delete("/x/{id}").param("id", "1"));
+    /// let page = Answer::new(StatusCode::OK, &headers, b"<deleted>");
+    /// assert!(call.finish(&page, None).unwrap_err().may_have_been_done());
     /// # Ok(())
     /// # }
     /// ```
     pub fn empty(request: ApiRequest) -> Self {
-        Self::new(request, |_: &Answer<'_>| Ok(()))
+        let (method, route) = (*request.method(), request.route());
+        Self::new(request, move |answer: &Answer<'_>| {
+            decode_json::<serde::de::IgnoredAny>(method, route, answer).map(|_| ())
+        })
     }
 }
 
@@ -513,8 +525,8 @@ impl<T: DeserializeOwned + 'static> Call<T> {
 }
 
 impl Call<Vec<u8>> {
-    /// A call whose answer is the body as it came (a PDF). A JSON object with an `errCode`
-    /// that is not empty is no document but the bank's refusal: [`Error::Api`].
+    /// A call whose answer is the body as it came (a PDF). A JSON object with an `errCode`,
+    /// `errorCode` or `errorDescription` that is not empty is no document but the bank's refusal: [`Error::Api`].
     pub fn bytes(request: ApiRequest) -> Self {
         Self::new(request, |answer: &Answer<'_>| Ok(answer.body().to_vec()))
     }
@@ -532,7 +544,10 @@ pub(crate) fn read_answer<T>(
     now: Option<jiff::Timestamp>,
 ) -> Result<T> {
     let refusal = || Err(Error::Api(request.error(answer, now)));
-    if ApiError::is_refusal(answer.status(), answer.body(), data_beside_code) {
+    // A repeated delete's 404 is read as a success: it says so in the words of an error.
+    if request.expects(answer.status())
+        && ApiError::is_refusal(answer.status(), answer.body(), data_beside_code)
+    {
         return refusal();
     }
     match request.noted(parse(answer, now)) {
@@ -583,6 +598,68 @@ pub fn read_json<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result<T> {
             .and_then(|json| serde_json::from_slice(&json).ok())
             .ok_or(source)
     })
+}
+
+/// What the start of an answer that broke off says: its whole values, at the top and one
+/// object deep, as if the answer had ended there. A text, a list or an object counts once it
+/// is closed; a number, `true`, `false` or `null` only with a comma after it, as more of it may
+/// have been lost. A body that is whole is read as it is; `None` if nothing can be read.
+pub(crate) fn read_start(body: &[u8]) -> Option<serde_json::Value> {
+    if let Ok(value) = read_json(body) {
+        return Some(value);
+    }
+    // The end of the last whole value, and what closes the containers it is in.
+    let mut end = None;
+    let mut open: Vec<u8> = Vec::new();
+    let mut is_value = false;
+    let mut in_text = false;
+    let mut escaped = false;
+    for (at, byte) in body.iter().enumerate() {
+        if in_text {
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => {
+                    in_text = false;
+                    if is_value && open.len() <= 2 {
+                        end = Some((at + 1, open.clone()));
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_text = true,
+            b':' => is_value = true,
+            b',' => {
+                if open.len() <= 2 {
+                    end = Some((at, open.clone()));
+                }
+                is_value = open.last() == Some(&b']');
+            }
+            b'{' | b'[' => {
+                open.push(if *byte == b'{' { b'}' } else { b']' });
+                is_value = *byte == b'[';
+                if open.len() <= 2 {
+                    end = Some((at + 1, open.clone()));
+                }
+            }
+            b'}' | b']' => {
+                if open.pop() != Some(*byte) {
+                    return None;
+                }
+                if open.len() <= 2 {
+                    end = Some((at + 1, open.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let (end, open) = end?;
+    let mut start = body.get(..end)?.to_vec();
+    start.extend(open.iter().rev());
+    read_json(&start).ok()
 }
 
 /// `json` with U+FFFD for each byte sequence that is not UTF-8 and each escaped surrogate
@@ -1109,16 +1186,77 @@ mod tests {
         }
         for body in [
             "",
+            " \n",
             "{}",
-            "<html>ok</html>",
-            "ok",
             "null",
+            "true",
+            "[1]",
+            r#""ok""#,
             r#"{"status":"ok"}"#,
             r#"{"errCode":null}"#,
             r#"{"errCode":"","errText":""}"#,
         ] {
             assert!(finish(body).is_ok(), "{body}");
         }
+        // Not the bank's answer, so it says nothing of the action.
+        for body in [
+            "<html>ok</html>",
+            "ok",
+            "<deleted>",
+            "{} {}",
+            r#"{"status":"#,
+        ] {
+            let error = finish(body).unwrap_err();
+            assert!(matches!(error, Error::Decode(_)), "{body}: {error:?}");
+            assert!(error.may_have_been_done(), "{body}");
+            assert!(error.to_string().contains(" may "), "{error}");
+        }
+    }
+
+    // What a body that broke off still says: its whole values, down to one object deep.
+    #[test]
+    fn the_start_of_an_answer_has_its_whole_values() {
+        for (body, start) in [
+            (r#"{"id":"k1""#, r#"{"id":"k1"}"#),
+            (r#"{"id":"k1","na"#, r#"{"id":"k1"}"#),
+            (r#"{"id":"k1","name""#, r#"{"id":"k1"}"#),
+            (r#"{"id":"k1","name":"P"#, r#"{"id":"k1"}"#),
+            (r#"{"id":"k"#, "{}"),
+            (r#"{"id":"k\""#, "{}"),
+            (r#"{"id":"k\\""#, r#"{"id":"k\\"}"#),
+            // More digits may have followed.
+            (r#"{"id":12"#, "{}"),
+            (r#"{"id":12 "#, "{}"),
+            (r#"{"id":12,"#, r#"{"id":12}"#),
+            (r#"{"a":true"#, "{}"),
+            (r#"{"a":null,"b":false"#, r#"{"a":null}"#),
+            (r#"{"a":[1,2],"id":"#, r#"{"a":[1,2]}"#),
+            (r#"{"a":{"b":{"c":1}}"#, r#"{"a":{"b":{"c":1}}}"#),
+            (r#"{"result":{"keyId":"k1""#, r#"{"result":{"keyId":"k1"}}"#),
+            (
+                r#"{"result":{"keyId":"k1","x":5"#,
+                r#"{"result":{"keyId":"k1"}}"#,
+            ),
+            (r#"{"a":"},{","id":"1""#, r#"{"a":"},{","id":"1"}"#),
+            // Whole already.
+            (r#" {"id":12} "#, r#"{"id":12}"#),
+        ] {
+            let start: serde_json::Value = serde_json::from_str(start).unwrap();
+            assert_eq!(read_start(body.as_bytes()), Some(start), "{body}");
+        }
+        for nothing in [
+            "",
+            "<html",
+            "\"a",
+            r#"{"a" "b","#,
+            r#"{"a":nope,"b":"#,
+            "}{",
+        ] {
+            assert_eq!(read_start(nothing.as_bytes()), None, "{nothing}");
+        }
+        let deep = "[".repeat(100_000);
+        read_start(deep.as_bytes());
+        read_start(format!(r#"{{"id":"1","a":{deep}"#).as_bytes());
     }
 
     // An `errCode` is the bank's refusal whatever the model. For a call whose data may have

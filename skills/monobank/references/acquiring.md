@@ -46,7 +46,7 @@ Amounts are `Money` in minor units (kopiykas). A `debit` or `hold` invoice of 0 
 refused before sending: the bank refuses such amounts. `create_invoice`,
 `finalize_invoice`, `cancel_invoice`, `wallet_payment` and the other calls that move money
 are sent once, never retried. `Error::Transport`, `Error::Decode`,
-`Error::ResponseTooLarge` and an `Error::Api` with 408, 5xx or 200 (an `errCode`
+`Error::ResponseTooLarge` and an `Error::Api` with a 3xx, 408, 5xx or 200 (an `errCode`
 in it) leave the outcome unknown, not failed; a 429 is a refusal, nothing was done. Rules in full:
 <https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt>
 (payments) and <https://monobank.ishawyha.dev/rust/en/guides/acquiring/refunds/> (refunds).

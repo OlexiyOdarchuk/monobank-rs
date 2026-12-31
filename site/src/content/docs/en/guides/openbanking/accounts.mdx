@@ -114,7 +114,7 @@ state. The example revokes only with `MONO_ALLOW_OPENBANKING_REVOKE=yes-revoke-t
 Reads (`GET`) are repeated after a temporary failure, and so are revoking a consent and
 cancelling a payment. Nothing that creates is:
 the API has no idempotency key, so repeating a payment after a lost answer could make a
-second one. After `Error::Transport`, a 408 or 5xx, or `Error::Decode` (such as a `201` without an id) on a create, do not send it again
+second one. After `Error::Transport`, a 3xx, 408 or 5xx, or `Error::Decode` (such as a `201` without an id) on a create, do not send it again
 without finding out. There is no id to look it up by (after `Error::Decode`, such as a blank
 status, `DecodeError::id()` names a payment if the answer had its id; the id of a consent is
 only in `DecodeError::body()`), and the API lists neither payments nor

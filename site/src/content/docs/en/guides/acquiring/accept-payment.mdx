@@ -112,7 +112,7 @@ invoice again, and go on only if it still says `created` or `failure`, or is clo
 <Example example="monobank/acquiring_axum#again" />
 
 **A lost answer means unknown, not failed.** The answer is lost after `Error::Transport`,
-`Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with 408, 5xx or 200
+`Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with a 3xx, 408, 5xx or 200
 (the bank wrote an `errCode` into it). A 429 is a refusal: the bank did not carry the request
 out. After a lost answer, look for the attempt's
 `reference` in the statement, from before the first attempt until now (a row's date is the

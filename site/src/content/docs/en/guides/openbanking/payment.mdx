@@ -47,7 +47,7 @@ production a confirmed payment moves real money**, so the example's `create` als
   `Unkn`, `Tran`, `Na`.
 - A currency other than the accounts' gets `CURRENCY_MISMATCH` from the bank.
 - **Sent once.** The API has no idempotency key, so a repeat would register a second
-  payment. After `Error::Transport`, a 408 or 5xx, or `Error::Decode` (such as a `201` without an id), the payment may exist: do
+  payment. After `Error::Transport`, a 3xx, 408 or 5xx, or `Error::Decode` (such as a `201` without an id), the payment may exist: do
   not send it again without finding out. If the bank sent an id, `DecodeError::id()` or, beside
   an `errCode`, `ApiError::id()` has it for `payment_status`. Otherwise there is nothing to look
   it up by, and the API lists no

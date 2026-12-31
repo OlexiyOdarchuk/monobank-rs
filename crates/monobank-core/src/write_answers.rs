@@ -236,26 +236,47 @@ impl Write {
         if self.status != 204 {
             let refusal = r#"{"errCode":"X","errText":"no"}"#;
             case("refusal", &[success(refusal)], (Refused, NOTED, 1));
-            if let Some(answer) = self.answer {
+            // The good answer with one more field: a call that returns nothing reads `{}`.
+            let with = |field: &str, value: serde_json::Value| {
+                let answer = self.answer.unwrap_or("{}");
                 let mut answer: serde_json::Value = serde_json::from_str(answer).unwrap();
                 let fields = answer.as_object_mut().unwrap();
-                fields.insert("errCode".into(), "X".into());
-                let expected = if self.code_is_data {
-                    (Done, PLAIN, 1)
-                } else {
-                    (Refused, NOTED, 1)
-                };
-                case(
-                    "refusal beside the answer",
-                    &[success(&answer.to_string())],
-                    expected,
-                );
-            }
-            let unread = match self.answer {
-                Some(_) => (Unread, NOTED, 1),
-                None => (Done, PLAIN, 1),
+                fields.insert(field.into(), value);
+                [success(&answer.to_string())]
             };
-            case("unreadable", &[success("<html>")], unread);
+            let explained = if self.code_is_data {
+                (Done, PLAIN, 1)
+            } else {
+                (Refused, NOTED, 1)
+            };
+            let refused = (Refused, NOTED, 1);
+            case(
+                "errCode beside the answer",
+                &with("errCode", "X".into()),
+                explained,
+            );
+            case(
+                "errCode 0 beside the answer",
+                &with("errCode", 0.into()),
+                explained,
+            );
+            case(
+                "errorCode beside the answer",
+                &with("errorCode", "X".into()),
+                refused,
+            );
+            let described = with("errorDescription", "no".into());
+            case("errorDescription beside the answer", &described, refused);
+            for (name, field) in [
+                ("an empty errCode", "errCode"),
+                ("an empty errorCode", "errorCode"),
+                ("an empty errorDescription", "errorDescription"),
+            ] {
+                let empty = serde_json::json!([false, {"a": " "}]);
+                case(name, &with(field, empty), (Done, PLAIN, 1));
+            }
+            case("a page", &[success("<html>")], (Unread, NOTED, 1));
+            case("plain text", &[success("deleted")], (Unread, NOTED, 1));
             let cut = [success(r#"{"a":"#).cut()];
             case("broken off", &cut, (BrokenOff, NOTED, 1));
             let cut = [success(self.answer.unwrap_or("{}")).cut()];
@@ -264,7 +285,21 @@ impl Write {
             case("oversized", &long, (TooLarge, NOTED, 1));
         }
         case("202", &[status(202)], (Api(202), NOTED, 1));
-        case("302", &[status(302)], (Api(302), PLAIN, 1));
+        // Not followed, and it does not say that nothing was done: a 303 often says it was.
+        for (name, code) in [
+            ("301", 301),
+            ("302", 302),
+            ("303", 303),
+            ("304", 304),
+            ("307", 307),
+            ("308", 308),
+        ] {
+            case(name, &[status(code)], (Api(code), NOTED, 1));
+        }
+        // No status of HTTP's, or one that is no answer: neither says that nothing was done.
+        case("101", &[status(101)], (Api(101), NOTED, 1));
+        case("600", &[status(600)], (Api(600), NOTED, 1));
+        case("999", &[status(999)], (Api(999), NOTED, 1));
         case("400", &[status(400)], (Api(400), PLAIN, 1));
         case("408", &[status(408)], (Api(408), NOTED, 1));
 
@@ -325,6 +360,22 @@ impl Write {
         };
         either("500, 404", &[status(500), status(404)], failed, gone);
         either("no answer, 404", &[none(), status(404)], lost, gone);
+        // The bank's words for "no such object" are no refusal of the delete.
+        let not_found = Reply::new(404, r#"{"errCode":"NF"}"#);
+        either("500, 404 NF", &[status(500), not_found], failed, gone);
+        // A gateway's page, or a body that breaks off, may not be the bank's 404.
+        for (name, body) in [
+            ("500, 404 page", Reply::new(404, "<html>Not Found</html>")),
+            ("500, 404 cut", Reply::new(404, r#"{"errCode":"N"#).cut()),
+            ("500, 404 half", Reply::new(404, r#"{"errCode":"N"#)),
+        ] {
+            let expected = (Api(404), NOTED, 2);
+            either(name, &[status(500), body], failed, expected);
+        }
+        for (name, code) in [("500, 101", 101), ("500, 600", 600)] {
+            let expected = (Api(code), NOTED, 2);
+            either(name, &[status(500), status(code)], failed, expected);
+        }
         cases
     }
 }
@@ -353,9 +404,7 @@ impl Table {
         let text = result.as_ref().err().map(ToString::to_string);
         let kind = match result {
             Ok(()) => Some(Kind::Done),
-            Err(Error::Api(e)) if e.code() == Some("X") && e.status().as_u16() == write.status => {
-                Some(Kind::Refused)
-            }
+            Err(Error::Api(e)) if e.status().as_u16() == write.status => Some(Kind::Refused),
             Err(Error::Api(e)) => Some(Kind::Api(e.status().as_u16())),
             Err(Error::Transport(e)) if e.is_body() => Some(Kind::BrokenOff),
             Err(Error::Transport(e)) if !e.is_connect() => Some(Kind::NoAnswer),
@@ -369,13 +418,15 @@ impl Table {
         };
         // Every such text has the word, each in the call's own sentence, and no other does.
         let noted = text.as_deref().is_some_and(|text| text.contains(" may "));
+        let flag = result.as_ref().is_err_and(Error::may_have_been_done);
         if kind != Some(case.kind)
+            || flag != noted
             || noted != case.noted
             || requests.len() != case.sent
             || requests.iter().any(|sent| sent.as_deref() != key)
         {
             self.wrong.push(format!(
-                "{} ({client}), {}: expected {:?}, noted: {}, sent: {}; got {text:?}, sent: {requests:?}",
+                "{} ({client}), {}: expected {:?}, noted: {}, sent: {}; got {text:?}, flag: {flag}, sent: {requests:?}",
                 write.name, case.name, case.kind, case.noted, case.sent
             ));
         }
@@ -454,31 +505,135 @@ fn methods_of(name: &str, texts: &[String]) -> Vec<&'static str> {
     found
 }
 
-/// Fails unless `result` is the refusal `X` whose id is `made-1` in `field`, and says that
-/// the write may have been done.
-pub fn names_what_was_made(result: &Result<(), Error>, field: &str) {
-    let refusal = result.as_ref().err().and_then(Error::api_error);
-    let shown = refusal.map(ToString::to_string).unwrap_or_default();
+/// `"field":"made-1"`, or an open object with it for `result.keyId`.
+fn id_in(field: &str) -> (String, &'static str) {
+    match field.split_once('.') {
+        Some((outer, inner)) => (format!(r#""{outer}":{{"{inner}":"made-1""#), "}"),
+        None => (format!(r#""{field}":"made-1""#), ""),
+    }
+}
+
+/// Answers without a readable result that have the id of what was made, and whether they have
+/// the code `X` too.
+#[must_use]
+pub fn made(status: u16, field: &str) -> Vec<(Reply, bool)> {
+    let (id, end) = id_in(field);
+    let reply = |body: String| Reply::new(status, body);
+    vec![
+        (
+            reply(format!(r#"{{"errCode":"X","errText":"no",{id}{end}}}"#)),
+            true,
+        ),
+        (reply(format!(r#"{{"errorCode":"X",{id}{end}}}"#)), true),
+        (Reply::new(202, format!("{{{id}{end}}}")), false),
+        (
+            Reply::new(202, format!(r#"{{"errCode":"X",{id}"#)).cut(),
+            true,
+        ),
+        (reply(format!("{{{id}")).cut(), false),
+        (reply(format!(r#"{{{id},"a":"b"#)).cut(), false),
+        (reply(format!(r#"{{"errCode":"X",{id}"#)).cut(), true),
+        // Broken in the middle, but the length is right.
+        (reply(format!("{{{id},")), false),
+    ]
+}
+
+/// Fails unless `result` is an error that has the id `made-1` of `field`, the code `X` if
+/// there was one, and says that the write may have been done.
+pub fn names_what_was_made(result: &Result<(), Error>, field: &str, code: bool) {
+    let error = result.as_ref().unwrap_err();
+    let id = match error {
+        Error::Api(e) => e.id(),
+        Error::Decode(e) => e.id(),
+        Error::Transport(e) => e.id(),
+        _ => None,
+    };
+    let shown = error.to_string();
     assert!(
-        refusal.is_some_and(|e| e.code() == Some("X") && e.id() == Some("made-1"))
+        id == Some("made-1")
+            && error.may_have_been_done()
             && shown.contains(" may ")
-            && shown.ends_with(&format!("; the answer has {field} made-1")),
-        "{field}: {result:?}"
+            && shown.ends_with(&format!("{field} made-1"))
+            && shown.contains('X') == code,
+        "{field}: {result:?}: {shown}"
     );
 }
 
-/// Fails unless `result` is an error whose body has the id `made-1` while its text, its
-/// `Debug` and its `id` do not.
+/// Every kind of answer that has the id `made-1` in `field` and no readable result.
+#[must_use]
+pub fn made_in_secret(status: u16, field: &str) -> Vec<Reply> {
+    let whole = format!(r#"{{"errCode":"X","{field}":"made-1"}}"#);
+    let (id, _) = id_in(field);
+    let mut replies: Vec<Reply> = made(status, field)
+        .into_iter()
+        .map(|(reply, _)| reply)
+        .collect();
+    replies.extend([
+        Reply::new(status, whole.as_str()).cut(),
+        Reply::new(status, format!(r#"{{"{field}":["made-1"]}}"#)),
+        Reply::new(
+            status,
+            format!(r#"{{{id},"acceptUrl":[],"deeplink":[]}} x"#),
+        ),
+        Reply::new(400, whole.as_str()),
+        Reply::new(500, whole),
+    ]);
+    replies
+}
+
+/// Fails unless `result` is an error whose text, `Debug` and `id` do not have the id
+/// `made-1`; its body does, if it has one.
 pub fn hides_what_was_made(result: &Result<(), Error>) {
     let error = result.as_ref().unwrap_err();
     let shown = format!("{error} {error:?} {error:#?}");
     assert!(!shown.contains("made-1"), "{shown}");
     let (id, body) = match error {
-        Error::Api(e) => (e.id(), e.body()),
-        Error::Decode(e) => (e.id(), e.body()),
-        _ => (None, Default::default()),
+        Error::Api(e) => (e.id(), Some(e.body())),
+        Error::Decode(e) => (e.id(), Some(e.body())),
+        Error::Transport(e) => (e.id(), None),
+        _ => (Some("another error"), None),
     };
-    assert!(id.is_none() && body.contains("made-1"), "{id:?}: {body}");
+    let kept = body.is_none_or(|body| body.contains("made-1"));
+    assert!(id.is_none() && kept, "{id:?}: {body:?}");
+}
+
+/// Checks that each call names the bank's id of what it made whenever the answer has it but
+/// no result: its field, after the status of a success.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __names_what_was_made {
+    ($bank:expr, $client:expr, $blocking:expr, $status:literal;
+     $($name:ident($($arg:expr),*) => $field:literal;)*) => {$(
+        for (reply, code) in $crate::write_answers::made($status, $field) {
+            // A second request, with a key too, would lose the id to this answer.
+            let lost = $crate::write_answers::Reply::new($status, r#"{"a":"#).cut();
+            let replies = [reply, lost];
+            for (_, result, requests) in $crate::__with_both!(
+                $bank, &replies, $client, $blocking; $name($($arg),*)
+            ) {
+                ::core::assert_eq!(requests.len(), 1, "{}", ::core::stringify!($name));
+                $crate::write_answers::names_what_was_made(&result, $field, code);
+            }
+        }
+    )*};
+}
+
+/// Checks that no error of these calls shows the id in the field: it is a secret, and only
+/// the body has it.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __hides_what_was_made {
+    ($bank:expr, $client:expr, $blocking:expr, $status:literal;
+     $($name:ident($($arg:expr),*) => $field:literal;)*) => {$(
+        for reply in $crate::write_answers::made_in_secret($status, $field) {
+            let replies = ::core::slice::from_ref(&reply);
+            for (_, result, _) in $crate::__with_both!(
+                $bank, replies, $client, $blocking; $name($($arg),*)
+            ) {
+                $crate::write_answers::hides_what_was_made(&result);
+            }
+        }
+    )*};
 }
 
 /// A client of the bank: the builder with the settings every test here needs.

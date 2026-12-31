@@ -17,7 +17,7 @@ use monobank_business::salary::{
 use monobank_business::webhooks::WebhookSettings;
 use monobank_business::{Client, Currency, Iban, IdempotencyKey, Inn, Money, Secret, blocking};
 use monobank_core::write_answers::Repeat::{DeleteList, DeleteOne, Key, Never};
-use monobank_core::write_answers::{Bank, Reply, Table, names_what_was_made};
+use monobank_core::write_answers::{Bank, Table};
 
 const UUID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
@@ -108,23 +108,10 @@ async fn every_write_says_whether_it_may_have_been_done() {
         &["search_salary_registry_recipients"],
     );
 
-    // The bank refuses, but sends the id of what it made.
-    let made = [Reply::new(
-        200,
-        r#"{"errCode":"X","errText":"no","id":"made-1"}"#,
-    )];
-    macro_rules! named {
-        ($($call:ident($($arg:expr),*);)*) => {$(
-            for (_, result, _) in monobank_core::__with_both!(bank, &made, client, blocking;
-                $call($($arg),*))
-            {
-                names_what_was_made(&result, "id");
-            }
-        )*};
-    }
-    named!(
-        prepare_payment(&payment, &key);
-        create_salary_registry(&registry, &key);
-        submit_salary_registry_batch(&batch, &key);
+    // The answer has no result, but the id of what was made.
+    monobank_core::__names_what_was_made!(bank, client, blocking, 200;
+        prepare_payment(&payment, &key) => "id";
+        create_salary_registry(&registry, &key) => "id";
+        submit_salary_registry_batch(&batch, &key) => "id";
     );
 }

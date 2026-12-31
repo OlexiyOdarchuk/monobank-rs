@@ -509,7 +509,7 @@ pub(crate) fn require_no_verification(
 }
 
 /// A call that changes something and whose answer the spec documents as empty: a success
-/// is a 200 or 204 with any body but a refusal (`errCode`). `note` says what to check when
+/// is a 200 or 204 with an empty body or any JSON but a refusal (`errCode`). `note` says what to check when
 /// the outcome is unknown.
 pub(crate) fn empty(request: ApiRequest, note: &'static str) -> Call<()> {
     let request = request

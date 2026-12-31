@@ -122,7 +122,7 @@ monobank_core::endpoints! {
     /// exceeded limits, another payment awaiting confirmation or push delivery
     /// failure (400), disabled payments or unknown client (403), unsupported method
     /// (405), throttling (429) or an internal or confirmation service error (500).
-    /// After a 408, a 5xx, a 200 with an `errCode`, [`Error::Transport`], [`Error::Decode`] or
+    /// After a 3xx, a 408, a 5xx, a 200 with an `errCode`, [`Error::Transport`], [`Error::Decode`] or
     /// [`Error::ResponseTooLarge`], the payment may exist: see above. If the bank sent its
     /// `paymentId` beside the `errCode`, [`ApiError::id`](crate::ApiError::id) has it for
     /// [`Self::payment_status`]. [`Error::Decode`] here means only that the answer
