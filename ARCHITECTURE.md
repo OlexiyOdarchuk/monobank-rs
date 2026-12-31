@@ -1196,17 +1196,44 @@ a known error format) and `new-field` (a key the model does not have).
   documents for another call, `MissingData`). A call may name top-level keys its
   endpoint documents and its model does not read, which are then not new: the other
   answer of `GET /personal/client-info`, what the jar page sends besides `JarPage`.
-  An access end that is not a time (`AccessEnd::Unknown`) is reported as `unknown-value`
-  without the value. So are unknown values of `gender` and `documentType`, without its
+  An access end that is not a time (`AccessEnd::Unknown`) and an unreadable
+  `GrantInfo::granted_at` are reported as `unknown-value` without the value; `got.type` is
+  the JSON type it came as (`integer` for a number), with the class and length of its
+  JSON text. So are unknown values of `gender` and `documentType`, without its
   class and length too: these fields describe a person, so nothing about their value is
   sent, and their `got` is `{"type":"string"}` in the payload, the log line, the issue
   link and the signature. The list is `HIDDEN_VALUE_FIELDS` in the crate and
-  `edge/report/hidden.json` in the Worker (a test keeps them equal), matched against the
-  last name of the path; the Worker refuses a class or a length for them.
+  `edge/report/hidden.json` in the Worker (a test keeps them equal), matched against
+  every name of the path, a map's key included: nothing about what is inside a hidden
+  field is told; the Worker refuses a class or a length for them. A hidden field
+  always shows as a string, whatever JSON type it came as: in `got` of every kind and in
+  every shape of a body (responses, requests, webhooks), without keys or elements.
+  Before sending, the SDK and the Worker refuse a report whose `got` or body shape shows
+  anything else at a hidden field. They know the field by its name: the key in a shape and
+  any name of the path. Not covered: a value under `?` (a key the model does not
+  name, a map's key, every key of an error body), whose name the report no longer has, and
+  in the Worker a path cut at a map, which names the map (the SDK still knows the field of
+  an `unparsed` report there).
+  A report already given is recognised by its signature and shown value before the
+  answer's shape and the payload are built. The reason of an `unparsed` report on a hidden
+  field says "was a value, which the SDK could not read". After a failed decode for which
+  no field can be named, the bodies of that place, action and model are not read for a
+  minute (Go's `unplacedEvery`); a failure with a place there waits that minute too, as
+  telling them apart takes the reading.
+  The statuses are those of the specs; for acquiring, of the ReDoc spec and the docs
+  portal's together (`scripts/report-vocab.py`).
   `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,
   empty and non-JSON bodies, and endpoints with no statuses in the vocabulary (jars:
-  `POST /api/handler`; `GET /bank/jar/{longJarId}` is not listed yet, so its reports are
-  only warned about).
+  `POST /api/handler`, `GET /bank/jar/{longJarId}`). It also leaves out a 400 with a known
+  error format on a route whose list has no 4xx at all (the same rule in Go, #457): the
+  spec says nothing there about mistakes in a request, and that is the ordinary answer
+  to one.
+  An empty string in an enum field (or in a statement event's `type`) is not reported:
+  the bank documents empty fields; a blank one is reported. One answer or delivery
+  reports at most 4 unknown values, not counting those the process has already reported;
+  no more than its first 256 are looked at.
+  A value that comes in a header (`ASPSP-SCA-Approach`) has no path and is left out, as
+  in Go.
   Webhook receivers (statement, acquiring, installment, business) report a signed body
   they cannot read; the statement receiver also an event of an unknown type.
 - The report holds names and JSON types only: where (an endpoint template from the spec,
