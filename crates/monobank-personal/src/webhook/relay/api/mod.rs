@@ -225,7 +225,8 @@ impl RelayApi {
         self
     }
 
-    /// Where keys are kept between restarts: JSON with their SHA-256 (never the keys),
+    /// Where keys are kept between restarts (a relative path is that of the working
+    /// directory when the receiver is built): JSON with their SHA-256 (never the keys),
     /// replaced atomically (a temporary file, fsync, rename) with mode 0600. Without
     /// it, keys live in memory only.
     ///
@@ -253,10 +254,10 @@ impl RelayApi {
     ///
     /// The lock ends with the process, even a killed one, so a `.lock` file left behind
     /// blocks nobody; it is made 0600 and never deleted: do not delete it while a relay
-    /// runs. Keep the state file on a local disk: network file systems may have no locks,
-    /// or slow ones. Where there are none, or the lock file cannot be created (a read-only
+    /// runs. Keep the state file on a local disk: locks on network file systems differ, and
+    /// some have none. Where there are none, or the lock file cannot be created (a read-only
     /// directory), the relay logs one `warn` and starts without the lock. A lock file that
-    /// is there and cannot be opened is an error.
+    /// is there and cannot be opened or locked is an error.
     #[must_use]
     pub fn state_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.state_file = Some(path.into());
@@ -456,13 +457,25 @@ impl RelayApi {
             has_admin: admin.is_some(),
             has_check: check.is_some(),
         };
+        // Once, so that a change of the working directory does not part the file from its
+        // lock.
+        let state_file = self
+            .state_file
+            .map(std::path::absolute)
+            .transpose()
+            .map_err(|error| {
+                invalid(format!(
+                    "relay_api: the state file: its path cannot be made absolute: {}",
+                    error.kind()
+                ))
+            })?;
         Ok(CheckedApi {
             admin,
             check,
             proxies,
             strict: Sender::checked(false)?,
             privileged: Sender::checked(self.allow_private_targets)?,
-            state_file: self.state_file,
+            state_file,
             max_keys: self.max_keys,
             clock: system_clock(),
             rules,

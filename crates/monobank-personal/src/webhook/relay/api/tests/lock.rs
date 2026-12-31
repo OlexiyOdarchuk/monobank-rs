@@ -72,12 +72,18 @@ struct Other {
 impl Other {
     /// Returns once it has the state file.
     fn start(path: &Path) -> Self {
+        Self::start_in(path.parent().unwrap(), path)
+    }
+
+    /// `path` may be relative to `dir`.
+    fn start_in(dir: &Path, path: &Path) -> Self {
         let name = std::thread::current().name().unwrap().to_owned();
         let module = name.rsplit_once("::").unwrap().0;
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "--nocapture", "--test-threads=1"])
             .arg(format!("{module}::the_other_process"))
             .env(CHILD, path)
+            .current_dir(dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -118,13 +124,18 @@ impl Drop for Other {
 }
 
 /// Not a test of its own: what [`Other`] runs. Has the state file until it is told to
-/// stop, then issues one more key, shuts down and lives on until its input ends.
+/// stop, then issues one more key, shuts down and lives on until its input ends. With a
+/// relative path it leaves its working directory once it has started.
 #[tokio::test]
 async fn the_other_process() {
     let Some(path) = std::env::var_os(CHILD) else {
         return;
     };
-    let receiver = builder(Path::new(&path)).build().unwrap();
+    let path = Path::new(&path);
+    let receiver = builder(path).build().unwrap();
+    if path.is_relative() {
+        std::env::set_current_dir("elsewhere").unwrap();
+    }
     println!("{SAYS}started");
     let mut lines = io::stdin().lines();
     if lines.next().is_none() {
@@ -172,6 +183,21 @@ async fn a_second_process_starts_when_the_first_is_killed() {
     first.child.wait().unwrap();
     second.await.unwrap();
     assert!(lock_file(&path).exists());
+}
+
+/// The path is made absolute once, so the file and its lock stay together.
+#[tokio::test]
+async fn a_relative_path_stays_the_same_file_when_the_working_directory_changes() {
+    let path = temp_file("lock-relative");
+    let dir = path.parent().unwrap();
+    std::fs::create_dir(dir.join("elsewhere")).unwrap();
+    let mut first = Other::start_in(dir, Path::new("state.json"));
+    in_use(builder(&path).build(), &path);
+    first.tell("stop");
+    let last = first.hears();
+    assert_eq!(ids(&builder(&path).build().unwrap()), [last]);
+    let elsewhere = std::fs::read_dir(dir.join("elsewhere")).unwrap();
+    assert_eq!(elsewhere.count(), 0);
 }
 
 // ---------------------------------------------------------------- one process
@@ -237,6 +263,21 @@ async fn a_start_that_fails_later_leaves_nothing_locked() {
     assert!(error.to_string().contains("target 0"), "{error}");
     std::fs::remove_file(&path).unwrap();
     builder(&path).build().unwrap();
+}
+
+/// They may be those of a save the other relay is making.
+#[tokio::test]
+async fn temporary_files_are_removed_only_with_the_lock_held() {
+    let path = temp_file("lock-temps");
+    let first = builder(&path).build().unwrap();
+    let temp = path.with_file_name(".state.json.tmp-0123");
+    std::fs::write(&temp, "").unwrap();
+    in_use(builder(&path).build(), &path);
+    in_use(builder(&path).build_within(SHORT).await, &path);
+    assert!(temp.exists());
+    drop(first);
+    builder(&path).build().unwrap();
+    assert!(!temp.exists());
 }
 
 #[tokio::test]
@@ -368,14 +409,66 @@ async fn without_locks_in_the_file_system_the_relay_starts_with_one_warning() {
     assert!(matches!(error, LockError::Failed(_)), "{error:?}");
 }
 
-/// `ENOLCK`: a network file system whose server has no lock service.
+/// What `flock` answers on network file systems, by the kernel's code and flock(2): no
+/// such disk is at hand. Only "not supported" lets the relay start without the lock.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
-async fn no_lock_service_is_no_locks() {
-    const ENOLCK: i32 = if cfg!(target_os = "macos") { 77 } else { 37 };
-    let path = temp_file("lock-enolck");
-    let none = |_: &File| Err(TryLockError::Error(io::Error::from_raw_os_error(ENOLCK)));
-    wait_with(&path, SHORT, none).await.unwrap();
+async fn a_busy_smb_file_is_waited_for_and_the_other_errors_stop_the_start() {
+    // SMB on Linux says EACCES for a file another client has locked.
+    let path = temp_file("lock-errno");
+    let lines = Lines::default();
+    let _logs = tracing::subscriber::set_default(lines.clone());
+    let begun = std::time::Instant::now();
+    let busy = |_: &File| Err(TryLockError::Error(io::Error::from_raw_os_error(13)));
+    let result = wait_with(&path, SHORT, busy).await;
+    assert!(matches!(result, Err(LockError::InUse)), "{result:?}");
+    assert!(begun.elapsed() >= SHORT.limit);
+    let logged = std::mem::take(&mut *lines.0.lock().unwrap());
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(logged[0].contains("waiting"), "{logged:?}");
+
+    /// NFS, a lock file opened read-only: it locks only a file opened for writing.
+    fn bad_handle(_: &File) -> Result<(), TryLockError> {
+        Err(TryLockError::Error(io::Error::from_raw_os_error(9)))
+    }
+    /// Too many locks, or an NFS lock service that does not answer: ENOLCK.
+    fn no_lock(_: &File) -> Result<(), TryLockError> {
+        let code = if cfg!(target_os = "macos") { 77 } else { 37 };
+        Err(TryLockError::Error(io::Error::from_raw_os_error(code)))
+    }
+    /// EINVAL.
+    fn invalid(_: &File) -> Result<(), TryLockError> {
+        Err(TryLockError::Error(io::Error::from_raw_os_error(22)))
+    }
+    /// EPERM: not the answer of a busy file.
+    fn not_permitted(_: &File) -> Result<(), TryLockError> {
+        Err(TryLockError::Error(io::Error::from_raw_os_error(1)))
+    }
+    let cases: [(&str, super::super::lock::TryLock); 4] = [
+        ("EBADF", bad_handle),
+        ("ENOLCK", no_lock),
+        ("EINVAL", invalid),
+        ("EPERM", not_permitted),
+    ];
+    for (name, try_lock) in cases {
+        let failed = wait_with(&path, LONG, try_lock).now_or_never();
+        let failed = failed.unwrap_or_else(|| panic!("{name} is waited for"));
+        assert!(matches!(failed, Err(LockError::Failed(_))), "{name}");
+        assert!(lines.0.lock().unwrap().is_empty(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_try_a_signal_interrupts_is_made_again() {
+    static TRIES: AtomicUsize = AtomicUsize::new(0);
+    let path = temp_file("lock-interrupted");
+    let interrupted = |file: &File| match TRIES.fetch_add(1, Ordering::SeqCst) {
+        0 => Err(TryLockError::Error(ErrorKind::Interrupted.into())),
+        _ => file.try_lock(),
+    };
+    let lock = wait_with(&path, SHORT, interrupted).now_or_never();
+    let _lock = lock.unwrap().unwrap();
+    assert!(matches!(take(&path), Err(LockError::InUse)));
 }
 
 #[tokio::test]

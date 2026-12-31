@@ -108,17 +108,29 @@ fn look(path: &Path, try_lock: TryLock) -> Result<Option<StateLock>, LockError> 
         );
         return Ok(Some(StateLock { file: None }));
     };
-    match try_lock(&file) {
-        Ok(()) => Ok(Some(StateLock { file: Some(file) })),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) if has_no_locks(&error) => {
-            tracing::warn!(
-                "monobank relay: the file system of the state file has no locks; starting \
-                 without one, so make sure that no other process uses this state file"
-            );
-            Ok(Some(StateLock { file: None }))
-        }
-        Err(TryLockError::Error(error)) => Err(failed("locked", &error)),
+    loop {
+        return match try_lock(&file) {
+            Ok(()) => Ok(Some(StateLock { file: Some(file) })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(TryLockError::Error(error)) if is_busy(&error) => Ok(None),
+            Err(TryLockError::Error(error)) if has_no_locks(&error) => {
+                tracing::warn!(
+                    "monobank relay: the file system of the state file has no locks; starting \
+                     without one, so make sure that no other process uses this state file"
+                );
+                Ok(Some(StateLock { file: None }))
+            }
+            // Another relay may have the file, so nothing else lets this one go on.
+            Err(TryLockError::Error(error)) if is_read_only_handle(&error) => {
+                Err(LockError::Failed(LoadError(
+                    "it can only be opened for reading, and its file system locks only a \
+                     file opened for writing"
+                        .to_owned(),
+                )))
+            }
+            Err(TryLockError::Error(error)) => Err(failed("locked", &error)),
+        };
     }
 }
 
@@ -170,19 +182,22 @@ fn restrict(file: &File) {
 #[cfg(not(unix))]
 fn restrict(_file: &File) {}
 
-/// Whether `error` says that files cannot be locked here, not that this one is locked.
+/// `EACCES`: SMB on Linux says so, not `EWOULDBLOCK`, of a file another client has locked.
+/// `EPERM`, the same kind in `std`, is not that.
+fn is_busy(error: &io::Error) -> bool {
+    cfg!(unix) && error.raw_os_error() == Some(13)
+}
+
+/// `EBADF`: NFS on Linux gives an exclusive lock only to a file opened for writing.
+fn is_read_only_handle(error: &io::Error) -> bool {
+    cfg!(unix) && error.raw_os_error() == Some(9)
+}
+
+/// Whether `error` says that files cannot be locked here at all. `ENOLCK` does not: an NFS
+/// lock service that is down for a while answers it too.
 fn has_no_locks(error: &io::Error) -> bool {
-    // ENOLCK: a network file system without a lock service. ERROR_INVALID_FUNCTION: a
-    // Windows file system without locks. `std` has no kind for either.
-    let code = if cfg!(any(target_os = "linux", target_os = "android")) {
-        37
-    } else if cfg!(windows) {
-        1
-    } else {
-        // macOS and the BSDs.
-        77
-    };
-    error.kind() == ErrorKind::Unsupported || error.raw_os_error() == Some(code)
+    // ERROR_INVALID_FUNCTION: a Windows file system without locks; `std` has no kind for it.
+    error.kind() == ErrorKind::Unsupported || (cfg!(windows) && error.raw_os_error() == Some(1))
 }
 
 /// `<state file>.lock`.

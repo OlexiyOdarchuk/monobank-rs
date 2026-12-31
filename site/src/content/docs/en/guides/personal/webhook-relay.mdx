@@ -271,8 +271,8 @@ When you deploy:
   Kubernetes, set the `Recreate` strategy.
 - Give the old process less than 30 seconds to stop, `shutdown`'s `timeout` included, or
   the new one gives up before it.
-- Keep the state file on a local disk: a network file system may have no locks. Without
-  them, or when the `.lock` file cannot be created (a read-only directory), the relay
+- Keep the state file on a local disk: locks on network file systems differ, and
+  some have none. Without them, or when the `.lock` file cannot be created (a read-only directory), the relay
   writes a `warn` and starts without the lock.
 - Leave the `.lock` file where it is. One left by a stopped or killed process blocks
   nobody.
