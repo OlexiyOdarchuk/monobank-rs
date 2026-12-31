@@ -273,7 +273,7 @@ mod tests {
             ),
             (
                 paid_but("980", r#"980,"new":{"x":1,"x":2}"#),
-                "the body could not be decoded",
+                "the body has a key twice",
             ),
             (paid_but("4200", r#"4200,"amount":1"#), "amount: repeated"),
             (
@@ -318,6 +318,16 @@ mod tests {
             WebhookEvent::from_verified(body.as_bytes()).as_invoice(),
             None
         );
+    }
+
+    #[test]
+    fn what_nobody_reads_does_not_lose_the_invoice() {
+        let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
+        for value in ["1e400", r#""\ud800""#, &deep, r#"[{"a":1},{"a":1}]"#] {
+            let body = paid_but("980", &format!(r#"980,"new":{value}"#));
+            let event = WebhookEvent::from_verified(body.as_bytes());
+            assert!(event.as_invoice().is_some(), "{value}");
+        }
     }
 
     #[test]

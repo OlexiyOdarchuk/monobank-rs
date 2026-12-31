@@ -687,6 +687,16 @@ fn a_repeated_field_is_named_as_such() {
     let h = signed(&body, 1000, EVENT, "payment.incoming");
     let event = unparsed(receiver().verify(&h, body.as_bytes(), 1000).unwrap());
     assert_eq!(event.reason(), "payment.status: duplicate field");
+    // One the SDK does not read has no name to give.
+    for member in [
+        r#""version":1,"version":2"#,
+        r#""version":1,"x":{"a":1,"a":2}"#,
+    ] {
+        let body = BODY.replacen(r#""version":1"#, member, 1);
+        let h = signed(&body, 1000, EVENT, "payment.incoming");
+        let event = unparsed(receiver().verify(&h, body.as_bytes(), 1000).unwrap());
+        assert_eq!(event.reason(), "the body has a key twice", "{body}");
+    }
 }
 
 // Unknown keys all show as `"?"`; their order must not depend on their names or on
@@ -1729,7 +1739,7 @@ fn go_fixtures_bodies_that_are_read() {
         replace("\"version\":1", "\"version\":1e400"),
         replace(
             "\"version\":1",
-            "\"version\":1,\"version\":\"x\",\"Payment\":7",
+            "\"version\":1,\"Version\":\"x\",\"Payment\":7",
         ),
         replace(
             "\"new\":42",
