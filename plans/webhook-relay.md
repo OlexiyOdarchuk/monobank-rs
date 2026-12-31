@@ -826,7 +826,9 @@ It always fetches the bank's key from `api.monobank.ua`.
   another process uses the file. A lock file that cannot be created (no rights, a
   read-only file system) and a file system without locks are one `warn` and a start
   without the lock; a lock file that is there and cannot be opened, for reading either,
-  or cannot be locked for another reason, is an error, and so is a missing directory. A relative path is made absolute
+  or cannot be locked for another reason, is an error, and so are a link to a file that is
+  not there and cannot be created, anything but a regular file (it is not opened, as a
+  pipe would wait for a writer) and a missing directory. A relative path is made absolute
   once, at the start. In Rust the wait is `ReceiverBuilder::build_async`; `build`, which is
   synchronous, tries once. An update whose new process must be ready before the old one
   stops cannot work with a state file: stop the old one first.

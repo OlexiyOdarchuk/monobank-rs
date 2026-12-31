@@ -26,6 +26,8 @@
   machine as in the other crates.
 - Relay: the texts for a key name over 256 bytes and for a `.` or `..` segment in a target's path
   are those of go-monobank-sdk's relay.
+- Relay: a state file's `.lock` that is a link to a missing file the relay may not create, or not a
+  regular file, is an error at the start; the relay went on without the lock, or hung on a pipe.
 - Examples: `personal_webhook` and `jar_payments webhook` run only with
   `MONO_ALLOW_WEBHOOK=yes-replace-my-webhook`, and the commands of `corporate_provider` that change
   the company only with `MONO_ALLOW_CORPORATE=yes-change-my-company`.

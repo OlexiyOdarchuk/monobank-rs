@@ -698,3 +698,59 @@ async fn a_lock_file_that_can_only_be_read_is_locked_and_one_that_cannot_be_is_a
     assert!(text.contains("lock file"), "{text}");
     assert!(!text.contains(path.to_str().unwrap()), "{text}");
 }
+
+/// The file behind the link may appear later, so this is not "nothing to lock".
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dangling_link_that_cannot_be_followed_to_a_new_file_is_an_error() {
+    let path = temp_file("lock-dangling");
+    let dir = path.parent().unwrap();
+    if is_root(dir) {
+        return;
+    }
+    std::os::unix::fs::symlink(dir.join("later"), lock_file(&path)).unwrap();
+    set_mode(dir, 0o500);
+    let built = builder(&path).build();
+    set_mode(dir, 0o700);
+    let error = built.unwrap_err();
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+    let text = error.to_string();
+    assert!(text.contains("lock file"), "{text}");
+    assert!(!text.contains(path.to_str().unwrap()), "{text}");
+}
+
+/// Opening a pipe for reading waits for a writer, so it is not opened at all.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_that_is_not_a_regular_file_is_an_error_at_once() {
+    let path = temp_file("lock-pipe");
+    let lock = lock_file(&path);
+    let pipe = path.with_file_name("pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    set_mode(&pipe, 0o400);
+    let directory = path.with_file_name("directory");
+    std::fs::create_dir(&directory).unwrap();
+    for target in [pipe, directory, PathBuf::from("/dev/null")] {
+        std::os::unix::fs::symlink(&target, &lock).unwrap();
+        let (told, answer) = std::sync::mpsc::channel();
+        // Not joined: without the check it never ends.
+        let path = path.to_path_buf();
+        std::thread::spawn(move || told.send(take(&path)));
+        let error = answer
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("{}: opening it hangs", target.display()))
+            .unwrap_err();
+        assert!(
+            matches!(&error, LockError::Failed(why) if why.0.contains("not a regular file")),
+            "{}: {error:?}",
+            target.display()
+        );
+        std::fs::remove_file(&lock).unwrap();
+    }
+}
