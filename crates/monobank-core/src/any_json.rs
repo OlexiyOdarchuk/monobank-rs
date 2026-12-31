@@ -11,9 +11,11 @@ use serde::de::{self, DeserializeOwned, DeserializeSeed, MapAccess, SeqAccess, V
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use crate::rows::RowErrorKind;
+
 /// `serde_json`'s names for the maps of one entry in which it hands over a raw value and,
 /// with its feature `arbitrary_precision`, a number.
-const RAW_VALUE: &str = "$serde_json::private::RawValue";
+pub(crate) const RAW_VALUE: &str = "$serde_json::private::RawValue";
 const NUMBER: &str = "$serde_json::private::Number";
 
 /// The most values that a [loose](AnyJson::loosely) read leaves out to look further for a
@@ -155,8 +157,29 @@ impl AnyJson {
         })
         .map_err(|misread| match misread {
             Misread::Repeated(field) => E::duplicate_field(field),
+            Misread::Missing(field) => E::missing_field(field),
             Misread::Other(why) => E::custom(why),
         })
+    }
+
+    /// Why the value, an object, is no `T`: the kind and the field, with the ones it is
+    /// inside of. Only names that the model has.
+    pub(crate) fn misfit<T: DeserializeOwned>(&self) -> (RowErrorKind, Option<String>) {
+        let pass = Pass::default();
+        let read = T::deserialize(Reader {
+            json: self,
+            pass: &pass,
+        });
+        let (kind, last) = match read {
+            Err(Misread::Repeated(field)) => (RowErrorKind::RepeatedField, Some(field)),
+            Err(Misread::Missing(field)) => (RowErrorKind::MissingField, Some(field)),
+            Err(Misread::Other(_)) => (RowErrorKind::Unreadable, None),
+            Ok(_) => return (RowErrorKind::Unreadable, None),
+        };
+        let mut path = pass.path.take();
+        path.reverse();
+        path.extend(last);
+        (kind, (!path.is_empty()).then(|| path.join(".")))
     }
 }
 
@@ -245,6 +268,7 @@ impl<'de> Visitor<'de> for AnyVisitor {
 #[derive(Debug)]
 enum Misread {
     Repeated(&'static str),
+    Missing(&'static str),
     Other(String),
 }
 
@@ -252,6 +276,7 @@ impl fmt::Display for Misread {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Repeated(field) => write!(f, "duplicate field `{field}`"),
+            Self::Missing(field) => write!(f, "missing field `{field}`"),
             Self::Other(why) => f.write_str(why),
         }
     }
@@ -267,6 +292,10 @@ impl de::Error for Misread {
     fn duplicate_field(field: &'static str) -> Self {
         Self::Repeated(field)
     }
+
+    fn missing_field(field: &'static str) -> Self {
+        Self::Missing(field)
+    }
 }
 
 /// One read of a value.
@@ -276,6 +305,8 @@ struct Pass {
     left_out: RefCell<Vec<*const AnyJson>>,
     /// The innermost value that does not fit in this one.
     failed: Cell<Option<*const AnyJson>>,
+    /// The fields of the models that lead to it, the innermost first.
+    path: RefCell<Vec<&'static str>>,
 }
 
 impl Pass {
@@ -329,6 +360,7 @@ impl<'de> Deserializer<'de> for Reader<'de, '_> {
             }),
             Kind::Object(fields) => visitor.visit_map(Fields {
                 fields: fields.iter(),
+                names: &[],
                 value: None,
                 pass,
             }),
@@ -391,9 +423,15 @@ impl<'de> Deserializer<'de> for Reader<'de, '_> {
     ) -> Result<V::Value, Misread> {
         // First, as the struct's own visitor ends at a value that does not fit.
         let repeated = |field: &&&str| self.json.all(field).nth(1).is_some();
-        match fields.iter().find(repeated) {
-            Some(field) => Err(Misread::Repeated(field)),
-            None => self.deserialize_any(visitor),
+        match (fields.iter().find(repeated), &self.json.0) {
+            (Some(field), _) => Err(Misread::Repeated(field)),
+            (None, Kind::Object(object)) => visitor.visit_map(Fields {
+                fields: object.iter(),
+                names: fields,
+                value: None,
+                pass: self.pass,
+            }),
+            _ => self.deserialize_any(visitor),
         }
     }
 
@@ -434,7 +472,10 @@ impl<'de> SeqAccess<'de> for Items<'de, '_> {
 
 struct Fields<'de, 'p> {
     fields: core::slice::Iter<'de, (String, AnyJson)>,
-    value: Option<&'de AnyJson>,
+    /// The names that the model has for them, none for a map.
+    names: &'static [&'static str],
+    /// The value to read next, with its name.
+    value: Option<(Option<&'static str>, &'de AnyJson)>,
     pass: &'p Pass,
 }
 
@@ -449,14 +490,24 @@ impl<'de> MapAccess<'de> for Fields<'de, '_> {
         let Some((key, value)) = self.fields.find(|(_, value)| !pass.leaves_out(value)) else {
             return Ok(None);
         };
-        self.value = Some(value);
+        let name = self.names.iter().find(|name| **name == key.as_str());
+        self.value = Some((name.copied(), value));
         seed.deserialize(StrDeserializer::new(key)).map(Some)
     }
 
     fn next_value_seed<S: DeserializeSeed<'de>>(&mut self, seed: S) -> Result<S::Value, Misread> {
         let value = self.value.take();
-        let value = value.ok_or_else(|| Misread::Other("a value without its key".into()))?;
-        self.pass.read(value, seed)
+        let (name, value) =
+            value.ok_or_else(|| Misread::Other("a value without its key".into()))?;
+        // What failed before and was made up for is not on the way to what fails now.
+        let before = self.pass.path.borrow().len();
+        let read = self.pass.read(value, seed);
+        let mut path = self.pass.path.borrow_mut();
+        match read {
+            Ok(_) => path.truncate(before),
+            Err(_) => path.extend(name),
+        }
+        read
     }
 }
 

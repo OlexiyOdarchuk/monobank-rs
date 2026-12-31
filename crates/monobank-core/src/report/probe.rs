@@ -27,6 +27,7 @@ use serde::de::{
 
 use super::tree::Node;
 use super::vocab::{HIDDEN_VALUE_FIELDS, JsonType, describes_a_person};
+use crate::any_json::RAW_VALUE;
 
 /// One step of a path inside the body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +105,8 @@ struct State {
     misfits: bool,
     /// `string_enum!` is about to read the next leaf.
     next_is_enum: bool,
+    /// The last value was read as a `RawValue`: a refusal of it is told here.
+    last_is_raw: bool,
     /// The last leaf read was made up: an `Unknown` made of it is not the body's.
     made_up: bool,
     found: Findings,
@@ -113,7 +116,8 @@ struct State {
 
 thread_local! {
     static PROBE: RefCell<Option<State>> = const { RefCell::new(None) };
-    /// The fast path's watch: 0 off, 1 watching, 2 an `Unknown` was made.
+    /// The fast path's watch: 0 off, 1 watching, 2 an `Unknown` was made, 3 a row of a
+    /// list was left out.
     static WATCH: Cell<u8> = const { Cell::new(0) };
 }
 
@@ -173,6 +177,15 @@ pub(crate) fn note_unknown_as(value: &str, shown: bool, got: JsonType) {
     }
 }
 
+/// A row of a list was left out of what is read. It counts more than an `Unknown`.
+pub(crate) fn note_lost_row() {
+    WATCH.with(|watch| {
+        if watch.get() != 0 {
+            watch.set(3);
+        }
+    });
+}
+
 /// Whether this thread's decode is a probe's.
 pub(crate) fn probing() -> bool {
     with(|_| ()).is_some()
@@ -216,6 +229,10 @@ impl Watch {
 
     pub(crate) fn saw_unknown(&self) -> bool {
         WATCH.with(|watch| watch.get() == 2)
+    }
+
+    pub(crate) fn saw_lost_row(&self) -> bool {
+        WATCH.with(|watch| watch.get() == 3)
     }
 }
 
@@ -759,9 +776,19 @@ impl<'de> Deserializer<'de> for De<'_> {
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
         self,
-        _name: &'static str,
+        name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Error> {
+        if name == RAW_VALUE {
+            // The model reads the text itself, and does not tell what it expects.
+            take_enum();
+            let text = self.node.text();
+            let read = visitor.visit_map(de::value::MapDeserializer::new(std::iter::once((
+                RAW_VALUE, text,
+            ))));
+            let _ = with(|state| state.last_is_raw = true);
+            return read;
+        }
         visitor.visit_newtype_struct(self)
     }
 
@@ -898,7 +925,11 @@ impl<'de> MapAccess<'de> for Map<'_> {
             return Err(Error { recorded: false });
         };
         push(seg);
-        let out = seed.deserialize(De { node });
+        let _ = with(|state| state.last_is_raw = false);
+        let mut out = seed.deserialize(De { node });
+        if with(|state| std::mem::take(&mut state.last_is_raw)) == Some(true) {
+            out = out.map_err(|e| at_place(e, JsonType::NONE, node.json_type()));
+        }
         pop();
         // An enum read from a copy of the value took no leaf here: the next field is none.
         take_enum();
@@ -1178,5 +1209,52 @@ mod tests {
         // Not watched: nothing is kept.
         let _: AccountType = serde_json::from_str(r#""PRIVATE""#).unwrap();
         assert!(!Watch::start().saw_unknown());
+    }
+
+    /// A decimal amount is read from its text, as the installment models do.
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code, reason = "only read")]
+    struct Paid {
+        #[serde(deserialize_with = "raw_amount")]
+        sum: String,
+        #[serde(default)]
+        state: Option<AccountType>,
+        order_id: String,
+    }
+
+    fn raw_amount<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        if raw.get().starts_with('"') {
+            return Err(de::Error::custom("no number"));
+        }
+        Ok(raw.get().to_owned())
+    }
+
+    fn paid(json: &str) -> Findings {
+        probe::<Vec<Paid>>(&Node::read(json.as_bytes()).unwrap(), &[])
+    }
+
+    #[test]
+    fn the_look_goes_on_past_a_raw_value() {
+        for sum in ["1.50", "7", "-3", "[1,{\"a\":null}]"] {
+            let found = paid(&format!(
+                r#"[{{"sum":{sum},"state":"red","order_id":"o","more":1}}]"#
+            ));
+            assert_eq!(found.mismatch, None, "{sum}");
+            assert_eq!(found.unknown, [("[].state".to_owned(), "red".to_owned())]);
+            assert_eq!(found.new_fields, [("[].?".to_owned(), JsonType::INTEGER)]);
+        }
+        let found = paid(r#"[{"sum":1.50,"order_id":5}]"#);
+        let mismatch = found.mismatch.unwrap();
+        assert_eq!(mismatch.path, "[].order_id");
+        assert_eq!(mismatch.got, JsonType::INTEGER);
+    }
+
+    #[test]
+    fn a_raw_value_the_model_refuses_is_told_by_its_field() {
+        let mismatch = paid(r#"[{"sum":"x","order_id":"o"}]"#).mismatch.unwrap();
+        assert_eq!(mismatch.path, "[].sum");
+        assert_eq!(mismatch.expected, JsonType::NONE);
+        assert_eq!(mismatch.got, JsonType::STRING);
     }
 }

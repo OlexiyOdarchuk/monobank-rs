@@ -27,6 +27,8 @@ use std::path::Path;
 
 use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, Visitor};
 
+use crate::any_json::RAW_VALUE;
+
 /// What `T` does not take of `body`, for the API crates' tests of the spec's examples:
 /// `new field: <path>` for a key the model does not read (the path ends in `?`, as a
 /// report writes it), `unknown value: <path>` for an enum value kept as `Unknown`
@@ -335,9 +337,7 @@ const STRINGS: &[&str] = &[
     "980",
 ];
 
-/// `serde_json`'s name for a `RawValue`: it is read from a map of one entry whose value is
-/// the JSON text.
-const RAW_VALUE: &str = "$serde_json::private::RawValue";
+/// The texts offered for a `RawValue`.
 const RAW_TEXTS: &[&str] = &["\"0\"", "0", "42.00", "\"2024-01-02\""];
 const INTEGERS: &[u64] = &[0, 1, 980, 1_700_000_000];
 

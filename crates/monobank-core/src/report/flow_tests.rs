@@ -11,7 +11,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::payload::{Behaviour, Sending};
 use super::state::NOTICED;
-use crate::{Answer, ApiRequest, Call, Error, NoAuth, StatusCode, Transport};
+use crate::{Answer, ApiRequest, Call, Error, ListOf, NoAuth, StatusCode, Transport};
 
 crate::string_enum! {
     /// An account type.
@@ -1162,4 +1162,40 @@ async fn an_err_code_silences_only_a_field_that_did_not_come() {
     let route = "/ext/v1/accounts";
     write(route, r#"{"id":"i","n":"x","errCode":"y"}"#).await;
     assert_eq!(noticed(&format!("GET {route}"), "unparsed").len(), 1);
+}
+
+/// A pager's answer with a row that was left out: the call succeeds, and the report says what
+/// it says of an answer that did not decode.
+#[tokio::test]
+async fn a_lost_row_is_reported_as_an_answer_that_cannot_be_read() {
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code, reason = "only read")]
+    struct Row {
+        id: String,
+        amount: i64,
+    }
+    let route = "/ext/v1/statement/{account}/{from}/{to}";
+    let request = || {
+        ApiRequest::get(route)
+            .param("account", "0")
+            .param("from", "1")
+            .param("to", "2")
+    };
+    let body = r#"[{"id":"leak-comment-7f3a","amount":"1"},{"id":"b","amount":2}]"#;
+    let server = server("/ext/v1/statement/0/1/2", 200, body, "application/json").await;
+    let call = Call::<Vec<Row>>::json_rows(request(), [ListOf::new::<Row>("")]);
+    let rows = transport(&server)
+        .execute_call(call, &NoAuth)
+        .await
+        .unwrap();
+    let (rows, lost) = rows.into_parts();
+    assert_eq!((rows.len(), lost.len()), (1, 1));
+    let reports = noticed("GET /ext/v1/statement/{account}/{from}/{to}", "unparsed");
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let payload = payload(&reports[0]);
+    assert_eq!(payload["action"], "returned-decode-error");
+    assert_eq!(
+        payload["expected"],
+        serde_json::json!({"path":"[].amount","type":"integer"})
+    );
 }

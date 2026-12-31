@@ -455,6 +455,16 @@ impl DecodeWatch {
     pub fn saw_unknown(&self) -> bool {
         self.0.saw_unknown()
     }
+
+    /// Whether a row of a list was left out since the watch started.
+    pub(crate) fn saw_lost_row(&self) -> bool {
+        self.0.saw_lost_row()
+    }
+}
+
+/// Tells the watch of this thread's decode that a row of a list was left out.
+pub(crate) fn note_lost_row() {
+    probe::note_lost_row();
 }
 
 /// What a call or a receiver made of a body.

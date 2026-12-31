@@ -187,6 +187,7 @@ mod proxy_env;
 pub mod report;
 mod request;
 mod retry;
+mod rows;
 mod secret;
 pub mod serde_helpers;
 mod string_enum;
@@ -231,6 +232,9 @@ pub use limit::RateLimiter;
 pub use limit::{BoxFuture, RateLimitContext};
 pub use request::{ApiRequest, RetryClass, is_blank, is_iban};
 pub use retry::RetryPolicy;
+#[doc(hidden)]
+pub use rows::{ListOf, in_place};
+pub use rows::{RowError, RowErrorKind, Rows};
 pub use secret::Secret;
 pub use transport_error::TransportError;
 pub use wire::{HeaderName, HeaderValue, Headers, Method, StatusCode};
