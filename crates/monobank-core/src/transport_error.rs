@@ -560,13 +560,14 @@ fn system_tls_failed(debug: &str) -> bool {
         _ => matches!(
             code.cast_unsigned(),
             // SEC_E_UNSUPPORTED_FUNCTION (no common version), INVALID_TOKEN (not TLS),
-            // WRONG_PRINCIPAL, UNTRUSTED_ROOT, ILLEGAL_MESSAGE (the alert
-            // handshake_failure), CERT_UNKNOWN, CERT_EXPIRED, ALGORITHM_MISMATCH,
-            // CERT_WRONG_USAGE.
+            // WRONG_PRINCIPAL, UNTRUSTED_ROOT, CERT_UNKNOWN, CERT_EXPIRED,
+            // ALGORITHM_MISMATCH, CERT_WRONG_USAGE. Not ILLEGAL_MESSAGE: it stands for the
+            // alert user_canceled as well as for handshake_failure.
             0x8009_0302
                 | 0x8009_0308
                 | 0x8009_0322
-                | 0x8009_0325..=0x8009_0328
+                | 0x8009_0325
+                | 0x8009_0327..=0x8009_0328
                 | 0x8009_0331
                 | 0x8009_0349
                 // CRYPT_E_REVOKED, and the CERT_E_* verdicts.
@@ -843,6 +844,7 @@ mod tests {
             -9838,          // errSSLPeerInternalError
             -9839,          // errSSLPeerUserCancelled
             -2_146_893_052, // SEC_E_INTERNAL_ERROR
+            -2_146_893_018, // SEC_E_ILLEGAL_MESSAGE
             10_054,         // WSAECONNRESET
         ] {
             assert!(!system_tls_failed(&format!(
@@ -900,7 +902,10 @@ mod tests {
                 #[cfg(feature = "native-tls")]
                 ("native-tls", builder().tls_backend_native()),
             ];
+            // Windows has one code for this alert and for user_canceled.
+            let in_doubt = cfg!(windows) && what == "handshake_failure";
             for (tls, client) in clients {
+                let permanent = permanent && !(in_doubt && tls == "native-tls");
                 let error = client.build().unwrap().get(&url).send().await.unwrap_err();
                 let error = TransportError::from_reqwest(error);
                 assert_eq!(error.is_permanent(), permanent, "{what}, {tls}: {error:?}");
@@ -915,6 +920,8 @@ mod tests {
                     TlsProvider::NativeTls,
                 ];
                 for provider in providers {
+                    let permanent =
+                        permanent && !(in_doubt && matches!(provider, TlsProvider::NativeTls));
                     let url = url.clone();
                     let error = tokio::task::spawn_blocking(move || {
                         let agent = ureq::Agent::config_builder()
