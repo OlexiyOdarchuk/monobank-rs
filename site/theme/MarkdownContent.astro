@@ -1,0 +1,25 @@
+---
+// Starlight's MarkdownContent, plus the script for the boxes of wide tables (tables.mjs).
+import Default from '@astrojs/starlight/components/MarkdownContent.astro';
+---
+
+<Default><slot /></Default>
+
+<script>
+  // Only a box that scrolls is a stop for the Tab key and a region for screen readers.
+  // Without this script every box stays one, so a wide table can still be scrolled.
+  for (const box of document.querySelectorAll('.mono-table')) {
+    const attributes = ['tabindex', 'role', 'aria-label'].map((name) => [name, box.getAttribute(name) ?? '']);
+    const update = () => {
+      const scrolls = box.scrollWidth > box.clientWidth;
+      for (const [name, value] of attributes) {
+        if (scrolls) box.setAttribute(name, value);
+        else box.removeAttribute(name);
+      }
+    };
+    // The box follows the screen; the table follows its fonts and contents.
+    const observer = new ResizeObserver(update);
+    observer.observe(box);
+    for (const child of box.children) observer.observe(child);
+  }
+</script>
