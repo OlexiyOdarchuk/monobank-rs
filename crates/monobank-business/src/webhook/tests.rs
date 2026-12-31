@@ -847,6 +847,48 @@ fn tokens_that_cannot_be_read_or_are_none_answer_503() {
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
+// The other headers are looked at before the list is asked for: one that is missing, there
+// twice or malformed is 401 whatever the list would say, and with a list that fails too.
+#[test]
+fn a_malformed_header_is_401_before_the_tokens_are_asked_for() {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&asked);
+    let asked = || asked.load(std::sync::atomic::Ordering::SeqCst);
+    let r = Receiver::new(Secret::new(KEY), move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None::<Secret>
+    })
+    .unwrap();
+    let h = signed(BODY, 1000, EVENT, "payment.incoming");
+    for name in [
+        "x-bank-signature-version",
+        "x-bank-event-id",
+        "x-bank-delivery-id",
+        "x-bank-event-type",
+        "x-bank-timestamp",
+        "x-bank-signature",
+    ] {
+        let mut missing = h.clone();
+        missing.remove(name);
+        let mut twice = h.clone();
+        twice.append(name, h[name].clone());
+        let mut malformed = h.clone();
+        malformed.insert(name, "not / this".parse().unwrap());
+        for headers in [missing, twice, malformed] {
+            assert_eq!(status(&r, &headers, BODY, 1000), 401, "{name}");
+        }
+    }
+    assert_eq!(asked(), 0);
+    assert_eq!(status(&r, &h, BODY, 1000), 503, "no token");
+    assert_eq!(asked(), 1);
+    // The form of another version's headers is not known: the token decides first.
+    let mut version = h;
+    version.insert("x-bank-signature-version", "2".parse().unwrap());
+    version.remove("x-bank-event-id");
+    assert_eq!(status(&r, &version, BODY, 1000), 503);
+    assert_eq!(asked(), 2);
+}
+
 // 2. A valid MAC with a timestamp outside ±300 s is 503; the MAC comes first, so a bad
 // one stays 401 whatever the time (the maintainer, 2026-12-23).
 #[test]

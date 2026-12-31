@@ -37,8 +37,8 @@ an acquiring token. Read it from the environment (`MONO_BUSINESS_TOKEN`). Exampl
   takes any key of 3 to 256 characters, without whitespace at its ends or control characters.
   Two different batches never share a key: the second would be a repeat of the first, and its
   people would be lost.
-- Refused before sending: an account that is not an IBAN, an `Inn` that is not 10 digits, a
-  control character in a text, `PaymentReceiver::new(iban, code, name)` with the code and the
+- Refused before sending: an account that is not an IBAN, an `Inn` that is not 10 digits (a
+  person without one: `Document`), a control character in a text, `PaymentReceiver::new(iban, code, name)` with the code and the
   name swapped.
 - The four deletes are repeated after a lost connection, 429 and a temporary 5xx. For one
   contact or an import a 404 on a repeat is success; for a list of contacts or payslips it

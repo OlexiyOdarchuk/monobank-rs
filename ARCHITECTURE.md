@@ -934,6 +934,16 @@ unchanged against the actix-web resource on a real server (business: in process,
 axum tests). Each receiver keeps a private `deliver` the two share, so only the reading of
 the request differs between them.
 
+**Headers before the body.** The ready routes, and the Laravel ones, check the signature
+header first and then read the body: one that is missing, or that cannot be a signature
+(`X-Sign` that is not base64 of a possible length, `signature` that is not base64 of 32
+bytes), is 401 at once, reported like any refusal, whatever the body is (so not 408 or 413).
+Each receiver has a hidden `__check_head` for it, from the same function `handle` uses.
+The empty POST of the personal API's address test has no signature and stays 200: without
+one, `Content-Length: 0` is that test, another length is 401, and with no length (chunked,
+or none given) the body is read up to its first byte, for 1 s at most. corp-api's receiver
+checks its headers and token there (its bullet under "Per-API notes").
+
 A request refused while its body is read (too large, broken off, too slow) is not verified,
 so nothing of it goes anywhere: the answer, the log and `on_rejected` hold the SDK's fixed
 texts only, never those of axum's or actix-web's error, which quote the error of the
@@ -973,8 +983,13 @@ arrival, and are then `InProgress` (503; go-monobank-sdk's number too). The fetc
 bank's key (`key_timeout`, 3 s) runs inside the same 3 s, so the waits do not add up: with the
 2 s the claim in the store may take, a delivery reaches its handler or its 503 within the 5 s
 the personal API waits, the shortest of the APIs. Two things come on top: a longer
-`key_timeout` set by the app, and, with relay targets, 2 s for the relay's own record when its
-store hangs. While a `Pending` from `receive` is held longer, the bank's few attempts at the
+`key_timeout` set by the app, and, once an event is queued for relay targets, 1 s at least for
+the relay's record to confirm it. The calls to the stores before the handler
+share a limit (`StoreTime`, 2026-12-31): one may last until 4 s after the arrival or until they
+have used 2 s together, whichever is later, and 2 s at most. So a slow store has 4 s when the
+key is at hand, and 2 s after a 3 s wait for the key. A record that does not answer in it makes
+a new event 503, not handled, with a `warn`, and a repeat 200. The confirm or release after the handler has 2 s of
+its own. While a `Pending` from `receive` is held longer, the bank's few attempts at the
 next state may all get that 503. A `Pending` holds its event and object for its lease at most,
 since nothing tells one that is slow from one that was lost, and the claim in the store ends
 then too. So "one run" holds for a `Pending` only until its lease ends: after it the event can
@@ -1029,7 +1044,7 @@ the report: nothing kept of a forged body, and of a signed one the answer it got
 **Keys (#456).** `Deliveries` puts the API's name before the key of every event, so receivers
 of several APIs can share one store: `personal|`, `corporate|`, `acquiring|`, `business|`,
 `installment|`. `DedupKey::dedup_key` itself is without it, and so are the free `claim` and
-`handle_with`. The relay's record keeps its own keys (`relay|`, `relay-body|`), and
+`handle_with`. The relay's record keeps its own keys (`relay|`, `relay-body|`, `relay-hops|`), and
 go-monobank-sdk's keys have no such prefix, so the two SDKs do not share a store. The first
 deliveries after an update that brings the prefix are new to a store that has the old keys.
 
@@ -1836,7 +1851,20 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   once queued, so a redelivery after a failed handler (`handle`, or `receive` +
   `release`) is processed but not relayed again. While the record is claimed and not
   confirmed, the delivery is 503: the one that claimed it may have been cut off before it
-  queued anything (the store set the key, and answered past its 2 s). With targets or a relay source, an
+  queued anything (the store set the key, and answered past its 2 s). An event that is not
+  passed on because of its hop count (`X-Mono-Relay-Hops`) is kept in
+  the same record under `relay-hops|` and the receiver's dedup key (a prefix nothing else
+  reads, so the entry never stands for an event passed on or handled), before the receiver
+  confirms it, and logged at `warn` once. A duplicate of it with fewer hops than the limit
+  runs the relay step alone, not the handler; the `relay|` key then keeps it from a second
+  time, so a real loop still ends. The process also remembers what became of each event (the
+  last 10 000, 24 h: queued or found recorded, or waiting for fewer hops), whatever its
+  handler said, so a repeat of one that is done is 200 while the record's
+  store cannot be reached. Only an event known to wait is 503 then; one this process knows
+  nothing of is taken as done, with a `warn`, so one held back by another instance is not
+  passed on when a shared record cannot be reached at that moment. After a restart this needs
+  both the deduper and the record persistent; with both in memory the event is new again.
+  With targets or a relay source, an
   event whose `statementItem.time` is older than `max_event_age` (24 h) is answered
   200 and neither processed nor relayed (`receive` gives `Delivery::Stale` with the
   event; a type the SDK does not know yet is checked by `data.statementItem.time` or
@@ -2161,7 +2189,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   through `serde_json`'s `RawValue`), never `f64`; requests take `Money` and refuse
   amounts outside 1..=10 000 000 000 minor units and amounts not in UAH. `prepare_payment`
   checks the spec's text lengths in characters (`destination` 6–420, `payCode` 3,
-  `additionalInfo` 6–130 with no line break, `externalReference` 3–256,
+  `additionalInfo` 6–130 with no line break: its pattern `.{6,130}` excludes LF, CR, U+2028
+  and U+2029 only, so every other control character passes; `externalReference` 3–256,
   `ultimateDebit.name` 3–240; #193). An empty or
   `{}` 200 answer to a call that returns an id is a decode error, and so is a blank id,
   payment state or registry status; for a call that changes something the error's text
@@ -2179,9 +2208,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   "nobody". `payslip_pdf` gives only a body that begins with `%PDF-`.
   Before sending, an account must have the form of an IBAN (`monobank_core::is_iban`, shared
   with Open Banking; 29 characters for `UA`; the check digits are not verified), an `inn` 10
-  digits (the spec's recipient search), a year 1 to 9999, a contact's names may not be blank
-  and no text may have a control character (a payment's purpose and a payslip line's value may
-  have line breaks and tabs). The spec gives the receiver's code and name no form, so only the
+  digits (the spec's recipient search), a year 1 to 9999, and no text that
+  makes something may have a control character (a payment's purpose and the lines of a payslip
+  may have line breaks and tabs; `additionalInfo` goes by its pattern). A lookup, a finalize
+  or a delete takes any id that is not blank, encoded: what exists may have been made under an
+  odd one. A batch upload does not, as its first call makes the registry. A blank `payCode` (if its
+  length fits), contact's name or card number is left to the bank. The spec gives the receiver's code and name no form, so only the
   two swapped are refused: a name of 8 to 10 digits, or a code without a digit that is not all
   Latin letters (a passport number may be).
   `statement_stream` has no cursor to follow: it narrows the period past each full
@@ -2270,8 +2302,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   ready routes answer a refusal with the spec's `{"error":"…"}`, a fixed text for each
   variant (`webhook::refusal`). `X-Bank-Signature-Version`
   missing or not made of letters, digits, `.`, `_`, `-` is 401; any version but `1` is
-  503 (`UnsupportedVersion`, logged at `error`), checked after the token and before
-  the other headers. Several signing secrets (`ReceiverBuilder::add_signing_secret`)
+  503 (`UnsupportedVersion`, logged at `error`), told only to a delivery with a known
+  token, and then nothing is said of the other headers. The presence and form of all the
+  headers are checked before `active_tokens` is asked, so a malformed one is 401 even while
+  the lookup fails. Several signing secrets (`ReceiverBuilder::add_signing_secret`)
   are all tried, for rotation while `save_webhook` replaces the secret. `Content-Type`
   refuses nothing (a `debug` line). In `into_router`, a body that does not arrive
   whole is 408 (`IncompleteBody`), not axum's 400. Every failure of `handle`,

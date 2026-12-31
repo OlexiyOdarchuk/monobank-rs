@@ -513,8 +513,8 @@ pub struct RawDelivery {
     headers: HeaderMap,
     /// Whether the request says it is a form with files.
     multipart: bool,
-    // Not read yet: a route that is off says 404 first, and the business route checks the
-    // token and the headers first.
+    // Not read yet: a route that is off says 404 first, and every route checks the
+    // headers first.
     request: laravel::axum::extract::Request,
 }
 
@@ -716,6 +716,14 @@ pub async fn personal(
     use monobank::personal::webhook::Receiver;
 
     let headers = delivery.headers.clone();
+    let mut delivery = delivery;
+    // The signature header first: without one the body is read only to see that there is
+    // none, the bank's test of an address. A body a middleware of the app's read already
+    // is still there for `read`, so `handle` sees it.
+    let unread = || std::mem::take(delivery.request.body_mut()).into_data_stream();
+    if let Err(error) = receiver.__check_head(&headers, unread).await {
+        return answer(Ok(Err(error)));
+    }
     let body = delivery.read(&*receiver).await?;
     let receiver = Receiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
@@ -745,6 +753,10 @@ pub async fn acquiring(
     use monobank::acquiring::webhook::Receiver;
 
     let headers = delivery.headers.clone();
+    // The signature header first: without one the body is not read.
+    if let Err(error) = receiver.__check_head(&headers) {
+        return answer(Ok(Err(error)));
+    }
     let body = delivery.read(&*receiver).await?;
     let receiver = Receiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
@@ -773,6 +785,10 @@ pub async fn installment(
     delivery: RawDelivery,
 ) -> laravel::Result<StatusCode> {
     let headers = delivery.headers.clone();
+    // The signature header first: without one the body is not read.
+    if let Err(error) = receiver.__check_head(&headers) {
+        return answer(Ok(Err(error)));
+    }
     let body = delivery.read(&*receiver).await?;
     let receiver = crate::InstallmentReceiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {

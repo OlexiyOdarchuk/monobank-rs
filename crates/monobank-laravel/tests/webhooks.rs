@@ -1290,6 +1290,90 @@ fn with_reporting_receivers(
     })
 }
 
+/// An `x-sign` and a `signature` that could be the bank's: the routes read the body of a
+/// delivery only then.
+const OF_THE_RIGHT_FORM: (&str, &str) = (
+    "MAYCAQECAQE=",
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+);
+
+/// The routes check the signature header before the body: without one, or with one that
+/// cannot be a signature, the answer is 401 though the body never comes, and the
+/// receiver's hook sees it. Personal's empty test POST stays 200, chunked too.
+#[laravel::test]
+async fn a_request_without_a_signature_is_401_before_its_body() {
+    use futures_util::StreamExt as _;
+    use laravel::axum::body::Body;
+    use laravel::axum::http::Request;
+    use tower::ServiceExt as _;
+
+    let bank = bank().await;
+    let seen = Seen::default();
+    let stalled = |chunks: Vec<&'static str>| {
+        let chunks = chunks.into_iter().map(Ok::<_, std::io::Error>);
+        Body::from_stream(futures_util::stream::iter(chunks).chain(futures_util::stream::pending()))
+    };
+    let mut expected = Vec::new();
+    for (api, path) in [
+        ("personal", personal_path()),
+        ("acquiring", acquiring_path()),
+        ("installment", INSTALLMENT_PATH.to_owned()),
+    ] {
+        let app = with_reporting_receivers(base(&bank), &bank, &seen)
+            .with_routing(|routing, _| {
+                routing.routes(monobank_laravel::webhooks);
+            })
+            .with_events(|events, _| {
+                #[cfg(feature = "business")]
+                events.listen(async |_: Event<monobank_laravel::BusinessWebhook>| {});
+                events.listen(async |_: Event<PersonalWebhook>| {});
+                events.listen(async |_: Event<AcquiringWebhook>| {});
+                events.listen(async |_: Event<InstallmentCallback>| {});
+            })
+            .create();
+        app.boot().await.unwrap();
+        let router = app.into_router();
+        let send = async |sign: Option<&str>, length: Option<&str>, body: Body| {
+            let mut request = Request::post(&path)
+                .header("sec-fetch-site", "cross-site")
+                .header("content-type", "application/json");
+            if let Some(sign) = sign {
+                request = request.header("x-sign", sign).header("signature", sign);
+            }
+            if let Some(length) = length {
+                request = request.header("content-length", length);
+            }
+            let answer = router.clone().oneshot(request.body(body).unwrap());
+            let answer = tokio::time::timeout(std::time::Duration::from_secs(30), answer);
+            let answer = answer.await.expect("the answer must not wait for the body");
+            answer.unwrap().status().as_u16()
+        };
+        for sign in [None, Some(""), Some("not base64!"), Some("AAAA")] {
+            for (length, chunks) in [
+                (Some("100"), vec![]),
+                (Some("100"), vec!["{"]),
+                (None, vec!["{"]),
+                (None, vec![]),
+            ] {
+                let status = send(sign, length, stalled(chunks)).await;
+                assert_eq!(status, 401, "{api} {sign:?} {length:?}");
+                expected.push((api, "Signature", 401));
+            }
+            let none = || Body::from_stream(futures_util::stream::empty::<std::io::Result<&str>>());
+            for (length, body) in [(Some("0"), Body::empty()), (None, none())] {
+                let status = send(sign, length, body).await;
+                if api == "personal" {
+                    assert_eq!(status, 200, "{sign:?} {length:?}");
+                } else {
+                    assert_eq!(status, 401, "{api} {sign:?} {length:?}");
+                    expected.push((api, "Signature", 401));
+                }
+            }
+        }
+    }
+    assert_eq!(*seen.lock().unwrap(), expected);
+}
+
 /// A body that breaks off, or that goes over the limit while it is read (with no
 /// `Content-Length` to refuse it by), is refused through the route's receiver: 408 and
 /// 413, as its `into_router` answers, and its `on_rejected` hook sees both (#334).
@@ -1326,6 +1410,8 @@ async fn refusals_while_the_body_is_read_reach_the_receivers_hooks() {
             let request = Request::post(&path)
                 .header("sec-fetch-site", "cross-site")
                 .header("content-type", "application/json")
+                .header("x-sign", OF_THE_RIGHT_FORM.0)
+                .header("signature", OF_THE_RIGHT_FORM.1)
                 .body(Body::from_stream(futures_util::stream::iter(chunks)))
                 .unwrap();
             let response = app.into_router().oneshot(request).await.unwrap();
@@ -1388,8 +1474,9 @@ async fn a_body_slower_than_the_body_timeout_is_reported_as_incomplete() {
     };
     let head = format!(
         "POST {} HTTP/1.1\r\nhost: 127.0.0.1\r\nsec-fetch-site: cross-site\r\n\
-         content-type: application/json\r\ncontent-length: 100\r\n\r\n{{",
-        acquiring_path()
+         content-type: application/json\r\nx-sign: {}\r\ncontent-length: 100\r\n\r\n{{",
+        acquiring_path(),
+        OF_THE_RIGHT_FORM.0
     );
     stream.write_all(head.as_bytes()).await.unwrap();
     let mut status = [0; 12];

@@ -8,6 +8,7 @@ counterpart: solutions/errors-and-retries
 ---
 
 import Example from '~/components/Example.astro';
+import Animation from '~/components/Animation.astro';
 
 Every call of every API returns one error type, `Error`, so one `match` handles them all.
 It is `#[non_exhaustive]`: new variants can come, so keep a wildcard arm. It is
@@ -146,6 +147,17 @@ does, and the retries then wait for it too.
 :::
 
 ## Payments and calls that must not be repeated
+
+<Animation
+  name="lost-answer"
+  alt="Animation: the gopher sends a payment order through Ferris the crab to the bank, and the bank puts a coin into the payee's box. The bank's answer breaks off on the way, and a question mark appears over Ferris. The gopher picks up the same order again; a dashed second coin shows in the box, crossed out. The order goes no further; a magnifying glass goes to the bank instead. The bank answers with a slip that has a tick: the payment was made. There is one coin in the box, and the second order stays with the gopher, with a cross."
+>
+  The bank made the payment, but its answer was lost. On your side this looks like a
+  failure, and sending the order again could pay twice. The SDK does not check this for
+  you and does not stop a second call: it goes to the bank. So your own code has to read
+  the status of the first payment before it pays again. While the bank's answer is not
+  clear, do not repeat it.
+</Animation>
 
 For a payment or another call that changes something at the bank:
 

@@ -67,7 +67,7 @@ day's `date` is `None` if the bank wrote no readable date.
   (`name`; for a person's account, the full name).
 - Lengths the SDK checks before sending: the purpose (`destination`) 6 to 420
   characters, `externalReference` 3 to 256, `payCode` exactly 3, `additionalInfo` 6 to
-  130 with no line break, the payer's name in `ultimateDebit` 3 to 240.
+  130 with no line break (other control characters pass, as the spec's pattern says), the payer's name in `ultimateDebit` 3 to 240.
 - A budget payment: `pay_code`, `additional_info` and, when someone else really pays,
   `ultimate_debit`. The purpose must then read
   `{payCode} {additionalInfo} ЄДРПОУ {your company's ЄДРПОУ}`.
@@ -120,7 +120,7 @@ bank left it out. `amount()` gives `Money` when the row's currency is known.
 
 | What you see | Why |
 |---|---|
-| `Error::InvalidRequest` | The amount, the currency, a text's length, an account that is not an IBAN, an empty id, a control character in a text, or the receiver's code and name swapped; nothing was sent |
+| `Error::InvalidRequest` | The amount, the currency, a text's length, an account that is not an IBAN, an empty id, a control character in a text (the purpose may have line breaks and tabs), or the receiver's code and name swapped; nothing was sent |
 | `Error::Api` 400 | The bank refused the payment; `ApiError::description` says why |
 | `Error::Api` 403 | A wrong token, or a token without the right to pay |
 | `Error::Api` 404 | Not the company's account; for `statement_payment`, not in the statement yet |

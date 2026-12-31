@@ -20,7 +20,7 @@ pub const STORE_ID_HEADER: HeaderName = HeaderName::from_static("store-id");
 pub const SIGNATURE_HEADER: HeaderName = HeaderName::from_static("signature");
 
 /// The length of an HMAC-SHA256.
-const MAC_LEN: usize = 32;
+pub(crate) const MAC_LEN: usize = 32;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -42,15 +42,22 @@ fn mac(secret: &Secret, body: &[u8]) -> Result<HmacSha256> {
 
 /// Checks `signature` against `body` in constant time.
 pub(crate) fn verify(secret: &Secret, body: &[u8], signature: &[u8]) -> Result<()> {
+    verify_tag(secret, body, &decode_tag(signature)?)
+}
+
+/// A `signature` as the bytes of an HMAC-SHA256, if it can be one.
+pub(crate) fn decode_tag(signature: &[u8]) -> core::result::Result<[u8; MAC_LEN], SignatureError> {
     let tag = STANDARD
         .decode(signature)
         .map_err(|_| SignatureError::Malformed)?;
-    if tag.len() != MAC_LEN {
-        return Err(SignatureError::Malformed.into());
-    }
+    tag.try_into().map_err(|_| SignatureError::Malformed)
+}
+
+/// [`verify`] with the signature decoded.
+pub(crate) fn verify_tag(secret: &Secret, body: &[u8], tag: &[u8; MAC_LEN]) -> Result<()> {
     // `verify_slice` compares in constant time.
     mac(secret, body)?
-        .verify_slice(&tag)
+        .verify_slice(tag)
         .map_err(|_| SignatureError::Mismatch.into())
 }
 

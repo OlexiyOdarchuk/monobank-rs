@@ -113,6 +113,8 @@
 //!             .handle(&headers, &body, |event| async move {
 //!                 match event {
 //!                     WebhookEvent::Invoice(invoice) if invoice.status == InvoiceStatus::Success => {
+//!                         // Find the order by the id `create_invoice` returned (never by
+//!                         // `reference` alone), and compare the amount and the currency.
 //!                         mark_paid(&invoice.invoice_id).await
 //!                     }
 //!                     // Another status; or `Unparsed`, a signed body this SDK cannot

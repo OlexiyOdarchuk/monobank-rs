@@ -12,7 +12,7 @@ use monobank_core::{Error, Result, SignatureError};
 
 use crate::Client;
 use crate::order::OrderStateInfo;
-use crate::sign::{SIGNATURE_HEADER, verify};
+use crate::sign::{MAC_LEN, SIGNATURE_HEADER, decode_tag, verify, verify_tag};
 
 /// Reads a callback body: `{"order_id", "state", "order_sub_state"}`.
 ///
@@ -163,10 +163,8 @@ impl Client {
         max_body: usize,
     ) -> std::result::Result<(OrderStateInfo, Option<report::Sighting>), WebhookError> {
         check_body_size(body, max_body)?;
-        let signature = headers
-            .get(SIGNATURE_HEADER.as_str())
-            .ok_or(SignatureError::Missing)?;
-        match verify(self.secret(), body, signature.as_bytes()) {
+        let tag = signature_of(headers)?;
+        match verify_tag(self.secret(), body, &tag) {
             Ok(()) => {}
             Err(Error::Signature(e)) => return Err(e.into()),
             Err(e) => return Err(WebhookError::handler(e)),
@@ -192,6 +190,16 @@ impl Client {
             }
         }
     }
+}
+
+/// The signature of a callback, decoded: all that can be refused without its body.
+pub(crate) fn signature_of(
+    headers: &HeaderMap,
+) -> std::result::Result<[u8; MAC_LEN], SignatureError> {
+    let signature = headers
+        .get(SIGNATURE_HEADER.as_str())
+        .ok_or(SignatureError::Missing)?;
+    decode_tag(signature.as_bytes())
 }
 
 impl DedupKey for OrderStateInfo {

@@ -458,11 +458,11 @@ pub struct CheckedHead {
 /// | Check | Fails with | Status |
 /// |---|---|---|
 /// | One `Authorization: Bearer <token>` header | [`WebhookError::Signature`] | 401 |
+/// | One `X-Bank-Signature-Version` of letters, digits, `.`, `_` or `-` | [`WebhookError::Signature`] | 401 |
+/// | The other `X-Bank-*` headers are there once and well formed, if that version is `1` | [`WebhookError::Signature`] | 401 |
 /// | `active_tokens` answered (within 3 s, if asynchronous) and gave a token that is not blank | [`WebhookError::TokensUnavailable`] | 503 |
 /// | The bearer token is one of them | [`WebhookError::Signature`] | 401 |
-/// | One `X-Bank-Signature-Version` of letters, digits, `.`, `_` or `-` | [`WebhookError::Signature`] | 401 |
 /// | That version is `1`, the only one this SDK knows | [`WebhookError::UnsupportedVersion`] | 503 |
-/// | The other `X-Bank-*` headers are there once and well formed | [`WebhookError::Signature`] | 401 |
 /// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) (first in `handle` and `receive`) | [`WebhookError::TooLarge`] | 413 |
 /// | The body arrived whole (the ready routes, or [`Receiver::refuse_incomplete_body`]) | [`WebhookError::IncompleteBody`] | 408 |
 /// | `X-Bank-Signature` is the HMAC under one of the signing secrets | [`WebhookError::Signature`] | 401 |
@@ -741,7 +741,8 @@ impl Receiver {
 
     /// [`builder`](Self::builder) with an asynchronous `active_tokens`, for tokens kept in
     /// a database or another service. It runs for every delivery that carries a bearer
-    /// token, before anything else is known about it, so keep it cheap. It has 3 s:
+    /// token and well-formed `X-Bank-*` headers, before its body and signature are
+    /// checked, so keep it cheap. It has 3 s:
     /// after that the delivery is answered 503 ([`WebhookError::TokensUnavailable`]) and
     /// the bank sends it again.
     ///
@@ -1060,14 +1061,14 @@ impl Receiver {
         now: i64,
     ) -> Result<WebhookEvent, WebhookError> {
         check_body_size(body, self.inner.max_body)?;
-        let bearer = bearer_of(headers)?;
+        let form = check_form(headers, now)?;
         let mut lookup = (self.inner.active_tokens)();
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let tokens = match lookup.as_mut().poll(&mut cx) {
             std::task::Poll::Ready(tokens) => tokens,
             std::task::Poll::Pending => return Err(WebhookError::TokensUnavailable(None)),
         };
-        let head = check_head(headers, bearer, tokens, now)?;
+        let head = check_head(headers, form, tokens)?;
         let (event, _not_answered) = self.signed_event(&head, headers, body)?;
         Ok(event)
     }
@@ -1077,12 +1078,12 @@ impl Receiver {
     /// delivery late.
     async fn head(&self, headers: &HeaderMap) -> Result<CheckedHead, WebhookError> {
         let now = Timestamp::now().as_second();
-        let bearer = bearer_of(headers)?;
+        let form = check_form(headers, now)?;
         let lookup = (self.inner.active_tokens)();
         let tokens = monobank_core::webhook::__body::within_timeout(TOKENS_TIMEOUT, lookup)
             .await
             .unwrap_or_else(|_| Err("the token lookup did not answer within 3 seconds".into()));
-        check_head(headers, bearer, tokens, now)
+        check_head(headers, form, tokens)
     }
 
     /// The event of a delivery whose headers were checked: the signature first, then the
@@ -1299,28 +1300,25 @@ fn bearer_of(headers: &HeaderMap) -> Result<&str, SignatureError> {
     bearer(single(headers, "authorization")?).ok_or(SignatureError::Malformed)
 }
 
-/// Checks the token and the headers of a delivery against `tokens` and `now`.
-fn check_head(
-    headers: &HeaderMap,
-    bearer: &str,
-    tokens: Tokens,
-    now: i64,
-) -> Result<CheckedHead, WebhookError> {
+/// The headers of a delivery by their form alone, before the tokens are asked for.
+struct Form<'h> {
+    bearer: &'h str,
+    /// `None`: a signature version the SDK does not know, which may change the form of the
+    /// other headers, so nothing is said of them.
+    head: Option<CheckedHead>,
+}
+
+/// Checks that the headers are there once and well formed; `now` is the arrival.
+fn check_form(headers: &HeaderMap, now: i64) -> Result<Form<'_>, SignatureError> {
     let header = |name: &'static str| single(headers, name);
-    check_token(tokens, bearer)?;
-    if !is_json_media(headers) {
-        tracing::debug!(
-            "monobank: a business webhook came without one Content-Type: application/json; \
-             it is not refused for it"
-        );
-    }
+    let bearer = bearer_of(headers)?;
     // The version first: another version may change the form of the other headers.
     let version = header("x-bank-signature-version")?;
     if !is_version(version) {
-        return Err(SignatureError::Malformed.into());
+        return Err(SignatureError::Malformed);
     }
     if version != "1" {
-        return Err(WebhookError::UnsupportedVersion);
+        return Ok(Form { bearer, head: None });
     }
     let event = header("x-bank-event-id")?;
     let delivery = header("x-bank-delivery-id")?;
@@ -1333,19 +1331,38 @@ fn check_head(
         || !valid_payment_type(kind)
         || !time.bytes().all(|b| b.is_ascii_digit())
     {
-        return Err(SignatureError::Malformed.into());
+        return Err(SignatureError::Malformed);
     }
     signature_tag(signature)?;
     let seconds = time.parse::<i64>().map_err(|_| SignatureError::Malformed)?;
-    Ok(CheckedHead {
-        event: event.to_owned(),
-        delivery: delivery.to_owned(),
-        kind: kind.to_owned(),
-        time: time.to_owned(),
-        signature: signature.to_owned(),
-        seconds,
-        arrived: now,
+    Ok(Form {
+        bearer,
+        head: Some(CheckedHead {
+            event: event.to_owned(),
+            delivery: delivery.to_owned(),
+            kind: kind.to_owned(),
+            time: time.to_owned(),
+            signature: signature.to_owned(),
+            seconds,
+            arrived: now,
+        }),
     })
+}
+
+/// Checks the token of a delivery whose headers are well formed, then its version.
+fn check_head(
+    headers: &HeaderMap,
+    form: Form<'_>,
+    tokens: Tokens,
+) -> Result<CheckedHead, WebhookError> {
+    check_token(tokens, form.bearer)?;
+    if !is_json_media(headers) {
+        tracing::debug!(
+            "monobank: a business webhook came without one Content-Type: application/json; \
+             it is not refused for it"
+        );
+    }
+    form.head.ok_or(WebhookError::UnsupportedVersion)
 }
 
 /// The signed time of a delivery that arrived at `arrived`, if it is within 300 s of it.

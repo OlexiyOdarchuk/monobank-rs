@@ -87,8 +87,9 @@ pub async fn checkout(mono: Inject<monobank::acquiring::Client>) -> laravel::Res
 // endregion
 
 // region: matches
-/// Whether a webhook is about this order's invoice. The signature proves only that the
-/// bank sent it: the invoice id, amount, currency and reference prove which order it is.
+/// Whether a webhook is about this order's invoice; `invoice_id` is the one your own
+/// `create_invoice` returned. The signature shows only that the bank sent it, and a matching
+/// `reference` alone is never enough.
 #[must_use]
 pub fn matches(order: &Order, invoice_id: &str, invoice: &Invoice) -> bool {
     invoice.invoice_id.as_str() == invoice_id

@@ -18,7 +18,7 @@ use crate::blocking;
 use crate::client::Client;
 use crate::common::{
     ExternalReference, Iban, PaymentId, invalid, lenient, lenient_or_default, null_as_default,
-    require_iban, require_text, text_or_number,
+    require_iban, require_id, text_or_number,
 };
 #[cfg(feature = "tokio")]
 use crate::pages;
@@ -410,8 +410,7 @@ endpoints! {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the id is empty
-    ///   or has a control character;
-    ///   nothing was sent.
+    ///   or blank; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 404 when no such operation is in the
     ///   statement (yet); 400, 403, 406 as the spec lists them.
     /// - [`Error::Transport`](crate::Error::Transport),
@@ -438,11 +437,11 @@ endpoints! {
     pub fn statement_payment(&self, lookup: &PaymentLookup) -> StatementItem {
         match lookup {
             PaymentLookup::Id(id) => {
-                require_text(id.as_str(), "the payment id")?;
+                require_id(id.as_str(), "the payment id")?;
                 ApiRequest::get(STATEMENT_ITEM).query("id", id.as_str())
             }
             PaymentLookup::ExternalReference(reference) => {
-                require_text(reference.as_str(), "the external reference")?;
+                require_id(reference.as_str(), "the external reference")?;
                 ApiRequest::get(STATEMENT_ITEM).query("externalReference", reference.as_str())
             }
         }

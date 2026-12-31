@@ -596,15 +596,15 @@ impl KeyStore {
             let invalid = |why: &str| format!("target {n}: {why}");
             let id = TargetId::parse(&row.id)
                 .filter(|id| map.targets.iter().all(|other| other.target.id() != id))
-                .ok_or_else(|| invalid("the id is not a target id, or appears twice"))?;
+                .ok_or_else(|| invalid("the field \"id\" is not a target id, or appears twice"))?;
             let owner = TargetOwner::parse_stored(&row.owner)
-                .ok_or_else(|| invalid("the owner is not a key in the file"))?;
+                .ok_or_else(|| invalid("the field \"owner\" is not a key in the file"))?;
             match &owner {
                 TargetOwner::Adopted if row.slot => {
                     return Err(invalid("an adopted target has no slot"));
                 }
                 TargetOwner::Key(key) if !map.keys.contains_key(key) || !row.slot => {
-                    return Err(invalid("the owner is not a key in the file"));
+                    return Err(invalid("the field \"owner\" is not a key in the file"));
                 }
                 _ => {}
             }

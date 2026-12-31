@@ -2,6 +2,15 @@
 
 🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/animations/hero-dark.svg">
+    <img src="assets/animations/hero-light.svg" alt="Краб Ферріс і гофер Go перекидають одне одному платіжну картку" width="520">
+  </picture>
+  <br>
+  <sub>Ферріс: Karen Rustad Tölva (CC0); гофер: MariaLetta (CC0) за задумом Renée French (CC BY 4.0). <a href="assets/brand/CREDITS.md">Звідки зображення</a>.</sub>
+</p>
+
 Неофіційний async SDK на Rust для всіх публічних API [monobank](https://monobank.ua). Не
 повʼязаний з monobank / Universal Bank і не схвалений ними.
 

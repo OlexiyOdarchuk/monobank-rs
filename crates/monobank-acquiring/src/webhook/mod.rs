@@ -20,8 +20,10 @@
 //!
 //! - **The webhook, not the redirect, says what happened.** The buyer may never come
 //!   back to `redirectUrl`, and anyone can open it.
-//! - Before acting on a webhook, match its `invoiceId`, amount, currency and
-//!   `reference` to an invoice your app created.
+//! - Before acting on a webhook, match its `invoiceId` to the one your own
+//!   [`create_invoice`](crate::Client::create_invoice) returned and you stored, then the
+//!   amount and the currency. A matching `reference` alone is never enough. The signature shows that the bank sent
+//!   the event, not that it is about your shop.
 //! - Webhooks may come out of order: keep the state with the later
 //!   [`modified_date`](crate::invoice::Invoice::modified_date).
 //! - **Not every expired invoice sends a webhook.** The docs for `invoice/create`

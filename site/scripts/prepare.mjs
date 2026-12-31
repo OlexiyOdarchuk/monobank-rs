@@ -4,12 +4,13 @@
 //    src/assets/brand, and writes the favicon from the courier. The copies are
 //    git-ignored, so the artwork cannot drift from the original and nobody edits a copy
 //    by mistake.
+//    The animations of ../assets/animations go to public/animations the same way.
 // 2. Packs skills/monobank into public/monobank-skill.zip (the "Use with AI" page links it).
 // 3. Scans Rust aliases and writes src/data/ and public/endpoints-rust.json.
 // 4. Writes public/llms.txt, llms-full.txt and llms-small.txt from the English pages.
 // The link-preview pictures (public/og-rust.png, public/og-go.png) are committed: they are
 // rendered by hand with `npm run make-og`, because chats and social networks do not read SVG.
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sites } from '../theme/sites.mjs';
@@ -46,7 +47,15 @@ const pictures = join(site, 'public', 'pictures');
 await mkdir(pictures, { recursive: true });
 await writeFile(join(pictures, 'favicon.svg'), favicon);
 
+// The animations (assets/animations, written by animations/build.mjs) are served as they
+// are, so the page can ask for `#still` and the browser keeps one copy of each file.
+const animations = join(site, '..', 'assets', 'animations');
+const served = join(site, 'public', 'animations');
+await mkdir(served, { recursive: true });
+const moving = (await readdir(animations)).filter((f) => f.endsWith('.svg'));
+for (const name of moving) await copyFile(join(animations, name), join(served, name));
+
 const zipped = await buildSkillZip();
 const endpoints = generateEndpoints();
 const llmsPages = await buildLlms(endpoints);
-console.log(`prepare: copied ${used.length} pictures and wrote the favicon, packed ${zipped} files of the skill, wrote llms.txt from ${llmsPages} pages`);
+console.log(`prepare: copied ${used.length} pictures and ${moving.length} animations and wrote the favicon, packed ${zipped} files of the skill, wrote llms.txt from ${llmsPages} pages`);

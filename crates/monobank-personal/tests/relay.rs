@@ -331,6 +331,673 @@ async fn hops_count_up_and_stop_relaying_at_four() {
     assert_eq!(requests[0].headers["x-mono-relay-hops"], "4");
 }
 
+/// `headers` with the hop count `hops`, as another relay would send it on.
+fn after_hops(headers: &HeaderMap, hops: &str) -> HeaderMap {
+    let mut headers = headers.clone();
+    headers.insert("x-mono-relay-hops", HeaderValue::from_str(hops).unwrap());
+    headers
+}
+
+/// A receiver with one target; `deduper` and `record` are the caller's, as over a store.
+fn relay_over(
+    bank: &MockServer,
+    target: &MockServer,
+    deduper: &Arc<MemoryDeduper>,
+    record: &Arc<MemoryDeduper>,
+) -> Receiver {
+    Receiver::builder()
+        .relay_accounts([ACCOUNT])
+        .key_client(key_client(bank))
+        .deduper(Arc::clone(deduper))
+        .relay_record(Arc::clone(record))
+        .relay_to(target.uri(), Filter::default())
+        .build()
+        .unwrap()
+}
+
+fn store() -> Arc<MemoryDeduper> {
+    Arc::new(MemoryDeduper::new())
+}
+
+/// `handle` with a handler that counts its runs; the event must be answered 200.
+async fn handled(receiver: &Receiver, headers: &HeaderMap, body: &str, runs: &AtomicUsize) {
+    receiver
+        .handle(headers, body.as_bytes(), |_| async {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await
+        .unwrap();
+}
+
+/// An event that was not passed on because of its hop count is passed on when it comes
+/// again with a lower one: once, and the handler does not run for it again.
+#[tokio::test]
+async fn an_event_not_passed_on_for_its_hops_is_passed_on_when_it_comes_with_fewer() {
+    let bank = bank().await;
+    // `{"x":1}`: an event the SDK cannot parse goes the same way.
+    for (n, hops) in ["4", "999999999", "x", ""].into_iter().enumerate() {
+        for body in [
+            body(&format!("tx{n}"), -100),
+            format!(r#"{{"type":"StatementItem","data":{{"account":"{ACCOUNT}","n":{n}}}}}"#),
+        ] {
+            let target = target(200).await;
+            let relay = relay_over(&bank, &target, &store(), &store());
+            let direct = signed(&body);
+            let runs = AtomicUsize::new(0);
+            handled(&relay, &after_hops(&direct, hops), &body, &runs).await;
+            handled(&relay, &after_hops(&direct, hops), &body, &runs).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(posts(&target).await.len(), 0, "{hops:?}");
+
+            for _ in 0..3 {
+                handled(&relay, &after_hops(&direct, "2"), &body, &runs).await;
+            }
+            handled(&relay, &direct, &body, &runs).await;
+            assert_eq!(settled(&relay).await.delivered, 1, "{hops:?} {body}");
+            let relayed = posts(&target).await;
+            assert_eq!(relayed.len(), 1, "{hops:?}");
+            assert_eq!(relayed[0].body, body.as_bytes());
+            assert_eq!(relayed[0].headers["x-mono-relay-hops"], "3");
+            assert_eq!(runs.load(Ordering::SeqCst), 1, "{hops:?}: the handler");
+        }
+    }
+}
+
+/// The same with `receive`, which still calls the second delivery a duplicate.
+#[tokio::test]
+async fn receive_passes_on_an_event_that_comes_again_with_fewer_hops() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let relay = relay_over(&bank, &target, &store(), &store());
+    let body = body("tx1", -100);
+    let direct = signed(&body);
+    let far = after_hops(&direct, "4");
+    let Delivery::New(pending) = relay.receive(&far, body.as_bytes()).await.unwrap() else {
+        panic!("new");
+    };
+    pending.confirm().await;
+    for _ in 0..2 {
+        let again = relay.receive(&direct, body.as_bytes()).await.unwrap();
+        assert!(again.is_duplicate());
+    }
+    assert_eq!(settled(&relay).await.delivered, 1);
+    assert_eq!(posts(&target).await.len(), 1);
+}
+
+/// Many deliveries with a low count at once: one is passed on, and a delivery that finds
+/// another at it is at most asked to come again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deliveries_with_fewer_hops_at_once_pass_the_event_on_once() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let relay = relay_over(&bank, &target, &store(), &store());
+    for n in 0..20 {
+        let body = body(&format!("tx{n}"), -100);
+        let direct = signed(&body);
+        let runs = Arc::new(AtomicUsize::new(0));
+        handled(&relay, &after_hops(&direct, "4"), &body, &runs).await;
+        let mut at_once = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let (relay, direct, body, runs) = (
+                relay.clone(),
+                direct.clone(),
+                body.clone(),
+                Arc::clone(&runs),
+            );
+            at_once.spawn(async move {
+                relay
+                    .handle(&direct, body.as_bytes(), |_| async move {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        Ok::<_, std::convert::Infallible>(())
+                    })
+                    .await
+            });
+        }
+        let answers = at_once.join_all().await;
+        assert!(answers.iter().any(Result::is_ok));
+        for error in answers.into_iter().filter_map(Result::err) {
+            assert!(matches!(error, WebhookError::InProgress), "{error:?}");
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+    for _ in 0..500 {
+        if relay.relay().targets()[0].delivered >= 20 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(posts(&target).await.len(), 20, "one per event");
+}
+
+/// Relays pointed at each other: the event comes back with more hops each time, and what
+/// was passed on once is not passed on again, whatever the count.
+#[tokio::test]
+async fn an_event_that_comes_back_to_the_relay_is_not_passed_on_again() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let relay = relay_over(&bank, &target, &store(), &store());
+    let body = body("tx1", -100);
+    let direct = signed(&body);
+    let runs = AtomicUsize::new(0);
+    for hops in ["0", "2", "4", "1", "4", "0"] {
+        handled(&relay, &after_hops(&direct, hops), &body, &runs).await;
+    }
+    assert_eq!(settled(&relay).await.delivered, 1);
+    assert_eq!(posts(&target).await.len(), 1);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+/// The handler failed the first time: the redelivery is new, runs it, and is passed on;
+/// one more is a duplicate.
+#[tokio::test]
+async fn a_failed_handler_and_a_high_hop_count_still_pass_the_event_on_once() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let relay = relay_over(&bank, &target, &store(), &store());
+    let body = body("tx1", -100);
+    let direct = signed(&body);
+    let far = after_hops(&direct, "4");
+    let failed = relay
+        .handle(&far, body.as_bytes(), |_| async { Err::<(), _>("down") })
+        .await;
+    assert_eq!(failed.unwrap_err().status(), 500);
+    let runs = AtomicUsize::new(0);
+    handled(&relay, &direct, &body, &runs).await;
+    handled(&relay, &direct, &body, &runs).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(settled(&relay).await.delivered, 1);
+    assert_eq!(posts(&target).await.len(), 1);
+}
+
+/// Two instances, or one before and after a restart, over the same stores pass the event
+/// on. With the relay's record in memory only, the second does not know it was held back.
+#[tokio::test]
+async fn what_was_not_passed_on_is_remembered_in_the_relay_record() {
+    let bank = bank().await;
+    let (deduper, record) = (store(), store());
+    for (second_record, delivered) in [(Arc::clone(&record), 1), (store(), 0)] {
+        let target = target(200).await;
+        let first = relay_over(&bank, &target, &deduper, &record);
+        let second = relay_over(&bank, &target, &deduper, &second_record);
+        let body = body(&format!("tx{delivered}"), -100);
+        let direct = signed(&body);
+        let runs = AtomicUsize::new(0);
+        handled(&first, &after_hops(&direct, "4"), &body, &runs).await;
+        handled(&second, &direct, &body, &runs).await;
+        handled(&first, &after_hops(&direct, "5"), &body, &runs).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(posts(&target).await.len(), delivered);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// An ordinary duplicate leaves nothing in the record, and an event with a missing, a
+/// wrong or a foreign signature leaves nothing in any store, whatever its hops.
+#[tokio::test]
+async fn duplicates_and_unsigned_events_leave_no_trace_in_the_record() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let (deduper, record) = (store(), store());
+    let relay = relay_over(&bank, &target, &deduper, &record);
+    let body = body("tx1", -100);
+    let direct = signed(&body);
+    let mut unsigned = direct.clone();
+    unsigned.remove("x-sign");
+    let mut malformed = direct.clone();
+    malformed.insert("x-sign", HeaderValue::from_static("AAAA"));
+    let foreign: Signature = SigningKey::from_slice(&[7; 32])
+        .unwrap()
+        .sign(body.as_bytes());
+    let mut another = direct.clone();
+    another.insert(
+        "x-sign",
+        HeaderValue::from_str(&STANDARD.encode(foreign.to_bytes())).unwrap(),
+    );
+    // The bank's signature, but of another event.
+    let wrong = signed(&self::body("tx9", -100));
+    let refuse_all = async || {
+        for headers in [&unsigned, &malformed, &wrong, &another] {
+            for hops in ["0", "4"] {
+                let headers = after_hops(headers, hops);
+                let error = relay.handle(&headers, body.as_bytes(), ok).await;
+                assert_eq!(error.unwrap_err().status(), 401);
+            }
+        }
+    };
+    refuse_all().await;
+    assert_eq!((deduper.len(), record.len()), (0, 0));
+
+    relay
+        .handle(&after_hops(&direct, "4"), body.as_bytes(), ok)
+        .await
+        .unwrap();
+    let after_first = (deduper.len(), record.len());
+    refuse_all().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(posts(&target).await.len(), 0);
+    assert_eq!((deduper.len(), record.len()), after_first);
+
+    let other = self::body("tx2", -100);
+    let direct = signed(&other);
+    relay.handle(&direct, other.as_bytes(), ok).await.unwrap();
+    let recorded = record.len();
+    relay.handle(&direct, other.as_bytes(), ok).await.unwrap();
+    assert_eq!(record.len(), recorded);
+}
+
+/// One store for the deduper and the record, also with a version from before
+/// `relay-hops|`: what is kept of an event that was not passed on is under a key of its
+/// own, so nobody takes the event for one that was passed on or handled.
+#[tokio::test]
+async fn an_event_not_passed_on_is_never_kept_as_passed_on_or_handled() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let shared = store();
+    let relay = relay_over(&bank, &target, &shared, &shared);
+    let body = body("tx1", -100);
+    let direct = signed(&body);
+    // The handler fails, so the receiver keeps nothing: what stays is the relay's.
+    let failed = relay
+        .handle(&after_hops(&direct, "4"), body.as_bytes(), |_| async {
+            Err::<(), _>("down")
+        })
+        .await;
+    assert_eq!(failed.unwrap_err().status(), 500);
+    assert_eq!(shared.len(), 1);
+    let lease = Duration::from_secs(30);
+    let kept = format!("relay-hops|{ACCOUNT}|tx1");
+    assert_eq!(shared.claim(&kept, lease).await.unwrap(), Claim::Done);
+    // The keys of an event passed on and of one handled, in this version and before it.
+    for prefix in ["relay|", "personal|", ""] {
+        let key = format!("{prefix}{ACCOUNT}|tx1");
+        let Claim::Claimed(token) = shared.claim(&key, lease).await.unwrap() else {
+            panic!("{key} is taken");
+        };
+        shared.release(&key, &token).await.unwrap();
+    }
+    let runs = AtomicUsize::new(0);
+    handled(&relay, &direct, &body, &runs).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(settled(&relay).await.delivered, 1);
+}
+
+/// A record whose store is down.
+struct Down;
+
+impl Deduper for Down {
+    fn claim<'a>(
+        &'a self,
+        _: &'a str,
+        _: Duration,
+    ) -> BoxFuture<'a, monobank_personal::Result<Claim>> {
+        Box::pin(async { Err(Error::Deduper("store down".into())) })
+    }
+
+    fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
+        Box::pin(async { Err(Error::Deduper("store down".into())) })
+    }
+
+    fn release<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a ClaimToken,
+    ) -> BoxFuture<'a, monobank_personal::Result<()>> {
+        Box::pin(async { Err(Error::Deduper("store down".into())) })
+    }
+}
+
+/// A store that can be unreachable for a while, or slow.
+#[derive(Default)]
+struct Flaky {
+    store: MemoryDeduper,
+    down: std::sync::atomic::AtomicBool,
+    /// How long a claim, a confirm and a release take.
+    takes: std::sync::Mutex<[Duration; 3]>,
+}
+
+impl Flaky {
+    fn set_down(&self, down: bool) {
+        self.down.store(down, Ordering::SeqCst);
+    }
+
+    /// Each call takes so many milliseconds.
+    fn set_slow(&self, claim: u64, confirm: u64, release: u64) {
+        *self.takes.lock().unwrap() = [claim, confirm, release].map(Duration::from_millis);
+    }
+
+    /// The store that answers, after the time of call `n`.
+    async fn after(&self, n: usize) -> &dyn Deduper {
+        let takes = self.takes.lock().unwrap().get(n).copied().unwrap();
+        if !takes.is_zero() {
+            tokio::time::sleep(takes).await;
+        }
+        if self.down.load(Ordering::SeqCst) {
+            &Down
+        } else {
+            &self.store
+        }
+    }
+}
+
+impl Deduper for Flaky {
+    fn claim<'a>(
+        &'a self,
+        key: &'a str,
+        lease: Duration,
+    ) -> BoxFuture<'a, monobank_personal::Result<Claim>> {
+        Box::pin(async move { self.after(0).await.claim(key, lease).await })
+    }
+
+    fn confirm<'a>(&'a self, key: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
+        Box::pin(async move { self.after(1).await.confirm(key).await })
+    }
+
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a ClaimToken,
+    ) -> BoxFuture<'a, monobank_personal::Result<()>> {
+        Box::pin(async move { self.after(2).await.release(key, token).await })
+    }
+}
+
+/// What the process did with an event decides when the record is down, whatever the
+/// handler said: one passed on is not asked about again, and one waiting for fewer hops
+/// stays so.
+#[tokio::test]
+async fn what_became_of_an_event_is_known_though_its_handler_failed() {
+    let bank = bank().await;
+    // The hops of the delivery whose handler fails, of one that succeeds (or none), and of
+    // the one that comes while the record is down; how often the target gets the event.
+    for (n, (failed, handled_with, repeat, delivered)) in [
+        ("4", Some("0"), "0", 1),
+        ("0", Some("4"), "0", 1),
+        ("0", None, "0", 1),
+        ("0", None, "4", 1),
+        ("4", None, "4", 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let target = target(200).await;
+        let record = Arc::new(Flaky::default());
+        let relay = Receiver::builder()
+            .relay_accounts([ACCOUNT])
+            .key_client(key_client(&bank))
+            .relay_record(Arc::clone(&record))
+            .relay_to(target.uri(), Filter::default())
+            .build()
+            .unwrap();
+        let body = body(&format!("tx{n}"), -100);
+        let with = |hops: &str| after_hops(&signed(&body), hops);
+        let error = relay
+            .handle(&with(failed), body.as_bytes(), |_| async {
+                Err::<(), _>("down")
+            })
+            .await;
+        assert_eq!(error.unwrap_err().status(), 500, "{n}");
+        let runs = AtomicUsize::new(0);
+        if let Some(hops) = handled_with {
+            handled(&relay, &with(hops), &body, &runs).await;
+        }
+        record.set_down(true);
+        handled(&relay, &with(repeat), &body, &runs).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "{n}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(posts(&target).await.len(), delivered, "{n}");
+    }
+}
+
+/// An event another instance keeps waiting, whose delivery with fewer hops comes while the
+/// shared record cannot be reached: 200, and not passed on, as the docs say. The next one
+/// passes it on.
+#[tokio::test]
+async fn an_event_waiting_elsewhere_is_taken_as_done_while_the_record_is_down() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let (deduper, record) = (store(), Arc::new(Flaky::default()));
+    let instance = || {
+        Receiver::builder()
+            .relay_accounts([ACCOUNT])
+            .key_client(key_client(&bank))
+            .deduper(Arc::clone(&deduper))
+            .relay_record(Arc::clone(&record))
+            .relay_to(target.uri(), Filter::default())
+            .build()
+            .unwrap()
+    };
+    let (here, there) = (instance(), instance());
+    let runs = AtomicUsize::new(0);
+    let body = body("tx1", -100);
+    let direct = signed(&body);
+    handled(&here, &after_hops(&direct, "4"), &body, &runs).await;
+    record.set_down(true);
+    handled(&there, &direct, &body, &runs).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(posts(&target).await.len(), 0);
+    record.set_down(false);
+    handled(&there, &direct, &body, &runs).await;
+    assert_eq!(settled(&there).await.delivered, 1);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+/// A store call before the handler lasts 2 s at most, until 4 s after the arrival or until
+/// those calls have used 2 s, whichever is later (the key is at hand here, so 4 s); the
+/// record's confirm after the event was queued has 1 s at least.
+#[tokio::test]
+async fn a_slow_store_lets_the_handler_run_and_a_hung_one_does_not() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let (deduper, record) = (Arc::new(Flaky::default()), Arc::new(Flaky::default()));
+    let relay = Receiver::builder()
+        .relay_accounts([ACCOUNT])
+        .key_client(key_client(&bank))
+        .deduper(Arc::clone(&deduper))
+        .relay_record(Arc::clone(&record))
+        .relay_to(target.uri(), Filter::default())
+        .build()
+        .unwrap();
+    let done = body("done", -100);
+    // Also brings the bank's key, over a real connection.
+    handled(&relay, &signed(&done), &done, &AtomicUsize::new(0)).await;
+    let known_elsewhere = body("elsewhere", -100);
+    let key = format!("{ACCOUNT}|elsewhere");
+    deduper
+        .store
+        .confirm(&format!("personal|{key}"))
+        .await
+        .unwrap();
+    tokio::time::pause();
+
+    // Answers and how long the handler, or the answer without it, was waited for.
+    let deliver = async |body: &str, hops: &str| {
+        let start = tokio::time::Instant::now();
+        let reached = std::sync::Mutex::new(None);
+        let headers = after_hops(&signed(body), hops);
+        let answer = relay
+            .handle(&headers, body.as_bytes(), |_| async {
+                *reached.lock().unwrap() = Some(start.elapsed());
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await;
+        let reached = *reached.lock().unwrap();
+        let status = answer.err().map_or(200, |error| error.status().as_u16());
+        (status, reached, start.elapsed())
+    };
+    let ms = Duration::from_millis;
+    let near = |time: Duration, want: u64| time >= ms(want) && time < ms(want + 100);
+    let slow = |claim, confirm, release| {
+        deduper.set_slow(claim, confirm, release);
+        record.set_slow(claim, confirm, release);
+    };
+
+    // A repeat of an event this process knows nothing of: the claim, and the look.
+    slow(1_900, 1_900, 1_900);
+    let (status, reached, took) = deliver(&known_elsewhere, "0").await;
+    assert_eq!((status, reached), (200, None));
+    assert!(near(took, 4_000), "{took:?}");
+    // A new event: two claims, and the confirm has 1 s though 0.2 s are left.
+    let (status, reached, _) = deliver(&body("slowest", -100), "0").await;
+    assert_eq!(status, 200);
+    assert!(near(reached.unwrap(), 4_800), "{reached:?}");
+    // One more call than fits before the handler: refused, never 200.
+    let (status, reached, took) = deliver(&body("slowest-noted", -100), "4").await;
+    assert_eq!((status, reached), (503, None));
+    assert!(near(took, 4_000), "{took:?}");
+
+    // A store that always needs 1.1 s does not keep the handler from running.
+    slow(1_100, 1_100, 1_100);
+    for (id, hops) in [("slow", "0"), ("slow-noted", "4")] {
+        let (status, reached, _) = deliver(&body(id, -100), hops).await;
+        assert_eq!(status, 200, "{id}");
+        assert!(near(reached.unwrap(), 3_300), "{id}: {reached:?}");
+    }
+    let lease = Duration::from_secs(30);
+    for entry in [
+        format!("relay|{ACCOUNT}|slow"),
+        format!("relay-hops|{ACCOUNT}|slow-noted"),
+    ] {
+        let kept = record.store.claim(&entry, lease).await.unwrap();
+        assert_eq!(kept, Claim::Done, "{entry}");
+    }
+
+    // A store that hangs, from the first call or from the second.
+    const HANGS: u64 = 3_600_000;
+    slow(HANGS, HANGS, HANGS);
+    let (status, reached, took) = deliver(&body("hung", -100), "0").await;
+    assert_eq!((status, reached), (503, None));
+    assert!(near(took, 2_000), "{took:?}");
+    deduper.set_slow(0, 0, HANGS);
+    for (id, hops) in [("hung-second", "0"), ("hung-note", "4")] {
+        let (status, reached, took) = deliver(&body(id, -100), hops).await;
+        assert_eq!((status, reached), (503, None), "{id}");
+        // The record 2 s, and as long for the deduper to free the event.
+        assert!(near(took, 4_000), "{id}: {took:?}");
+    }
+    // One that hangs once the event is queued is given up, and the handler runs.
+    deduper.set_slow(900, 0, 0);
+    record.set_slow(900, HANGS, 0);
+    let (status, reached, _) = deliver(&body("hangs", -100), "0").await;
+    assert_eq!(status, 200);
+    assert!(near(reached.unwrap(), 3_800), "{reached:?}");
+    // With quick claims it has 2 s.
+    deduper.set_slow(0, 0, 0);
+    record.set_slow(0, 1_900, 0);
+    let (status, reached, _) = deliver(&body("quick", -100), "0").await;
+    assert_eq!(status, 200);
+    assert!(near(reached.unwrap(), 1_900), "{reached:?}");
+    // The confirm of the note counts as one of the calls before the handler.
+    let (status, reached, _) = deliver(&body("noted", -100), "4").await;
+    assert_eq!(status, 200);
+    assert!(near(reached.unwrap(), 1_900), "{reached:?}");
+    record.set_slow(0, HANGS, 0);
+    let (status, reached, took) = deliver(&body("unkept", -100), "4").await;
+    assert_eq!((status, reached), (503, None));
+    assert!(near(took, 2_000), "{took:?}");
+    // After the handler the deduper has 2 s of its own.
+    record.set_slow(900, 0, 0);
+    deduper.set_slow(900, 1_900, 0);
+    let (status, reached, took) = deliver(&body("own-time", -100), "0").await;
+    assert_eq!(status, 200);
+    assert!(near(reached.unwrap(), 1_800), "{reached:?}");
+    assert!(near(took, 3_700), "{took:?}");
+    let handled = format!("personal|{ACCOUNT}|own-time");
+    assert_eq!(
+        deduper.store.claim(&handled, lease).await.unwrap(),
+        Claim::Done
+    );
+}
+
+/// A repeat of an event that is done is answered 200 while the record is down: one passed
+/// on at once, one passed on when it came with fewer hops, and one that another instance
+/// passed on. One that is still to be passed on is 503, and is passed on later.
+#[tokio::test]
+async fn a_repeat_of_a_done_event_is_200_while_the_record_is_down() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let (deduper, record) = (store(), Arc::new(Flaky::default()));
+    let instance = || {
+        Receiver::builder()
+            .relay_accounts([ACCOUNT])
+            .key_client(key_client(&bank))
+            .deduper(Arc::clone(&deduper))
+            .relay_record(Arc::clone(&record))
+            .relay_to(target.uri(), Filter::default())
+            .build()
+            .unwrap()
+    };
+    let (here, there) = (instance(), instance());
+    let runs = AtomicUsize::new(0);
+
+    let at_once = body("at-once", -100);
+    handled(&here, &signed(&at_once), &at_once, &runs).await;
+    let later = body("later", -100);
+    handled(&here, &after_hops(&signed(&later), "4"), &later, &runs).await;
+    handled(&here, &signed(&later), &later, &runs).await;
+    let elsewhere = body("elsewhere", -100);
+    let elsewhere_signed = signed(&elsewhere);
+    handled(
+        &here,
+        &after_hops(&elsewhere_signed, "4"),
+        &elsewhere,
+        &runs,
+    )
+    .await;
+    handled(&there, &elsewhere_signed, &elsewhere, &runs).await;
+    // Here the record says that it was passed on; from then on it is not asked again.
+    handled(&here, &elsewhere_signed, &elsewhere, &runs).await;
+    let waiting = body("waiting", -100);
+    handled(&here, &after_hops(&signed(&waiting), "4"), &waiting, &runs).await;
+
+    record.set_down(true);
+    for body in [&at_once, &later, &elsewhere] {
+        for headers in [signed(body), after_hops(&signed(body), "4")] {
+            handled(&here, &headers, body, &runs).await;
+        }
+    }
+    let error = here
+        .handle(&signed(&waiting), waiting.as_bytes(), ok)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), 503);
+
+    record.set_down(false);
+    handled(&here, &signed(&waiting), &waiting, &runs).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 4, "one run for each event");
+    for _ in 0..500 {
+        if posts(&target).await.len() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(posts(&target).await.len(), 4, "each passed on once");
+}
+
+/// When the record cannot keep that an event was not passed on, the event is refused and
+/// released, as when it cannot record one that is.
+#[tokio::test]
+async fn an_event_over_the_hop_limit_is_503_when_the_record_is_down() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let deduper = store();
+    let relay = Receiver::builder()
+        .relay_accounts([ACCOUNT])
+        .key_client(key_client(&bank))
+        .deduper(Arc::clone(&deduper))
+        .relay_record(Down)
+        .relay_to(target.uri(), Filter::default())
+        .build()
+        .unwrap();
+    let body = body("tx1", -100);
+    let far = after_hops(&signed(&body), "4");
+    let error = relay.handle(&far, body.as_bytes(), ok).await.unwrap_err();
+    assert_eq!(error.status(), 503);
+    assert!(deduper.is_empty(), "released");
+}
+
 #[tokio::test]
 async fn an_old_event_is_answered_200_and_neither_processed_nor_relayed() {
     let bank = bank().await;
