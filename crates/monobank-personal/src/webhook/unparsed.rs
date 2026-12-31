@@ -38,9 +38,11 @@ use sha2::{Digest as _, Sha256};
 #[cfg(feature = "tokio")]
 use monobank_core::report::{KIND_UNPARSED, Report, Shape as FormShape, Undocumented};
 
+use monobank_core::webhook::{REPEATED_KEY, has_repeated_key};
+
 use super::StatementEvent;
 use super::event::{STATEMENT_ITEM, blank_id, hex};
-use super::payment::{Head as Keys, Unique, Whole};
+use super::payment::{Head as Keys, Whole};
 use super::text::body_text;
 use crate::payment::PaymentStatus;
 use crate::prelude::*;
@@ -693,7 +695,9 @@ impl<'de> Visitor<'de> for KeyText {
 fn reason_of(body: &[u8]) -> String {
     let root = body_text(body).and_then(|text| {
         Node::read(&text, 0).map(|root| match &root {
-            Node::Object(_) => find(&root).map(|mismatch| mismatch.reason()),
+            Node::Object(_) => find(&root)
+                .or_else(|| repeated(&root, &Path::root()))
+                .map(|mismatch| mismatch.reason()),
             other => Some(format!("body: expected an object, got {}", other.noun())),
         })
     });
@@ -704,6 +708,8 @@ fn reason_of(body: &[u8]) -> String {
         Some(None) if core::str::from_utf8(body).is_err() => {
             "the body holds bytes that are not UTF-8".to_owned()
         }
+        // Deeper than the tree goes.
+        Some(None) if has_repeated_key(body) => REPEATED_KEY.to_owned(),
         Some(None) => "the body could not be read".to_owned(),
     }
 }
@@ -721,8 +727,9 @@ fn find(root: &Node<'_>) -> Option<Mismatch> {
     }
     #[derive(Deserialize)]
     struct Other {
+        /// What `parse` reads it as, so what fails there fails here.
         #[allow(dead_code, reason = "only decoded, for its errors")]
-        data: Option<Unique>,
+        data: Option<serde_json::Value>,
     }
 
     if Keys::deserialize(De::root(root)).is_ok_and(|keys| keys.is_payment()) {
@@ -745,6 +752,32 @@ fn find(root: &Node<'_>) -> Option<Mismatch> {
         }
     } else {
         Other::deserialize(De::root(root)).err()
+    }
+}
+
+/// The first object of `node`, at `path`, with a key twice. The key may be data: it is not
+/// named.
+fn repeated(node: &Node<'_>, path: &Path) -> Option<Mismatch> {
+    match node {
+        Node::Object(members) => {
+            let mut keys = BTreeSet::new();
+            // Keys that are not Unicode are compared by `has_repeated_key` only.
+            let twice = |key: &Option<Cow<'_, str>>| {
+                key.as_deref()
+                    .is_some_and(|key| !keys.insert(key.to_owned()))
+            };
+            if members.iter().map(|(key, _)| key).any(twice) {
+                return Some(Mismatch::new(What::Repeated("?")).at(path));
+            }
+            members
+                .iter()
+                .find_map(|(key, value)| repeated(value, &path.key(key.as_deref())))
+        }
+        Node::Array(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(at, item)| repeated(item, &path.index(at))),
+        _ => None,
     }
 }
 
@@ -856,6 +889,7 @@ impl Mismatch {
         // A missing or repeated field is named by the struct, so it is a known name;
         // it is added only where the path still names real places.
         let field = |name: &str| match path {
+            "" if !at.open => "body".to_owned(),
             _ if !at.open => path.to_owned(),
             "" => name.to_owned(),
             _ => format!("{path}.{name}"),
@@ -1202,6 +1236,19 @@ mod tests {
     fn reason(body: &str) -> String {
         assert!(super::super::parse(body.as_bytes()).is_err(), "{body}");
         reason_of(body.as_bytes())
+    }
+
+    #[test]
+    fn a_key_twice_below_the_depth_that_is_read_is_said_without_a_path() {
+        let deep = |inner: &str| {
+            let list = format!("{}{inner}{}", "[".repeat(200), "]".repeat(200));
+            item(&format!(r#""new":{list}"#))
+        };
+        assert_eq!(
+            reason(&deep(r#"{"x":1,"x":2}"#)),
+            "the body has a key twice"
+        );
+        assert!(crate::webhook::parse(deep(r#"{"x":1}"#).as_bytes()).is_ok());
     }
 
     #[test]

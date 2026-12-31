@@ -201,9 +201,14 @@ pub mod webhook;
 #[cfg(not(feature = "tokio"))]
 pub mod webhook {
     pub use crate::webhook_body::{DedupKey, InvalidBody};
+    #[doc(hidden)]
+    pub use crate::webhook_body::{REPEATED_KEY, has_repeated_key, refuse_repeated_keys};
 }
 mod webhook_body;
 mod wire;
+#[cfg(feature = "__report-names")]
+#[doc(hidden)]
+pub mod write_answers;
 
 pub use call::{Answer, Call};
 #[doc(hidden)]

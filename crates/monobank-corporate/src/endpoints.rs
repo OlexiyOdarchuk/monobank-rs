@@ -344,7 +344,9 @@ monobank_core::endpoints! {
     /// - [`Error::InsecureUrl`]: the callback is plain `http` to another machine.
     /// - [`Error::Api`]: 400 for permissions outside the company's, repeated, `i` with
     ///   others, `j` without `sendIds` or the reverse, unknown jars or jars of several
-    ///   people; 403 ([`KeyRefused`](crate::KeyRefused)).
+    ///   people; 403 ([`KeyRefused`](crate::KeyRefused)). A 200 with an `errCode` is this
+    ///   error too: the request may exist, and its `tokenRequestId`, if the bank sent it,
+    ///   is only in [`ApiError::body`](crate::ApiError::body), as it opens the access.
     /// - [`Error::ResponseTooLarge`]: an answer past 64 KiB, a 401 too (it is read as
     ///   an expected status, to tell the pending one from the others).
     /// - [`Error::Transport`], [`Error::Decode`]. A decode error, a blank
@@ -481,6 +483,9 @@ monobank_core::endpoints! {
     /// - [`Error::Api`]: 400 `invalid hashType`, `invalid document type`; 403
     ///   ([`KeyRefused`](crate::KeyRefused)). The spec names a `signingPermission` field
     ///   only in an example of a 400, without a schema, and the SDK does not send it.
+    ///   A 200 with an `errCode` is this error too: the request may exist, and its
+    ///   `requestId`, if the bank sent it, is only in
+    ///   [`ApiError::body`](crate::ApiError::body).
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`]. A decode
     ///   error, a blank `requestId` or `deeplink` included, may come after the bank made
     ///   the request.
@@ -822,6 +827,8 @@ pub fn register(
         }
         Ok(status)
     })
+    // The spec: the application was not saved.
+    .with_nothing_done("status", "FAILED")
     .with_model_on::<StatusOnly>(StatusCode::OK))
 }
 
