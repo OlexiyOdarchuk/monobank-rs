@@ -6115,6 +6115,10 @@ async fn no_lock_is_held_while_a_warning_is_logged() {
 
 /// The events logged from now on, on this thread only.
 fn log_lines() -> (Lines, tracing::subscriber::DefaultGuard) {
+    // While there is only one subscriber, an event first logged by a thread without it is
+    // turned off for every thread. A second one, never used, prevents that.
+    static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    SECOND.get_or_init(|| tracing::Dispatch::new(Lines::default()));
     let lines = Lines::default();
     let guard = tracing::subscriber::set_default(lines.clone());
     (lines, guard)

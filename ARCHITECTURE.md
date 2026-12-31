@@ -1958,13 +1958,14 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   receivers of one process follow the same rule: `flock` and `LockFileEx` belong to the
   open file, not to the process. The lock file is 0600, a symlink at it is followed, and it is
   never deleted (a third relay could lock a new file while the second holds the old
-  one). One that can only be read is locked through a read handle; one that is there and
-  cannot be opened is an error; one that cannot be created is one `warn` and a start
+  one). It is opened for reading and writing, else for writing, else for reading; one that is
+  there and cannot be opened is an error; one that cannot be created is one `warn` and a start
   without the lock. Of the errors of `try_lock` only "not supported" is that too:
   `EACCES` is a busy file (SMB on Linux), and any other, such as `EBADF` (NFS, a file
   opened read-only) or `ENOLCK`, stops the start at once. These answers of network file
   systems are from the kernel's code and flock(2), not tried on a real disk. The path is
-  made absolute once, when the receiver is built.
+  made absolute once, when the receiver is built, with `..` kept (after a symlink it is
+  another directory).
   Key and target
   changes are one at a time behind a tokio mutex held over
   the file write, run in a spawned task on the blocking pool so a dropped request

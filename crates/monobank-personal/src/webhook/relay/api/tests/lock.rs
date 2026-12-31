@@ -9,7 +9,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use futures_util::FutureExt as _;
 use monobank_core::Error;
 
-use super::super::lock::{LockError, Patience, StateLock, take, wait, wait_with};
+use super::super::lock::{LockError, Patience, StateLock, open, take, wait, wait_with};
 use super::*;
 use crate::webhook::{Receiver, ReceiverBuilder};
 
@@ -200,6 +200,25 @@ async fn a_relative_path_stays_the_same_file_when_the_working_directory_changes(
     assert_eq!(elsewhere.count(), 0);
 }
 
+/// `link/..` is the parent of what the link points to: simplified, it would be another
+/// directory. (Windows itself simplifies it.)
+#[cfg(unix)]
+#[tokio::test]
+async fn two_dots_after_a_symlink_are_not_simplified() {
+    let beside = temp_file("lock-dots");
+    let dir = beside.parent().unwrap();
+    std::fs::create_dir(dir.join("elsewhere")).unwrap();
+    std::fs::create_dir_all(dir.join("real/sub")).unwrap();
+    std::os::unix::fs::symlink("real/sub", dir.join("link")).unwrap();
+    let mut first = Other::start_in(dir, Path::new("link/../state.json"));
+    let path = dir.join("real/state.json");
+    in_use(builder(&path).build(), &path);
+    first.tell("stop");
+    let last = first.hears();
+    assert_eq!(ids(&builder(&path).build().unwrap()), [last]);
+    assert!(!beside.exists() && !lock_file(&beside).exists());
+}
+
 // ---------------------------------------------------------------- one process
 
 #[tokio::test]
@@ -349,8 +368,7 @@ async fn a_cancelled_wait_leaves_nothing_locked() {
 #[tokio::test(start_paused = true)]
 async fn the_wait_is_30_seconds_with_a_look_every_quarter_and_one_warning() {
     let path = temp_file("lock-30");
-    let lines = Lines::default();
-    let _logs = tracing::subscriber::set_default(lines.clone());
+    let (lines, _logs) = log_lines();
     let first = take(&path).unwrap();
     let begun = Instant::now();
     in_use(builder(&path).build_async().await, &path);
@@ -389,8 +407,7 @@ async fn the_wait_is_30_seconds_with_a_look_every_quarter_and_one_warning() {
 async fn without_locks_in_the_file_system_the_relay_starts_with_one_warning() {
     let unsupported = |_: &File| Err(TryLockError::Error(ErrorKind::Unsupported.into()));
     let path = temp_file("lock-unsupported");
-    let lines = Lines::default();
-    let _logs = tracing::subscriber::set_default(lines.clone());
+    let (lines, _logs) = log_lines();
     let first: StateLock = wait_with(&path, SHORT, unsupported).await.unwrap();
     assert_eq!(lines.0.lock().unwrap().len(), 1);
     // As before there were locks: nothing stops a second one.
@@ -416,8 +433,7 @@ async fn without_locks_in_the_file_system_the_relay_starts_with_one_warning() {
 async fn a_busy_smb_file_is_waited_for_and_the_other_errors_stop_the_start() {
     // SMB on Linux says EACCES for a file another client has locked.
     let path = temp_file("lock-errno");
-    let lines = Lines::default();
-    let _logs = tracing::subscriber::set_default(lines.clone());
+    let (lines, _logs) = log_lines();
     let begun = std::time::Instant::now();
     let busy = |_: &File| Err(TryLockError::Error(io::Error::from_raw_os_error(13)));
     let result = wait_with(&path, SHORT, busy).await;
@@ -534,8 +550,7 @@ async fn a_lock_file_that_cannot_be_created_is_one_warning() {
     std::fs::write(&path, r#"{"version":1,"keys":[]}"#).unwrap();
     set_mode(&path, 0o400);
     set_mode(dir, 0o500);
-    let lines = Lines::default();
-    let logs = tracing::subscriber::set_default(lines.clone());
+    let (lines, logs) = log_lines();
     let built = builder(&path).build_async().await;
     drop(logs);
     set_mode(dir, 0o700);
@@ -545,6 +560,23 @@ async fn a_lock_file_that_cannot_be_created_is_one_warning() {
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert!(logged[0].starts_with("WARN"), "{logged:?}");
     assert!(!logged[0].contains(dir.to_str().unwrap()), "{logged:?}");
+}
+
+/// The widest way comes first: a network file system may ask for more than a local one.
+#[test]
+fn the_lock_file_is_opened_for_reading_and_writing() {
+    use std::io::{Read as _, Seek as _};
+    let lock = lock_file(&temp_file("lock-modes"));
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    for name in ["new", "old"] {
+        let mut file = open(&lock).unwrap().unwrap();
+        file.write_all(name.as_bytes()).unwrap();
+        file.rewind().unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, name);
+    }
+    std::fs::remove_dir_all(lock.parent().unwrap()).unwrap();
 }
 
 #[cfg(unix)]
@@ -560,6 +592,9 @@ async fn a_lock_file_that_can_only_be_read_is_locked_and_one_that_cannot_be_is_a
     let first = builder(&path).build().unwrap();
     in_use(builder(&path).build(), &path);
     drop(first);
+
+    set_mode(&lock, 0o200);
+    drop(builder(&path).build().unwrap());
 
     set_mode(&lock, 0);
     let error = builder(&path).build().unwrap_err();

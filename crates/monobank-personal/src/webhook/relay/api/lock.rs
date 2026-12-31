@@ -140,32 +140,56 @@ fn failed(what: &str, error: &io::Error) -> LockError {
 
 /// Opens the lock file, or creates it readable by its owner only. `None`: it is not
 /// there and cannot be created, so no relay can hold it.
-fn open(path: &Path) -> io::Result<Option<File>> {
+pub(super) fn open(path: &Path) -> io::Result<Option<File>> {
+    if let Some(file) = open_existing(path)? {
+        return Ok(Some(file));
+    }
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(false);
+    options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let error = match options.open(path) {
+    match options.open(path) {
         Ok(file) => {
             restrict(&file);
-            return Ok(Some(file));
+            Ok(Some(file))
         }
-        Err(error) => error,
-    };
-    match error.kind() {
-        // The directory of the state file is not there: its saves will say so.
-        ErrorKind::NotFound => Ok(None),
-        // The system locks a file open for reading only as well.
-        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => match File::open(path) {
-            Ok(file) => Ok(Some(file)),
-            Err(missing) if missing.kind() == ErrorKind::NotFound => Ok(None),
-            Err(_) => Err(error),
-        },
-        _ => Err(error),
+        // Another relay may have created it meanwhile. `NotFound`: the directory of the
+        // state file is not there, as its saves will say.
+        Err(error) if is_denied(&error) || error.kind() == ErrorKind::NotFound => {
+            open_existing(path)
+        }
+        Err(error) => Err(error),
     }
+}
+
+/// Opens the lock file as this user may. Each way is enough for a lock on a local disk;
+/// NFS wants a file opened for writing, so reading only comes last.
+fn open_existing(path: &Path) -> io::Result<Option<File>> {
+    let mut denied = None;
+    for (read, write) in [(true, true), (false, true), (true, false)] {
+        match OpenOptions::new().read(read).write(write).open(path) {
+            Ok(file) => {
+                if write {
+                    restrict(&file);
+                }
+                return Ok(Some(file));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) if is_denied(&error) => denied = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    denied.map_or(Ok(None), Err)
+}
+
+fn is_denied(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+    )
 }
 
 /// Makes the file 0600, whatever the umask or an older mode. The file holds nothing, so
