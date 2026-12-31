@@ -234,7 +234,7 @@ monobank_core::endpoints! {
     pub fn wallet(&self, wallet: &WalletId) -> Vec<WalletCard> {
         let id = wallet.as_str();
         let api = ApiRequest::get(WALLET).query_opt("walletId", (!id.is_empty()).then_some(id));
-        answer::json(api).map(|body: WalletBody| body.wallet)
+        answer::with_list::<WalletBody, WalletCard>(api, "wallet").map(|body| body.wallet)
     }
 
     /// Deletes a saved card.

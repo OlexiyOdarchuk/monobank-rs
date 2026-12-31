@@ -2379,7 +2379,7 @@ monobank_core::endpoints! {
     pub fn fiscal_checks(&self, invoice: &InvoiceId) -> Vec<FiscalCheck> {
         require_id(invoice.as_str(), "the invoice id is empty")?;
         let api = ApiRequest::get(FISCAL_CHECKS).query("invoiceId", invoice.as_str());
-        answer::json(api).map(|body: FiscalChecks| body.checks)
+        answer::with_list::<FiscalChecks, FiscalCheck>(api, "checks").map(|body| body.checks)
     }
 }
 

@@ -270,6 +270,7 @@ monobank_core::endpoints! {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/monopay/pubkey-list")]
     pub fn monopay_keys(&self) -> Vec<MonopayKey> {
-        answer::json(ApiRequest::get(LIST)).map(|body: KeysBody| body.result)
+        answer::with_list::<KeysBody, MonopayKey>(ApiRequest::get(LIST), "result")
+            .map(|body| body.result)
     }
 }

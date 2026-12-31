@@ -13,7 +13,9 @@ use monobank_core::__private::{
     AnyJson, is_probing, leniently, note_misfit, note_missing, note_not_integer, note_not_string,
     note_unknown_unshown,
 };
-use monobank_core::{ApiRequest, Call, DecodeError, Method, StatusCode};
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+use monobank_core::Rows;
+use monobank_core::{ApiRequest, Call, DecodeError, ListOf, Method, StatusCode};
 use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -119,7 +121,34 @@ pub(crate) struct ListBody<T> {
 
 /// A call whose answer is a [`ListBody`].
 pub(crate) fn list<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<Vec<T>> {
-    json(request).map(|body: ListBody<T>| body.list)
+    with_list::<_, T>(request, "list").map(|body: ListBody<T>| body.list)
+}
+
+/// The rows, `T`, of the list `field`. An error of one names it by the bank's ids.
+fn rows_of<T: DeserializeOwned>(field: &'static str) -> [ListOf; 1] {
+    [ListOf::new::<T>(field).with_ids(&["invoiceId", "rrn", "subscriptionId"])]
+}
+
+/// [`json`] of a list of `T` in the answer's `field`. The error names a row that cannot be
+/// read.
+pub(crate) fn with_list<P, T>(request: ApiRequest, field: &'static str) -> Call<P>
+where
+    P: DeserializeOwned + 'static,
+    T: DeserializeOwned,
+{
+    Call::json(request)
+        .naming_rows(rows_of::<T>(field))
+        .map(|Object(answer)| answer)
+}
+
+/// [`with_list`] for a walk: the rows that cannot be read come beside the others.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+pub(crate) fn with_rows<P, T>(request: ApiRequest, field: &'static str) -> Call<Rows<P>>
+where
+    P: DeserializeOwned + 'static,
+    T: DeserializeOwned,
+{
+    Call::json_rows(request, rows_of::<T>(field)).map(|rows| rows.map(|Object(page)| page))
 }
 
 /// An answer whose spec requires no field, but which says something only with one of them.
