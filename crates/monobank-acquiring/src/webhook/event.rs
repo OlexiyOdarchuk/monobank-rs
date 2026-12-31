@@ -10,8 +10,8 @@ use crate::invoice::Invoice;
 use crate::prelude::*;
 
 /// The SHA-256 of a webhook's body, kept in the [`Invoice`] that [`parse`] reads from
-/// it: the dedup key of a webhook without `modifiedDate` needs the bytes as sent, and
-/// only `parse` has them. `None` in an invoice read any other way.
+/// it: the dedup key needs the bytes as sent, and only `parse` has them. `None` in an
+/// invoice read any other way.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BodyDigest(Option<[u8; 32]>);
 
@@ -19,6 +19,21 @@ impl BodyDigest {
     fn of(body: &[u8]) -> Self {
         Self(Some(Sha256::digest(body).into()))
     }
+
+    /// The digest of `body` in lowercase hex.
+    #[cfg(feature = "tokio")]
+    pub(super) fn hex(body: &[u8]) -> String {
+        hex(&Sha256::digest(body))
+    }
+}
+
+fn hex(digest: &[u8]) -> String {
+    let mut text = String::with_capacity(2 * digest.len());
+    for byte in digest {
+        // Writing to a `String` cannot fail.
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 /// Always equal: the digest says which bytes an invoice came from, not what it is, so
@@ -49,40 +64,61 @@ impl Eq for BodyDigest {}
 /// # Ok::<(), monobank_acquiring::webhook::InvalidBody>(())
 /// ```
 ///
+/// A `createdDate` or `modifiedDate` that cannot be read is `None`: an odd date does not
+/// lose an invoice.
+///
 /// # Errors
 ///
-/// [`InvalidBody`] if the body is not JSON of an invoice, or its `invoiceId` is empty.
-/// It never quotes the body.
+/// [`InvalidBody`] if the body is not JSON of an invoice: a field of another type, one
+/// that came twice, or an `invoiceId`, `status`, `amount` or `ccy` that is missing or
+/// empty. It never quotes the body. The bank signed it, so it may be a payment all the
+/// same: keep the body and alert someone, as the [`Receiver`](super::Receiver)'s
+/// `WebhookEvent::Unparsed` asks.
 pub fn parse(body: &[u8]) -> Result<Invoice, InvalidBody> {
+    read_invoice(body)
+}
+
+pub(super) fn read_invoice(body: &[u8]) -> Result<Invoice, InvalidBody> {
     let mut invoice: Invoice = serde_json::from_slice(body).map_err(InvalidBody::json)?;
-    if invoice.invoice_id.as_str().trim().is_empty() {
-        return Err(InvalidBody::new("invoiceId is empty"));
+    match blank(&invoice) {
+        Some("invoiceId") => return Err(InvalidBody::new("invoiceId is empty")),
+        Some(_) => return Err(InvalidBody::new("status is empty")),
+        None => {}
     }
-    // Only when the state has no date to key on: hashing every body would cost a
-    // SHA-256 per webhook for a key that is never used.
-    if invoice.modified_date.is_none() {
-        invoice.body_digest = BodyDigest::of(body);
-    }
+    invoice.body_digest = BodyDigest::of(body);
     Ok(invoice)
 }
 
+/// The field without which this is no state of an invoice, if it is there and says
+/// nothing.
+fn blank(invoice: &Invoice) -> Option<&'static str> {
+    if invoice.invoice_id.as_str().trim().is_empty() {
+        Some("invoiceId")
+    } else if invoice.status.as_str().trim().is_empty() {
+        Some("status")
+    } else {
+        None
+    }
+}
+
+/// [`blank`] of a body that is an invoice otherwise.
+#[cfg(feature = "tokio")]
+pub(super) fn blank_field(body: &[u8]) -> Option<&'static str> {
+    let invoice: Invoice = serde_json::from_slice(body).ok()?;
+    blank(&invoice)
+}
+
 /// The key that tells one state of an invoice from another, so a redelivery of the
-/// same state is filtered and a new state is not.
+/// same state is filtered and a new state is not: `<invoiceId>|<lowercase hex SHA-256 of
+/// the body as it came>`, the bytes whose signature verified, as in go-monobank-sdk.
 ///
-/// `invoiceId|modifiedDate|status|walletData.status|finalAmount|` and then, for each
-/// refund in `cancelList`, `status@modifiedDate,`, sorted. The bank's own advice is to tell
-/// webhooks apart by `invoiceId` and `modifiedDate`, but `modifiedDate` has whole
-/// seconds: `processing` and `success`, or a payment and the saved card's new status,
-/// can share one, and a refund changes `cancelList` and `finalAmount` while the date of
-/// the invoice may stay. A redelivery repeats the whole state, so it repeats the key.
+/// The bank's own advice is to tell webhooks apart by `invoiceId` and `modifiedDate`, but
+/// `modifiedDate` has whole seconds: `processing` and `success`, or a payment and the
+/// saved card's new status, can share one. Any other state has another body, whatever
+/// field it differs in; a redelivery repeats the body byte for byte.
 ///
-/// A webhook without `modifiedDate` is keyed by `invoiceId|sha256:` and the
-/// lowercase hex SHA-256 of its body as it came (the bytes whose signature verified):
-/// a redelivery repeats the body byte for byte, so it repeats the key, and any other
-/// state (another `status`, amount or refund) has another body. Taking `invoiceId`
-/// alone, as go-monobank-sdk does, would drop every later state of the invoice. The
-/// digest is made by [`parse`] (and so by the [`Receiver`](super::Receiver)); an
-/// invoice without `modifiedDate` that did not come through `parse`, such as one from
+/// The digest is made by [`parse`] (and so by the [`Receiver`](super::Receiver)). An
+/// invoice that did not come through `parse`, such as one from
 /// [`Client::invoice_status`](crate::Client::invoice_status) or from your own JSON, has
 /// no key: it is always new and is never recorded.
 ///
@@ -93,42 +129,11 @@ pub fn parse(body: &[u8]) -> Result<Invoice, InvalidBody> {
 impl DedupKey for Invoice {
     fn dedup_key(&self) -> Option<Cow<'_, str>> {
         let id = self.invoice_id.as_str();
+        let digest = self.body_digest.0?;
         if id.is_empty() {
             return None;
         }
-        let Some(modified) = self.modified_date else {
-            let digest = self.body_digest.0?;
-            let mut key = String::with_capacity(id.len() + 8 + 64);
-            key.push_str(id);
-            key.push_str("|sha256:");
-            for byte in digest {
-                // Writing to a `String` cannot fail.
-                let _ = write!(key, "{byte:02x}");
-            }
-            return Some(Cow::Owned(key));
-        };
-        let mut key = String::with_capacity(id.len() + 64);
-        // Writing to a `String` cannot fail.
-        let _ = write!(key, "{id}|{modified}|{}|", self.status);
-        if let Some(wallet) = &self.wallet_data {
-            let _ = write!(key, "{}", wallet.status);
-        }
-        key.push('|');
-        if let Some(final_amount) = self.final_amount {
-            let _ = write!(key, "{final_amount}");
-        }
-        key.push('|');
-        // Sorted: the same refunds listed in another order are the same state.
-        let mut refunds: Vec<String> = self
-            .cancel_list
-            .iter()
-            .map(|refund| format!("{}@{},", refund.status, refund.modified_date))
-            .collect();
-        refunds.sort_unstable();
-        for refund in refunds {
-            key.push_str(&refund);
-        }
-        Some(Cow::Owned(key))
+        Some(Cow::Owned(format!("{id}|{}", hex(&digest))))
     }
 
     /// The invoice id: the states of one invoice are handled in turn.
@@ -156,14 +161,7 @@ mod tests {
         assert_eq!(invoice.invoice_id.as_str(), "p2_9ZgpZVsl3");
         assert_eq!(invoice.status, InvoiceStatus::Created);
         assert_eq!(invoice.cancel_list.len(), 1);
-        assert_eq!(
-            key(PORTAL_BODY).unwrap(),
-            "p2_9ZgpZVsl3|2019-08-24T14:15:22Z|created||4200|processing@2019-08-24T14:15:22Z,"
-        );
-        assert_eq!(
-            key(GO_BODY).unwrap(),
-            "p2_9ZgpZVsl3|2026-12-16T10:01:00Z|success||4200|"
-        );
+        parse(GO_BODY.as_bytes()).unwrap();
     }
 
     #[test]
@@ -190,40 +188,27 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
-        // A redelivery is the same state: the same key.
+        // A redelivery is the same bytes: the same key.
         assert_eq!(success, at("success", ""));
-
-        // The same refunds in another order are the same state.
-        let one = r#"{"status":"success","amount":1,"ccy":980,"createdDate":"2026-12-16T10:00:00Z","modifiedDate":"2026-12-16T10:00:00Z"}"#;
-        let two = r#"{"status":"processing","amount":2,"ccy":980,"createdDate":"2026-12-16T10:00:00Z","modifiedDate":"2026-12-16T10:00:01Z"}"#;
-        assert_eq!(
-            at("success", &format!(r#","cancelList":[{one},{two}]"#)),
-            at("success", &format!(r#","cancelList":[{two},{one}]"#)),
-        );
+        // A field the SDK does not know, or one outside the date and the status, makes
+        // another state all the same.
+        assert_ne!(success, at("success", r#","newField":1"#));
+        assert_ne!(success, at("success", r#","failureReason":"x""#));
     }
 
     #[test]
-    fn no_modified_date_keys_by_the_body() {
-        let success = r#"{"invoiceId":"i","status":"success","amount":1,"ccy":980}"#;
-        let key_of_success = key(success).unwrap();
-        assert!(key_of_success.starts_with("i|sha256:"), "{key_of_success}");
-        assert_eq!(key_of_success.len(), "i|sha256:".len() + 64);
-        assert!(
-            key_of_success["i|sha256:".len()..]
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    fn the_key_is_the_id_and_the_digest_of_the_body() {
+        let body = r#"{"invoiceId":"i","status":"success","amount":1,"ccy":980}"#;
+        // The digest is `sha256sum`'s.
+        assert_eq!(
+            key(body).as_deref(),
+            Some("i|341b992bda59d2be4c159aca96765ee26e19718c195c09c2bf5cd8457fd13498")
         );
-        // A redelivery is the same bytes: the same key.
-        assert_eq!(key(success), Some(key_of_success.clone()));
-        // Another status is another state.
-        let processing = r#"{"invoiceId":"i","status":"processing","amount":1,"ccy":980}"#;
-        assert_ne!(key(processing).unwrap(), key_of_success);
-
         // The same invoice read without `parse` has no body to key on.
-        let invoice: Invoice = serde_json::from_str(success).unwrap();
+        let invoice: Invoice = serde_json::from_str(body).unwrap();
         assert_eq!(invoice.dedup_key(), None);
         // The digest is not part of the invoice's value or of its JSON.
-        let parsed = parse(success.as_bytes()).unwrap();
+        let parsed = parse(body.as_bytes()).unwrap();
         assert_eq!(parsed, invoice);
         assert!(!serde_json::to_string(&parsed).unwrap().contains("digest"));
         assert!(!format!("{parsed:?}").contains("digest"));
@@ -237,6 +222,7 @@ mod tests {
             "[]",
             r#"{"status":"success","amount":1,"ccy":980}"#,
             r#"{"invoiceId":" ","status":"success","amount":1,"ccy":980}"#,
+            r#"{"invoiceId":"i","status":" ","amount":1,"ccy":980}"#,
             r#"{"invoiceId":"i","status":"success","amount":"x","ccy":980}"#,
         ] {
             let err = parse(body.as_bytes()).unwrap_err();

@@ -56,6 +56,9 @@ At each change of status the bank POSTs the invoice, signed, to `webHookUrl`.
 - It answers a repeated delivery of the same state with 200 without calling your code
   again. After anything but 200 the bank sends it again, at most three
   attempts in all.
+- Your code gets a `WebhookEvent`: `Invoice` with the invoice, or `Unparsed` for a signed
+  body the SDK cannot read, such as one without its amount. That one is never a payment:
+  store `body()`, send its `report()` and ask for the invoice's status.
 - Match the invoice to one you created: id, amount, currency and `reference`. The
   signature says the bank sent it, not that it is about your order.
 - Webhooks may come out of order: keep the state with the later `modified_date`.

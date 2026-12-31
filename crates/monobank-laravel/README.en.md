@@ -223,7 +223,10 @@ use monobank_laravel::AcquiringWebhook;
 
 #[listener(queued)]
 pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
-    if event.invoice.status == InvoiceStatus::Success {
+    // `None`: signed, and the SDK could not read it. Never a payment.
+    if let Some(invoice) = event.event.as_invoice()
+        && invoice.status == InvoiceStatus::Success
+    {
         // Find the order by `invoice_id`, check the amount and currency, then mark it
         // paid.
     }
@@ -233,18 +236,19 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
 
 - Before acting on an acquiring webhook, match its `invoiceId`, amount, currency and
   `reference` to an invoice your app created.
-- The bank gets 200 (handled, or a repeat; on the personal and corp-api routes also a
+- The bank gets 200 (handled, or a repeat; on every route but installment's also a
   signed body the SDK could not parse, or on the corp-api route an event type it does not
   know, which listeners get as `WebhookEvent::Unparsed`),
   401 (no signature, or not the bank's; corp-api: a token that is not among yours), 400
-  (acquiring and installment: a signed body that is not the API's event; any route: a
+  (installment: a signed body that is not an order's state; any route: a
   multipart body), 408 (a body that did not arrive whole or was slower than the server's
   `body_timeout`), 413, 503 (on the corp-api route also: no token, a lookup of
   `BusinessWebhookTokens::try_new` that failed, a server clock more than 300 s off the
   bank's, or an unknown signature version), and 500 when a listener returned an error or
   panicked. On a 500 the bank
   sends the event again and all listeners run again, including those that had already
-  succeeded, so make listeners safe to repeat.
+  succeeded, so make listeners safe to repeat. The corp-api route refuses with the JSON the
+  spec suggests, `{"error":"…"}`.
 - A queued listener counts as done once its job is on the queue: a later failure is
   handled by the queue's retries and `failed_jobs`, not by the bank. The job holds the
   event, with its personal data, in the queue store and in `failed_jobs`.

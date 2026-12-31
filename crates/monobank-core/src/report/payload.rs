@@ -80,6 +80,18 @@ impl Via {
         held: None,
     };
 
+    /// This way, held back because the key or secret that the receiver checks with came
+    /// from the application: whoever knows it signs what they like, a test server too, so
+    /// an odd event is not known to be the bank's.
+    #[must_use]
+    pub fn with_key_of_the_app(mut self) -> Self {
+        // A reason of the client's own says more.
+        self.held = self.held.or(Some(
+            "the receiver's secret comes from the application, so the event may not be the bank's",
+        ));
+        self
+    }
+
     /// The way for a client set up with `options` and `proxy`.
     pub(crate) fn of(options: &[&'static str], proxy: Option<reqwest::Proxy>) -> Self {
         let held = if options

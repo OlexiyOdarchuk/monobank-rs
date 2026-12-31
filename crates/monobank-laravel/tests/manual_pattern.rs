@@ -98,9 +98,11 @@ async fn acquiring(
     let receiver = monobank::acquiring::webhook::Receiver::clone(&receiver);
     laravel::task::spawn(async move {
         receiver
-            .handle(&headers, &body, |_invoice| async move {
-                Ok::<_, Infallible>(())
-            })
+            .handle(
+                &headers,
+                &body,
+                |_event| async move { Ok::<_, Infallible>(()) },
+            )
             .await
     })
     .await

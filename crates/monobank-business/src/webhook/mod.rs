@@ -31,6 +31,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,11 +39,14 @@ use hmac::{Hmac, KeyInit as _, Mac as _};
 pub use http::HeaderMap;
 use jiff::Timestamp;
 pub use monobank_core::SignatureError;
+use monobank_core::report::Sighting;
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DedupKey, Deduper, Delivery,
-    InvalidBody, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
+    InvalidBody, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError, WebhookNotice,
 };
-use monobank_core::webhook::{Deliveries, Origin, check_body_size, check_lease, within_limit};
+use monobank_core::webhook::{
+    Deliveries, NoticeHook, Origin, check_body_size, check_lease, within_limit,
+};
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
 use serde_json::value::RawValue;
@@ -133,8 +137,8 @@ impl WebhookEvent {
     }
 }
 
-/// The key under which the receiver's deduper remembers an event, the same as
-/// go-monobank-sdk's, so the two SDKs can share a store:
+/// The key under which the receiver's deduper remembers an event. The receiver puts
+/// `business|` before it, so a store can also hold the events of other APIs:
 ///
 /// - a [`Payment`](WebhookEvent::Payment):
 ///   `<payment.id>|<payment.status>|<payment.reverse>|<X-Bank-Event-Type>`, each part
@@ -403,8 +407,32 @@ type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// What [`ReceiverBuilder::on_rejected`] keeps.
 type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
 
-/// What [`Receiver::new`] keeps of `active_tokens`.
-type TokenSource = Arc<dyn Fn() -> Result<Vec<Secret>, BoxError> + Send + Sync + 'static>;
+/// What a lookup of the active tokens gives.
+type Tokens = Result<Vec<Secret>, BoxError>;
+
+/// What a receiver keeps of `active_tokens`, asynchronous or not.
+type TokenSource =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Tokens> + Send>> + Send + Sync + 'static>;
+
+/// How long a lookup of the active tokens may take, as in go-monobank-sdk: 3 s of the
+/// bank's 15.
+const TOKENS_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What was checked of a delivery before its body: everything but the signature, which
+/// covers the body too. Nothing is taken from it until the signature holds. Hidden: glue
+/// for the hosts that read the body themselves (the Laravel package).
+#[doc(hidden)]
+pub struct CheckedHead {
+    event: String,
+    delivery: String,
+    kind: String,
+    time: String,
+    signature: String,
+    /// `time` as a number.
+    seconds: i64,
+    /// This server's clock when the delivery arrived.
+    arrived: i64,
+}
 
 /// Verifies `POST` deliveries and suppresses redeliveries of each event (see
 /// [`WebhookEvent`]'s dedup key).
@@ -427,22 +455,25 @@ type TokenSource = Arc<dyn Fn() -> Result<Vec<Secret>, BoxError> + Send + Sync +
 /// in the same transaction as any side effects and guard against out-of-order events.
 ///
 /// A delivery is checked in this order, and the first check that fails gives the
-/// answer. corp-api delivers again after a 408 or a 5xx and never after another 4xx,
+/// answer. The ready routes (`into_router`, `into_actix_resource`) check the token and
+/// the form of the headers before they read the body, so a stranger's body is not read at
+/// all; `handle` and `receive` get a body that was read, and look at its size first.
+/// corp-api delivers again after a 408 or a 5xx and never after another 4xx,
 /// so a 401 or a 413 loses that event for good: keep the clock synced and accept each
 /// token for its whole lifetime.
 ///
 /// | Check | Fails with | Status |
 /// |---|---|---|
-/// | (`into_router`, `into_actix_resource` or [`Receiver::refuse_incomplete_body`], while the body is read) The body arrived whole | [`WebhookError::IncompleteBody`] | 408 |
-/// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
 /// | One `Authorization: Bearer <token>` header | [`WebhookError::Signature`] | 401 |
-/// | `active_tokens` gave a token that is not blank | [`WebhookError::TokensUnavailable`] | 503 |
+/// | `active_tokens` answered (within 3 s, if asynchronous) and gave a token that is not blank | [`WebhookError::TokensUnavailable`] | 503 |
 /// | The bearer token is one of them | [`WebhookError::Signature`] | 401 |
 /// | One `X-Bank-Signature-Version` of letters, digits, `.`, `_` or `-` | [`WebhookError::Signature`] | 401 |
 /// | That version is `1`, the only one this SDK knows | [`WebhookError::UnsupportedVersion`] | 503 |
 /// | The other `X-Bank-*` headers are there once and well formed | [`WebhookError::Signature`] | 401 |
+/// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) (first in `handle` and `receive`) | [`WebhookError::TooLarge`] | 413 |
+/// | The body arrived whole (the ready routes, or [`Receiver::refuse_incomplete_body`]) | [`WebhookError::IncompleteBody`] | 408 |
 /// | `X-Bank-Signature` is the HMAC under one of the signing secrets | [`WebhookError::Signature`] | 401 |
-/// | `X-Bank-Timestamp` is within 300 s of this server's clock | [`WebhookError::OutsideWindow`] | 503 |
+/// | `X-Bank-Timestamp`, which that HMAC covers, is within 300 s of this server's clock at the delivery's arrival | [`WebhookError::OutsideWindow`] | 503 |
 /// | No other process is handling the event, and the request did not end, nor a direct call's 3 s, while it waited for this one ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
@@ -451,6 +482,10 @@ type TokenSource = Arc<dyn Fn() -> Result<Vec<Secret>, BoxError> + Send + Sync +
 /// `debug`, and the signature and the body decide. A signed body the SDK cannot read,
 /// or a signed `X-Bank-Event-Type` it does not know, is
 /// [`WebhookEvent::Unparsed`], answered like any event.
+///
+/// The ready routes answer a refusal with the JSON body the spec suggests,
+/// `{"error":"invalid signature"}`: a fixed text per variant ([`refusal`] makes the same
+/// answer for a server of your own).
 ///
 /// Every failure of `handle`, `receive` and `into_router` is logged as a `tracing`
 /// event with its variant and status only (no body, no token, no error text): `debug`
@@ -497,6 +532,7 @@ impl fmt::Debug for Receiver {
             .field("max_body_bytes", &self.inner.max_body)
             .field("body_timeout", &self.inner.body_timeout)
             .field("on_rejected", &self.inner.on_rejected.is_some())
+            .field("on_notice", &self.inner.deliveries.hears_notices())
             .finish_non_exhaustive()
     }
 }
@@ -512,6 +548,7 @@ pub struct ReceiverBuilder {
     max_body: usize,
     body_timeout: Duration,
     on_rejected: Option<RejectionHook>,
+    on_notice: Option<NoticeHook>,
 }
 
 impl fmt::Debug for ReceiverBuilder {
@@ -523,6 +560,7 @@ impl fmt::Debug for ReceiverBuilder {
             .field("max_body_bytes", &self.max_body)
             .field("body_timeout", &self.body_timeout)
             .field("on_rejected", &self.on_rejected.is_some())
+            .field("on_notice", &self.on_notice.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -631,6 +669,18 @@ impl ReceiverBuilder {
         self
     }
 
+    /// Calls `hook` with what the receiver did not refuse a delivery for and that still
+    /// asks for a look: a handled event the deduper could not record
+    /// ([`WebhookNotice::NotRecorded`]), a claim it could not free
+    /// ([`WebhookNotice::NotReleased`]). Unset by default; they are logged either way.
+    ///
+    /// It runs inside the delivery, as [`on_rejected`](Self::on_rejected): keep it quick
+    /// and do not block in it. A panic in it is caught and logged.
+    pub fn on_notice(mut self, hook: impl Fn(&WebhookNotice) + Send + Sync + 'static) -> Self {
+        self.on_notice = Some(Arc::new(hook));
+        self
+    }
+
     /// Finish configuration.
     ///
     /// # Errors
@@ -651,6 +701,8 @@ impl ReceiverBuilder {
                 deliveries: Deliveries::new(
                     self.dedup.unwrap_or_else(|| Arc::new(MemoryDeduper::new())),
                     self.lease,
+                    "business",
+                    self.on_notice,
                 ),
                 handler_timeout: self.handler_timeout,
                 max_body: self.max_body,
@@ -670,7 +722,8 @@ impl Receiver {
     /// lookup can fail; see [`ActiveTokens`]). Accept each token for its full
     /// `expires_in` lifetime, even when another has been issued. A failed lookup or
     /// no token answers 503, so the bank delivers again. Keep this lookup local and
-    /// nonblocking. Keep `tokenSecret` and the bank API token separate from both
+    /// nonblocking; for one that asks a store, use
+    /// [`builder_async`](Self::builder_async). Keep `tokenSecret` and the bank API token separate from both
     /// values.
     ///
     /// # Errors
@@ -688,15 +741,55 @@ impl Receiver {
         signing_secret: Secret,
         active_tokens: impl Fn() -> T + Send + Sync + 'static,
     ) -> ReceiverBuilder {
+        Self::builder_async(signing_secret, move || {
+            std::future::ready(active_tokens().into_tokens())
+        })
+    }
+
+    /// [`builder`](Self::builder) with an asynchronous `active_tokens`, for tokens kept in
+    /// a database or another service. It runs for every delivery that carries a bearer
+    /// token, before anything else is known about it, so keep it cheap. It has 3 s:
+    /// after that the delivery is answered 503 ([`WebhookError::TokensUnavailable`]) and
+    /// the bank sends it again.
+    ///
+    /// ```
+    /// use monobank_business::Secret;
+    /// use monobank_business::webhook::Receiver;
+    ///
+    /// /// The tokens that have not expired, from your store.
+    /// async fn tokens_in_force() -> Result<Vec<Secret>, std::io::Error> {
+    ///     Ok(vec![Secret::new("access token")])
+    /// }
+    ///
+    /// # fn run() -> monobank_business::Result<()> {
+    /// let receiver =
+    ///     Receiver::builder_async(Secret::new("signing secret"), tokens_in_force).build()?;
+    /// # let _ = receiver;
+    /// # Ok(())
+    /// # }
+    /// # run().unwrap();
+    /// ```
+    pub fn builder_async<T, Fut>(
+        signing_secret: Secret,
+        active_tokens: impl Fn() -> Fut + Send + Sync + 'static,
+    ) -> ReceiverBuilder
+    where
+        T: ActiveTokens,
+        Fut: Future<Output = T> + Send + 'static,
+    {
         ReceiverBuilder {
             signing_secrets: vec![signing_secret],
-            active_tokens: Arc::new(move || active_tokens().into_tokens()),
+            active_tokens: Arc::new(move || {
+                let tokens = active_tokens();
+                Box::pin(async move { tokens.await.into_tokens() })
+            }),
             dedup: None,
             lease: DEFAULT_LEASE,
             handler_timeout: Duration::ZERO,
             max_body: DEFAULT_MAX_BODY_BYTES,
             body_timeout: monobank_core::webhook::DEFAULT_BODY_TIMEOUT,
             on_rejected: None,
+            on_notice: None,
         }
     }
 
@@ -725,16 +818,59 @@ impl Receiver {
         Fut: Future<Output = Result<(), E>>,
         E: Into<BoxError>,
     {
+        let origin = self.inner.deliveries.direct();
+        let head = async {
+            check_body_size(body, self.inner.max_body)?;
+            self.head(headers).await
+        }
+        .await
+        .inspect_err(|error| self.rejected(error))?;
         let limit = self.inner.handler_timeout;
         let handler = |event| within_limit(limit, handler, event);
-        self.run(headers, body, self.inner.deliveries.direct(), handler)
-            .await
+        self.run(&head, headers, body, origin, handler).await
     }
 
-    /// [`handle`](Self::handle) for a delivery from `origin`, with a handler that keeps
-    /// the time limit itself.
+    /// The checks before the body, reported as the failures of [`handle`](Self::handle).
+    /// Hidden: for a host that reads the body itself and wants it unread until these
+    /// pass, as the ready routes do. Then [`__handle_checked`](Self::__handle_checked).
+    ///
+    /// # Errors
+    /// The rows of [`Receiver`]'s table above the body's.
+    #[doc(hidden)]
+    pub async fn __check_head(&self, headers: &HeaderMap) -> Result<CheckedHead, WebhookError> {
+        self.head(headers)
+            .await
+            .inspect_err(|error| self.rejected(error))
+    }
+
+    /// The rest of [`handle`](Self::handle) after [`__check_head`](Self::__check_head).
+    ///
+    /// # Errors
+    /// As `handle`.
+    #[doc(hidden)]
+    pub async fn __handle_checked<F, Fut, E>(
+        &self,
+        head: &CheckedHead,
+        headers: &HeaderMap,
+        body: &[u8],
+        handler: F,
+    ) -> Result<(), WebhookError>
+    where
+        F: FnOnce(WebhookEvent) -> Fut,
+        Fut: Future<Output = Result<(), E>>,
+        E: Into<BoxError>,
+    {
+        let limit = self.inner.handler_timeout;
+        let handler = |event| within_limit(limit, handler, event);
+        let origin = self.inner.deliveries.direct();
+        self.run(head, headers, body, origin, handler).await
+    }
+
+    /// [`handle`](Self::handle) after the checks of the headers, for a delivery from
+    /// `origin`, with a handler that keeps the time limit itself.
     async fn run<F, Fut, E>(
         &self,
+        head: &CheckedHead,
         headers: &HeaderMap,
         body: &[u8],
         origin: Origin,
@@ -746,7 +882,8 @@ impl Receiver {
         E: Into<BoxError>,
     {
         let result = async {
-            let event = self.verify(headers, body, Timestamp::now().as_second())?;
+            let (event, seen) = self.signed_event(head, headers, body)?;
+            let origin = origin.with_sighting(seen);
             self.inner.deliveries.handle(event, origin, handler).await
         }
         .await;
@@ -754,7 +891,9 @@ impl Receiver {
     }
 
     /// Verify and claim. Call [`Pending::confirm`] after durable storage or
-    /// [`Pending::release`] on failure. A dropped claim expires after the lease.
+    /// [`Pending::release`] on failure. A dropped claim expires after the lease. What the SDK
+    /// could not read, or did not know, is reported by `confirm` ([`monobank_core::report`]),
+    /// so an unreadable event you always release is never reported.
     ///
     /// While a [`Pending`] lives, other deliveries of the event, and other states of the payment,
     /// wait for it, a direct call 3 s at most, and are then answered 503:
@@ -779,7 +918,10 @@ impl Receiver {
     ) -> Result<Delivery<Pending<WebhookEvent>>, WebhookError> {
         let origin = self.inner.deliveries.direct();
         let result = async {
-            let event = self.verify(headers, body, Timestamp::now().as_second())?;
+            check_body_size(body, self.inner.max_body)?;
+            let head = self.head(headers).await?;
+            let (event, seen) = self.signed_event(&head, headers, body)?;
+            let origin = origin.with_sighting(seen);
             self.inner.deliveries.receive(event, origin).await
         }
         .await;
@@ -898,12 +1040,12 @@ impl Receiver {
         }
     }
 
-    /// [`verify`](Self::verify) for the fuzz targets (`fuzz/`, plans/fuzz.md): the
-    /// check of a delivery without I/O, `now` in unix seconds.
+    /// The check of a delivery for the fuzz targets (`fuzz/`, plans/fuzz.md), without
+    /// I/O, `now` in unix seconds.
     ///
     /// # Errors
     ///
-    /// As `verify`.
+    /// As [`receive`](Self::receive), without the deduper's.
     #[cfg(fuzzing)]
     #[doc(hidden)]
     pub fn __fuzz_verify(
@@ -915,8 +1057,9 @@ impl Receiver {
         self.verify(headers, body, now)
     }
 
-    /// Everything but the deduper, in the order of [`Receiver`]'s table (that of
-    /// go-monobank-sdk's handler, so both SDKs give one delivery the same answer).
+    /// Everything but the deduper, at `now`, for a token source that does no I/O: the
+    /// fuzz targets and the unit tests.
+    #[cfg(any(test, fuzzing))]
     fn verify(
         &self,
         headers: &HeaderMap,
@@ -924,62 +1067,68 @@ impl Receiver {
         now: i64,
     ) -> Result<WebhookEvent, WebhookError> {
         check_body_size(body, self.inner.max_body)?;
-        let header = |name: &'static str| single(headers, name);
-        let token = bearer(header("authorization")?).ok_or(SignatureError::Malformed)?;
-        check_token((self.inner.active_tokens)(), token)?;
-        if !is_json_media(headers) {
-            tracing::debug!(
-                "monobank: a business webhook came without one Content-Type: application/json; \
-                 it is not refused for it"
-            );
-        }
-        // The version first: another version may change the form of the other headers.
-        let version = header("x-bank-signature-version")?;
-        if !is_version(version) {
-            return Err(SignatureError::Malformed.into());
-        }
-        if version != "1" {
-            return Err(WebhookError::UnsupportedVersion);
-        }
-        let event = header("x-bank-event-id")?;
-        let delivery = header("x-bank-delivery-id")?;
-        let kind = header("x-bank-event-type")?;
-        let time = header("x-bank-timestamp")?;
-        let signature = header("x-bank-signature")?;
-        if [event, delivery]
-            .iter()
-            .any(|id| id.len() != 36 || uuid::Uuid::try_parse(id).is_err())
-            || !valid_payment_type(kind)
-            || !time.bytes().all(|b| b.is_ascii_digit())
-        {
-            return Err(SignatureError::Malformed.into());
-        }
-        let seconds = time.parse::<i64>().map_err(|_| SignatureError::Malformed)?;
+        let bearer = bearer_of(headers)?;
+        let mut lookup = (self.inner.active_tokens)();
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let tokens = match lookup.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(tokens) => tokens,
+            std::task::Poll::Pending => return Err(WebhookError::TokensUnavailable(None)),
+        };
+        let head = check_head(headers, bearer, tokens, now)?;
+        let (event, _not_answered) = self.signed_event(&head, headers, body)?;
+        Ok(event)
+    }
+
+    /// The checks that need no body, in the order of [`Receiver`]'s table. The arrival is
+    /// noted here for the check of the time, so a body that comes slowly does not make a
+    /// delivery late.
+    async fn head(&self, headers: &HeaderMap) -> Result<CheckedHead, WebhookError> {
+        let now = Timestamp::now().as_second();
+        let bearer = bearer_of(headers)?;
+        let lookup = (self.inner.active_tokens)();
+        let tokens = monobank_core::webhook::__body::within_timeout(TOKENS_TIMEOUT, lookup)
+            .await
+            .unwrap_or_else(|_| Err("the token lookup did not answer within 3 seconds".into()));
+        check_head(headers, bearer, tokens, now)
+    }
+
+    /// The event of a delivery whose headers were checked: the signature first, then the
+    /// time it covers, then what the body holds. And what in it is to be reported once the
+    /// bank is answered (`monobank_core::report`: names and JSON types only): that the SDK
+    /// cannot read it, or a value it does not know.
+    fn signed_event(
+        &self,
+        head: &CheckedHead,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> Result<(WebhookEvent, Option<Sighting>), WebhookError> {
+        check_body_size(body, self.inner.max_body)?;
+        let CheckedHead {
+            event,
+            delivery,
+            kind,
+            time,
+            signature,
+            seconds,
+            arrived,
+        } = head;
         verify_signature(
             &self.inner.signing_secrets,
             [time, event, delivery, kind],
             body,
             signature,
         )?;
-        // After the MAC: a 503 asks the bank to deliver again, which only makes sense
-        // for a delivery it signed.
-        let behind = i128::from(now) - i128::from(seconds);
-        if behind.unsigned_abs() > 300 {
-            let seconds_behind =
-                i64::try_from(behind).unwrap_or(if behind < 0 { i64::MIN } else { i64::MAX });
-            return Err(WebhookError::OutsideWindow { seconds_behind });
-        }
-        let timestamp = Timestamp::from_second(seconds).map_err(|_| SignatureError::Malformed)?;
+        // Not earlier: an unsigned time proves nothing, and 503 asks for a repeat, which
+        // only makes sense for the bank's own delivery.
+        let timestamp = check_time(*seconds, *arrived)?;
         // Signed by the bank from here on: whatever the body holds, it is delivered.
         // An event type the spec does not list is not read as a payment: what it means
         // for the company is not known. An empty id or status would make a dedup key
         // that every such payment shares.
-        let kind = EventType::from(kind);
-        let payment = match kind {
-            EventType::Unknown(_) => None,
+        let kind = EventType::from(kind.as_str());
+        let (payment, seen) = match kind {
+            EventType::Unknown(_) => (None, None),
             _ => {
-                // What the SDK cannot read, or reads with a value it does not know, is
-                // reported (`monobank_core::report`: names and JSON types only).
                 let watch = monobank_core::report::DecodeWatch::start();
                 let parsed = serde_json::from_slice::<Payload>(body);
                 let unknown = watch.saw_unknown();
@@ -991,47 +1140,55 @@ impl Receiver {
                         !payment.id.as_str().trim().is_empty()
                             && !payment.status.as_str().trim().is_empty()
                     });
-                let failed = payment
-                    .is_none()
-                    .then_some(monobank_core::report::Action::Answered200ToOnUnparsed);
-                // No client of its own: a receiver checks a token, so reports go direct.
-                monobank_core::report::webhook::<Reported>(
-                    "webhook:business",
-                    &monobank_core::report::Via::DIRECT,
-                    headers,
-                    body,
-                    200,
-                    failed,
-                    unknown,
-                );
-                payment
+                const WHERE: &str = "webhook:business";
+                let via = &report_via();
+                let seen = if payment.is_some() {
+                    Sighting::read::<Reported>(WHERE, via, headers, body, unknown)
+                } else {
+                    Some(Sighting::unread::<Reported>(WHERE, via, headers, body))
+                };
+                (payment, seen)
             }
         };
-        Ok(match payment {
+        let event = match payment {
             Some(payment) => WebhookEvent::Payment(PaymentEvent {
-                event_id: event.into(),
-                delivery_id: delivery.into(),
+                event_id: event.as_str().into(),
+                delivery_id: delivery.as_str().into(),
                 kind,
                 timestamp,
                 payment,
             }),
             None => WebhookEvent::Unparsed(UnparsedEvent::new(
                 body,
-                event.into(),
-                delivery.into(),
+                event.as_str().into(),
+                delivery.as_str().into(),
                 kind,
                 timestamp,
             )),
-        })
+        };
+        Ok((event, seen))
     }
 
-    /// Runs [`handle`](Self::handle) on a delivery whose body was read, detached from
-    /// the request (see `run_detached`): for the axum router and the actix-web
+    /// [`__check_head`](Self::__check_head) in a task of its own: a panic in
+    /// `active_tokens` is answered 500 and reported, as one in a deduper is.
+    #[cfg(any(feature = "axum", feature = "actix-web"))]
+    async fn check_head_detached(&self, headers: &HeaderMap) -> Result<CheckedHead, WebhookError> {
+        let receiver = self.clone();
+        let headers = headers.clone();
+        tokio::spawn(async move { receiver.head(&headers).await })
+            .await
+            .unwrap_or_else(|error| Err(WebhookError::handler(error)))
+            .inspect_err(|error| self.rejected(error))
+    }
+
+    /// Runs the rest of [`handle`](Self::handle) on a delivery whose headers were checked
+    /// and whose body was read, detached from the request (see `run_detached`): for the axum router and the actix-web
     /// resource. `handle` reports its own failures; a panic outside the handler is
     /// reported here, and its claim runs out with the lease.
     #[cfg(any(feature = "axum", feature = "actix-web"))]
     async fn deliver<B, F, Fut, E>(
         self,
+        head: CheckedHead,
         headers: HeaderMap,
         body: B,
         handler: F,
@@ -1046,7 +1203,8 @@ impl Receiver {
         let limit = self.inner.handler_timeout;
         let handler = move |event| within_limit(limit, handler, event);
         let run = move |handler, origin| async move {
-            self.run(&headers, body.as_ref(), origin, handler).await
+            self.run(&head, &headers, body.as_ref(), origin, handler)
+                .await
         };
         let outcome =
             monobank_core::webhook::run_detached(&reporter.inner.deliveries, handler, run).await;
@@ -1057,9 +1215,11 @@ impl Receiver {
     }
 
     /// Mount at the registered hook URL: POST runs [`handle`](Self::handle) with
-    /// `handler`; other methods get 405. Bodies over
-    /// [`max_body_bytes`](ReceiverBuilder::max_body_bytes) are refused with 413 while
-    /// they are read, and a body that does not arrive whole is answered 408, which the
+    /// `handler`; other methods get 405 with `Allow: POST`. A refusal has a JSON body,
+    /// `{"error":"..."}`. The token and the form of the headers are checked before the body
+    /// is read. Bodies over [`max_body_bytes`](ReceiverBuilder::max_body_bytes) are
+    /// refused with 413 while they are read (by their `Content-Length` before any of it),
+    /// and a body that does not arrive whole is answered 408, which the
     /// bank retries (axum's own answer, 400, it would not). Both are logged and given
     /// to [`on_rejected`](ReceiverBuilder::on_rejected) like any failure.
     ///
@@ -1084,10 +1244,9 @@ impl Receiver {
         Fut: Future<Output = Result<(), E>> + Send + 'static,
         E: Into<BoxError> + Send + 'static,
     {
+        use axum::body::Body;
         use axum::extract::DefaultBodyLimit;
-        use axum::response::IntoResponse as _;
         use axum::routing::post;
-        use http::StatusCode;
         use monobank_core::webhook::__body::{BodyError, read_axum};
 
         let limit = self.inner.max_body;
@@ -1095,26 +1254,115 @@ impl Receiver {
             let receiver = self.clone();
             let handler = handler.clone();
             async move {
-                let body = match read_axum(request, receiver.inner.body_timeout).await {
-                    Ok(body) => body,
-                    // Refused before `handle` sees it, so reported here.
-                    Err(BodyError::TooLarge) => {
-                        return receiver.refuse_too_large().into_response();
-                    }
-                    Err(BodyError::Incomplete) => {
-                        return receiver.refuse_incomplete_body().into_response();
-                    }
-                };
-                match receiver.deliver(headers, body, handler).await {
-                    Ok(()) => StatusCode::OK.into_response(),
-                    Err(error) => error.into_response(),
+                let done = async {
+                    let head = receiver.check_head_detached(&headers).await?;
+                    let timeout = receiver.inner.body_timeout;
+                    let body = match read_axum(request, limit, timeout).await {
+                        Ok(body) => body,
+                        // Refused before the rest of `handle` sees it, so reported here.
+                        Err(BodyError::TooLarge) => return Err(receiver.refuse_too_large()),
+                        Err(BodyError::Incomplete) => {
+                            return Err(receiver.refuse_incomplete_body());
+                        }
+                    };
+                    receiver.deliver(head, headers, body, handler).await
                 }
+                .await;
+                token::answered(done).map(Body::from)
             }
         };
+        let not_allowed = || async { token::method_not_allowed().map(Body::from) };
         axum::Router::new()
-            .route("/", post(endpoint))
+            .route("/", post(endpoint).fallback(not_allowed))
             .layer(DefaultBodyLimit::max(limit))
     }
+}
+
+/// The answer to a refused delivery: [`WebhookError::status`] and the JSON body the spec
+/// suggests, `{"error":"..."}` and a line feed, with a fixed text per variant, so nothing
+/// from the request goes back. The ready routes send it; use it in a server of your own.
+///
+/// ```
+/// use monobank_business::webhook::{WebhookError, refusal};
+///
+/// let answer = refusal(&WebhookError::IncompleteBody);
+/// assert_eq!(answer.status(), 408);
+/// assert_eq!(answer.headers()["content-type"], "application/json");
+/// ```
+#[must_use = "it is the answer to send"]
+pub fn refusal(error: &WebhookError) -> http::Response<Vec<u8>> {
+    token::json_refusal(error.status(), error.public_text())
+}
+
+/// How the reports of deliveries leave: held back, since the signing secret is the
+/// application's and not a key of the bank's.
+fn report_via() -> monobank_core::report::Via {
+    monobank_core::report::Via::DIRECT.with_key_of_the_app()
+}
+
+/// The bearer token of a delivery.
+fn bearer_of(headers: &HeaderMap) -> Result<&str, SignatureError> {
+    bearer(single(headers, "authorization")?).ok_or(SignatureError::Malformed)
+}
+
+/// Checks the token and the headers of a delivery against `tokens` and `now`.
+fn check_head(
+    headers: &HeaderMap,
+    bearer: &str,
+    tokens: Tokens,
+    now: i64,
+) -> Result<CheckedHead, WebhookError> {
+    let header = |name: &'static str| single(headers, name);
+    check_token(tokens, bearer)?;
+    if !is_json_media(headers) {
+        tracing::debug!(
+            "monobank: a business webhook came without one Content-Type: application/json; \
+             it is not refused for it"
+        );
+    }
+    // The version first: another version may change the form of the other headers.
+    let version = header("x-bank-signature-version")?;
+    if !is_version(version) {
+        return Err(SignatureError::Malformed.into());
+    }
+    if version != "1" {
+        return Err(WebhookError::UnsupportedVersion);
+    }
+    let event = header("x-bank-event-id")?;
+    let delivery = header("x-bank-delivery-id")?;
+    let kind = header("x-bank-event-type")?;
+    let time = header("x-bank-timestamp")?;
+    let signature = header("x-bank-signature")?;
+    if [event, delivery]
+        .iter()
+        .any(|id| id.len() != 36 || uuid::Uuid::try_parse(id).is_err())
+        || !valid_payment_type(kind)
+        || !time.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(SignatureError::Malformed.into());
+    }
+    signature_tag(signature)?;
+    let seconds = time.parse::<i64>().map_err(|_| SignatureError::Malformed)?;
+    Ok(CheckedHead {
+        event: event.to_owned(),
+        delivery: delivery.to_owned(),
+        kind: kind.to_owned(),
+        time: time.to_owned(),
+        signature: signature.to_owned(),
+        seconds,
+        arrived: now,
+    })
+}
+
+/// The signed time of a delivery that arrived at `arrived`, if it is within 300 s of it.
+fn check_time(seconds: i64, arrived: i64) -> Result<Timestamp, WebhookError> {
+    let behind = i128::from(arrived) - i128::from(seconds);
+    if behind.unsigned_abs() > 300 {
+        let seconds_behind =
+            i64::try_from(behind).unwrap_or(if behind < 0 { i64::MIN } else { i64::MAX });
+        return Err(WebhookError::OutsideWindow { seconds_behind });
+    }
+    Timestamp::from_second(seconds).map_err(|_| SignatureError::Malformed.into())
 }
 
 /// Whether the request has one `Content-Type` of `application/json`, with any
@@ -1152,7 +1400,7 @@ fn single<'h>(headers: &'h HeaderMap, name: &'static str) -> Result<&'h str, Sig
 /// lookup failed or gave no token that is not blank, a signature error when the
 /// token is not among them. Every token is compared, by its SHA-256 digest, so the
 /// time taken does not depend on which one matched or on their lengths.
-fn check_token(tokens: Result<Vec<Secret>, BoxError>, bearer: &str) -> Result<(), WebhookError> {
+fn check_token(tokens: Tokens, bearer: &str) -> Result<(), WebhookError> {
     let tokens = tokens.map_err(|error| WebhookError::TokensUnavailable(Some(error)))?;
     let digest = Sha256::digest(bearer.as_bytes());
     let mut any = false;
@@ -1203,18 +1451,7 @@ fn verify_signature(
     body: &[u8],
     signature: &str,
 ) -> Result<(), SignatureError> {
-    if signature.len() != 64
-        || !signature
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return Err(SignatureError::Malformed);
-    }
-    let mut tag = [0u8; 32];
-    for (byte, pair) in tag.iter_mut().zip(signature.as_bytes().as_chunks::<2>().0) {
-        let hex = std::str::from_utf8(pair).map_err(|_| SignatureError::Malformed)?;
-        *byte = u8::from_str_radix(hex, 16).map_err(|_| SignatureError::Malformed)?;
-    }
+    let tag = signature_tag(signature)?;
     let mut matched = subtle::Choice::from(0);
     for key in keys {
         let mut mac = Hmac::<Sha256>::new_from_slice(key.expose_secret().as_bytes())
@@ -1231,4 +1468,21 @@ fn verify_signature(
     } else {
         Err(SignatureError::Mismatch)
     }
+}
+
+/// `X-Bank-Signature`: 64 lowercase hexadecimal digits.
+fn signature_tag(signature: &str) -> Result<[u8; 32], SignatureError> {
+    if signature.len() != 64
+        || !signature
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(SignatureError::Malformed);
+    }
+    let mut tag = [0u8; 32];
+    for (byte, pair) in tag.iter_mut().zip(signature.as_bytes().as_chunks::<2>().0) {
+        let hex = std::str::from_utf8(pair).map_err(|_| SignatureError::Malformed)?;
+        *byte = u8::from_str_radix(hex, 16).map_err(|_| SignatureError::Malformed)?;
+    }
+    Ok(tag)
 }

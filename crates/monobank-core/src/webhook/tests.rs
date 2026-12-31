@@ -1157,7 +1157,7 @@ fn only_what_needs_a_look_is_logged_as_a_warning() {
 }
 
 fn deliveries(dedup: impl Deduper + 'static) -> Deliveries {
-    Deliveries::new(Arc::new(dedup), LEASE)
+    Deliveries::new(Arc::new(dedup), LEASE, "test", None)
 }
 
 /// An event that is a state of an object.
@@ -1490,4 +1490,98 @@ async fn a_store_that_hangs_fails_the_free_functions_too() {
     let result = claim(&Silent, Event(Some("tx1")), LEASE).await;
     assert!(matches!(result, Err(WebhookError::Deduper(_))));
     assert_eq!(start.elapsed().as_secs(), 2);
+}
+
+/// An origin with something to report, and the answer its report names: `None` once the
+/// report was dropped without one.
+fn watched(d: &Deliveries) -> (Origin, impl FnOnce() -> Option<u16>) {
+    let (send, answers) = std::sync::mpsc::channel();
+    let seen = crate::report::Sighting::new(move |status| send.send(status).unwrap());
+    let origin = d.direct().with_sighting(Some(seen));
+    let given = move || match answers.recv_timeout(Duration::from_secs(5)) {
+        Ok(status) => Some(status),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the report is still kept"),
+    };
+    (origin, given)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_names_the_answer_of_the_handler() {
+    let d = deliveries(MemoryDeduper::new());
+    // With and without a key.
+    for key in [Some("tx"), None] {
+        let (origin, given) = watched(&d);
+        let failed = d.handle(Event(key), origin, |_| async { Err("no") }).await;
+        assert_eq!(failed.unwrap_err().status(), 500);
+        assert_eq!(given(), Some(500), "{key:?}");
+
+        let (origin, given) = watched(&d);
+        let ok = |_| async { Ok::<_, String>(()) };
+        d.handle(Event(key), origin, ok).await.unwrap();
+        assert_eq!(given(), Some(200), "{key:?}");
+    }
+    // A repeat: 200, but no handler ran.
+    let (origin, given) = watched(&d);
+    let never = |_| async { Err("a repeat") };
+    d.handle(Event(Some("tx")), origin, never).await.unwrap();
+    assert_eq!(given(), None);
+    // The store is down: 503.
+    let broken = deliveries(Broken);
+    let (origin, given) = watched(&broken);
+    let refused = broken.handle(Event(Some("tx")), origin, never).await;
+    assert_eq!(refused.unwrap_err().status(), 503);
+    assert_eq!(given(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_that_did_not_finish_leaves_no_report() {
+    let d = deliveries(MemoryDeduper::new());
+    let (origin, given) = watched(&d);
+    let hangs = |_| std::future::pending::<Result<(), String>>();
+    let cut = d.handle(Event(Some("cut")), origin, hangs);
+    assert!(tokio::time::timeout(LEASE / 2, cut).await.is_err());
+    assert_eq!(given(), None);
+
+    let (origin, given) = watched(&d);
+    let deliveries = d.clone();
+    let panics = async move {
+        let handler = |_| async { panic!("in the handler") };
+        deliveries
+            .handle::<_, _, _, String>(Event(Some("panic")), origin, handler)
+            .await
+    };
+    assert!(tokio::spawn(panics).await.unwrap_err().is_panic());
+    assert_eq!(given(), None);
+}
+
+/// The app answers what it gets from `receive`: only `confirm` tells how.
+#[tokio::test(start_paused = true)]
+async fn of_a_pending_event_only_a_confirmed_one_is_reported() {
+    let d = deliveries(MemoryDeduper::new());
+    let receive = async |key: &'static str| {
+        let (origin, given) = watched(&d);
+        let delivery = d.receive(Event(Some(key)), origin).await.unwrap();
+        (delivery.into_new().unwrap(), given)
+    };
+    let (pending, given) = receive("confirmed").await;
+    pending.confirm().await;
+    assert_eq!(given(), Some(200));
+
+    let (pending, given) = receive("released").await;
+    pending.release().await.unwrap();
+    assert_eq!(given(), None);
+
+    let (pending, given) = receive("dropped").await;
+    drop(pending);
+    assert_eq!(given(), None);
+
+    let (pending, given) = receive("opened").await;
+    let _ = pending.into_event();
+    assert_eq!(given(), None);
+
+    let (pending, given) = receive("handled").await;
+    let failed = pending.handle(|_| async { Err("no") }).await;
+    assert_eq!(failed.unwrap_err().status(), 500);
+    assert_eq!(given(), Some(500));
 }

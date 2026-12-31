@@ -58,7 +58,8 @@ The receiver already has the shared secret. It can check the signature without a
 ## Corporate
 
 The company's webhook is signed like the personal one, with the bank's key of
-`/bank/sync`, and its receiver is the same type: the personal signer signs it. The bank's
+`/bank/sync`, and its receiver is the same type, built with `.corporate()`: the personal
+signer signs it. The bank's
 test POST when the webhook is set has no body, and the receiver answers it 200 without
 the handler.
 

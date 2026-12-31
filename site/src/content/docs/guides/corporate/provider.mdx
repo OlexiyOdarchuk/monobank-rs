@@ -94,7 +94,9 @@ monobank, потім його розглядає оператор банку, а
 <Example example="monobank/corporate_provider#webhook" />
 
 Одна адреса отримує події всіх клієнтів, що дали доступ із `s`, `f` або `j`. Спершу
-запустіть там `monobank::corporate::webhook::Receiver`: перш ніж відповісти,
+запустіть там `monobank::corporate::webhook::Receiver`, створений через
+`Receiver::builder().corporate()`: він відповідає 405 на все, крім `POST`, і в спільному
+сховищі тримає свої події окремо від персональних. Перш ніж відповісти,
 `Client::set_webhook` змушує банк надіслати на адресу POST без тіла (тайм-аут 5 с), і
 виклик не вдається, якщо з'єднатися не вийшло. Адреса має бути `https`.
 `Client::delete_webhook` надсилає порожню адресу, що видаляє вебхук; `set_webhook`

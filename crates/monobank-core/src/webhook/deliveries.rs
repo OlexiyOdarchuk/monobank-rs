@@ -20,7 +20,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::dedup::Deduper;
-use super::{Delivery, Pending, WebhookError, claim_held, key_of};
+use super::{Delivery, Pending, WebhookError, WebhookNotice, claim_held, key_of};
+use crate::report::Sighting;
 use crate::webhook_body::DedupKey;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -28,6 +29,10 @@ type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// How many events that were handled but not recorded a process remembers. They come
 /// one per failed `confirm`, so this many is a store that has been down for long.
 const MAX_UNRECORDED: usize = 1024;
+
+/// What a receiver's `on_notice` keeps.
+#[doc(hidden)]
+pub type NoticeHook = Arc<dyn Fn(&WebhookNotice) + Send + Sync + 'static>;
 
 /// How long a direct `handle` or `receive` waits for another delivery, from its arrival:
 /// with the 2 s its claim in the store may take after that, it answers within the 5 s the
@@ -44,6 +49,9 @@ pub struct Deliveries {
 struct Shared {
     dedup: Arc<dyn Deduper>,
     lease: Duration,
+    /// The API's name, first in every key.
+    api: &'static str,
+    on_notice: Option<NoticeHook>,
     /// One delivery of an event at a time, by its dedup key.
     events: KeyLocks,
     /// One state of a payment, order or invoice at a time, by its serial key.
@@ -71,17 +79,45 @@ impl fmt::Debug for Deliveries {
 }
 
 impl Deliveries {
+    /// `api` begins the key of every event, `<api>|<the event's own key>`: receivers of
+    /// several APIs may share one store, and an id of one is not an id of another.
     #[must_use]
-    pub fn new(dedup: Arc<dyn Deduper>, lease: Duration) -> Self {
+    pub fn new(
+        dedup: Arc<dyn Deduper>,
+        lease: Duration,
+        api: &'static str,
+        on_notice: Option<NoticeHook>,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 dedup,
                 lease,
+                api,
+                on_notice,
                 events: KeyLocks::default(),
                 objects: KeyLocks::default(),
                 unrecorded: Mutex::default(),
                 counts: watch::Sender::new(Counts::default()),
             }),
+        }
+    }
+
+    /// Whether the app hears notices.
+    #[must_use]
+    pub fn hears_notices(&self) -> bool {
+        self.shared.on_notice.is_some()
+    }
+
+    /// Gives `notice` to the app's hook. A panic in it changes nothing.
+    pub fn notify(&self, notice: &WebhookNotice) {
+        let Some(hook) = &self.shared.on_notice else {
+            return;
+        };
+        // AssertUnwindSafe: the hook only borrows the notice, and nothing of ours is used
+        // after a panic in it.
+        let call = std::panic::AssertUnwindSafe(|| hook(notice));
+        if std::panic::catch_unwind(call).is_err() {
+            tracing::warn!("monobank: the on_notice hook panicked; the answer is unchanged");
         }
     }
 
@@ -97,6 +133,7 @@ impl Deliveries {
         Origin {
             running: Some(self.start(false)),
             wait: Wait::Until(Instant::now() + DIRECT_WAIT),
+            seen: None,
         }
     }
 
@@ -108,6 +145,7 @@ impl Deliveries {
         let origin = Origin {
             running: None,
             wait: Wait::WhileRequested(gone),
+            seen: None,
         };
         (request, origin, Detached(self.start(true)))
     }
@@ -148,7 +186,7 @@ impl Deliveries {
         event: T,
         origin: &mut Origin,
     ) -> Result<Delivery<Pending<T>>, WebhookError> {
-        let key = key_of(&event).map(Cow::into_owned);
+        let key = key_of(&event).map(|key| format!("{}|{key}", self.shared.api));
         let object = event
             .serial_key()
             .filter(|key| !key.is_empty())
@@ -184,6 +222,7 @@ impl Deliveries {
             }))),
             expiry: None,
             running: None,
+            seen: origin.seen.take(),
         };
         let dedup = Arc::clone(&self.shared.dedup);
         claim_held(dedup, event, key, self.shared.lease, Some(held)).await
@@ -287,6 +326,8 @@ pub struct Origin {
     /// task of its own, whose [`Detached`] counts.
     running: Option<Running>,
     wait: Wait,
+    /// What is to be reported of the event, given to its [`Pending`] if it is new.
+    seen: Option<Sighting>,
 }
 
 enum Wait {
@@ -302,6 +343,13 @@ enum Wait {
 }
 
 impl Origin {
+    /// With what the receiver saw in the event, whose signature it has checked: reported
+    /// once a handler's result is the answer, and not at all without one.
+    pub fn with_sighting(mut self, seen: Option<Sighting>) -> Self {
+        self.seen = seen;
+        self
+    }
+
     /// `wait`'s result, for a repeat, or `None` when it is not worth waiting any more.
     async fn repeat<F: Future>(&mut self, wait: F) -> Option<F::Output> {
         let gone = match &mut self.wait {
@@ -385,6 +433,7 @@ pub(super) struct Held {
     expiry: Option<Expiry>,
     /// Set for a `Pending` given to the caller, which outlives the call that made it.
     running: Option<Running>,
+    seen: Option<Sighting>,
 }
 
 /// The locks of an event and of its object, let go in this order.
@@ -402,6 +451,17 @@ impl Drop for Expiry {
 }
 
 impl Held {
+    /// The event is answered with `status`: gives what was seen in it.
+    pub(super) fn answered(&mut self, status: u16) {
+        if let Some(seen) = self.seen.take() {
+            seen.answered(status);
+        }
+    }
+
+    pub(super) fn notify(&self, notice: &WebhookNotice) {
+        self.deliveries.notify(notice);
+    }
+
     /// Lets the locks go once `lease` ends, wherever this is by then.
     fn let_go_after(&mut self, lease: Duration) {
         let locks = Arc::downgrade(&self.locks);

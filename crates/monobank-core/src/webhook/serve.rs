@@ -90,7 +90,7 @@ mod tests {
     use super::*;
 
     fn deliveries() -> Deliveries {
-        Deliveries::new(Arc::new(MemoryDeduper::new()), DEFAULT_LEASE)
+        Deliveries::new(Arc::new(MemoryDeduper::new()), DEFAULT_LEASE, "test", None)
     }
 
     /// A stand-in for a receiver's `handle`: runs the handler on `event`, answers 500

@@ -8,7 +8,8 @@
 //! the same way with the bank's key of `GET /bank/sync` (`X-Key-Id`, and `X-Sign` over
 //! SHA-256 of the body; the spec `v261113` documents this for the corporate webhook).
 //! So the receiver is `monobank-personal`'s [`Receiver`], re-exported here; its docs
-//! show axum, Laravel for Rust and other frameworks. `account` is an id from
+//! show axum, Laravel for Rust and other frameworks. Build it with
+//! [`corporate`](ReceiverBuilder::corporate), as below. `account` is an id from
 //! [`ClientInfo::accounts`](crate::ClientInfo::accounts) or
 //! [`ClientInfo::jars`](crate::ClientInfo::jars): map it to your client.
 //!
@@ -16,7 +17,10 @@
 //!
 //! - When the webhook is set, the bank sends a test **POST without a body** (not a
 //!   GET), with a 5 s timeout. The receiver answers it 200 itself: see
-//!   [The bank's test POST](#the-banks-test-post).
+//!   [The bank's test POST](#the-banks-test-post). `GET` and `HEAD` are answered 405 with
+//!   `Allow: POST`.
+//! - The deduper's keys begin with `corporate|`, so a service that also has the personal
+//!   webhook can keep both in one store.
 //! - A failed delivery is tried at most 3 times (at once, after 60 s and after 600 s),
 //!   and the webhook is never switched off. Delivery is not guaranteed: fetch the
 //!   statements now and then.
@@ -42,6 +46,11 @@
 //!
 //! ```no_run
 //! use monobank_corporate::webhook::{HeaderMap, Receiver, WebhookError, WebhookEvent};
+//!
+//! /// One for the process: its clones share the bank's key and the deduper.
+//! fn receiver() -> monobank_corporate::Result<Receiver> {
+//!     Receiver::builder().corporate().build()
+//! }
 //!
 //! async fn on_post(receiver: Receiver, headers: HeaderMap, body: Vec<u8>) -> u16 {
 //!     // The bank's test POST when the webhook is set has no body: `handle` answers it

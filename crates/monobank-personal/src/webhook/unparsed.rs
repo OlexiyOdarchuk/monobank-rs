@@ -39,8 +39,10 @@ use sha2::{Digest as _, Sha256};
 use monobank_core::report::{KIND_UNPARSED, Report, Shape as FormShape, Undocumented};
 
 use super::StatementEvent;
-use super::event::{STATEMENT_ITEM, hex};
+use super::event::{STATEMENT_ITEM, blank_id, hex};
+use super::payment::{Head as Keys, Unique, Whole};
 use super::text::body_text;
+use crate::payment::PaymentStatus;
 use crate::prelude::*;
 
 #[cfg(feature = "tokio")]
@@ -299,7 +301,7 @@ fn known_key(key: &str) -> bool {
 }
 
 /// The JSON field names of the webhook's models: the envelope's `type` and `data`, and
-/// every name [`StatementEvent`]'s derived `Deserialize` asks for, read from it by a
+/// every name the derived `Deserialize` of [`StatementEvent`] and [`PaymentStatus`] asks for, read from it by a
 /// [`Probe`], so a field added to a model is known without a list to keep up.
 #[cfg(feature = "std")]
 fn known_keys() -> &'static BTreeSet<&'static str> {
@@ -316,8 +318,12 @@ fn known_keys() -> BTreeSet<&'static str> {
 
 fn probe_keys() -> BTreeSet<&'static str> {
     let keys = RefCell::new(BTreeSet::from(["type", "data"]));
-    // It ends in an error by design: only the names it asked for matter.
+    // Each ends in an error by design: only the names it asked for matter.
     let _ = StatementEvent::deserialize(Probe {
+        keys: &keys,
+        depth: 0,
+    });
+    let _ = PaymentStatus::deserialize(Probe {
         keys: &keys,
         depth: 0,
     });
@@ -711,21 +717,32 @@ fn find(root: &Node<'_>) -> Option<Mismatch> {
     }
     #[derive(Deserialize)]
     struct Body<T> {
-        #[allow(dead_code, reason = "only decoded, for its errors")]
         data: T,
     }
     #[derive(Deserialize)]
     struct Other {
         #[allow(dead_code, reason = "only decoded, for its errors")]
-        data: Option<serde_json::Value>,
+        data: Option<Unique>,
     }
 
+    if Keys::deserialize(De::root(root)).is_ok_and(|keys| keys.is_payment()) {
+        return match Whole::deserialize(De::root(root)) {
+            Ok(whole) => whole
+                .blank()
+                .map(|field| Mismatch::new(What::Empty(field)))
+                .or_else(|| PaymentStatus::deserialize(De::root(root)).err()),
+            Err(mismatch) => Some(mismatch),
+        };
+    }
     let head = match Head::deserialize(De::root(root)) {
         Ok(head) => head,
         Err(mismatch) => return Some(mismatch),
     };
     if head.event_type == STATEMENT_ITEM {
-        Body::<StatementEvent>::deserialize(De::root(root)).err()
+        match Body::<StatementEvent>::deserialize(De::root(root)) {
+            Ok(body) => blank_id(&body.data).map(|field| Mismatch::new(What::Empty(field))),
+            Err(mismatch) => Some(mismatch),
+        }
     } else {
         Other::deserialize(De::root(root)).err()
     }
@@ -802,6 +819,8 @@ enum What {
     Field,
     Missing(&'static str),
     Repeated(&'static str),
+    /// The whole path of a text that must say something.
+    Empty(&'static str),
     OutOfRange,
     NotUnicode,
     Deep,
@@ -856,6 +875,7 @@ impl Mismatch {
             What::Field => format!("{path}: a field this SDK does not accept"),
             What::Missing(name) => format!("{}: missing", field(name)),
             What::Repeated(name) => format!("{}: repeated", field(name)),
+            What::Empty(name) => format!("{name}: empty"),
             What::OutOfRange => format!("{path}: a number out of range"),
             What::NotUnicode => format!("{path}: a string that is not valid Unicode"),
             What::Deep => format!("{path}: nested deeper than {MAX_DEPTH} levels"),

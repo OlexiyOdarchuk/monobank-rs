@@ -102,14 +102,18 @@ pub fn matches(order: &Order, invoice_id: &str, invoice: &Invoice) -> bool {
 /// Queued: the bank gets its 200 as soon as the job is on the queue.
 #[listener(queued)]
 pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
-    if event.invoice.status != InvoiceStatus::Success {
+    // `None`: signed by the bank, and the SDK could not read it. Never a payment.
+    let Some(invoice) = event.event.as_invoice() else {
+        return Ok(());
+    };
+    if invoice.status != InvoiceStatus::Success {
         // `processing`, `hold`, `failure`, `reversed` and the rest: record them if the
         // shop shows them; only `success` means the money is taken.
         return Ok(());
     }
-    // Find the order by `event.invoice.invoice_id` in your database. Then:
+    // Find the order by `invoice.invoice_id` in your database. Then:
     // - check `matches`, and ignore the webhook if it fails;
-    // - compare `event.invoice.modified_date` with the stored state's: states of one
+    // - compare `invoice.modified_date` with the stored state's: states of one
     //   invoice can arrive out of order;
     // - mark the order paid only if it is not paid yet: the same webhook can come again.
     Ok(())
