@@ -682,7 +682,10 @@ pub struct SalaryRegistryCreated {
     /// The registry's id (`id`), for [`Client::salary_registry_status`](crate::LinkClient::salary_registry_status).
     #[serde(deserialize_with = "not_blank")]
     pub id: SalaryRegistryId,
-    /// Its status (`state`, such as `SAVED`); `None` if missing or not a text.
+    /// Its status (`state`, such as `SAVED`); `None` if missing or not a text. The registry
+    /// is created all the same: read
+    /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) with the
+    /// [`id`](Self::id) before you go on.
     #[serde(
         default,
         deserialize_with = "lenient",
@@ -785,7 +788,10 @@ pub struct SalaryRegistryBatchAccepted {
         skip_serializing_if = "Option::is_none"
     )]
     pub registry_reference: Option<RegistryReference>,
-    /// Where the registry is (`state`); `None` if missing or not a text.
+    /// Where the registry is (`state`); `None` if missing or not a text. The batch is taken
+    /// all the same: read
+    /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) with the
+    /// [`id`](Self::id) before you go on.
     #[serde(
         default,
         deserialize_with = "lenient",
@@ -1286,6 +1292,11 @@ endpoints! {
     /// [`submit_salary_registry_batch`](crate::LinkClient::submit_salary_registry_batch) (`v2`):
     /// at most 1000 recipients per batch, 100 000 in the registry.
     ///
+    /// An answer with an id and without a `state` is not an error, so that the id is not
+    /// lost: [`state`](SalaryRegistryCreated::state) is `None`, and
+    /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) says where the
+    /// registry is. Read it before you go on.
+    ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,
@@ -1449,6 +1460,10 @@ endpoints! {
     /// Never give one key to two different batches: to the bank the second is a repeat of
     /// the first, so its people are not added and the call may still succeed.
     ///
+    /// An answer with an id and without a `state` is not an error, so that the id is not
+    /// lost: [`state`](SalaryRegistryBatchAccepted::state) is `None`. Read
+    /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) before you go on.
+    ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,
@@ -1519,11 +1534,22 @@ endpoints! {
     /// `{"registryReference": ...}`.
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/finalize-salary-registry-batch).
     ///
-    /// Sent once: the spec has no idempotency key here and does not say what a repeat
-    /// does. When the answer was lost ([`Error::Transport`](crate::Error::Transport), a
-    /// 5xx), read [`salary_registry_status`](crate::LinkClient::salary_registry_status)
-    /// with the id from a batch's answer before you call again. If you do call again, a 400
-    /// that the registry is already finalized may be the trace of your own first call.
+    /// Sent once: the spec has no idempotency key here and does not say whether a second
+    /// call is safe. When the answer was lost
+    /// ([`Error::Transport`](crate::Error::Transport), a 5xx), read
+    /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) with the id
+    /// from a batch's answer:
+    ///
+    /// - A status other than `API_LOADING`: the call was most likely carried out, as the
+    ///   spec describes no other way out of it. `ADDED` settles it.
+    /// - Still `API_LOADING`: this settles nothing. A finalized registry stays there too
+    ///   until its batches are processed, and no answer says whether it was finalized,
+    ///   whether batches are left or how long they take. Wait and read again. If it does not
+    ///   change, a second call is your decision, or ask the bank's support. A 400 to it may
+    ///   be the trace of your first call.
+    ///
+    /// The spec does not list `API_LOADING` and `ADDED` among the values of the status call:
+    /// they would come as [`RegistryStatus::Unknown`].
     ///
     /// # Errors
     ///

@@ -642,8 +642,8 @@ where
 }
 
 /// A code or an id of yours the spec types as a string but may come as a number, as in the
-/// spec's example (`counterEdrpou: 21133352`): either is read as text, anything else is
-/// `None`.
+/// spec's example (`counterEdrpou: 21133352`): either is read as text, a blank text and
+/// anything else is `None`.
 pub(crate) fn text_or_number<'de, D, T>(
     deserializer: D,
 ) -> core::result::Result<Option<T>, D::Error>
@@ -652,7 +652,7 @@ where
     T: From<String>,
 {
     Ok(match serde_json::Value::deserialize(deserializer)? {
-        serde_json::Value::String(text) => Some(text.into()),
+        serde_json::Value::String(text) if !monobank_core::is_blank(&text) => Some(text.into()),
         serde_json::Value::Number(number) => Some(number.to_string().into()),
         _ => None,
     })
@@ -684,6 +684,13 @@ pub(crate) fn has_control(value: &str) -> bool {
     value.chars().any(char::is_control)
 }
 
+/// [`has_control`] for a text that may have lines and tabs.
+pub(crate) fn has_control_but_lines(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
 /// Refuses an id or a text, named `what`, that is blank or has a control character: in a
 /// path or a query a blank one would get a vague 400 or reach another endpoint.
 pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
@@ -691,6 +698,17 @@ pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
         Err(refusal(what, "is empty or blank"))
     } else {
         no_control(value, what)
+    }
+}
+
+/// [`require_text`] for a text that may have lines and tabs.
+pub(crate) fn require_lines(value: &str, what: &'static str) -> Result<()> {
+    if monobank_core::is_blank(value) {
+        Err(refusal(what, "is empty or blank"))
+    } else if has_control_but_lines(value) {
+        Err(refusal(what, "has a control character"))
+    } else {
+        Ok(())
     }
 }
 

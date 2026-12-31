@@ -201,8 +201,10 @@ fn a_tax_number_is_ten_digits() {
     }
 }
 
-/// The receiver's code and name are both text: swapped, they are refused. The spec gives
-/// the code no length, so a code of any length is sent.
+/// The receiver's code and name are both text. A name that is a code (8 digits of a
+/// company, 9 of an ID card, 10 of a person) and a code that is a name are the two swapped.
+/// The spec says no more of either: a name may have no letters, and a passport number may
+/// have no digits (ICAO Doc 9303: letters and digits, in any mix).
 #[test]
 fn a_swapped_code_and_name_are_refused() {
     for (code, name) in [
@@ -210,6 +212,12 @@ fn a_swapped_code_and_name_are_refused() {
         ("3096889974", "Петренко Петро"),
         ("123456789", "24 Години"),
         ("АБ123456", "Li"),
+        ("21133352", "365"),
+        ("21133352", "1+1"),
+        ("21133352", "1234567"),
+        ("21133352", "12345678901"),
+        ("21133352", "2113 3352"),
+        ("CFGHJKLMN", "Schmidt Anna"),
     ] {
         taken(pay(&pay_to(code, name)), code);
     }
@@ -219,8 +227,39 @@ fn a_swapped_code_and_name_are_refused() {
         ("Петренко Петро", "3096889974"),
         ("ТОВ Приклад", "ТОВ Приклад"),
         ("21133352", "21133352"),
+        ("АБ123456", "123456789"),
+        ("CFGHJKLMN", " 3096889974 "),
+        ("Li Na", "Li Na"),
     ] {
         refused(pay(&pay_to(code, name)), code);
+    }
+}
+
+/// The spec gives the purpose a length only: lines and tabs are its text too.
+#[test]
+fn a_purpose_may_have_lines_and_tabs() {
+    let pay_for = |purpose: &str| {
+        pay(&PaymentRequest::new(
+            Iban::new(SENDER),
+            PaymentReceiver::new(Iban::new(RECEIVER), "21133352", "ТОВ Приклад"),
+            purpose,
+            hryvnia(),
+        ))
+    };
+    for good in [
+        "Рахунок 42\nбез ПДВ",
+        "Рахунок 42\r\nбез ПДВ",
+        "Рахунок\t42",
+    ] {
+        taken(pay_for(good), good);
+    }
+    for bad in [
+        "Рахунок\u{0}42",
+        "Рахунок\u{1b}42",
+        "Рахунок\u{7f}42",
+        "\n\n\n\n\n\n",
+    ] {
+        refused(pay_for(bad), bad);
     }
 }
 
@@ -250,15 +289,17 @@ fn control_characters_are_refused() {
         let good = || pay_to("21133352", "ТОВ Приклад");
         refused(pay(&pay_to("21133352", odd)), odd);
         refused(pay(&pay_to(odd, "ТОВ Приклад")), odd);
-        refused(
-            pay(&PaymentRequest::new(
-                Iban::new(SENDER),
-                PaymentReceiver::new(Iban::new(RECEIVER), "21133352", "ТОВ Приклад"),
-                odd,
-                hryvnia(),
-            )),
+        let purpose = pay(&PaymentRequest::new(
+            Iban::new(SENDER),
+            PaymentReceiver::new(Iban::new(RECEIVER), "21133352", "ТОВ Приклад"),
             odd,
-        );
+            hryvnia(),
+        ));
+        if control == '\n' {
+            taken(purpose, odd);
+        } else {
+            refused(purpose, odd);
+        }
         // The spec's pattern `.{6,130}` takes U+0085.
         if control != '\u{85}' {
             refused(pay(&good().additional_info(odd)), odd);

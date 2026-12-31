@@ -7,7 +7,9 @@
     reason = "helpers outside #[test] functions: clippy.toml allows these only inside them"
 )]
 
-use monobank_business::payslips::{Identification, PayslipImport, Period};
+use monobank_business::payslips::{
+    Identification, ImportStatus, PayslipImport, PayslipUpload, PayslipsSent, Period,
+};
 use monobank_business::salary::{
     RecipientSearch, RecipientSearchResult, RegistryReference, RegistryStatus, RegistryTypeAlias,
     SalaryContactPage, SalaryRecipient, SalaryRegistryBatch, SalaryRegistryBatchAccepted,
@@ -301,5 +303,51 @@ fn what_decides_is_strict() {
                 "totalSuccessEmployees": 1, "totalFailedEmployees": 0}}"#
         ));
         refused::<SalaryRegistryType>(&format!(r#"{{"alias": {status}}}"#));
+        refused::<PayslipsSent>(&format!(
+            r#"{{"period": "2026-01", "status": {status}, "employeesSent": 1}}"#
+        ));
+        refused::<PayslipUpload>(&format!(
+            r#"{{"period": "2026-01", "status": {status},
+                "batchStats": {{"employeesInBatch": 1, "successInBatch": 1, "failedInBatch": 0}},
+                "overallStats": {{"totalEmployees": 1, "totalSuccessEmployees": 1,
+                    "totalFailedEmployees": 0}}}}"#
+        ));
+    }
+}
+
+/// The payslips are sent by then: a count that did not come does not say otherwise.
+#[test]
+fn a_send_without_a_count_is_a_send() {
+    for count in [
+        "",
+        r#", "employeesSent": null"#,
+        r#", "employeesSent": "x""#,
+    ] {
+        let sent: PayslipsSent = from(&format!(
+            r#"{{"period": "2026-01", "status": "SENT"{count}}}"#
+        ));
+        assert_eq!(sent.status, ImportStatus::Sent, "{count}");
+    }
+}
+
+/// A registry that was made without a word of its state: the id is what must not be lost.
+#[test]
+fn an_answer_with_an_id_and_no_state_is_read() {
+    let body = format!(r#"{{"id": "{ID}"}}"#);
+    let created = read(create(), body.as_bytes()).unwrap();
+    assert_eq!((created.id.as_str(), created.state), (ID, None));
+    let accepted = read(batch(), body.as_bytes()).unwrap();
+    assert_eq!((accepted.id.as_str(), accepted.state), (ID, None));
+}
+
+/// A blank code or reference of a row did not come.
+#[test]
+fn a_blank_code_of_a_statement_row_is_absent() {
+    for blank in [r#""""#, r#"" ""#] {
+        let row: StatementItem = from(&format!(
+            r#"{{"id": "p1", "time": 1719472805, "amount": -5,
+                "counterEdrpou": {blank}, "externalReference": {blank}}}"#
+        ));
+        assert_eq!((row.counter_edrpou, row.external_reference), (None, None));
     }
 }

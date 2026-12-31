@@ -27,9 +27,10 @@
 //! second.
 //!
 //! After a full answer the second where it was cut is asked again, so the rows given at
-//! it come again. Each row given leaves out one row at most, matched in four passes
-//! ([`not_given`]): an equal row; the same id, second, reversal flag and amount; the same
-//! with another amount of the same sign; the same with an amount of 0 on one side. An id alone does not say it: nothing says which
+//! it come again. Each row given leaves out one row at most ([`not_given`]): an equal row;
+//! then, unless the answer has more rows of the id, second and reversal flag than were given
+//! (one is new, and which one is not known: all are given), one with an amount of the same
+//! sign, or with 0 on one side. An id alone does not say it: nothing says which
 //! id a reversal has, and an id may be empty. Neither does the order of the rows, which may
 //! differ from answer to answer.
 
@@ -687,31 +688,46 @@ impl Walk {
 }
 
 /// The rows of an answer without the ones in `given`, of which each leaves out one row at
-/// most. Four passes, each over what the pass before left: an equal row; the same
-/// operation with the same amount; the same operation with another amount of the same sign
-/// (a hold may close with another amount); the same operation with 0 on one side (a hold may
-/// close with nothing to pay). A reversal is no such row: its flag differs, or its amount
-/// has the other sign and is not 0.
+/// most. An equal row first. What is left may have changed since, as a hold does that
+/// closes: with another amount, a receipt number, another text. If the answer has more rows
+/// of one operation ([`same_operation`]) than `given` has, one of them is new and nothing
+/// says which, so all of them are kept: a row twice rather than a row lost. Otherwise two
+/// more passes: the same operation with an amount of the same sign, and then with 0 on one
+/// side (a hold may close with nothing to pay). A reversal is no such row: its flag differs,
+/// or its amount has the other sign and is not 0.
 fn not_given(given: &[StatementItem], mut rows: Vec<StatementItem>) -> Vec<StatementItem> {
     let mut left: Vec<&StatementItem> = given.iter().collect();
-    let passes: [fn(&StatementItem, &StatementItem) -> bool; 4] = [
-        |a, b| a == b,
-        |a, b| same_operation(a, b) && a.amount == b.amount,
-        |a, b| same_operation(a, b) && a.amount.signum() == b.amount.signum(),
-        |a, b| same_operation(a, b) && (a.amount == 0 || b.amount == 0),
-    ];
-    for alike in passes {
-        rows.retain(
-            |row| match left.iter().position(|given| alike(given, row)) {
-                Some(at) => {
-                    left.swap_remove(at);
-                    false
-                }
-                None => true,
-            },
-        );
-    }
+    leave_out(&mut left, &mut rows, |a, b| a == b);
+    let all = left.clone();
+    left.retain(|row| {
+        let had = all.iter().filter(|other| same_operation(row, other));
+        let has = rows.iter().filter(|other| same_operation(row, other));
+        has.count() <= had.count()
+    });
+    leave_out(&mut left, &mut rows, |a, b| {
+        same_operation(a, b) && a.amount.signum() == b.amount.signum()
+    });
+    leave_out(&mut left, &mut rows, |a, b| {
+        same_operation(a, b) && (a.amount == 0 || b.amount == 0)
+    });
     rows
+}
+
+/// Takes out of `rows` and `left` the pairs that are `alike`.
+fn leave_out(
+    left: &mut Vec<&StatementItem>,
+    rows: &mut Vec<StatementItem>,
+    alike: fn(&StatementItem, &StatementItem) -> bool,
+) {
+    rows.retain(
+        |row| match left.iter().position(|given| alike(given, row)) {
+            Some(at) => {
+                left.swap_remove(at);
+                false
+            }
+            None => true,
+        },
+    );
 }
 
 /// Whether two rows of the statement, from two answers, may be one operation. Not by every
@@ -818,7 +834,8 @@ const PAGES_WITHOUT_NEW: u8 = 10;
 /// The salary contact list without I/O: the page to ask for next, and the contacts of
 /// its answer not given before. It goes on while the bank says there are more (or,
 /// without `hasMore`, while pages are full). A contact that comes twice (the list moved
-/// under the offsets) is given once. While more are promised, an empty page, three equal
+/// under the offsets) is given once; one without an id is given each time, and is new only if
+/// an equal one has not come. While more are promised, an empty page, three equal
 /// pages in a row and ten pages without a new contact are an error: what is missing would be
 /// lost without a word.
 #[cfg(any(feature = "tokio", feature = "blocking"))]
@@ -830,6 +847,8 @@ pub(crate) struct ContactWalk {
     /// The offset of the next call; `None` once the list is read or stopped.
     offset: Option<u32>,
     given: BTreeSet<SalaryContactId>,
+    /// The contacts without an id that came, as JSON (a contact has no order of its own).
+    nameless: BTreeSet<String>,
     /// The last page, and how many in a row before it were equal to it.
     previous: Vec<SalaryContact>,
     repeats: u8,
@@ -845,6 +864,7 @@ impl ContactWalk {
             route,
             offset: Some(0),
             given: BTreeSet::new(),
+            nameless: BTreeSet::new(),
             previous: Vec::new(),
             repeats: 0,
             without_new: 0,
@@ -880,15 +900,23 @@ impl ContactWalk {
         let more = answer
             .has_more
             .unwrap_or_else(|| count >= u32::from(self.limit));
-        let rows: Vec<SalaryContact> = answer
-            .contacts
-            .into_iter()
+        let mut has_new = false;
+        let mut rows = Vec::new();
+        for contact in answer.contacts {
+            let blank = monobank_core::is_blank(contact.id.as_str());
+            let new = if blank {
+                let text = serde_json::to_string(&contact)
+                    .map_err(|_| unexpected_at(self.route, "a contact cannot be compared"))?;
+                self.nameless.insert(text)
+            } else {
+                self.given.insert(contact.id.clone())
+            };
+            has_new |= new;
             // A row without an id cannot be told apart from another: all are given.
-            .filter(|contact| {
-                monobank_core::is_blank(contact.id.as_str())
-                    || self.given.insert(contact.id.clone())
-            })
-            .collect();
+            if new || blank {
+                rows.push(contact);
+            }
+        }
         if more {
             if count == 0 {
                 return Err(unexpected_at(
@@ -896,11 +924,7 @@ impl ContactWalk {
                     "the contact list has an empty page while hasMore says there are more",
                 ));
             }
-            self.without_new = if rows.is_empty() {
-                self.without_new + 1
-            } else {
-                0
-            };
+            self.without_new = if has_new { 0 } else { self.without_new + 1 };
             if self.without_new == PAGES_WITHOUT_NEW {
                 return Err(unexpected_at(
                     self.route,
@@ -1292,8 +1316,8 @@ mod tests {
         assert_eq!(given.len(), 2);
     }
 
-    /// An equal row, then the same amount, then the same sign: each given row leaves out
-    /// one row at most, whichever comes first.
+    /// An equal row, then the same sign, then a 0: each given row leaves out one row at
+    /// most, and none when it is not certain which.
     #[test]
     fn a_hold_that_closes_with_another_amount_is_given_once() {
         let x = |amount: i64| {
@@ -1319,21 +1343,49 @@ mod tests {
         for (given, second, want) in [
             (x(-5), vec![x(-7)], vec![]),
             (x(-5), vec![x(-7), x(-5)], vec![x(-7)]),
-            (x(-5), vec![x(-7), changed(-5)], vec![x(-7)]),
+            // More rows of the id, second and flag than were given: one is new, and which one
+            // is not known, so none is dropped.
+            (x(-5), vec![x(-7), changed(-5)], vec![x(-7), changed(-5)]),
             (x(-5), vec![changed(-5), x(-5)], vec![changed(-5)]),
-            (x(-5), vec![x(7), x(-6)], vec![x(7)]),
+            (x(-5), vec![x(7), x(-6)], vec![x(7), x(-6)]),
+            (x(-5), vec![x(7)], vec![x(7)]),
+            (x(-5), vec![reversed(5), x(-6)], vec![reversed(5)]),
             (x(-5), vec![reversed(-6)], vec![reversed(-6)]),
             (nameless(-5), vec![nameless(-6)], vec![nameless(-6)]),
             // A hold that closed with nothing to pay, and one that got its amount late.
             (x(-5), vec![x(0)], vec![]),
             (x(0), vec![x(-5)], vec![]),
-            // A row of the same sign is the closer one, and a reversal is another row.
-            (x(-5), vec![x(0), x(-7)], vec![x(0)]),
-            (x(-5), vec![x(7), x(0)], vec![x(7)]),
+            (x(-5), vec![x(0), x(-7)], vec![x(0), x(-7)]),
+            (x(-5), vec![x(7), x(0)], vec![x(7), x(0)]),
             (x(-5), vec![reversed(0)], vec![reversed(0)]),
             (nameless(-5), vec![nameless(0)], vec![nameless(0)]),
         ] {
             assert_eq!(not_given(&[given], second), want);
+        }
+    }
+
+    /// A charge at the cut second comes without its receipt number. By the next answer it is
+    /// closed, with the number and another amount, and a new charge with the same id and
+    /// second is beside it, with the amount the first one had.
+    #[test]
+    fn a_new_row_beside_a_changed_one_is_not_lost() {
+        let charge = |amount: i64, receipt: Option<&str>, purpose: &str| {
+            let mut x = row(1, 20);
+            x.amount = amount;
+            x.receipt_id = receipt.map(ToOwned::to_owned);
+            x.description = purpose.to_owned();
+            x
+        };
+        let open = charge(-5, None, "first");
+        let closed = charge(-7, Some("R-1"), "first");
+        let new = charge(-5, None, "second");
+        for answer in [vec![closed.clone(), new.clone()], vec![new, closed]] {
+            let mut w = walk(10, Some(50), 3, MAX_CALL_SECONDS);
+            w.next_call().unwrap().unwrap();
+            let first = w.take(vec![row(0, 11), row(2, 12), open.clone()]).unwrap();
+            assert_eq!(first.len(), 3);
+            w.next_call().unwrap().unwrap();
+            assert_eq!(w.take(answer.clone()).unwrap(), answer);
         }
     }
 
@@ -1525,6 +1577,36 @@ mod tests {
             goes_on.push(r#"{"hasMore":true,"contacts":[{"id":"a"},{"id":"new"}]}"#);
             goes_on.extend(turns(8));
             assert!(take_pages(&goes_on).is_ok());
+        }
+
+        /// A contact without an id is new only if an equal one has not come: two such pages
+        /// by turns end the walk, and a long list of different ones does not.
+        #[test]
+        fn contacts_without_an_id_are_new_once() {
+            let page = |names: [&str; 2]| {
+                format!(
+                    r#"{{"hasMore":true,"contacts":[{{"id":"","fullName":"{}"}},{{"id":" ","fullName":"{}"}}]}}"#,
+                    names[0], names[1]
+                )
+            };
+            let (one, two) = (page(["A", "B"]), page(["C", "D"]));
+            // Two pages with new contacts, then the same two by turns.
+            let turns = |n: usize| -> Vec<&str> {
+                [one.as_str(), two.as_str()]
+                    .into_iter()
+                    .cycle()
+                    .take(n)
+                    .collect()
+            };
+            assert!(take_pages(&turns(11)).is_ok());
+            let error = take_pages(&turns(12)).unwrap_err();
+            assert!(matches!(error, Error::Decode(_)), "{error:?}");
+
+            let long: Vec<String> = (0..40)
+                .map(|n| page([format!("A{n}").as_str(), format!("B{n}").as_str()]))
+                .collect();
+            let long: Vec<&str> = long.iter().map(String::as_str).collect();
+            assert_eq!(take_pages(&long).unwrap().len(), 2);
         }
 
         /// The offset has no next value, and the bank says there are more.
@@ -2042,7 +2124,8 @@ mod tests {
             // `PROPTEST_CASES` sets the number of cases (256 by default).
             #![proptest_config(ProptestConfig::default())]
 
-            /// Every row once, whatever the order, whether `{from}` and `{to}` are
+            /// Every row once (a changed one twice if another has its id, second and flag:
+            /// which of them is new is not known), whatever the order, whether `{from}` and `{to}` are
             /// included and how rows of one second are shuffled. Rows may be missing only
             /// at seconds no call can split, and then the stream ends with an overflow
             /// that names one of them.
@@ -2114,9 +2197,18 @@ mod tests {
                 for (t, n) in rows.iter().filter(|(t, _)| (from..=to).contains(t)) {
                     *held.entry(mark(&b.row(*n, *t))).or_insert(0_usize) += 1;
                 }
+                // How many rows have the id, second and flag of this one. In each answer
+                // the text of a row with an id is another, so all of them have changed.
+                let alike = |(time, id, _, reverse): &(i64, String, i64, bool)| -> usize {
+                    held.iter()
+                        .filter(|((t, i, _, r), _)| (t, i, r) == (time, id, reverse))
+                        .map(|(_, count)| count)
+                        .sum()
+                };
                 for (row, count) in &given {
                     let most = held.get(row).copied().unwrap_or(0);
-                    prop_assert!(*count <= most, "{:?} given {} times", row, count);
+                    let unsure = most > 0 && !row.1.is_empty() && alike(row) > 1;
+                    prop_assert!(*count <= most || unsure, "{:?} given {} times", row, count);
                 }
                 for (f, t) in calls(&b) {
                     prop_assert!(f < t && t - f <= max_call, "sent from {} to {}", f, t);
@@ -2149,7 +2241,7 @@ mod tests {
                 }
                 for (row, count) in &held {
                     let t = row.0;
-                    if given.get(row) == Some(count) {
+                    if given.get(row) >= Some(count) {
                         continue;
                     }
                     // Documented: a bank that leaves out `{from}` never returns second 0.

@@ -88,7 +88,7 @@ taken.
 
 `Client::send_payslips`, `POST /ext/v1/payslip-imports/send?period=YYYY-MM`: the month's
 payslips become visible to the employees in the app, and the month becomes `SENT`.
-`employees_sent` says to how many employees they were sent; the spec does not say they
+`employees_sent` says to how many employees they were sent (`None` if the bank left it out); the spec does not say they
 were delivered or read. Sent once: what a repeat does is not known. After
 `Error::Transport`, check the status.
 

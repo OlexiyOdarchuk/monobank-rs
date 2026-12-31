@@ -109,13 +109,18 @@ program reads the list from a file, one person per line:
   an `Idempotency-Key` header. The first batch with a new `RegistryReference` creates the
   registry in the state `API_LOADING`. Later batches add to it and must repeat its name,
   the sender's IBAN, the type and the period; otherwise the bank refuses the batch and
-  keeps none of it.
+  keeps none of it. If an answer has an `id` and no state, `state` is `None`: the batch is
+  taken, so read `Client::salary_registry_status` before you go on.
 - `Client::finalize_salary_registry`, `POST /ext/v2/payments/salary/registries/finalize`
   with `{"registryReference": ...}`: every batch is sent. The registry becomes `ADDED`
   once the bank has processed every batch. Sent once: the spec does not say what a repeat
-  does. If the answer was lost, first read `Client::salary_registry_status` with the `id`
-  from a batch's answer. A 400 on a repeat that the registry is already finalized may be the
-  trace of your own first call.
+  does. If the answer was lost, read `Client::salary_registry_status` with the `id` from a
+  batch's answer. `ADDED` means the call was carried out, and any other state but
+  `API_LOADING` most likely does too: the spec describes no other way out of it. `API_LOADING` itself proves nothing: a
+  finalized registry stays there too while the bank processes the batches, and no answer says
+  whether it was finalized or how long to wait. Wait and read the state again. If it does not
+  change, a second call is your decision (the spec does not say whether it is safe), or ask
+  the bank's support. A 400 on a repeat may be the trace of your own first call.
 
 The key must be a UUID (`IdempotencyKey::new()`), one per batch. A repeat of a batch with
 the same key does not add it twice, so the SDK repeats the call itself after a network

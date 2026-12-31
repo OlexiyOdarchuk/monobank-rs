@@ -13,7 +13,8 @@ use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{
-    ExternalReference, Iban, PaymentId, invalid, not_blank, require_iban, require_text,
+    ExternalReference, Iban, PaymentId, invalid, not_blank, require_iban, require_lines,
+    require_text,
 };
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted};
@@ -61,8 +62,9 @@ impl PaymentReceiver {
     /// (`name`: a company's name, or a person's full name for a person's account).
     ///
     /// The code comes before the name. The other way round the payment is refused before
-    /// sending: a code has a digit, a name has a letter. Neither is checked further, as the
-    /// spec gives the code no length.
+    /// sending: a name of 8 to 10 digits and nothing else is a code, and a code without a
+    /// digit is a name, unless it is all Latin letters, as a passport number may be. Neither
+    /// is checked further: the spec gives no form for them.
     pub fn new(iban: Iban, edrpou: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             iban,
@@ -73,14 +75,18 @@ impl PaymentReceiver {
 
     /// Both are text, so nothing else tells a caller that they are the other way round.
     fn check_not_swapped(&self) -> Result<()> {
-        if !self.edrpou.chars().any(|c| c.is_ascii_digit()) {
+        let code = self.edrpou.trim();
+        let is_number = code.chars().any(|c| c.is_ascii_digit())
+            || code.chars().all(|c| c.is_ascii_alphabetic());
+        if !is_number {
             return Err(invalid(
                 "the receiver's code (receiver.edrpou) has no digit: is it the name?",
             ));
         }
-        if !self.name.chars().any(char::is_alphabetic) {
+        let name = self.name.trim();
+        if (8..=10).contains(&name.len()) && name.chars().all(|c| c.is_ascii_digit()) {
             return Err(invalid(
-                "the receiver's name (receiver.name) has no letter: is it the code?",
+                "the receiver's name (receiver.name) is 8 to 10 digits: is it the code?",
             ));
         }
         Ok(())
@@ -381,9 +387,10 @@ endpoints! {
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not in
     ///   hryvnias or not 1 to 10 000 000 000 kopiyky, an account is not an IBAN, a given
-    ///   text is empty or blank or has a control character, the receiver's code has no
-    ///   digit or the name no letter (swapped), or a text is outside its length (purpose 6 to 420 characters,
-    ///   `payCode` 3, `additionalInfo` 6 to 130 and no line break,
+    ///   text is empty or blank or has a control character (the purpose may have line breaks
+    ///   and tabs), the receiver's code and name are swapped (see
+    ///   [`PaymentReceiver::new`]), or a text is outside its length (purpose 6 to 420
+    ///   characters, `payCode` 3, `additionalInfo` 6 to 130 and no line break,
     ///   `externalReference` 3 to 256, the payer's name 3 to 240); nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a request the bank refuses (its
     ///   [`description`](crate::ApiError::description) says why); 403 for a wrong
@@ -435,7 +442,7 @@ endpoints! {
             return Err(invalid(AMOUNT_RULE));
         }
         require_iban(&payment.sender_iban, "the sender's account (senderIban)")?;
-        require_text(
+        require_lines(
             &payment.destination,
             "the payment purpose (destination)",
         )?;

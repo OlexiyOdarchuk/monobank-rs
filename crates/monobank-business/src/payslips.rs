@@ -18,8 +18,8 @@ use crate::blocking;
 use crate::client::Client;
 use crate::common::empty;
 use crate::common::{
-    has_control, invalid, invalid_row, lenient_date, lenient_time, not_blank, null_as_default,
-    require_text,
+    has_control, has_control_but_lines, invalid, invalid_row, lenient, lenient_date, lenient_time,
+    not_blank, null_as_default, require_text,
 };
 use crate::prelude::*;
 use crate::redact::Redacted;
@@ -200,10 +200,7 @@ impl PayslipAttribute {
     fn has_control(&self) -> bool {
         has_control(&self.attribute_name)
             || self.attribute_suffix.as_deref().is_some_and(has_control)
-            || self
-                .value
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            || has_control_but_lines(&self.value)
     }
 }
 
@@ -394,6 +391,7 @@ pub struct PayslipUpload {
     )]
     pub period: Option<Period>,
     /// Its status (`status`, always `LOADED` here).
+    #[serde(deserialize_with = "not_blank")]
     pub status: ImportStatus,
     /// Counts of this upload (`batchStats`).
     pub batch_stats: BatchStats,
@@ -471,10 +469,17 @@ pub struct PayslipsSent {
     )]
     pub period: Option<Period>,
     /// Its status (`status`, `SENT`).
+    #[serde(deserialize_with = "not_blank")]
     pub status: ImportStatus,
     /// To how many employees they were sent (`employeesSent`). The spec does not say
-    /// they were delivered or read.
-    pub employees_sent: u32,
+    /// they were delivered or read. `None` if missing or not a count: the payslips are
+    /// sent by then.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub employees_sent: Option<u32>,
 }
 
 /// The `{"result": ...}` around the payslip answers.

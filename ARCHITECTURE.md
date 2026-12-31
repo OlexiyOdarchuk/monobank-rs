@@ -762,9 +762,13 @@ corp-api streams alike): only rows at the second where the full answer was cut, 
 that second is asked again. Each row given drops at most one row there, matched in three
 passes, each over what the pass before left: an equal row; the same id and amount; the same id
 and sign of the amount (a hold may close with another amount between two answers). corp-api
-has a fourth pass, the same id with an amount of 0 on one side (a hold may close with nothing
-to pay; a reversal is never dropped by it, as its flag or its sign differs). In
-corp-api the `reverse` flag must be the same too; the personal API has none, but a reversal's
+matches an equal row, then the same id, `reverse` flag and sign of the amount, then the same
+with an amount of 0 on one side (a hold may close with nothing to pay; a reversal is never
+dropped by it, as its flag or its sign differs). Before the last two it counts: if the answer
+has more rows with an id, second and flag than were given, one is new and nothing says which
+(a hold that closed may have a new receipt number, and the new row the old amount), so all of
+them are given: a row twice rather than a row lost (agreed with
+go-monobank-sdk). The personal API has no such flag, but a reversal's
 amount has the other sign. A row with an empty id matches only an equal one. An id alone is
 not enough: nothing says which id a reversal has, and an id seen at another second would drop
 a row without an error. Whole rows alone are not enough either: `hold`, a balance or a receipt
@@ -2108,9 +2112,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Before sending, an account must have the form of an IBAN (`monobank_core::is_iban`, shared
   with Open Banking; 29 characters for `UA`; the check digits are not verified), an `inn` 10
   digits (the spec's recipient search), a year 1 to 9999, a contact's names may not be blank
-  and no text may have a control character (a payslip line's value may have line breaks and
-  tabs). The receiver's code has no stated length, so it only has to have a digit, and the
-  name a letter: that refuses the two swapped.
+  and no text may have a control character (a payment's purpose and a payslip line's value may
+  have line breaks and tabs). The spec gives the receiver's code and name no form, so only the
+  two swapped are refused: a name of 8 to 10 digits, or a code without a digit that is not all
+  Latin letters (a passport number may be).
   `statement_stream` has no cursor to follow: it narrows the period past each full
   page of 500, re-asks the boundary second and drops the rows it has yielded there (the
   rule is under "Pagination"), and reads the
@@ -2153,7 +2158,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   gives the stream's rows, calls and error. Unlike personal's, its `next_call` gives
   `Some(Err(PageOverflow))` once after the last call, since the overflow is reported
   after every other row. Seen ids are a `BTreeSet`, in the contact streams too, whose
-  offsets are a pure machine as well (`ContactWalk`). Features: `std`, `tokio` (both
+  offsets are a pure machine as well (`ContactWalk`: a contact without an id is given each
+  time, but counts as new only if an equal one has not come). Features: `std`, `tokio` (both
   default) and `blocking`. Without `std` the crate is `no_std` + `alloc` (checked with
   `cargo +1.89 build -p monobank-business --no-default-features --target
   riscv32imc-unknown-none-elf` and core's single-core `portable_atomic` cfg): the

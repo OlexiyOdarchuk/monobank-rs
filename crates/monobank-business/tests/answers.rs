@@ -238,7 +238,7 @@ fn an_odd_date_does_not_lose_the_answer_to_a_write() {
         r#""period": {},"#,
     ] {
         assert_eq!(upload(odd).period, None, "{odd}");
-        assert_eq!(send(odd).employees_sent, 3, "{odd}");
+        assert_eq!(send(odd).employees_sent, Some(3), "{odd}");
         assert_eq!(send(odd).period, None, "{odd}");
     }
 }
