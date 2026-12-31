@@ -148,7 +148,8 @@ an `actix_web::Resource` with the answers of the axum router; see
 <Example example="monobank/webhooks_actix#acquiring" />
 
 The signature says that the bank sent a webhook, not that it is about an invoice of this
-program, so the program compares `invoiceId`, the amount, the currency and `reference`. A
+program, so the program compares `invoiceId` with the one its `create_invoice` returned,
+then the amount, the currency and `reference` (which alone is never enough). A
 webhook for another invoice is set aside and still answered 200, so that the bank does not
 send it again.
 

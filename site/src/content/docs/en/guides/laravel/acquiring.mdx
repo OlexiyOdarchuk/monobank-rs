@@ -59,8 +59,9 @@ it, and the buyer may pay within seconds.
 
 Each verified webhook becomes an `AcquiringWebhook` event with the invoice as it is now
 (`event.event.as_invoice()`; `None` for a signed body the SDK could not read, never a payment). The
-signature proves that the bank sent it, not which order it is about, so compare the invoice
-with the order you stored:
+signature shows that the bank sent it, not that it is about your shop, so compare the invoice
+with the order you stored: first the invoice id that your own `create_invoice` returned, then the
+amount and the currency. A matching `reference` alone is never enough:
 
 <Example example="monobank-laravel/acquiring_app#matches" />
 

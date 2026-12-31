@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -377,8 +377,9 @@ pub(super) struct StoredKey {
     /// Unix seconds.
     pub(super) created_at: i64,
     pub(super) meta: KeyMeta,
-    /// Unix seconds, 0 for never. Atomic: requests set it holding only the read lock.
-    pub(super) last_used: AtomicI64,
+    /// Unix seconds. Its own lock: requests set it holding only the read lock of the keys.
+    /// Not an atomic, which some targets have only up to 32 bits.
+    pub(super) last_used: Mutex<Option<i64>>,
 }
 
 impl StoredKey {
@@ -387,8 +388,18 @@ impl StoredKey {
     }
 
     pub(super) fn last_used(&self) -> Option<i64> {
-        // Relaxed: a plain counter of when the key was used; it publishes nothing else.
-        Some(self.last_used.load(Ordering::Relaxed)).filter(|&s| s != 0)
+        // A number is never half written, so a poisoned lock holds a valid one.
+        *self
+            .last_used
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn mark_used(&self, now: i64) {
+        *self
+            .last_used
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(now);
     }
 
     fn copy(&self) -> Self {
@@ -396,7 +407,7 @@ impl StoredKey {
             digest: self.digest,
             created_at: self.created_at,
             meta: self.meta.clone(),
-            last_used: AtomicI64::new(self.last_used.load(Ordering::Relaxed)),
+            last_used: Mutex::new(self.last_used()),
         }
     }
 
@@ -774,8 +785,7 @@ impl KeyStore {
         // not tell the two apart.
         let matches = digests_equal(&digest, key.map_or(&[0; 32], |key| &key.digest));
         let key = key.filter(|key| matches && !key.expired(now))?;
-        // Relaxed: see `StoredKey::last_used`.
-        key.last_used.store(now, Ordering::Relaxed);
+        key.mark_used(now);
         Some(key.info(id))
     }
 
@@ -827,7 +837,7 @@ impl KeyStore {
             digest: sha256(key.as_bytes()),
             created_at,
             meta,
-            last_used: AtomicI64::new(0),
+            last_used: Mutex::new(None),
         };
         let info = stored.info(&id);
         self.save(Some((&id, &stored)), None, warnings)?;

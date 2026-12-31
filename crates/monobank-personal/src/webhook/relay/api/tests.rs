@@ -1613,6 +1613,132 @@ async fn load_tidies_and_refuses_what_it_cannot_read() {
     }
 }
 
+/// A state file with one field missing or unreadable is refused with that field's name and
+/// where it is, never with what it holds.
+#[tokio::test]
+async fn a_state_file_error_names_the_field_and_not_its_value() {
+    let path = temp_file("fields");
+    let good = json!({
+        "version": 1,
+        "keys": [{
+            "id": "abcdefgh23", "sha256": "ab".repeat(32), "name": "n", "scope": {},
+            "maxTargets": 1, "expiresAt": null, "createdAt": 1, "lastUsedAt": null
+        }],
+        "targets": [{
+            "id": "abcdefghabcdefgh", "url": "https://one.example/hook", "filter": {},
+            "owner": "abcdefgh23", "slot": true, "paused": false, "createdAt": 1,
+            "lastSuccessAt": null, "failingSince": null
+        }]
+    });
+    let build = |content: &str| {
+        std::fs::write(&path, content).unwrap();
+        RelayApi::new(INGRESS)
+            .state_file(&path)
+            .build_with(None, Arc::new(|| 0))
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    };
+    build(&good.to_string()).unwrap();
+
+    let secret = "s3cret-value";
+    let cases = [
+        ("keys", "sha256", "key 0"),
+        ("keys", "id", "key 0"),
+        ("keys", "name", "key 0"),
+        ("keys", "scope", "key 0"),
+        ("keys", "maxTargets", "key 0"),
+        ("keys", "expiresAt", "key 0"),
+        ("keys", "createdAt", "key 0"),
+        ("targets", "id", "target 0"),
+        ("targets", "url", "target 0"),
+        ("targets", "filter", "target 0"),
+        ("targets", "owner", "target 0"),
+        ("targets", "paused", "target 0"),
+        ("targets", "createdAt", "target 0"),
+    ];
+    for (list, field, place) in cases {
+        let mut file = good.clone();
+        file[list][0].as_object_mut().unwrap().remove(field);
+        let error = build(&file.to_string()).unwrap_err();
+        let named = format!("\"{field}\" is missing");
+        assert!(error.contains(place) && error.contains(&named), "{error}");
+    }
+    let optional = [
+        ("keys", "lastUsedAt", "key 0"),
+        ("targets", "slot", "target 0"),
+        ("targets", "lastSuccessAt", "target 0"),
+        ("targets", "failingSince", "target 0"),
+    ];
+    for (list, field, place) in cases.into_iter().chain(optional) {
+        let mut file = good.clone();
+        // Of the wrong type for every field, the text ones too.
+        file[list][0][field] = json!([secret]);
+        let error = build(&file.to_string()).unwrap_err();
+        let named = format!("\"{field}\" cannot be read");
+        assert!(error.contains(place) && error.contains(&named), "{error}");
+        assert!(!error.contains(secret), "{error}");
+    }
+    // Read, but out of its range or form.
+    for (field, value) in [
+        ("id", json!(secret)),
+        ("sha256", json!(secret)),
+        ("name", json!(secret.repeat(100))),
+        ("maxTargets", json!(0)),
+        ("expiresAt", json!(-7_654_321)),
+        ("createdAt", json!(-7_654_321)),
+        ("lastUsedAt", json!(-7_654_321)),
+    ] {
+        let mut file = good.clone();
+        file["keys"][0][field] = value;
+        let error = build(&file.to_string()).unwrap_err();
+        assert!(error.contains(&format!("\"{field}\"")), "{error}");
+        assert!(
+            !error.contains(secret) && !error.contains("7654321"),
+            "{error}"
+        );
+    }
+    for (content, named) in [
+        (r#"{"keys":[]}"#.to_owned(), "\"version\" is missing"),
+        // Another version may have other fields: it is named, not they.
+        (
+            r#"{"version":2,"entries":["s3cret-value"]}"#.to_owned(),
+            "version 2 is not 1",
+        ),
+        (
+            r#"{"version":2,"keys":[{"id":7}],"more":1}"#.to_owned(),
+            "version 2 is not 1",
+        ),
+        (r#"{"version":1}"#.to_owned(), "\"keys\" is missing"),
+        (
+            r#"{"version":"s3cret-value","keys":[]}"#.to_owned(),
+            "\"version\" cannot be read",
+        ),
+        (
+            r#"{"version":1,"keys":"s3cret-value"}"#.to_owned(),
+            "\"keys\" cannot be read",
+        ),
+        (
+            r#"{"version":1,"keys":["s3cret-value"]}"#.to_owned(),
+            "key 0",
+        ),
+        (
+            r#"{"version":1,"keys":[],"s3cret-value":1}"#.to_owned(),
+            "does not know",
+        ),
+        (
+            good.to_string().replace("\"name\"", "\"s3cret-value\""),
+            "key 0",
+        ),
+        (r#"{"version":1,"version":1,"keys":[]}"#.to_owned(), "twice"),
+        (r#"["s3cret-value"]"#.to_owned(), "not a JSON object"),
+        ("s3cret-value".to_owned(), "not JSON"),
+    ] {
+        let error = build(&content).unwrap_err();
+        assert!(error.contains(named), "{named}: {error}");
+        assert!(!error.contains(secret), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn expired_keys_are_dropped_at_load() {
     let path = temp_file("expired");
@@ -4752,6 +4878,47 @@ async fn bank_sends(relay: &Relay, account: &str, id: &str) -> String {
         .await
         .unwrap();
     body
+}
+
+/// A device that pulls gets an event that was held back for its hops when it comes again
+/// with fewer, once.
+#[tokio::test]
+async fn a_pull_gets_an_event_that_comes_again_with_fewer_hops() {
+    let api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let relay = relay_with(api);
+    let start = pull(&relay, &key, "").await;
+    assert_eq!(start.status, 204);
+    let body = statement("jar", "tx1", 100);
+    let event = crate::webhook::parse(body.as_bytes()).unwrap();
+    let lease = Duration::from_secs(30);
+    let mut far = signed();
+    far.insert("x-mono-relay-hops", HeaderValue::from_static("4"));
+    relay
+        .relay(&far, body.as_bytes(), Some(&event), lease, Instant::now())
+        .await
+        .unwrap();
+    // What the receiver does with a duplicate: still too many hops, then few, twice.
+    for headers in [&far, &signed(), &signed()] {
+        relay
+            .relay_skipped(
+                headers,
+                body.as_bytes(),
+                &event,
+                lease,
+                Instant::now(),
+                &monobank_core::webhook::StoreTime::new(Instant::now()),
+            )
+            .await
+            .unwrap();
+    }
+    let got = pull(&relay, &key, "").await;
+    assert_eq!((got.status, got.body), (200, body.into_bytes()));
+    let after = format!(
+        "after={}",
+        got.headers["x-mono-relay-cursor"].to_str().unwrap()
+    );
+    assert_eq!(pull(&relay, &key, &after).await.status, 204, "once");
 }
 
 #[tokio::test]

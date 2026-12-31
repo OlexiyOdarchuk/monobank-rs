@@ -153,7 +153,8 @@ cargo run -p monobank --features acquiring,axum --example acquiring_axum
 <Example example="monobank/webhooks_actix#acquiring" />
 
 Підпис каже, що вебхук надіслав банк, а не що він про рахунок цієї програми, тож програма
-звіряє `invoiceId`, суму, валюту й `reference`. Вебхук чужого рахунку вона відкладає й усе одно
+звіряє `invoiceId` з тим, що повернув її `create_invoice`, а тоді суму, валюту й `reference`
+(самого `reference` ніколи не досить). Вебхук чужого рахунку вона відкладає й усе одно
 відповідає 200, щоб банк не слав його знову.
 
 Вебхук зі статусом `expired` документація `invoice/create` обіцяє лише у двох випадках: холд не

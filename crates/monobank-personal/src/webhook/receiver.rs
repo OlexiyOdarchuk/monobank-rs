@@ -3,19 +3,22 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::Instant;
 
+use bytes::Bytes;
+use futures_util::{Stream, StreamExt as _};
 use http::HeaderMap;
 use jiff::Timestamp;
 use k256::ecdsa::VerifyingKey;
 use monobank_core::report;
 use monobank_core::webhook::{
     BankKey, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper,
-    Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, WebhookError, check_body_size,
-    check_lease,
+    Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, StoreTime, WebhookError,
+    check_body_size, check_lease,
 };
 use monobank_core::webhook::{Deliveries, NoticeHook, Origin, WebhookNotice, within_limit};
 use monobank_core::{Error, InvalidRequest, Result, SignatureError};
@@ -489,11 +492,15 @@ impl Receiver {
             }
         };
         origin = origin.with_sighting(seen);
+        let store_time = origin.store_time();
+        let copy = self.copy_for_relay(headers, &event);
         let Delivery::New(pending) = self.inner.deliveries.claim(event, &mut origin).await? else {
-            return Ok(());
+            return self
+                .relay_duplicate(headers, body, copy, arrived, &store_time)
+                .await;
         };
         let pending = self
-            .relay_or_release(headers, body, pending, arrived)
+            .relay_or_release(headers, body, pending, arrived, &store_time)
             .await?;
         // A clone shares the "seen" flag: after the handler it says whether the app
         // looked at the event, or dropped it in a wildcard arm.
@@ -607,14 +614,49 @@ impl Receiver {
             }
         };
         let origin = origin.with_sighting(seen);
+        let store_time = origin.store_time();
+        let copy = self.copy_for_relay(headers, &event);
         let claimed = self.inner.deliveries.receive(event, origin).await?;
         match claimed {
             Delivery::New(pending) => Ok(Delivery::New(
-                self.relay_or_release(headers, body, pending, arrived)
+                self.relay_or_release(headers, body, pending, arrived, &store_time)
                     .await?,
             )),
-            Delivery::Duplicate => Ok(Delivery::Duplicate),
+            Delivery::Duplicate => {
+                self.relay_duplicate(headers, body, copy, arrived, &store_time)
+                    .await?;
+                Ok(Delivery::Duplicate)
+            }
         }
+    }
+
+    /// The event for [`relay_duplicate`](Self::relay_duplicate), which a claim does not
+    /// give back; `None` when the relay has no use for it.
+    fn copy_for_relay(&self, headers: &HeaderMap, event: &WebhookEvent) -> Option<WebhookEvent> {
+        self.inner
+            .relay
+            .may_relay_skipped(headers)
+            .then(|| event.clone())
+    }
+
+    /// Passes a duplicate on if its event was not before because of its hop count. An
+    /// error (503) brings the delivery again, as for a new event.
+    async fn relay_duplicate(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        event: Option<WebhookEvent>,
+        arrived: Instant,
+        store_time: &StoreTime,
+    ) -> std::result::Result<(), WebhookError> {
+        let Some(event) = event else {
+            return Ok(());
+        };
+        let lease = self.inner.deliveries.lease();
+        self.inner
+            .relay
+            .relay_skipped(headers, body, &event, lease, arrived, store_time)
+            .await
     }
 
     /// The bank's key the receiver holds now, if it has fetched one. Does no I/O.
@@ -832,22 +874,30 @@ impl Receiver {
         body: &[u8],
         pending: Pending<WebhookEvent, D>,
         arrived: Instant,
+        store_time: &StoreTime,
     ) -> std::result::Result<Pending<WebhookEvent, D>, WebhookError> {
         let relayed = self
             .inner
             .relay
-            .relay(
+            .relay_within(
                 headers,
                 body,
                 Some(pending.event()),
                 self.inner.deliveries.lease(),
                 arrived,
+                store_time,
             )
             .await;
         match relayed {
             Ok(()) => Ok(pending),
             Err(error) => {
-                if let Err(release_error) = pending.release().await {
+                // Within the same time: a claim that stays runs out with its lease, before
+                // the bank's redelivery.
+                let released = store_time
+                    .run(async { Ok(pending.release().await) })
+                    .await
+                    .unwrap_or_else(|error| Err(WebhookError::Deduper(error)));
+                if let Err(release_error) = released {
                     tracing::warn!(
                         error = %release_error,
                         "monobank: the event could not be relayed and its claim could not \
@@ -869,9 +919,7 @@ impl Receiver {
     ) -> std::result::Result<(WebhookEvent, bool), WebhookError> {
         check_body_size(body, self.inner.max_body)?;
         // Before the key: a request that cannot verify must not cause a fetch.
-        let x_sign = header(headers, "x-sign")?.ok_or(SignatureError::Missing)?;
-        let x_sign = XSign::parse(x_sign)?;
-        let key_id = header(headers, "x-key-id")?;
+        let (x_sign, key_id) = signature_of(headers)?;
         let key = self.key(key_id).await?;
         if let Err(error) = x_sign.verify(
             &VerifyingKey::from(key.key().key.public_key.as_k256()),
@@ -984,6 +1032,34 @@ fn header<'a>(
             Err(_) => Err(SignatureError::Malformed),
         },
     }
+}
+
+/// The signature of a delivery, decoded, and the id of the key it names: all that can be
+/// refused without the body and the key.
+fn signature_of(headers: &HeaderMap) -> std::result::Result<(XSign, Option<&str>), SignatureError> {
+    let x_sign = header(headers, "x-sign")?.ok_or(SignatureError::Missing)?;
+    Ok((XSign::parse(x_sign)?, header(headers, "x-key-id")?))
+}
+
+/// How long a request without a signature and without a `Content-Length` has to show that
+/// it has no body: the end of an empty one comes with its headers or right after.
+const EMPTY_BODY_WAIT: Duration = Duration::from_secs(1);
+
+/// Whether `body` ends before its first byte.
+async fn is_empty<S, E>(body: S) -> bool
+where
+    S: Stream<Item = std::result::Result<Bytes, E>>,
+{
+    let mut body = pin!(body);
+    // An empty chunk is no end yet; a few of them are no body of the bank's either.
+    for _ in 0..8 {
+        match body.next().await {
+            None => return true,
+            Some(Ok(chunk)) if chunk.is_empty() => {}
+            Some(_) => return false,
+        }
+    }
+    false
 }
 
 /// Changes the defaults of a [`Receiver`]; made by [`Receiver::builder`].
@@ -1200,8 +1276,12 @@ impl ReceiverBuilder {
     /// [`MemoryDeduper`] of 100 000 events, lost when the process restarts.
     ///
     /// The keys are the receiver's dedup keys prefixed with `relay|`, so this may be
-    /// the same store as the [`deduper`](Self::deduper). Keep its confirmed keys at
+    /// the same store as the [`deduper`](Self::deduper) (a body the SDK could not parse:
+    /// `relay-body|` and its SHA-256). Keep its confirmed keys at
     /// least [`max_event_age`](Self::max_event_age) (Redis `SET key done EX 86400`).
+    /// With `relay-hops|` before the dedup key it also keeps the events that were not
+    /// passed on because of their hop count, to pass them on when they come again with a
+    /// lower one. When the deduper is persistent or shared, give a record that is too.
     ///
     /// A persistent record protects targets from duplicates and replays across
     /// restarts; it does not make delivery to them survive a crash. The queue is in
@@ -1429,7 +1509,8 @@ impl ReceiverBuilder {
     ///   before the bank's redelivery 60 s after the first delivery.
     ///   The bound does not count what else comes before the claim's end: the wait for
     ///   another delivery of this process (3 s in a direct call, longer in a ready route)
-    ///   and up to 2 s of the store. Leave room for them if you raise either.
+    ///   and what the stores take before the handler (2 s, with relaying up to 5 s). Leave
+    ///   room for them if you raise either.
     /// - a relay target's URL is not valid (see [`relay_to`](Self::relay_to)), or its
     ///   filter breaks the protocol's rules (a value out of range, a list with no values,
     ///   `minAmount` above `maxAmount`);
@@ -1577,6 +1658,57 @@ pub(crate) struct Delivered {
 
 /// Refusals made before `handle`, for a host that reads the body itself.
 impl Receiver {
+    /// The checks that need no body, for the ready routes and the Laravel ones: whether
+    /// the relay is stopping (503), then whether `X-Sign` is there and can be a signature
+    /// (401). `Ok(true)`: read the body, then [`handle`](Self::handle). `Ok(false)`: there
+    /// is none, which is the bank's test of an address, whatever its headers: `handle` an
+    /// empty one. An error is the answer; it is logged and given to `on_rejected` here.
+    ///
+    /// `body` is called only when the headers have no signature and no `Content-Length`,
+    /// and is read up to its first byte, for a second at most.
+    ///
+    /// # Errors
+    /// [`WebhookError::Signature`] and [`WebhookError::ShuttingDown`].
+    #[doc(hidden)]
+    pub async fn __check_head<S, E>(
+        &self,
+        headers: &HeaderMap,
+        body: impl FnOnce() -> S,
+    ) -> std::result::Result<bool, WebhookError>
+    where
+        S: Stream<Item = std::result::Result<Bytes, E>>,
+    {
+        let error = if self.inner.relay.is_shutting_down() {
+            WebhookError::ShuttingDown
+        } else {
+            let Err(error) = signature_of(headers) else {
+                return Ok(true);
+            };
+            let declared = headers
+                .get(http::header::CONTENT_LENGTH)
+                .and_then(|length| length.to_str().ok()?.parse::<u64>().ok());
+            let empty = match declared {
+                Some(length) => length == 0,
+                None => {
+                    // Zero is no limit on the whole body; this stays short all the same.
+                    let wait = match self.inner.body_timeout {
+                        Duration::ZERO => EMPTY_BODY_WAIT,
+                        limit => limit.min(EMPTY_BODY_WAIT),
+                    };
+                    tokio::time::timeout(wait, is_empty(body()))
+                        .await
+                        .unwrap_or(false)
+                }
+            };
+            if empty {
+                return Ok(false);
+            }
+            error.into()
+        };
+        self.rejected(&error);
+        Err(error)
+    }
+
     /// Waits until no delivery is being handled, for `timeout` at most, and returns how
     /// many did not finish: those that still run, and those that were cut since the
     /// receiver was built. 0 when every one came to its end.
@@ -1718,7 +1850,11 @@ mod with_axum {
         /// [`Router::nest`], at a path with a secret segment (see
         /// [the module docs](super::super#the-url)).
         /// `nest("/webhooks/monobank/personal/<secret>", ..)` answers that path but not
-        /// the path with a trailing slash, so set the webhook's URL without one. Bodies over
+        /// the path with a trailing slash, so set the webhook's URL without one.
+        ///
+        /// The headers are checked first: a request whose `X-Sign` is missing or cannot be
+        /// a signature is answered 401 without waiting for its body (one with no body at
+        /// all is the bank's test, 200). Bodies over
         /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused
         /// with 413 while they are read. A handler error answers 500 and the event is
         /// released, allowing a later retry; other failures answer
@@ -1776,6 +1912,14 @@ mod with_axum {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
+                    let mut request = request;
+                    let unread = || std::mem::take(request.body_mut()).into_data_stream();
+                    match receiver.__check_head(&headers, unread).await {
+                        Ok(true) => {}
+                        // Without its body, which has ended, it is read as an empty one.
+                        Ok(false) => *request.body_mut() = axum::body::Body::empty(),
+                        Err(error) => return error.into_response(),
+                    }
                     let body = match read_axum(request, limit, receiver.inner.body_timeout).await {
                         Ok(body) => body,
                         // `DefaultBodyLimit` refuses it before `handle` sees it; it is

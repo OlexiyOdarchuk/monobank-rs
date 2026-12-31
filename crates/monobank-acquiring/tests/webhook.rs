@@ -758,9 +758,13 @@ mod router {
             .split_once('/')
             .unwrap();
         let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        let sign = signed(&bank_key(), "another body")["x-sign"]
+            .to_str()
+            .unwrap()
+            .to_owned();
         let request = format!(
             "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
-             Content-Length: 100\r\nConnection: close\r\n\r\n{{\"invoiceId\""
+             Content-Length: 100\r\nConnection: close\r\nX-Sign: {sign}\r\n\r\n{{\"invoiceId\""
         );
         stream.write_all(request.as_bytes()).await.unwrap();
         if disconnect {
@@ -802,6 +806,80 @@ mod router {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408); 2]);
     }
+    /// Sends `lines` as the headers of a POST, then `part` of its body, keeps the
+    /// connection open, and returns the answer's status.
+    async fn post_part(url: &str, lines: &str, part: &[u8]) -> u16 {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        let (host, path) = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        let head = format!("POST /{path} HTTP/1.1\r\nHost: {host}\r\n{lines}\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(part).await.unwrap();
+        let mut answer = String::new();
+        let read = async { BufReader::new(stream).read_line(&mut answer).await };
+        // The receivers of these tests wait an hour for a body: an answer in time did not.
+        tokio::time::timeout(Duration::from_secs(30), read)
+            .await
+            .expect("the answer must not wait for the body")
+            .unwrap();
+        answer.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+
+    /// The signature header is checked before the body: a request without one, or with one
+    /// that cannot be a signature, is 401 though its body never comes.
+    async fn a_request_without_a_signature_is_401_before_its_body(framework: Framework) {
+        let (server, client) = setup().await;
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let deduper = Arc::new(MemoryDeduper::new());
+        let router = Receiver::builder(client)
+            .deduper(Arc::clone(&deduper))
+            .body_timeout(Duration::from_secs(3600))
+            .on_rejected(move |error: &WebhookError| {
+                hook.lock()
+                    .unwrap()
+                    .push((error.log_name(), error.status().as_u16()));
+            })
+            .build()
+            .unwrap()
+            .ready(move |_: WebhookEvent| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        let signs = [
+            "",
+            "X-Sign: \r\n",
+            "X-Sign: not base64!\r\n",
+            "X-Sign: AAAA\r\n",
+        ];
+        let bodies: [(&str, &[u8]); 4] = [
+            ("Content-Length: 100", b""),
+            ("Content-Length: 100", b"{"),
+            ("Transfer-Encoding: chunked", b"1\r\n{\r\n"),
+            ("Transfer-Encoding: chunked", b""),
+        ];
+        for sign in signs {
+            for (length, part) in bodies {
+                let lines = format!("{length}\r\n{sign}");
+                assert_eq!(post_part(&url, &lines, part).await, 401, "{lines}");
+            }
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert!(deduper.is_empty());
+        let seen = std::mem::take(&mut *rejected.lock().unwrap());
+        assert_eq!(seen, vec![("Signature", 401); signs.len() * bodies.len()]);
+        assert_eq!(key_calls(&server).await, 0);
+        // No body at all is no exception here.
+        assert_eq!(post_part(&url, "Content-Length: 0\r\n", b"").await, 401);
+    }
+
     /// Runs each test above once with every framework that is on.
     macro_rules! on_each_framework {
         ($($name:ident),* $(,)?) => {
@@ -827,6 +905,7 @@ mod router {
     }
 
     on_each_framework!(
+        a_request_without_a_signature_is_401_before_its_body,
         the_router_answers_the_bank,
         a_bank_that_hangs_up_does_not_lose_the_state,
         a_delivery_while_the_handler_runs_gets_its_result_and_the_next_is_a_duplicate,
