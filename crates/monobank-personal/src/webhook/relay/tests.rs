@@ -1,6 +1,8 @@
 //! The relay in process: filters, hops, the record, the schedule on tokio's paused
 //! clock, the bounds, shutdown. The HTTP side is in `tests/relay.rs`.
 
+mod owner;
+
 use std::pin::pin;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicUsize;

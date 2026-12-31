@@ -144,7 +144,7 @@ async fn add(
     // The search also matches cards and IBANs, so a hit is not always the new contact.
     for contact in found {
         let again = client.salary_contact(&contact.id).await?;
-        println!("matches {inn}: {} {again:?}", again.id);
+        println!("matching contact: {}", again.id);
     }
     Ok(())
 }

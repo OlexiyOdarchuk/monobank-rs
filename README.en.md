@@ -198,7 +198,8 @@ a field the model does not have), the SDK logs it once at `warn` (target
 prefilled issue in this repository. The sentence and the link hold the endpoint, the
 names of the fields and their JSON types; for an unknown enum value they show the value
 itself only when it is a short plain word (letters, digits and `_`, at most 32 bytes,
-fewer than 5 digits), otherwise `?`. Read the link before you submit it: opening it
+fewer than 5 digits), otherwise `?`. For the hidden fields (`gender`, `documentType`) and a
+time the SDK cannot read, no value is shown at all. Read the link before you submit it: opening it
 sends nothing. The warn cannot be switched off other than through your logger's filter.
 
 With the `autoreport` feature (off by default) the SDK also sends such a report to
@@ -225,7 +226,9 @@ your error. Nothing is sent, and the warn says why, from:
 - a client whose base URL is overridden (`base_url`, `allow_insecure_base_url`), as
   against a mock server;
 - a client whose HTTP client the app adjusts (`configure_reqwest_0_13`), as it may hold a
-  proxy the SDK cannot see.
+  proxy the SDK cannot see;
+- business webhooks and installment callbacks: the secret they are checked with comes from
+  the application, so the event may not be the bank's.
 
 This is the whole of what goes out: a `POST` with `Content-Type: application/json`,
 `User-Agent: monobank-rs/<version>` and this body, for a new account type the SDK does

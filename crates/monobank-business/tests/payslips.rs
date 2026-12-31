@@ -202,7 +202,7 @@ async fn import_status_send_and_delete() {
     assert_eq!(import.total_success_employees, 99);
     let sent = client.send_payslips(january()).await.unwrap();
     assert_eq!(sent.status, ImportStatus::Sent);
-    assert_eq!(sent.employees_sent, 1);
+    assert_eq!(sent.employees_sent, Some(1));
     client.delete_payslip_import(january()).await.unwrap();
 
     let calls = requests(&server).await;

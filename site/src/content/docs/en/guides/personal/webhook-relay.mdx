@@ -70,7 +70,10 @@ The reads share your token's limit of one client-info call a minute. If your app
 client-info less than a minute ago, the relay's read fails, and for up to a minute no
 event is relayed, yours included. Each such event is still answered 200 (an error could
 make the bank switch the webhook off), so it is never delivered again. A brand-new jar can
-be missed the same way. When no event may be missed, list your own ids with
+be missed the same way. For each event whose account could not be told in time, the log has
+a `warn` with the reason and without the id. Events of an account the relay knows already
+are relayed even when they come late (unless older than `max_event_age`, or while it is
+stopping). When no event may be missed, list your own ids with
 `relay_accounts` too: listed ids need no read. Give the source a `Client` of its own, not
 a clone that shares a rate limiter with your app. An id a read did not list is
 remembered as someone else's, so a shared card does not cause a read a minute. Several
@@ -188,7 +191,9 @@ path are not taken.
 relay's own URL (`RelayApi::new`) the host and the port are written as for targets added
 over HTTP: no extra zeros, an international name in its `xn--` form; a local address, any
 port and `http` are allowed in it. A
-target that keeps failing for a day (`failure_ttl`) is removed. With `state_file`, the
+target is removed when over a day (`failure_ttl`) has passed since the first failure after
+its last successful delivery, and at least three different events could not be delivered in
+that time. With `state_file`, the
 targets are kept across restarts. While a key's revocation or a target's removal is
 being written to that file, the events that come for its targets are queued but not sent:
 if the write fails, the change is undone and they are delivered, so a failed write loses

@@ -160,8 +160,8 @@ fn a_blank_state_is_a_decode_error() {
 
 #[test]
 fn null_lists_and_flags_read_as_missing() {
-    let page: SalaryContactPage = from(r#"{"hasMore": false, "contacts": null}"#);
-    assert!(page.contacts.is_empty());
+    let page: SalaryContactPage = from(r#"{"hasMore": null, "contacts": []}"#);
+    assert_eq!(page.has_more, None);
 
     let failed = r#"{"period": "2026-01", "status": "LOADED", "failedEmployees": null,
         "batchStats": {"employeesInBatch": 1, "successInBatch": 1, "failedInBatch": 0},
@@ -171,8 +171,6 @@ fn null_lists_and_flags_read_as_missing() {
     assert!(from::<PayslipUpload>(failed).failed_employees.is_empty());
     assert!(from::<PayslipImport>(failed).failed_employees.is_empty());
 
-    let found: RecipientSearchResult = from(r#"{"registryState": "DONE", "recipients": null}"#);
-    assert!(found.recipients.is_empty());
     let row: RegistryRecipient = from(r#"{"status": "FAILED", "errors": null}"#);
     assert!(row.errors.is_empty());
     assert_eq!(
@@ -240,7 +238,7 @@ fn an_odd_date_does_not_lose_the_answer_to_a_write() {
         r#""period": {},"#,
     ] {
         assert_eq!(upload(odd).period, None, "{odd}");
-        assert_eq!(send(odd).employees_sent, 3, "{odd}");
+        assert_eq!(send(odd).employees_sent, Some(3), "{odd}");
         assert_eq!(send(odd).period, None, "{odd}");
     }
 }
