@@ -566,12 +566,15 @@ impl TokenEndpoint {
         let endpoint = move |headers: HeaderMap, request: axum::extract::Request| {
             let tokens = self.clone();
             async move {
-                let issued = match read_axum(request, tokens.inner.body_timeout).await {
-                    Ok(body) => tokens.issue(&headers, &body),
-                    // Refused before `issue` sees it, so reported here.
-                    Err(BodyError::TooLarge) => Err(tokens.refuse_too_large()),
-                    Err(BodyError::Incomplete) => Err(tokens.refuse_incomplete_body()),
-                };
+                let issued =
+                    match read_axum(request, MAX_TOKEN_REQUEST_BYTES, tokens.inner.body_timeout)
+                        .await
+                    {
+                        Ok(body) => tokens.issue(&headers, &body),
+                        // Refused before `issue` sees it, so reported here.
+                        Err(BodyError::TooLarge) => Err(tokens.refuse_too_large()),
+                        Err(BodyError::Incomplete) => Err(tokens.refuse_incomplete_body()),
+                    };
                 answer(issued).map(Body::from)
             }
         };
@@ -607,32 +610,50 @@ impl TokenEndpoint {
 /// status and body; JSON either way.
 #[cfg(any(feature = "axum", feature = "actix-web"))]
 fn answer(issued: Result<IssuedToken, TokenError>) -> http::Response<Vec<u8>> {
-    use http::header::{CONTENT_TYPE, HeaderValue};
-
     match issued {
         Ok(issued) => issued.response(),
-        Err(error) => {
-            let mut answer = http::Response::new(error.body());
-            *answer.status_mut() = error.status();
-            answer
-                .headers_mut()
-                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            answer
-        }
+        Err(error) => json_answer(error.status(), error.body()),
     }
 }
 
-/// The answer of the ready endpoints to a method other than POST: 405 with
-/// `Allow: POST` and a JSON refusal, not reported (it is not a token request).
+/// The answer of the ready webhook routes: 200 with no body, or the refusal in JSON.
 #[cfg(any(feature = "axum", feature = "actix-web"))]
-fn method_not_allowed() -> http::Response<Vec<u8>> {
-    use http::header::{ALLOW, CONTENT_TYPE, HeaderValue};
+pub(super) fn answered(
+    done: Result<(), monobank_core::webhook::WebhookError>,
+) -> http::Response<Vec<u8>> {
+    match done {
+        Ok(()) => http::Response::new(Vec::new()),
+        Err(error) => super::refusal(&error),
+    }
+}
 
-    let mut answer = http::Response::new(error_body("method not allowed"));
-    *answer.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
-    let headers = answer.headers_mut();
-    headers.insert(ALLOW, HeaderValue::from_static("POST"));
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+/// `{"error":"<text>"}` with `status`.
+pub(super) fn json_refusal(status: StatusCode, text: &str) -> http::Response<Vec<u8>> {
+    json_answer(status, error_body(text))
+}
+
+fn json_answer(status: StatusCode, body: Vec<u8>) -> http::Response<Vec<u8>> {
+    use http::header::{CONTENT_TYPE, HeaderValue};
+
+    let mut answer = http::Response::new(body);
+    *answer.status_mut() = status;
+    answer
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    answer
+}
+
+/// The answer of the ready endpoints to a method other than POST: 405 with
+/// `Allow: POST` and a JSON refusal, not reported (it is no delivery and no token
+/// request).
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+pub(super) fn method_not_allowed() -> http::Response<Vec<u8>> {
+    use http::header::{ALLOW, HeaderValue};
+
+    let mut answer = json_refusal(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    answer
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static("POST"));
     answer
 }
 

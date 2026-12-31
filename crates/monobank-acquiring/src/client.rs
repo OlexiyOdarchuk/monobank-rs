@@ -39,7 +39,7 @@ pub(crate) const API_BASE_URL: &str = "https://api.monobank.ua";
 /// # async fn run() -> monobank_acquiring::Result<()> {
 /// let client = Client::new(std::env::var("MONO_ACQUIRING_TOKEN").unwrap_or_default());
 /// let me = client.merchant_details().await?;
-/// println!("{} ({})", me.merchant_name, me.merchant_id);
+/// println!("merchant {}", me.merchant_id);
 /// # Ok(())
 /// # }
 /// ```

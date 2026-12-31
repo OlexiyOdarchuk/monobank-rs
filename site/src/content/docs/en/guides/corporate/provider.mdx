@@ -97,7 +97,9 @@ says to try again a second later.
 <Example example="monobank/corporate_provider#webhook" />
 
 One URL gets the events of every client who gave access with `s`, `f` or `j`.
-Serve `monobank::corporate::webhook::Receiver` there first: before it answers,
+Serve `monobank::corporate::webhook::Receiver` there first, built with
+`Receiver::builder().corporate()`: it then answers 405 to anything but `POST` and keeps its
+events apart from the personal ones in a shared store. Before it answers,
 `Client::set_webhook` makes the bank POST an empty body to the URL (5 s timeout), and the
 call fails if that cannot connect. The URL must be `https`. `Client::delete_webhook` sends
 the empty URL that removes it; `set_webhook` refuses an empty one. After a transport error

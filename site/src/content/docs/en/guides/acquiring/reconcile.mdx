@@ -63,10 +63,22 @@ guessing:
   webhook, a lost write).
 - `only_local`: your invoices that the statement does not have, sorted (another period,
   or never paid).
-- `mismatches`: one entry per difference of an invoice on both sides: `Amount`, `Status`
-  or `Refunded`. `MismatchKind` is `#[non_exhaustive]`, so a `match` needs a last arm.
-- If the statement has several operations of one invoice (a failed attempt, then a paid
-  one), the latest by `date` is compared.
+- `mismatches`: one entry per difference of an invoice on both sides: `Amount`, `Status`,
+  `Refunded` or `Extra`. `MismatchKind` is `#[non_exhaustive]`, so a `match` needs a last
+  arm.
+
+The statement may have several rows of one invoice, such as a failed attempt and then a
+paid one. Their order does not matter:
+
+- Exact copies of a row count once. Rows without a date are never merged. Two real
+  payments equal in everything, the second included, cannot be told from a repeated row.
+- A paid row explains every failed one, and a `hold` or `processing` with an earlier
+  `date`: those are not compared. Without a paid row, all rows are.
+- Of several paid rows, the one that fits your record best is compared. Each other one is
+  `Extra`: the buyer may have paid twice.
+- The refunds of all compared rows are summed. A refund that stands only on a row a paid
+  one explains is `Refunded` even when the sums agree. The bank does not document such rows,
+  so look at them yourself.
 
 ## What can go wrong
 

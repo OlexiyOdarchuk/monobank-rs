@@ -3,15 +3,16 @@
 
 use core::fmt;
 
-use monobank_core::{ApiRequest, Call};
+use monobank_core::ApiRequest;
 use serde::{Deserialize, Serialize};
 
+use crate::answer;
 #[cfg(feature = "blocking")]
 use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::require_id;
-use crate::common::{Iban, ListBody, SplitReceiverId};
+use crate::common::{Iban, SplitReceiverId};
 use crate::prelude::*;
 use crate::redact::redact_opt;
 
@@ -25,12 +26,21 @@ pub(crate) const BY_ID: &str = "/api/merchant/split-receiver/get-by-id";
 #[non_exhaustive]
 pub struct SplitReceiver {
     /// The receiver's id (`id`).
+    #[serde(deserialize_with = "crate::answer::id")]
     pub id: SplitReceiverId,
     /// Its ЄДРПОУ or tax number (`edrpou`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub edrpou: Option<String>,
     /// Its name (`name`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub name: Option<String>,
 }
 
@@ -67,17 +77,31 @@ monobank_core::string_enum! {
 #[non_exhaustive]
 pub struct SplitReceiverDetails {
     /// The receiver's id (`id`).
+    #[serde(deserialize_with = "crate::answer::id")]
     pub id: SplitReceiverId,
     /// Its ЄДРПОУ or tax number (`edrpou`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub edrpou: Option<String>,
     /// Its name, shortened by the bank to the first two words (`name`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub name: Option<String>,
     /// Whether it can be paid (`status`).
+    #[serde(deserialize_with = "crate::answer::not_blank")]
     pub status: SplitReceiverStatus,
     /// Its IBAN (`iban`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub iban: Option<Iban>,
 }
 
@@ -123,7 +147,7 @@ monobank_core::endpoints! {
     #[guard(guard_split("split_receivers"))]
     #[doc(alias = "/api/merchant/split-receiver/list")]
     pub fn split_receivers(&self) -> Vec<SplitReceiver> {
-        Call::json(ApiRequest::get(LIST)).map(|body: ListBody<SplitReceiver>| body.list)
+        answer::list(ApiRequest::get(LIST))
     }
 
     /// A split receiver in any status.
@@ -152,6 +176,6 @@ monobank_core::endpoints! {
     #[doc(alias = "/api/merchant/split-receiver/get-by-id")]
     pub fn split_receiver(&self, receiver: &SplitReceiverId) -> SplitReceiverDetails {
         require_id(receiver.as_str(), "the split receiver id is empty")?;
-        ApiRequest::get(BY_ID).query("splitReceiverId", receiver.as_str())
+        answer::json(ApiRequest::get(BY_ID).query("splitReceiverId", receiver.as_str()))
     }
 }

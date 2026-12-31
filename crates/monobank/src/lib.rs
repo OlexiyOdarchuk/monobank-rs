@@ -90,13 +90,18 @@
 //! # #[cfg(all(feature = "acquiring", feature = "axum"))]
 //! # {
 //! use monobank::acquiring::Client;
-//! use monobank::acquiring::invoice::{Invoice, InvoiceStatus};
-//! use monobank::acquiring::webhook::Receiver;
+//! use monobank::acquiring::invoice::InvoiceStatus;
+//! use monobank::acquiring::webhook::{Receiver, WebhookEvent};
 //!
 //! let client = Client::new("merchant token");
-//! let webhook = Receiver::new(client).into_router(|invoice: Invoice| async move {
-//!     if invoice.status == InvoiceStatus::Success {
-//!         println!("{} paid", invoice.invoice_id);
+//! let webhook = Receiver::new(client).into_router(|event: WebhookEvent| async move {
+//!     match event {
+//!         WebhookEvent::Invoice(invoice) if invoice.status == InvoiceStatus::Success => {
+//!             println!("{} paid", invoice.invoice_id);
+//!         }
+//!         // Signed by the bank, and not readable by this SDK: store `event.body()`.
+//!         WebhookEvent::Unparsed(event) => eprintln!("{}", event.report()),
+//!         _ => {}
 //!     }
 //!     Ok::<_, std::convert::Infallible>(())
 //! });

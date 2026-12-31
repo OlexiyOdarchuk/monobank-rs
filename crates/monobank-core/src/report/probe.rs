@@ -75,6 +75,8 @@ pub(crate) struct Findings {
     /// By [`schema_key`] of the place.
     pub(crate) schema: HashMap<String, Schema>,
     pub(crate) mismatch: Option<Mismatch>,
+    /// The path of the first field that came twice: the model takes neither value.
+    pub(crate) repeated: Option<String>,
     /// Paths and values of the enum values kept as `Unknown`, each once.
     pub(crate) unknown: Vec<(String, String)>,
     /// The paths in `unknown` whose value a report leaves out.
@@ -116,6 +118,11 @@ thread_local! {
 /// Runs `f` while the probe's state is set, or does nothing when no probe runs.
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     PROBE.with(|probe| probe.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+/// Whether a probe runs on this thread.
+pub(crate) fn is_running() -> bool {
+    with(|_| ()).is_some()
 }
 
 /// Called by `string_enum!` before it reads its value.
@@ -328,6 +335,13 @@ impl de::Error for Error {
         Self { recorded: false }
     }
 
+    /// Not `recorded`: a report about it says what it always said, that the object
+    /// could not be read.
+    fn duplicate_field(field: &'static str) -> Self {
+        repeated(field);
+        Self { recorded: false }
+    }
+
     fn missing_field(field: &'static str) -> Self {
         let recorded = with(|state| {
             if state.synthetic == 0 && state.lenient == 0 && state.found.mismatch.is_none() {
@@ -349,6 +363,18 @@ impl de::Error for Error {
             recorded: recorded.is_some(),
         }
     }
+}
+
+/// Records a field that came twice, unless something before it did not fit.
+fn repeated(field: &'static str) {
+    let _ = with(|state| {
+        if state.synthetic > 0 || state.found.mismatch.is_some() || state.found.repeated.is_some() {
+            return;
+        }
+        let mut path = state.path.clone();
+        path.push(Seg::Name(field));
+        state.found.repeated = Some(render(&path).0);
+    });
 }
 
 /// Records the first mismatch at the current place.

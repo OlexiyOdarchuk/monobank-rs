@@ -138,7 +138,7 @@ async fn subscription_status_decodes_the_sample() {
     assert_eq!(query(&sent), [("subscriptionId".into(), "sub-1".into())]);
     assert_eq!(sub.status, SubscriptionStatus::Active);
     assert_eq!(sub.amount(), Money::new(9900, Currency::UAH));
-    assert_eq!(sub.summary.unwrap().total_paid, 3);
+    assert_eq!(sub.summary.unwrap().total_paid, Some(3));
     let wallet = sub.wallet_data.as_ref().unwrap();
     assert_eq!(wallet.status, WalletStatus::Created);
     assert!(!format!("{sub:?}").contains("tok-secret"));
@@ -216,7 +216,7 @@ async fn subscription_payments_and_list_send_rfc3339_seconds_in_utc() {
         payments.payments[0].status,
         SubscriptionPaymentStatus::Success
     );
-    assert_eq!(payments.pagination.unwrap().total_pages, 1);
+    assert_eq!(payments.pagination.unwrap().total_pages, Some(1));
     assert_eq!(list.list[0].subscription_id, SubscriptionId::new("sub-1"));
 }
 
@@ -389,7 +389,7 @@ async fn t2p_terminals_and_payment_status() {
         query(&requests[1]),
         [("externalPaymentId".into(), "ext-42".into())]
     );
-    assert_eq!(terminals[0].terminal, "T1A");
+    assert_eq!(terminals[0].terminal.as_deref(), Some("T1A"));
     assert_eq!(payment.status, Some(T2pStatus::Success));
     assert_eq!(payment.payment_type, Some(T2pPaymentType::Purchase));
     assert_eq!(payment.amount(), Some(Money::new(4200, Currency::UAH)));
@@ -501,7 +501,7 @@ async fn pos_cancel_reads_an_empty_200_as_started() {
         .unwrap();
 
     only_request(&server).await;
-    assert_eq!(started.status, "");
+    assert_eq!(started.status, None);
     assert_eq!(started.tran_id, None);
 }
 
@@ -585,7 +585,7 @@ async fn subscription_status_decodes_the_spec_example() {
         Some(at("2024-07-01T14:15:22Z"))
     );
     assert_eq!(sub.amount(), Money::new(4200, Currency::UAH));
-    assert_eq!(sub.interval, "1m");
+    assert_eq!(sub.interval.as_deref(), Some("1m"));
     assert_eq!(
         sub.next_charge_date.as_deref(),
         Some("2024-07-01T14:15:22Z")
@@ -595,7 +595,10 @@ async fn subscription_status_decodes_the_spec_example() {
         Some("Скасовано за запитом користувача")
     );
     let summary = sub.summary.as_ref().unwrap();
-    assert_eq!((summary.total_paid, summary.total_failed), (3, 1));
+    assert_eq!(
+        (summary.total_paid, summary.total_failed),
+        (Some(3), Some(1))
+    );
     let wallet = sub.wallet_data.as_ref().unwrap();
     assert_eq!(wallet.card_token, Some(CardToken::new("67XZtXdR4NpKU3")));
     assert_eq!(
@@ -629,7 +632,7 @@ async fn subscription_list_decodes_the_spec_example() {
     let item = &list.list[0];
     assert_eq!(item.subscription_id, SubscriptionId::new("s2_AbrCdXyZ13"));
     assert_eq!(item.amount, 4200);
-    assert_eq!(item.interval, "1m");
+    assert_eq!(item.interval.as_deref(), Some("1m"));
     assert_eq!(item.start_date.as_deref(), Some("2024-06-01T14:15:22Z"));
     assert_eq!(item.created.as_deref(), Some("2024-05-30T12:10:05Z"));
     assert_eq!(
@@ -656,7 +659,7 @@ async fn subscription_list_decodes_the_spec_example() {
             page.current_page,
             page.total_pages
         ),
-        (5, 20, 1, 1)
+        (Some(5), Some(20), Some(1), Some(1))
     );
     // The whole page, so a key dropped from `pagination` fails too.
     assert_reads_all::<SubscriptionList>(LIST);
@@ -688,13 +691,13 @@ async fn subscription_payments_decode_the_spec_example() {
     let payment = &payments.payments[0];
     assert_eq!(payment.amount(), Money::new(4200, Currency::UAH));
     assert_eq!(payment.status, SubscriptionPaymentStatus::Success);
-    assert_eq!(payment.charged_at, "2024-06-01T14:15:22Z");
+    assert_eq!(payment.charged_at.as_deref(), Some("2024-06-01T14:15:22Z"));
     assert_eq!(
         payment.charged_at_timestamp(),
         Some(at("2024-06-01T14:15:22Z"))
     );
     let page = payments.pagination.as_ref().unwrap();
-    assert_eq!((page.total_items, page.total_pages), (10, 1));
+    assert_eq!((page.total_items, page.total_pages), (Some(10), Some(1)));
     assert_reads_all::<SubscriptionPayments>(PAYMENTS);
 }
 
@@ -783,9 +786,9 @@ async fn t2p_terminals_and_status_decode_the_spec_examples() {
 
     assert_eq!(terminals.len(), 2);
     assert_eq!(terminals[0].code, "56f27a30b94c4e8db5c3912e7d6af8b1");
-    assert_eq!(terminals[0].name, "Cats n Cash inc.");
-    assert_eq!(terminals[0].terminal, "MT500001");
-    assert_eq!(terminals[1].terminal, "MT000001");
+    assert_eq!(terminals[0].name.as_deref(), Some("Cats n Cash inc."));
+    assert_eq!(terminals[0].terminal.as_deref(), Some("MT500001"));
+    assert_eq!(terminals[1].terminal.as_deref(), Some("MT000001"));
 
     assert_eq!(payment.bank.as_deref(), Some("АТ Універсал Банк"));
     assert_eq!(payment.terminal.as_deref(), Some("MT507582"));
@@ -851,7 +854,7 @@ async fn pos_cancel_and_status_decode_the_spec_examples() {
         .await
         .unwrap();
 
-    assert_eq!(started.status, "ok");
+    assert_eq!(started.status.as_deref(), Some("ok"));
     assert_eq!(started.tran_id.as_deref(), Some("acq123456789"));
     assert_eq!(refund.amount, Some(4200));
     assert_eq!(refund.cancel_ref, Some(CancelRef::new("1234567890")));

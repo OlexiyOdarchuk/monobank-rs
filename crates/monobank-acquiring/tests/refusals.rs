@@ -140,3 +140,63 @@ fn a_failed_payment_with_a_code_is_read() {
         assert_eq!(finish(call, body).unwrap().invoice_id.as_str(), "i-1");
     }
 }
+
+/// The writes that make something, or move money: beside a code the answer is read, so what
+/// was made is not lost, and an answer without its data is still the refusal.
+#[test]
+fn a_write_with_a_code_keeps_the_id_of_what_was_made() {
+    fn check<T: std::fmt::Debug>(call: impl Fn() -> Result<Call<T>>, id: &str) {
+        for body in [
+            r#"{"errCode":"X","message":"no"}"#,
+            r#"{"errCode":"X","message":"no","statusCode":400}"#,
+        ] {
+            let result = finish(call(), body);
+            assert!(
+                matches!(&result, Err(Error::Api(e)) if e.code() == Some("X")),
+                "{body}: {result:?}"
+            );
+        }
+        let body = format!(r#"{{"errCode":"X","message":"no","{id}":"made-1"}}"#);
+        let result = finish(call(), &body);
+        assert!(
+            matches!(&result, Err(Error::Decode(e)) if e.id() == Some("made-1")),
+            "{body}: {result:?}"
+        );
+    }
+    let invoice = InvoiceId::new("i");
+    check(
+        || calls::create_invoice(&InvoiceRequest::new(uah(4200))),
+        "invoiceId",
+    );
+    check(
+        || calls::cancel_invoice(&CancelRequest::full(invoice.clone())),
+        "invoiceId",
+    );
+    check(
+        || calls::finalize_invoice(&FinalizeRequest::new(invoice.clone(), 3000)),
+        "invoiceId",
+    );
+    check(|| calls::payment_direct(&direct()), "invoiceId");
+    check(|| calls::sync_payment(&sync()), "invoiceId");
+    check(|| calls::wallet_payment(&wallet_payment()), "invoiceId");
+    let subscription = SubscriptionRequest::new(uah(9900), Interval::months(1));
+    check(
+        || calls::create_subscription(&subscription),
+        "subscriptionId",
+    );
+
+    // Whole answers.
+    let page = r#""pageUrl":"https://pay.mbnk.biz/x""#;
+    let body = format!(r#"{{"errCode":"X","invoiceId":"made-1",{page}}}"#);
+    let created = finish(
+        calls::create_invoice(&InvoiceRequest::new(uah(4200))),
+        &body,
+    );
+    assert_eq!(created.unwrap().invoice_id.as_str(), "made-1");
+    let body = format!(r#"{{"errCode":"X","subscriptionId":"made-1",{page}}}"#);
+    let created = finish(calls::create_subscription(&subscription), &body);
+    assert_eq!(created.unwrap().subscription_id.as_str(), "made-1");
+    let key = || calls::monopay_import_key(&MonopayKeyImport::new("LS0t").name("shop"));
+    let body = r#"{"errCode":"X","result":{"keyId":"made-1"}}"#;
+    assert_eq!(finish(key(), body).unwrap().as_str(), "made-1");
+}

@@ -171,7 +171,7 @@ impl MonopaySigningKey {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): `request_id` is empty, or
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): `request_id` is blank, or
     /// `payload` is empty, is not one JSON object, or has whitespace around it. The
     /// message never quotes the input.
     #[doc(alias = "signature")]
@@ -182,8 +182,8 @@ impl MonopaySigningKey {
         payload: &str,
     ) -> Result<MonopaySignedOrder> {
         let request_id = request_id.into();
-        if request_id.as_str().is_empty() {
-            return Err(InvalidRequest::new("the monopay request id is empty").into());
+        if monobank_core::is_blank(request_id.as_str()) {
+            return Err(InvalidRequest::new("the monopay request id is blank").into());
         }
         check_payload(payload)?;
         let signature = self.sign_parts(payload.as_bytes(), request_id.as_str().as_bytes());

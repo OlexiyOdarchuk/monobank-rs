@@ -551,7 +551,7 @@ mod tests {
         use crate::order::{BasketItem, FiscalItem};
 
         let receipt: Receipt = serde_json::from_str(r#"{"file":"Іваненко"}"#).unwrap();
-        assert_eq!(format!("{receipt:?}"), "Receipt { file: <16 bytes> }");
+        assert_eq!(format!("{receipt:?}"), "Receipt { file: Some(<16 bytes>) }");
 
         let basket = BasketItem::new("Табуретка", Decimal::from(1), 1, "stool")
             .header("for Петро")
@@ -643,7 +643,7 @@ mod tests {
         check(
             &merchant,
             &[NAME, EDRPOU, "Тарас", "Ш*"],
-            &["m-12", "merchant_name: ***"],
+            &["m-12", "merchant_name: Some(***)"],
         );
     }
 

@@ -135,7 +135,6 @@
 //! # }
 //! ```
 
-#[cfg(any(feature = "axum", feature = "actix-web"))]
 #[doc(hidden)]
 #[path = "body.rs"]
 pub mod __body;
@@ -172,7 +171,7 @@ pub mod __actix {
     };
 }
 #[doc(hidden)]
-pub use deliveries::{Deliveries, Origin, within_limit};
+pub use deliveries::{Deliveries, NoticeHook, Origin, within_limit};
 #[cfg(any(feature = "axum", feature = "actix-web"))]
 #[doc(hidden)]
 pub use serve::{DetachedHandler, run_detached};
@@ -384,6 +383,8 @@ impl Claimed {
                 }
             }
             Err(error) => {
+                // Dropped first, so the hook finds the event remembered.
+                drop(recording);
                 // The error is the deduper's own; the key (transaction ids) is not logged.
                 tracing::warn!(
                     %error,
@@ -391,6 +392,9 @@ impl Claimed {
                      redelivery may be processed again after the lease, by another process \
                      or after a restart"
                 );
+                if let Some(held) = held {
+                    held.notify(&WebhookNotice::NotRecorded(error));
+                }
             }
         }
     }
@@ -435,8 +439,19 @@ impl<T, D: Deduper> Pending<T, D> {
         }
     }
 
+    /// Gives the report of what a receiver saw in the event, if anything.
+    fn answered(&mut self, status: u16) {
+        if let Some(held) = &mut self.held {
+            held.answered(status);
+        }
+    }
+
     /// Marks the event processed: the bank's later deliveries of it are
     /// [`Delivery::Duplicate`]. Then answer 200.
+    ///
+    /// If the event was one the SDK could not read, or had a value it does not know, this
+    /// is where that is reported (see [`crate::report`]): the SDK does not know what you
+    /// answer without it. An event your app always releases is therefore never reported.
     ///
     /// It returns nothing because there is nothing to do about a failure. If the
     /// deduper's store fails or does not answer within 2 s, a `warn` event is logged
@@ -456,12 +471,14 @@ impl<T, D: Deduper> Pending<T, D> {
             }
             claim.confirm(&self.dedup, self.held.as_ref()).await;
         }
+        self.answered(200);
     }
 
     /// Frees the event's claim, so the bank's redelivery is processed: call it when
     /// processing failed, before answering with an error. Frees only this claim: if
     /// the lease ran out and a redelivery claimed the event since, or another delivery
-    /// confirmed it, nothing changes.
+    /// confirmed it, nothing changes. Nothing is reported of the event
+    /// (see [`confirm`](Self::confirm)).
     ///
     /// # Panics
     ///
@@ -510,15 +527,22 @@ impl<T, D: Deduper> Pending<T, D> {
             event,
             claim,
             dedup,
-            held,
+            mut held,
         } = self;
         let Some(claim) = claim else {
-            return handler(event).await.map_err(WebhookError::handler);
+            let result = handler(event).await.map_err(WebhookError::handler);
+            if let Some(held) = &mut held {
+                held.answered(if result.is_ok() { 200 } else { 500 });
+            }
+            return result;
         };
         let result = warning_past(claim.since, claim.lease, handler(event)).await;
         match result {
             Ok(()) => {
                 claim.confirm(&dedup, held.as_ref()).await;
+                if let Some(held) = &mut held {
+                    held.answered(200);
+                }
                 Ok(())
             }
             Err(error) => {
@@ -529,6 +553,12 @@ impl<T, D: Deduper> Pending<T, D> {
                         "monobank: the webhook handler failed and its claim could not be \
                          released; the redelivery will be processed once the lease runs out"
                     );
+                    if let Some(held) = &held {
+                        held.notify(&WebhookNotice::NotReleased(release_error));
+                    }
+                }
+                if let Some(held) = &mut held {
+                    held.answered(500);
                 }
                 Err(WebhookError::handler(error))
             }
@@ -542,6 +572,56 @@ impl<T: fmt::Debug, D> fmt::Debug for Pending<T, D> {
         f.debug_struct("Pending")
             .field("event", &self.event)
             .finish_non_exhaustive()
+    }
+}
+
+/// Something a receiver did not refuse a delivery for, and that still asks for a look:
+/// what its builder's `on_notice` hook gets. The errors a delivery is answered with go to
+/// `on_rejected`.
+///
+/// Only a delivery whose signature checked out causes one. `Display` names no event; an
+/// error in it is your deduper's own.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum WebhookNotice {
+    /// The event was handled and answered 200, and the [`Deduper`] could not record it.
+    /// This process remembers it; another one, or this one after a restart, handles the
+    /// bank's repeat again.
+    NotRecorded(Error),
+    /// The handler failed, or the event could not be passed on, and the [`Deduper`] could
+    /// not free its claim: repeats are answered 503 until the lease runs out.
+    NotReleased(Error),
+    /// The event is older than the receiver's age limit (acquiring's `max_age`,
+    /// personal's `max_event_age`): answered 200, and the handler did not get it.
+    #[non_exhaustive]
+    Stale {
+        /// How old it was.
+        age: Duration,
+    },
+}
+
+impl WebhookNotice {
+    /// [`Stale`](Self::Stale), for the receivers of our crates.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn stale(age: Duration) -> Self {
+        Self::Stale { age }
+    }
+}
+
+impl fmt::Display for WebhookNotice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRecorded(error) => {
+                write!(f, "a handled webhook event was not recorded: {error}")
+            }
+            Self::NotReleased(error) => {
+                write!(f, "the claim of a webhook event was not released: {error}")
+            }
+            Self::Stale { age } => {
+                write!(f, "a webhook event {} s old was set aside", age.as_secs())
+            }
+        }
     }
 }
 
@@ -901,8 +981,9 @@ impl WebhookError {
 impl WebhookError {
     /// The text a ready router answers with (axum and actix-web alike): fixed per
     /// variant, so nothing from the request goes back to the sender.
-    #[cfg(any(feature = "axum", feature = "actix-web"))]
-    const fn answer_text(&self) -> &'static str {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn public_text(&self) -> &'static str {
         match self {
             Self::Signature(_) => "invalid signature",
             Self::InvalidBody(_) => "invalid body",
@@ -923,7 +1004,7 @@ impl WebhookError {
 #[cfg(feature = "axum")]
 impl axum::response::IntoResponse for WebhookError {
     fn into_response(self) -> axum::response::Response {
-        (self.status(), self.answer_text()).into_response()
+        (self.status(), self.public_text()).into_response()
     }
 }
 

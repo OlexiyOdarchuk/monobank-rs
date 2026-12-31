@@ -475,7 +475,8 @@ proptest! {
     #[test]
     fn signs_the_exact_bytes(
         d in prop::array::uniform32(any::<u8>()),
-        request_id in "[ -~]{1,40}",
+        // Not blank: `sign_order` refuses that.
+        request_id in "[ -~]{0,20}[!-~][ -~]{0,19}",
         comment in "[a-zA-Zа-яґ0-9 <>&]{0,30}",
     ) {
         let Ok(signing) = SigningKey::from_slice(&d) else { return Ok(()) };

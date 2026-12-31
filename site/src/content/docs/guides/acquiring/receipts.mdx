@@ -28,7 +28,8 @@ cargo run -p monobank --features acquiring --example acquiring_receipt -- checks
 
 ## 1. Квитанція в PDF
 
-`receipt` повертає PDF у base64 у полі `file`:
+`receipt` повертає PDF у base64 у полі `file`; відповідь без нього дає `Error::Decode`, а не
+порожню квитанцію:
 
 <Example example="monobank/acquiring_receipt#pdf" />
 

@@ -580,10 +580,11 @@ size, and the limit also counts what a user's HTTP client decompresses.
   beside it. The rule is the default, so no new call can forget it: a model whose fields may
   all be missing would read `{"errCode":"X","message":"no"}` as an empty answer, such as an
   access without an end. Only a call whose answer has an `errCode` of its own opts out with
-  `Call::with_code_in_data`: acquiring's invoice (why its payment failed) and the answers to
-  a direct and a wallet payment, whose id must not be lost. There it is a refusal if no other
+  `Call::with_code_in_data`: acquiring's invoice (why its payment failed) and the answers
+  to its writes that make something or move money, whose id must not be lost. There it is a refusal if no other
   key holds something (`errText`, a trace id, `null`, an empty text, list or object hold
-  nothing; a number or a bool does) or if the model cannot read the answer. The strict rule is
+  nothing; a number or a bool does) or if the model cannot read the answer and its error
+  names no id of what was made (`DecodeError::id`; its text then has the code too). The strict rule is
   for success statuses: the 401 that `access_status` expects goes to its step. Each API
   crate's `tests/refusals.rs` gives that body to every pure call and finds the calls in the
   source, so a new one must join the table. A refusal is never repeated. The front-ends and
@@ -698,8 +699,14 @@ the rows it gave at that second (observed by the Go SDK and now in the personal 
 says to drop duplicates by id; transaction ids are unique, also across a client's accounts,
 monobank's support said on 2026-12-23). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
-`monobank-business` below). Salary contacts follow offsets and `hasMore`;
-subscriptions have their own cursors.
+`monobank-business` below). Salary contacts follow offsets and `hasMore`.
+Subscriptions and their charges (`monobank-acquiring`, `pages.rs`) follow `page` up to the
+last `totalPages` the bank gave: an empty page before it does not end the list, and the walk
+ends with `Error::Decode` after rows without any `totalPages`, three empty pages in a row
+with more promised (as go-monobank-sdk; #454), three times the same page, or another
+`currentPage` than the one asked for (a first page that says one less sets the count from 0
+for the walk). A subscription
+that comes on two pages is given once by its id, a charge by its `chargedAt` and all else.
 Corporate grants follow `nextCursor` and stop when a cursor repeats (see "Per-API notes").
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
@@ -857,12 +864,16 @@ its own, so a panic comes back as a `JoinError`, a handler error, and the claim 
 released by its token like any failure. Both tasks are core's hidden `run_detached`, which
 the routers of every API crate share. With the `actix-web` feature (#18; maintainer,
 2026-12-24), `receiver.into_actix_resource(path, handler)` gives an `actix_web::Resource`
-with the same answers: the same methods (GET and HEAD 200 where the router has GET, other
-methods 405), the same body limit (refused by `Content-Length` before the body is read,
-where axum's `DefaultBodyLimit` waits for the body; whatever the app's `PayloadConfig`,
+with the same answers: the same methods, the same body limit (a `Content-Length` over it is
+413 before any of the body is read, on both, #456; whatever the app's `PayloadConfig`,
 since the resource reads the `Payload` itself), the same statuses and texts
 (`ResponseError` for `WebhookError` shares axum's text table), the same reports to
-`on_rejected`, and `run_detached` for each POST. One difference is the framework's own:
+`on_rejected`, and `run_detached` for each POST. `GET` and `HEAD` are 200 on the personal
+webhook alone, whose spec describes a `GET` before the URL is accepted; corporate,
+acquiring, installment, business and its token endpoint answer them 405 with `Allow: POST`
+(#446, #456). A request with two `Content-Type` headers is taken like any other, as the
+signature covers the body, not its type; on a real socket actix-web's parser (actix-http)
+refuses it with 400 before the receiver sees it, which the SDK cannot change. One difference is the framework's own:
 actix-web does not drop a request whose client closes its side (it notices only when it
 writes), where axum drops it; the task finishes the delivery either way. A stopping server
 may cancel it: an actix-web worker ends as soon as it has no connections, and at the shutdown
@@ -946,6 +957,34 @@ The places where something can stop:
 | The store does not take a release (2 s) | Still 500; 503 until the lease ends, then a run | The same |
 | The process stops | `wait_for_handlers` first; what is cut short leaves its claim | A run after the lease |
 
+**A signed body that is no whole event (#456).** It never reaches the handler as a payment.
+Personal, acquiring and business hand it on as `WebhookEvent::Unparsed` (200 once the handler
+succeeded, 500 if it failed) with the body, a reason that names the field and a report;
+installment, whose callback is a hint to ask the bank, answers 400. That is a body that is not
+JSON, one without its id, status, amount or currency, one where a field that is needed is
+empty or of another type, and one that names a key twice (`data`, `statementItem`, an amount):
+serde's derived readers refuse a repeated key, the readers that keep raw JSON check for it
+themselves, and the first or the last value is never taken. All of it runs after the
+signature, so a forged odd body is a plain 401 with no line about the body and no key;
+`an_odd_body_is_no_payment` in `webhook_once.rs` holds every receiver to that on both
+frameworks, with a missing, a wrong and a foreign signature. `webhook_report.rs` holds them to
+the report: nothing kept of a forged body, and of a signed one the answer it got.
+
+**Keys (#456).** `Deliveries` puts the API's name before the key of every event, so receivers
+of several APIs can share one store: `personal|`, `corporate|`, `acquiring|`, `business|`,
+`installment|`. `DedupKey::dedup_key` itself is without it, and so are the free `claim` and
+`handle_with`. The relay's record keeps its own keys (`relay|`, `relay-body|`), and
+go-monobank-sdk's keys have no such prefix, so the two SDKs do not share a store. The first
+deliveries after an update that brings the prefix are new to a store that has the old keys.
+
+**Notices (#456).** `on_rejected` hears what a delivery was refused for. `on_notice(|&WebhookNotice|
+..)`, on every builder, hears what went wrong without a refusal: `NotRecorded` (handled, 200,
+and `confirm` failed), `NotReleased` (the handler failed and the claim stays until its lease
+ends) and `Stale { age }` (older than acquiring's `max_age` or personal's `max_event_age`).
+Apart, because each comes with an answer of its own, a 200 among them, and an app that counts
+refusals must not count them. Each is logged as before; a panic in the hook is caught. The
+free `claim` has no hook.
+
 The free `claim` and `handle_with`, for receivers of one's own, have no such memory; they do
 have the 2 s limit and the `warn` past the lease.
 
@@ -988,8 +1027,8 @@ no I/O and needs no `KeyCache`), no age limit (a callback carries no time), so i
 `dedup_lease` (1 to 59 s, `build()` checks it), `max_body_bytes` (default 1 MiB, applied by
 `Client::receive_callback_within`, which `receive_callback` calls with the default) and
 `on_rejected`. The dedup key is `OrderStateInfo`'s `order_id|state|order_sub_state`; a
-callback with an empty `order_id` has none, so it is always new and its handler runs on
-every delivery (as it did in `InstallmentReceiver`; documented on `Receiver`, pinned by a test).
+callback whose `order_id` or state is missing, empty or blank is refused (400, #459), so
+only a value changed in code has none.
 
 The personal receiver (and corporate's, the same type) can hand the handler only some
 accounts: `ReceiverBuilder::accounts(ids)` (maintainer, 2026-12-17, #96; the same rules as
@@ -1276,7 +1315,19 @@ a known error format) and `new-field` (a key the model does not have).
   A value that comes in a header (`ASPSP-SCA-Approach`) has no path and is left out, as
   in Go.
   Webhook receivers (statement, acquiring, installment, business) report a signed body
-  they cannot read; the statement receiver also an event of an unknown type.
+  they cannot read and a value they do not know; the statement receiver also an event of
+  an unknown type. A report names the answer the bank got, so the receiver keeps what it
+  saw (`report::Sighting`, made after the signature check, never before) and gives it once
+  the handler's result is known: 200 or 500; 400 for an installment callback at once.
+  A panic in a handler of the ready routes is a 500 like any failure and is reported;
+  nothing for a direct `handle` whose future panicked or was dropped. Nothing is reported
+  for a stale event, a repeat that ran no handler, or a 503 either.
+  An `X-Bank-Event-Type` the business receiver does not know makes no report.
+  With `receive` the application answers, so `confirm` reports
+  200 and `release` nothing: an unreadable event an application always releases is never
+  reported. `installment::Client::receive_callback` returns the state and hears no more of
+  it, so it reports only the 400. The report is made on a blocking thread of the runtime;
+  the answer does not wait for it.
 - The report holds names and JSON types only: where (an endpoint template from the spec,
   or `webhook:statement`, `webhook:acquiring`, `webhook:installment`,
   `webhook:business`), the client crate,
@@ -1570,7 +1621,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Receiver (`monobank_personal::webhook`): `verify` takes raw `r||s` and DER and either
   `s` (k256 alone accepts only the low one, a generic signer gives the high one half the
   time); `parse` keeps an unknown `type` as `WebhookEvent::Unknown`; the dedup key is
-  `account|id` (one transfer between own accounts gives two events, and nothing then
+  `account|id` after the API's name (see "Webhooks"; one transfer between own accounts gives two events, and nothing then
   said their ids differ; monobank's support said on 2026-12-23 that transaction ids are
   unique, also across a client's accounts, and the account stays in the key so that the
   keys a persistent deduper recorded still match), and for an unknown type `unknown|<type>|<hex SHA-256 of the raw
@@ -1583,7 +1634,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   2026-12-17, #109): it goes on as `WebhookEvent::Unparsed` (`webhook/unparsed.rs`)
   with the raw bytes and a reason, its time and account read from the body as the
   relay reads them, its dedup key `body|<hex SHA-256 of the body>`; the handler's
-  error is 500, as for any event. With `accounts`, an unparsed body whose
+  error is 500, as for any event. The final state of a payment made without
+  `callbackUrl` (`v261218`) comes to the same URL with the body of
+  `/personal/payment/status` and no envelope: an object with a `paymentId` and no `type`
+  is `WebhookEvent::Payment(PaymentEvent)` (#456), whose `amount()` is there although every
+  field of `PaymentStatus` but the id may be missing. It keeps the body as sent, for
+  `Serialize` and for its key `payment|<hex SHA-256 of the body>`; without its id, status,
+  amount or currency it is `Unparsed`. It names no account, so `accounts` does not leave it
+  out and the relay passes it on only under `relay_any_account`; it has no time to check
+  the age by. With `accounts`, an unparsed body whose
   `data.account` the relay's reader reads and that is not in the list is
   `OtherAccount`; one whose account cannot be read reaches the handler (maintainer,
   2026-12-18, as in go-monobank-sdk: nothing tells whose it is, and leaving it out
@@ -1877,7 +1936,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   everything that changes something is `Never`. The statement stream is personal's,
   with no pacing by default (no documented limit). The company webhook is personal's
   receiver re-exported (same body and signature; the bank's test when it is set is a
-  POST without a body, which the receiver answers 200, see "Webhooks"). The company's
+  POST without a body, which the receiver answers 200, see "Webhooks"), built with
+  `Receiver::builder().corporate()` (#456): `GET` and `HEAD` are then 405, and the keys
+  begin with `corporate|`. The company's
   own calls (`grants`, `settings`, `set_webhook`, `delete_webhook`) send no `X-Request-Id`: the
   spec lists only `X-Key-Id`, `X-Time` and `X-Sign` for them, and `X-Sign` covers
   `X-Time` and the path (its error examples still name `X-Request-Id` among the
@@ -2055,16 +2116,22 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `X-Token` though the spec lists none for them. Webhook URLs must be `https` (the
   bank calls them; no loopback exception). The separate `webhook::Receiver` checks the Bearer token against
   the unexpired access tokens supplied by the company's token endpoint, the
-  HMAC-SHA256 over the four headers and raw body, then the signed timestamp
-  (±5 min), before parsing JSON. corp-api retries only timeouts and connection
+  form of the other headers, then the HMAC-SHA256 over the four headers and raw body,
+  then the time (±5 min), before parsing JSON. The ready routes and the Laravel route do what needs no
+  body before they read it (#456), so a stranger's body is not read at all: the checks are
+  `check_head` and, after the body, `signed_event`. `handle` and `receive`, which get a body
+  that was read, look at its size first. corp-api retries only timeouts and connection
   errors, 3xx, 408, 429 and 5xx, so the answers follow the maintainer's decisions of
-  2026-12-23 (#177, agreed for both SDKs with go-monobank-sdk, whose handler checks in
-  the same order): `active_tokens` returns `impl ActiveTokens` (`Option<Secret>`,
+  2026-12-23 (#177, agreed for both SDKs with go-monobank-sdk): `active_tokens` returns `impl ActiveTokens` (`Option<Secret>`,
   `Vec<Secret>`, `[Secret; N]` or a `Result` of them), and a failed lookup or no
   token that is not blank is 503 (`WebhookError::TokensUnavailable`), while an
   unknown token with a nonempty list stays 401; tokens are compared as SHA-256
-  digests. A valid MAC outside the window is 503 (`OutsideWindow`, with how far the
-  clock is off); a bad MAC is 401 whatever the time. `X-Bank-Signature-Version`
+  digests. `Receiver::builder_async` takes an asynchronous lookup (#456); it has 3 s, then
+  503. The signature comes first: a bad MAC is 401 whatever the time says, for a time no MAC
+  covers proves nothing. A valid MAC with a time more than 300 s off the clock at the
+  delivery's arrival is 503 (`OutsideWindow`, with how far the clock is off). The
+  ready routes answer a refusal with the spec's `{"error":"…"}`, a fixed text for each
+  variant (`webhook::refusal`). `X-Bank-Signature-Version`
   missing or not made of letters, digits, `.`, `_`, `-` is 401; any version but `1` is
   503 (`UnsupportedVersion`, logged at `error`), checked after the token and before
   the other headers. Several signing secrets (`ReceiverBuilder::add_signing_secret`)
@@ -2144,6 +2211,27 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   2026-12-23, the owner may overrule), basket
   builder with sum checks, statement reconciliation, subscription health
   classification.
+  What an answer must have (#454, the same rule in go-monobank-sdk): the answer to a write
+  its id and status, a row of money also amount and currency, none of them blank; without
+  one it is `Error::Decode`, whose text says that the operation may have been done and names
+  the id if the answer had one (`DecodeError::id`). Everything else is an `Option`, `None`
+  for missing, `null` and unreadable (dates among them: maintainer, 2026-12-30), and a code
+  sent as a number is read as text. An answer that is `[]` instead of an object is an error;
+  a nested part that is (`paymentInfo`, `summary`, `pagination`) is `None`, so an odd detail
+  does not lose the id of a payment. `src/answer.rs` has the readers.
+  An `errCode` in a 200 follows core's rule ("Failure behaviour"); the calls that read an
+  answer beside it are `invoice_status` and the writes with an id (`answer::of_write`, the
+  monoPay key import). For a write without an answer a 204 is a success too. An empty text
+  is no data, 0 is no currency, and a date in the year 1 is no date (a precaution: some
+  servers write "no date" so, the bank was not seen to; two such payments would be one for
+  `reconcile`).
+  Requests: a basket given without the builder is refused only for a line that
+  cannot be right (the bank does not say that it compares the lines with the amount), a `webHookUrl`,
+  `chargeUrl` or `statusUrl` goes through `ensure_url_as_written`, and an address the
+  browser opens (`redirectUrl`, `successUrl`, `failUrl`) too, but may have a fragment or an
+  application's own scheme.
+  `subscriptions_stream` and `subscription_payments_stream` read every page: see
+  "Pagination".
   Tips and employees (`EmployeeId`, `Employee`, `employees()`,
   `InvoiceRequest::tips_employee`, `TipsInfo`, `Invoice::tips_info` and `tips()`) are
   `#[deprecated]` and kept (owner, 2026-12-23, #201): they are gone from the bank's
@@ -2160,7 +2248,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   are parsed. `Receiver::new(client)` fetches the key with the merchant's client.
   Order: body limit (413), `X-Sign` present and DER (401, before any key fetch), the
   key (`KeyCache`, waited for at most 3 s, `key_timeout`; then 503), the signature, the
-  body (400), the optional `max_age` (200 with `Delivery::Stale`, off by default),
+  body (one that cannot be read is `WebhookEvent::Unparsed`, 200, as in personal and
+  business; before #456 it was 400, which the bank only repeats), the optional `max_age` (200 with `Delivery::Stale`, off by default),
   the deduper (claimed for `dedup_lease`, 30 s; another delivery meanwhile is 503
   `InProgress`; `build` refuses a lease outside 1–59 s or lease plus `key_timeout` of
   60 s or more, the personal API's bound, as acquiring documents no retry timing).
@@ -2172,15 +2261,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   the throttle just before a real rotation cannot make the bank's webhooks count as
   forged (go-monobank-sdk answered 401). Forged floods therefore mostly get 503 and
   cause at most one fetch per interval. The dedup key is
-  `invoiceId|modifiedDate|status|walletData.status|finalAmount|` plus
-  `status@modifiedDate,` per `cancelList` entry (sorted), because `modifiedDate` has whole
-  seconds and a refund may not change it (go-monobank-sdk's `invoiceId|modifiedDate`
-  dropped such states). Without `modifiedDate` the key is `invoiceId|sha256:` plus the
-  hex SHA-256 of the verified body, made by `parse` and kept in a field of `Invoice`
-  that is not serialized and not compared: a redelivery repeats the body, another state
-  changes it; an invoice read any other way has no such key (always new). That a
-  redelivery is byte-identical is an assumption the bank does not document: one written
-  in other bytes is processed again, so handlers must tolerate a repeat. An invoice
+  `invoiceId|<hex SHA-256 of the verified body>` (#456, as go-monobank-sdk's), made by
+  `parse` and kept in a field of `Invoice` that is not serialized and not compared: a
+  redelivery repeats the body, another state changes it, and a list of fields always
+  misses one (`modifiedDate` has whole seconds, and a refund may not change it). An
+  invoice read any other way has no key (always new). That a redelivery is
+  byte-identical is an assumption the bank does not document: one written in other bytes
+  is processed again, so handlers must tolerate a repeat. The body is read by the rules
+  for every answer above ("What an answer must have"), and more strictly in one thing: a key
+  that comes twice at any depth makes it `Unparsed`. An invoice
   older than `max_age` (by `modifiedDate`) is answered 200, not recorded by the deduper, and
   comes out of `receive` as `Delivery::Stale` for the app to reconcile or ignore
   (`handle` does not run its handler for it); one without `modifiedDate` is let
@@ -2192,7 +2281,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   released by token; body limit on the router. Every failure of `handle`, `receive`
   and the router (the router's own 413 and 408 included) is a `tracing` event with the variant
   and status only: `debug` for 401, 413 and the 503s of the key and of a claim in
-  progress (anyone can cause them), `warn` for 400, a failed deduper and a failed
+  progress (anyone can cause them), `warn` for a failed deduper and a failed
   handler; then it goes to the optional `on_rejected(|&WebhookError| ..)` hook of the
   builder, for metrics and alerts. A panic in the hook is caught and logged (no
   payload), so the answer stays and the hook runs once per failure.
@@ -2205,14 +2294,19 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
   through the client (limiter and retries count against it), a read still running at
   the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an
-  error; a 429 is waited out (`Retry-After`, or twice the interval), a transport error
+  error; a 408 or 429 is waited out (`Retry-After`, or twice the interval), a transport error
   or 5xx is read again after one interval, any other error ends the poll; a pause past
   the deadline (or past what `Instant` holds) ends it with `TimedOut(last)`. `Basket::build`
   computes totals in i128 from thousandths, fills a missing one half up, accepts a
   given one rounded either way, and compares the sum with the amount unless a
   discount is present. `reconcile` compares amount with currency, status (`reversed`
-  matches a fully refunded `success`) and the summed `cancelList`, using the latest
-  row by `date` when an invoice has several.
+  matches a fully refunded `success`) and the summed `cancelList`. Of several rows of one
+  invoice (#454) exact copies count once; a `success` explains every `failure` and each
+  `hold` or `processing` with an earlier `date`, which are then not compared; all other rows
+  are, the refunds of all of them summed; of several `success` rows the one that fits the
+  record best is compared and each other is `MismatchKind::Extra`. A refund that stands only
+  on an explained row is a `Refunded` mismatch even when the sums agree. The verdict does not
+  depend on the order of the rows: a property test compares it with a second implementation.
   Observed in monobank's developer chat (noted 2026-12-17) and written in the crate
   docs: EUR and USD invoices are settled, reported and refunded in UAH; split mode on
   a test token cannot be switched off; the bank answers 400 `VPN_BLOCKED` from hosts
@@ -2395,7 +2489,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
 | A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (next row). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
-| A 2xx whose body is a refusal: a non-empty `errCode`, whatever stands beside it; for an invoice or a payment (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
+| A 2xx whose body is a refusal: a non-empty `errCode`, whatever stands beside it; for an acquiring invoice and the writes with an id (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read and that has no id | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
 | The connection is reset, or TLS closed without `close_notify`, in a body | As a body that breaks off, in both clients, also when the body has no length. Except on Windows with `native-tls`: there both take TLS closed without `close_notify` for the end of a body without a length. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |

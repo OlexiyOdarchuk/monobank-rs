@@ -20,11 +20,17 @@ async fn on_personal(event: WebhookEvent) -> Result<(), std::convert::Infallible
 // endregion
 
 // region: acquiring
-use monobank::acquiring::invoice::Invoice;
-use monobank::acquiring::webhook::Receiver as AcquiringReceiver;
+use monobank::acquiring::webhook::{Receiver as AcquiringReceiver, WebhookEvent as AcquiringEvent};
 
-async fn on_invoice(invoice: Invoice) -> Result<(), std::convert::Infallible> {
-    println!("invoice {} is {}", invoice.invoice_id, invoice.status);
+async fn on_invoice(event: AcquiringEvent) -> Result<(), std::convert::Infallible> {
+    match event {
+        AcquiringEvent::Invoice(invoice) => {
+            println!("invoice {} is {}", invoice.invoice_id, invoice.status);
+        }
+        // Signed, and not readable by this SDK: store `event.body()`.
+        AcquiringEvent::Unparsed(event) => eprintln!("{}", event.report()),
+        _ => {}
+    }
     Ok(())
 }
 // endregion

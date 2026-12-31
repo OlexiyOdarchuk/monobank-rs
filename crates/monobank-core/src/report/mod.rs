@@ -33,8 +33,10 @@ mod probe;
 #[cfg(feature = "autoreport")]
 mod send;
 mod shape;
+mod sighting;
 mod state;
 mod tree;
+mod unread;
 #[cfg(any(test, feature = "autoreport"))]
 mod validate;
 mod vocab;
@@ -50,7 +52,11 @@ pub use payload::Via;
 use payload::{Behaviour, Env, What};
 pub(crate) use payload::{Place, Seen};
 pub(crate) use shape::Shape as BodyShape;
+#[doc(hidden)]
+pub use sighting::Sighting;
 use tree::Node;
+#[doc(hidden)]
+pub use unread::{unread_reason, unread_report};
 #[doc(hidden)]
 pub use vocab::Action;
 
@@ -306,6 +312,13 @@ pub fn __note_enum() {
     probe::note_enum();
 }
 
+/// Whether a probe runs on this thread. Not part of the API.
+#[doc(hidden)]
+#[must_use]
+pub fn __is_probing() -> bool {
+    probe::is_running()
+}
+
 /// Called by `string_enum!` when it kept a value as `Unknown`. Not part of the API.
 #[doc(hidden)]
 pub fn __note_unknown(value: &str) {
@@ -401,6 +414,12 @@ fn first_look(place: Place<'_>, model: &'static str) -> bool {
     };
     vocab::first_look(method, path, model)
         .unwrap_or_else(|| state::first_look(&format!("{} {model}", place_name(place))))
+}
+
+/// Whether the first look at a webhook of `kind` for fields `T` does not have is still to
+/// come. It is taken when the report is made, not now.
+fn may_have_new_fields<T>(kind: &'static str) -> bool {
+    cfg!(feature = "autoreport") && !vocab::webhook_looked_at(kind, std::any::type_name::<T>())
 }
 
 /// The place as a report names it.
@@ -608,9 +627,8 @@ pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
 /// Reports what a webhook receiver saw in a signed body: an unparsed body (`outcome`
 /// `Failed` with the receiver's action), or enum values kept as `Unknown`, given the
 /// receiver's model `T`. `kind` is the webhook's `where` (`webhook:acquiring`);
-/// `answer` the status the receiver answered. Internal to the SDK's crates.
-#[doc(hidden)]
-pub fn webhook<T: DeserializeOwned>(
+/// `answer` the status the receiver answered. Receivers give it through a [`Sighting`].
+fn webhook<T: DeserializeOwned>(
     kind: &'static str,
     via: &Via,
     headers: &HeaderMap,
@@ -630,9 +648,8 @@ pub fn webhook<T: DeserializeOwned>(
 }
 
 /// Reports a webhook event of a type the SDK does not know: `unknown-value` at `path`
-/// (the event's `type`), answered 200 to the handler. Internal to the SDK's crates.
-#[doc(hidden)]
-pub fn webhook_unknown_type(
+/// (the event's `type`), answered 200 to the handler.
+fn webhook_unknown_type(
     kind: &'static str,
     via: &Via,
     headers: &HeaderMap,
