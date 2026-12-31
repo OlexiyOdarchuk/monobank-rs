@@ -41,7 +41,7 @@ change with their content, so not a year; the rest of the hub is revalidated on 
 |---|---|
 | `src/worker.js` | The Worker. Plain JavaScript, no build step, no dependencies. |
 | `src/report.js` | `POST /report/v1`, which checks and stores a report, and the hourly cron, which opens and updates the issues. |
-| `report/hidden.json` | The fields that describe a person: an unknown value of theirs comes as its JSON type alone, without class and length (#457). The crate has the same list. |
+| `report/hidden.json` | The hidden fields: a hidden field always shows as a string, without class and length (#457). The crate has the same list. |
 | `report/where.json`, `report/fields.json` | The closed vocabulary shared with go-monobank-sdk: every `where` (endpoint or webhook kind) and every JSON name a report may hold. monobank-core's tests check its own copy (`crates/monobank-core/src/report/vocabulary.json`) against them; `scripts/report-vocab.py` rebuilds all three after a spec change. |
 | `wrangler.toml` | Name, custom domain, static assets (`hub/`), and the variables below. |
 | `hub/` | The hub: two HTML pages, a 404 page, one CSS file, `theme.js` (the theme, applied before the first paint) and `hub.js` (the theme button and the copy buttons), the courier icons (`*-bare-light.svg`, `*-bare-dark.svg`, copies from `assets/brand`), the fonts in `hub/fonts/` with their licence texts (copies from `assets/fonts`), link previews. |

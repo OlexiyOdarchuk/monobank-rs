@@ -340,7 +340,7 @@ describe('fields that describe a person', () => {
 
   test('a class or a length for them is refused with 400', async () => {
     const { env, github } = setup();
-    for (const path of ['gender', 'documentType', 'accounts[].gender', 'accounts.documentType', 'gender[]']) {
+    for (const path of ['gender', 'documentType', 'accounts[].gender', 'accounts.documentType', 'gender[]', 'gender.type', 'documentType[].type', 'accounts.gender.type']) {
       const alone = hidden();
       alone.expected.path = path;
       assert.doesNotThrow(() => check(JSON.stringify(alone), NOW), path);
@@ -359,7 +359,7 @@ describe('fields that describe a person', () => {
   });
 
   test('any other field needs all three', () => {
-    for (const path of ['accounts[].type', 'type', 'gender.type']) {
+    for (const path of ['accounts[].type', 'type']) {
       for (const got of [{ type: 'string' }, { class: 'lowercase', type: 'string' }, { length: 3, type: 'string' }]) {
         const p = hidden();
         p.expected.path = path;
@@ -373,6 +373,47 @@ describe('fields that describe a person', () => {
     }
   });
 
+  test('a body that shows more than a string at one is refused with 400', async () => {
+    const { env, github } = setup();
+    const wrong = ['integer', 'null', 'string|null', {}, { type: 'string' }, ['string'], [], null];
+    for (const value of wrong) {
+      for (const body of [
+        { gender: value },
+        { accounts: [{ type: 'string', documentType: value }] },
+        { accounts: { '?': { gender: value } } },
+      ]) {
+        for (const part of ['response', 'request']) {
+          const p = hidden();
+          p[part].body = body;
+          assert.throws(() => check(JSON.stringify(p), NOW), `${part} ${JSON.stringify(body)}`);
+        }
+      }
+    }
+    const told = hidden();
+    told.response.body = { gender: 'integer' };
+    assert.equal((await post(env, told)).status, 400);
+    const fine = hidden();
+    fine.response.body = { accounts: [{ gender: 'string', documentType: 'string' }] };
+    fine.request.body = fine.response.body;
+    assert.doesNotThrow(() => check(JSON.stringify(fine), NOW));
+    assert.equal(github.length, 0);
+  });
+
+  test('another type in got is refused, whatever the kind', () => {
+    for (const kind of ['unparsed', 'unknown-value']) {
+      for (const path of ['gender', 'accounts[].documentType', 'documentType[]']) {
+        for (const type of ['integer', 'object', 'array', 'null']) {
+          const p = kind === 'unparsed' ? payload(kind) : hidden();
+          p.expected = { ...p.expected, path };
+          p.got = { type: 'string' };
+          assert.doesNotThrow(() => check(JSON.stringify(p), NOW), `${kind} ${path}`);
+          p.got = { type };
+          assert.throws(() => check(JSON.stringify(p), NOW), `${kind} ${path} ${type}`);
+        }
+      }
+    }
+  });
+
   test('the issue says only that the value is not one the SDK knows', async () => {
     assert.equal(reason(hidden()), golden('unknown-value-hidden').issue.reason.replace(', which the SDK does not know', ' the SDK does not know'));
     assert.equal(title(hidden()), golden('unknown-value-hidden').issue.title);
@@ -382,5 +423,34 @@ describe('fields that describe a person', () => {
     const text = github.find((c) => c.method === 'POST').data.body;
     assert.ok(text.includes('"got": {"type":"string"}'), text);
     assert.doesNotMatch(text, /class|characters|"length"/);
+  });
+});
+
+describe('a hidden field that did not decode', () => {
+  test('the reason names no type', () => {
+    const p = payload('unparsed');
+    for (const path of ['gender', 'list[].documentType']) {
+      p.expected = { path, type: 'string' };
+      p.got = { type: 'string' };
+      assert.ok(reason(p).includes(`, and ${path} was a value, which the SDK could not read;`), reason(p));
+    }
+    p.expected = { path: 'list[].type', type: 'string' };
+    p.got = { type: 'integer' };
+    assert.ok(reason(p).includes(', and list[].type was an integer where the SDK expects a string;'), reason(p));
+  });
+});
+
+describe('an unknown value that did not come as a string', () => {
+  const integer = () => payload('unknown-value-integer');
+
+  test('is accepted with its type, with the golden\'s signature', async () => {
+    assert.doesNotThrow(() => check(JSON.stringify(integer()), NOW));
+    assert.doesNotThrow(() => check(JSON.stringify(golden('unknown-value-integer').payload), NOW));
+    assert.equal(await signature(integer()), golden('unknown-value-integer').signature);
+    const { env, github } = setup();
+    assert.ok((await post(env, integer())).ok);
+    await cron(env, NOW + HOUR);
+    const text = github.find((c) => c.method === 'POST').data.body;
+    assert.ok(text.includes('"got": {"class":"digits","length":10,"type":"integer"}'), text);
   });
 });

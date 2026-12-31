@@ -106,6 +106,17 @@ impl std::fmt::Debug for Via {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static RENDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many payloads this thread has written, for the tests to count.
+#[cfg(test)]
+pub(crate) fn rendered() -> usize {
+    RENDERED.with(std::cell::Cell::get)
+}
+
 /// What the SDK saw when it noticed the behaviour. A report takes from it only names
 /// from the fixed lists, the JSON types of the bodies, the status, the answer and the
 /// attempt: never a value.
@@ -174,6 +185,7 @@ pub(crate) struct Behaviour {
     pub(crate) is_enum: bool,
     in_map: bool,
     missing: bool,
+    hidden: bool,
     pub(crate) got: JsonType,
     /// For `unknown-value`: the value when it may be shown, else `?`. Empty otherwise.
     pub(crate) value: String,
@@ -194,6 +206,7 @@ pub(crate) struct Behaviour {
 
 impl Behaviour {
     /// The report of `what`, seen as `seen`, with the response body's shape.
+    #[cfg(test)]
     pub(crate) fn new(
         env: Env,
         what: What,
@@ -202,6 +215,12 @@ impl Behaviour {
         response_body: Option<Shape>,
         response_cut: bool,
     ) -> Self {
+        Self::draft(env, what, action, seen).with_body(response_body, response_cut)
+    }
+
+    /// A report without the answer's shape and without its payload: enough for the
+    /// signature, so that one already given is not built again.
+    pub(crate) fn draft(env: Env, what: What, action: Action, seen: &Seen<'_>) -> Self {
         let (place, webhook) = match seen.place {
             Place::Request { method, route } => {
                 let place = format!("{method} {route}");
@@ -256,13 +275,14 @@ impl Behaviour {
             other_headers: facts.other.min(MAX_OTHER_HEADERS),
             rate_limit: facts.rate_limit,
             retry_after: facts.retry_after,
-            response_body,
-            response_cut,
+            response_body: None,
+            response_cut: false,
             path: String::new(),
             expected: JsonType::NONE,
             is_enum: false,
             in_map: false,
             missing: false,
+            hidden: false,
             got: JsonType::NONE,
             value: String::new(),
             length: 0,
@@ -299,6 +319,7 @@ impl Behaviour {
                     report.is_enum = m.is_enum;
                     report.in_map = m.in_map;
                     report.missing = m.missing;
+                    report.hidden = m.hidden || vocab::describes_a_person(&report.path);
                 }
             }
             What::UnexpectedStatus(got) => {
@@ -311,8 +332,27 @@ impl Behaviour {
                 report.got = got;
             }
         }
-        report.fit();
         report
+    }
+
+    /// The draft with the answer's shape, its payload written.
+    pub(crate) fn with_body(mut self, body: Option<Shape>, cut: bool) -> Self {
+        self.response_body = body;
+        self.response_cut = cut;
+        self.fit();
+        self
+    }
+
+    /// The same report for a value that came as `got`, not as a string.
+    pub(crate) fn came_as(mut self, got: JsonType) -> Self {
+        // A hidden field always shows as a string.
+        if !vocab::describes_a_person(&self.path) {
+            self.got = got;
+        }
+        if !self.payload.is_empty() {
+            self.fit();
+        }
+        self
     }
 
     /// The same report with the unknown value left out of the link and the warn too
@@ -322,6 +362,15 @@ impl Behaviour {
             "?".clone_into(&mut self.value);
         }
         self
+    }
+
+    /// Whether the report is about a hidden field, which its path may not say.
+    #[cfg_attr(
+        not(feature = "autoreport"),
+        allow(dead_code, reason = "for the sender's check")
+    )]
+    pub(crate) fn is_hidden(&self) -> bool {
+        self.hidden || vocab::describes_a_person(&self.path)
     }
 
     #[cfg_attr(
@@ -391,6 +440,8 @@ impl Behaviour {
     /// Renders the payload, cutting the response's body shape and then the request's
     /// until it fits [`MAX_PAYLOAD`].
     fn fit(&mut self) {
+        #[cfg(test)]
+        RENDERED.with(|rendered| rendered.set(rendered.get() + 1));
         self.response_depth = self.response_body.as_ref().map_or(0, Shape::depth) + 1;
         self.request_depth = self.request_body.as_ref().map_or(0, Shape::depth) + 1;
         loop {
@@ -601,12 +652,20 @@ impl Behaviour {
                     } else {
                         path.to_owned()
                     };
-                    let _ = write!(
-                        out,
-                        ", and {place} was {} where the SDK expects {}",
-                        self.got.article(),
-                        self.expected.article()
-                    );
+                    if self.hidden {
+                        // Its type is not told, so neither is what was expected.
+                        let _ = write!(
+                            out,
+                            ", and {place} was a value, which the SDK could not read"
+                        );
+                    } else {
+                        let _ = write!(
+                            out,
+                            ", and {place} was {} where the SDK expects {}",
+                            self.got.article(),
+                            self.expected.article()
+                        );
+                    }
                 }
             }
             Kind::UnexpectedStatus => {
@@ -702,15 +761,17 @@ impl Behaviour {
         let reason = self.reason();
         let url = self.issue_url();
         let hint = match sending {
-            Sending::On => "The `autoreport` feature is on, so the SDK sends this report too: \
-                 the shape only, no values"
-                .to_owned(),
-            Sending::Held(why) => {
-                format!("The `autoreport` feature is on, but this report is not sent: {why}")
-            }
-            Sending::Off => "Turn on the `autoreport` feature to send such reports \
-                 automatically: it sends only the shape, no values"
-                .to_owned(),
+            Sending::On => format!(
+                "The `autoreport` feature is on, so the SDK may send this report, within its \
+                 limits (names and types only, no values), see {README}."
+            ),
+            Sending::Held(why) => format!(
+                "The `autoreport` feature is on, but this report is not sent: {why} ({README})."
+            ),
+            Sending::Off => format!(
+                "Turn on the `autoreport` feature to send such reports automatically: it \
+                 sends only the shape, no values ({README})."
+            ),
         };
         let nothing = if sending == Sending::On {
             ""
@@ -719,7 +780,7 @@ impl Behaviour {
         };
         format!(
             "monobank did something this SDK does not describe: {reason}\nReport it \
-             here{nothing}:\n{url}\n{hint} ({README})."
+             here{nothing}:\n{url}\n{hint}"
         )
     }
 }
