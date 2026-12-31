@@ -11,8 +11,12 @@ use crate::subscription::{
 
 /// Empty pages in a row, with more promised, after which the walk gives up.
 const EMPTY_PAGES: u8 = 3;
-/// The same page this many times in a row means that the page number is not followed.
+/// The same page this many times in a row, without its number, means that the page number
+/// is not followed.
 const SAME_PAGES: u8 = 3;
+/// Pages in a row without a row not given before, with more promised, after which the walk
+/// gives up: the caller gets nothing from them, so it cannot stop the walk itself.
+const PAGES_WITHOUT_NEW_ROWS: u8 = 10;
 
 /// A page of a list.
 pub(crate) trait Page {
@@ -50,17 +54,16 @@ impl Page for SubscriptionPayments {
 }
 
 impl PageRow for SubscriptionPayment {
-    /// The bank gives a charge no id: its time names it, with all else the same.
+    /// The bank gives a charge no id: the instant of its time names it, with all else
+    /// the same. A time that is no instant names nothing.
     fn key(&self) -> Option<String> {
-        let at = self.charged_at.as_deref()?;
-        (!monobank_core::is_blank(at)).then(|| {
-            format!(
-                "{at} {} {} {}",
-                self.status,
-                self.amount,
-                self.ccy.numeric()
-            )
-        })
+        let at = self.charged_at_timestamp()?;
+        Some(format!(
+            "{at} {} {} {}",
+            self.status,
+            self.amount,
+            self.ccy.numeric()
+        ))
     }
 }
 
@@ -78,9 +81,11 @@ pub(crate) struct PageWalk<R> {
     offset: Option<u64>,
     /// Empty pages in a row.
     empty: u8,
-    /// The last page with rows, and how many times in a row it came.
+    /// The last page with rows, and how many times in a row it came without its number.
     previous: Vec<R>,
     same: u8,
+    /// Pages in a row, empty ones too, that gave no new row.
+    barren: u8,
     given: BTreeSet<String>,
 }
 
@@ -94,6 +99,7 @@ impl<R: PageRow> PageWalk<R> {
             empty: 0,
             previous: Vec::new(),
             same: 0,
+            barren: 0,
             given: BTreeSet::new(),
         }
     }
@@ -110,17 +116,19 @@ impl<R: PageRow> PageWalk<R> {
             return Ok(Vec::new());
         };
         let (rows, pagination) = answer.into_parts();
-        if let Some(current) = pagination.and_then(|p| p.current_page) {
-            let asked = u64::from(page);
-            // Pages are asked for from 1; an answer that counts them from 0 says one less.
-            let offset = *self
-                .offset
-                .get_or_insert_with(|| u64::from(current.checked_add(1) == Some(asked)));
-            if current.checked_add(offset) != Some(asked) {
-                return Err(self.unexpected("another page than the one asked for"));
-            }
+        let reported = pagination.and_then(|p| p.total_pages);
+        if rows.is_empty() && reported == Some(0) {
+            // Nothing on the list, or nothing any more, whatever the page's number is.
+            return Ok(rows);
         }
-        self.total = pagination.and_then(|p| p.total_pages).or(self.total);
+        // Beside rows, 0 pages say nothing.
+        self.total = reported.filter(|&total| total > 0).or(self.total);
+        let current = pagination.and_then(|p| p.current_page);
+        if let Some(current) = current
+            && !self.is_answer_to(page, current, rows.is_empty())
+        {
+            return Err(self.unexpected("currentPage and totalPages do not fit the page asked for"));
+        }
         let Some(total) = self.total else {
             if rows.is_empty() {
                 return Ok(rows);
@@ -137,7 +145,11 @@ impl<R: PageRow> PageWalk<R> {
             }
         } else {
             self.empty = 0;
-            if rows == self.previous {
+            if current.is_some() {
+                // The page asked for by its number: equal rows are other rows.
+                self.same = 0;
+                self.previous.clear();
+            } else if rows == self.previous {
                 self.same += 1;
             } else {
                 self.same = 1;
@@ -147,11 +159,8 @@ impl<R: PageRow> PageWalk<R> {
                 return Err(self.unexpected("the same page again and again"));
             }
         }
-        if more {
-            self.next = page.checked_add(1);
-        }
         let keys: Vec<Option<String>> = rows.iter().map(PageRow::key).collect();
-        let new = rows
+        let new: Vec<R> = rows
             .into_iter()
             .zip(&keys)
             .filter(|(_, key)| key.as_ref().is_none_or(|key| !self.given.contains(key)))
@@ -159,7 +168,46 @@ impl<R: PageRow> PageWalk<R> {
             .collect();
         // After the filter: rows alike on one page are the bank's own, and all are given.
         self.given.extend(keys.into_iter().flatten());
+        self.barren = if new.is_empty() { self.barren + 1 } else { 0 };
+        if more {
+            if self.barren == PAGES_WITHOUT_NEW_ROWS {
+                return Err(self.unexpected(
+                    "pages in a row without a new row while totalPages says there are more",
+                ));
+            }
+            let next = page.checked_add(1);
+            if next.is_none() {
+                return Err(
+                    self.unexpected("no page number is left while totalPages says there are more")
+                );
+            }
+            self.next = next;
+        }
         Ok(new)
+    }
+
+    /// Whether `current`, the number the bank gives its answer, is the page `asked` for, or
+    /// the last page of a list that ends before it (it got shorter, or the walk started
+    /// beyond it). Rows on any other page past the end contradict `totalPages`: pages after
+    /// them would be lost silently.
+    fn is_answer_to(&mut self, asked: u32, current: u64, empty: bool) -> bool {
+        let asked = u64::from(asked);
+        let is_last = |total: u64, offset: u64| current.checked_add(offset) == Some(total);
+        if let Some(total) = self.total.filter(|&total| total < asked) {
+            let last = match self.offset {
+                Some(offset) => is_last(total, offset),
+                // How the bank counts is not known yet.
+                None => is_last(total, 0) || is_last(total, 1),
+            };
+            if last || !empty {
+                return last;
+            }
+        }
+        // Pages are asked for from 1; an answer that counts them from 0 says one less.
+        let offset = *self
+            .offset
+            .get_or_insert_with(|| u64::from(current.checked_add(1) == Some(asked)));
+        current.checked_add(offset) == Some(asked)
     }
 
     /// Ends the walk (the caller met an error).
@@ -240,6 +288,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     /// A page of subscriptions with these ids; `total` as the bank writes `pagination`.
@@ -358,7 +408,7 @@ mod tests {
         // The bank gives the first page again: not the end of the list.
         let same = vec![page("a", Some(1), 2), page("a", Some(1), 2)];
         assert_eq!(walk(1, same), (ids(&["a"]), true, vec![1, 2]));
-        for current in [0, 1, 4] {
+        for current in [0, 4] {
             let other = vec![page("a", Some(current), 2)];
             assert_eq!(walk(3, other), (vec![], true, vec![3]), "{current}");
         }
@@ -407,6 +457,380 @@ mod tests {
         assert_eq!(walk(1, same), (ids(&["a"]), true, vec![1, 2]));
     }
 
+    /// A page with `currentPage`, `None` for one left out.
+    fn numbered(rows: &[&str], current: Option<u64>, total: u64) -> SubscriptionList {
+        let mut page = page(rows, Some(total));
+        if let Some(pagination) = &mut page.pagination {
+            pagination.current_page = current;
+        }
+        page
+    }
+
+    #[test]
+    fn a_list_that_shrank_ends_with_its_last_page() {
+        // From 1 and from 0; the last page is given again, with a row that moved to it.
+        for base in [1, 0] {
+            let pages = vec![
+                numbered(&["a", "b"], Some(base), 3),
+                numbered(&["c", "d"], Some(base + 1), 3),
+                numbered(&["d", "e"], Some(base + 1), 2),
+            ];
+            let all = ids(&["a", "b", "c", "d", "e"]);
+            assert_eq!(walk(1, pages), (all, false, vec![1, 2, 3]), "{base}");
+            // Not the last page, now that the count is known.
+            for other in [base, base + 3] {
+                let pages = vec![
+                    numbered(&["a", "b"], Some(base), 3),
+                    numbered(&["c", "d"], Some(base + 1), 3),
+                    numbered(&["x"], Some(other), 2),
+                ];
+                assert!(walk(1, pages).1, "{base} {other}");
+            }
+        }
+        // A walk that starts beyond the list: how the bank counts is not known.
+        for current in [1, 2] {
+            let last = vec![numbered(&["a"], Some(current), 2)];
+            assert_eq!(walk(5, last), (ids(&["a"]), false, vec![5]), "{current}");
+        }
+        for current in [0, 3] {
+            let other = vec![numbered(&["a"], Some(current), 2)];
+            assert_eq!(walk(5, other), (vec![], true, vec![5]), "{current}");
+        }
+        // The page asked for is on the list: another one is an error.
+        let other = vec![numbered(&["a"], Some(1), 3)];
+        assert_eq!(walk(3, other), (vec![], true, vec![3]));
+    }
+
+    /// The page asked for is past the end by `totalPages`, and its rows say it is not: what
+    /// comes after it is not known.
+    #[test]
+    fn rows_past_the_last_page_are_an_error() {
+        for base in [1, 0] {
+            let after_first = |second| walk(1, vec![numbered(&["a"], Some(base), 5), second]);
+            let rows = numbered(&["b"], Some(base + 1), 1);
+            assert_eq!(after_first(rows), (ids(&["a"]), true, vec![1, 2]), "{base}");
+            // An empty one is past the end.
+            let empty = numbered(&[], Some(base + 1), 1);
+            assert_eq!(
+                after_first(empty),
+                (ids(&["a"]), false, vec![1, 2]),
+                "{base}"
+            );
+        }
+        // The first answer, too.
+        let rows = vec![numbered(&["a"], Some(5), 2)];
+        assert_eq!(walk(5, rows), (vec![], true, vec![5]));
+        let empty = vec![numbered(&[], Some(5), 2)];
+        assert_eq!(walk(5, empty), (vec![], false, vec![5]));
+    }
+
+    #[test]
+    fn no_page_number_is_left_after_the_largest() {
+        let first = u32::MAX;
+        let more = vec![page(&["a"], Some(u64::from(first) + 1))];
+        assert_eq!(walk(first, more), (vec![], true, vec![first]));
+        let last = vec![page(&["a"], Some(u64::from(first)))];
+        assert_eq!(walk(first, last), (ids(&["a"]), false, vec![first]));
+    }
+
+    #[test]
+    fn the_same_page_counts_past_an_empty_one_and_not_at_the_end() {
+        let last = (0..3).map(|_| page(&["a"], Some(3))).collect();
+        assert_eq!(walk(1, last), (ids(&["a"]), false, vec![1, 2, 3]));
+        let a = || page(&["a"], Some(100));
+        let pages = vec![a(), a(), page(&[], Some(100)), a()];
+        assert_eq!(walk(1, pages), (ids(&["a"]), true, vec![1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn an_empty_page_of_an_empty_list_ends_the_walk() {
+        for current in [None, Some(0), Some(1), Some(7)] {
+            assert_eq!(
+                walk(1, vec![numbered(&[], current, 0)]),
+                (vec![], false, vec![1]),
+                "{current:?}"
+            );
+            let emptied = vec![numbered(&["a"], Some(1), 3), numbered(&[], current, 0)];
+            assert_eq!(
+                walk(1, emptied),
+                (ids(&["a"]), false, vec![1, 2]),
+                "{current:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_total_of_0_beside_rows_says_nothing() {
+        for current in [None, Some(1)] {
+            let first = vec![numbered(&["a"], current, 0)];
+            assert_eq!(walk(1, first), (vec![], true, vec![1]), "{current:?}");
+        }
+        // The last known one holds.
+        let pages = vec![
+            numbered(&["a"], Some(1), 3),
+            numbered(&["b"], Some(2), 0),
+            numbered(&["c"], Some(3), 0),
+        ];
+        assert_eq!(
+            walk(1, pages),
+            (ids(&["a", "b", "c"]), false, vec![1, 2, 3])
+        );
+    }
+
+    #[test]
+    fn ten_pages_without_a_new_row_are_an_error() {
+        // `page` is not followed and two pages take turns.
+        let turns = |n: usize| -> Vec<_> {
+            (0..n)
+                .map(|i| page(&[if i % 2 == 0 { "a" } else { "b" }], Some(1000)))
+                .collect()
+        };
+        let asked = (1..=12).collect();
+        assert_eq!(walk(1, turns(12)), (ids(&["a", "b"]), true, asked));
+        // A total that keeps growing, with the right page number.
+        let grows = (1..=11).map(|n| numbered(&["a"], Some(n), n + 1)).collect();
+        assert_eq!(walk(1, grows), (ids(&["a"]), true, (1..=11).collect()));
+        // Empty pages count too.
+        let mixed = (1..=11)
+            .map(|n| numbered(if n % 2 == 1 { &["a"] } else { &[] }, Some(n), 1000))
+            .collect();
+        assert_eq!(walk(1, mixed), (ids(&["a"]), true, (1..=11).collect()));
+        // A new row starts the count again, and the tenth may be the last page.
+        let mut pages = turns(11);
+        pages.push(page(&["c"], Some(1000)));
+        pages.extend(turns(9));
+        pages.push(page(&["a"], Some(22)));
+        assert_eq!(
+            walk(1, pages),
+            (ids(&["a", "b", "c"]), false, (1..=22).collect())
+        );
+    }
+
+    #[test]
+    fn equal_pages_the_bank_numbers_are_not_a_repeat() {
+        // Charges without a time: nothing tells them apart.
+        let page = |current: Option<u64>| -> SubscriptionPayments {
+            let charge = serde_json::json!({"amount": 1, "ccy": 980, "status": "success"});
+            serde_json::from_value(serde_json::json!({
+                "payments": [charge, charge],
+                "pagination": {"totalPages": 5, "currentPage": current},
+            }))
+            .unwrap()
+        };
+        let mut walk = PageWalk::new("/payments", 1);
+        for n in 1..=5 {
+            assert_eq!(walk.next_page(), Some(n));
+            assert_eq!(walk.take(page(Some(n.into()))).unwrap().len(), 2);
+        }
+        assert_eq!(walk.next_page(), None);
+        // Without a number the third is an error, and a numbered one starts the count again.
+        let mut walk = PageWalk::new("/payments", 1);
+        for current in [None, None, Some(3), None] {
+            assert_eq!(walk.take(page(current)).unwrap().len(), 2);
+        }
+        let mut walk = PageWalk::new("/payments", 1);
+        for _ in 0..2 {
+            assert_eq!(walk.take(page(None)).unwrap().len(), 2);
+        }
+        walk.take(page(None)).unwrap_err();
+    }
+
+    #[test]
+    fn a_number_that_comes_late_settles_how_the_bank_counts() {
+        let pages = vec![
+            numbered(&["a"], None, 3),
+            numbered(&["b"], Some(1), 3),
+            numbered(&["c"], Some(2), 3),
+        ];
+        assert_eq!(
+            walk(1, pages),
+            (ids(&["a", "b", "c"]), false, vec![1, 2, 3])
+        );
+        // An answer without a total of its own goes by the last known one: 3 is on the list.
+        let mut silent = numbered(&["b"], Some(2), 0);
+        if let Some(pagination) = &mut silent.pagination {
+            pagination.total_pages = None;
+        }
+        let pages = vec![
+            numbered(&["a"], Some(1), 2),
+            numbered(&["b"], Some(2), 3),
+            silent,
+        ];
+        assert_eq!(walk(1, pages), (ids(&["a", "b"]), true, vec![1, 2, 3]));
+    }
+
+    /// A known limit, the same in go-monobank-sdk: without `currentPage`, a list that grows by
+    /// a whole page before each of two requests looks like a `page` that is not followed.
+    #[test]
+    fn without_a_number_two_pages_of_new_rows_look_like_the_same_page() {
+        let mut bank = Bank {
+            list: ids(&["a", "b", "c", "d"]),
+            size: 2,
+            base: 1,
+            clamps: false,
+            made: 0,
+        };
+        let mut walk = PageWalk::new("/list", 1);
+        let mut results = Vec::new();
+        while let Some(asked) = walk.next_page() {
+            let (_, mut answer) = bank.page(asked);
+            if let Some(pagination) = &mut answer.pagination {
+                pagination.current_page = None;
+            }
+            results.push(walk.take(answer).map(|new| new.len()).ok());
+            bank.edit(&Edit::Add(0, 2));
+        }
+        assert_eq!(results, [Some(2), Some(0), None]);
+    }
+
+    /// What happens to the list between two pages: rows come or go at a place.
+    #[derive(Debug, Clone)]
+    enum Edit {
+        Add(usize, usize),
+        Remove(usize, usize),
+    }
+
+    /// A bank that follows `page` and says where it is.
+    #[derive(Debug)]
+    struct Bank {
+        list: Vec<String>,
+        size: usize,
+        /// The number of its first page.
+        base: usize,
+        /// Whether a page past the end is the last page, or an empty one with the number
+        /// asked for.
+        clamps: bool,
+        made: usize,
+    }
+
+    impl Bank {
+        fn edit(&mut self, edit: &Edit) {
+            match *edit {
+                Edit::Add(at, count) => {
+                    let at = at % (self.list.len() + 1);
+                    for _ in 0..count {
+                        self.list.insert(at, format!("new-{}", self.made));
+                        self.made += 1;
+                    }
+                }
+                Edit::Remove(at, count) => {
+                    let at = at % (self.list.len() + 1);
+                    let end = (at + count).min(self.list.len());
+                    self.list.drain(at..end);
+                }
+            }
+        }
+
+        fn page(&self, asked: u32) -> (Vec<String>, SubscriptionList) {
+            let total = self.list.len().div_ceil(self.size);
+            let mut index = asked as usize - 1;
+            if self.clamps && index >= total {
+                index = total.saturating_sub(1);
+            }
+            let rows: Vec<String> = self
+                .list
+                .iter()
+                .skip(index * self.size)
+                .take(self.size)
+                .cloned()
+                .collect();
+            let shown: Vec<&str> = rows.iter().map(String::as_str).collect();
+            let answer = numbered(&shown, Some((index + self.base) as u64), total as u64);
+            (rows, answer)
+        }
+    }
+
+    fn edits() -> impl Strategy<Value = Vec<(bool, usize, usize)>> {
+        proptest::collection::vec((any::<bool>(), 0_usize..60, 0_usize..6), 0..8)
+    }
+
+    proptest! {
+        /// Eight changes of at most a page each move the list by fewer pages than the walk
+        /// bears without a new row.
+        #[test]
+        fn a_good_bank_is_read_whatever_happens_to_the_list(
+            rows in 0_usize..40,
+            size in 1_usize..6,
+            base in 0_usize..2,
+            clamps in any::<bool>(),
+            first in 1_u32..5,
+            edits in edits(),
+        ) {
+            let start: Vec<String> = (0..rows).map(|n| format!("row-{n}")).collect();
+            let mut bank = Bank { list: start.clone(), size, base, clamps, made: 0 };
+            let mut edits = edits.into_iter().map(|(add, at, count)| {
+                if add { Edit::Add(at, count.min(size)) } else { Edit::Remove(at, count) }
+            });
+            let mut only_added = true;
+            let mut walk = PageWalk::new("/list", first);
+            let (mut given, mut read) = (Vec::new(), BTreeSet::new());
+            let mut pages = 0;
+            while let Some(asked) = walk.next_page() {
+                pages += 1;
+                prop_assert!(pages <= 100, "the walk does not end");
+                let (rows, answer) = bank.page(asked);
+                read.extend(rows);
+                let new = walk.take(answer);
+                prop_assert!(new.is_ok(), "{new:?}");
+                given.extend(new.unwrap().into_iter().map(|r| r.subscription_id.to_string()));
+                if let Some(edit) = edits.next() {
+                    only_added &= matches!(edit, Edit::Add(..));
+                    bank.edit(&edit);
+                }
+            }
+            let unique: BTreeSet<String> = given.iter().cloned().collect();
+            prop_assert_eq!(unique.len(), given.len(), "a row given twice");
+            prop_assert_eq!(&unique, &read, "every row of every page read");
+            // Rows that only came cannot push another past the walk.
+            if first == 1 && only_added {
+                prop_assert!(start.iter().all(|row| unique.contains(row)));
+            }
+        }
+
+        /// Any answers at all: never more than ten pages in a row that give nothing.
+        #[test]
+        fn no_answers_keep_the_walk_going_for_nothing(
+            first in 1_u32..4,
+            answers in proptest::collection::vec(
+                (
+                    proptest::collection::vec(0_u8..3, 0..3),
+                    proptest::option::of(0_i64..3),
+                    prop_oneof![
+                        6 => Just(Some(1_000_u64)),
+                        2 => Just(None),
+                        1 => proptest::option::of(0_u64..40),
+                    ],
+                ),
+                0..60,
+            ),
+        ) {
+            let mut walk = PageWalk::new("/list", first);
+            let mut barren = 0;
+            for (rows, off, total) in answers {
+                let Some(asked) = walk.next_page() else { break };
+                let names: Vec<String> = rows.iter().map(u8::to_string).collect();
+                let shown: Vec<&str> = names.iter().map(String::as_str).collect();
+                let mut answer = page(&shown, Some(0));
+                if let Some(pagination) = &mut answer.pagination {
+                    pagination.total_pages = total;
+                    // Mostly the page asked for, sometimes counted from 0 or another one.
+                    pagination.current_page = off
+                        .and_then(|off| u64::try_from(i64::from(asked) - off / 2).ok());
+                }
+                match walk.take(answer) {
+                    Ok(new) if new.is_empty() => barren += 1,
+                    Ok(_) => barren = 0,
+                    Err(_) => {
+                        prop_assert_eq!(walk.next_page(), None);
+                        break;
+                    }
+                }
+                // The tenth ends the list or is an error.
+                prop_assert!(barren < 10 || walk.next_page().is_none());
+            }
+        }
+    }
+
     #[test]
     fn charges_are_told_apart_by_their_time() {
         let charge = |at: Option<&str>, status: &str| serde_json::json!({"amount": 1, "ccy": 980, "status": status, "chargedAt": at});
@@ -417,14 +841,14 @@ mod tests {
         let mut walk = PageWalk::new("/payments", 1);
         // Two alike on one page are two; without a time nothing tells a charge apart.
         let first = page(vec![
-            charge(Some("2026-01-01"), "failed"),
-            charge(Some("2026-01-01"), "failed"),
+            charge(Some("2026-01-01T00:00:00Z"), "failed"),
+            charge(Some("2026-01-01T00:00:00Z"), "failed"),
             charge(None, "success"),
         ]);
         assert_eq!(walk.take(first).unwrap().len(), 3);
         let second = page(vec![
-            charge(Some("2026-01-01"), "failed"),
-            charge(Some("2026-01-01"), "success"),
+            charge(Some("2026-01-01T00:00:00Z"), "failed"),
+            charge(Some("2026-01-01T00:00:00Z"), "success"),
             charge(None, "success"),
         ]);
         assert_eq!(walk.take(second).unwrap().len(), 2);

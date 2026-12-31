@@ -283,6 +283,33 @@ pub mod __private {
         false
     }
 
+    /// For a decoder, when [`is_probing`]: the field it reads, which the call can't do
+    /// without, came blank or as the value that means none.
+    #[inline]
+    pub fn note_missing() {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_missing();
+    }
+
+    /// For a decoder, when [`is_probing`]: `value` does not fit a field the spec types as
+    /// an integer.
+    #[inline]
+    pub fn note_not_integer(value: &serde_json::Value) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_not_integer(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
+
+    /// As [`note_not_integer`], for a field the spec types as a string.
+    #[inline]
+    pub fn note_not_string(value: &serde_json::Value) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_not_string(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
+
     /// Called by `string_enum!` when it kept a value as `Unknown`.
     #[inline]
     pub fn note_unknown(value: &str) {
