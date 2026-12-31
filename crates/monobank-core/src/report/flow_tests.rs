@@ -601,17 +601,25 @@ async fn shades(route: &'static str, body: &str, place: &str) -> Vec<String> {
         .collect()
 }
 
-/// The bank documents empty fields (monoID's, for one), so an empty string is no news;
-/// a blank one is.
+/// The bank documents empty fields (monoID's, for one), so an empty string is no news,
+/// and neither is one of white space only.
 #[tokio::test]
 async fn an_empty_enum_value_is_not_reported() {
     let route = "/api/merchant/submerchant/list";
     let place = "GET /api/merchant/submerchant/list";
     let seen = shades(route, r#"{"type":["",""]}"#, place).await;
     assert!(seen.is_empty(), "{seen:?}");
-    let seen = shades(route, r#"{"type":[""," "]}"#, place).await;
-    assert_eq!(seen.len(), 1, "{seen:?}");
+    let seen = shades(route, r#"{"type":[""," ","\t \n","\u00a0"]}"#, place).await;
+    assert!(seen.is_empty(), "{seen:?}");
 
+    super::webhook_unknown_type(
+        "webhook:business",
+        &super::Via::DIRECT,
+        &http::HeaderMap::new(),
+        br#"{"type":" "}"#,
+        "type",
+        " ",
+    );
     super::webhook_unknown_type(
         "webhook:business",
         &super::Via::DIRECT,
@@ -622,7 +630,7 @@ async fn an_empty_enum_value_is_not_reported() {
     );
     let empty = noticed("webhook:business", "unknown-value")
         .iter()
-        .filter(|report| payload(report)["got"]["length"] == 0)
+        .filter(|report| payload(report)["got"]["length"].as_u64() <= Some(1))
         .count();
     assert_eq!(empty, 0);
 }
@@ -782,6 +790,40 @@ fn only_the_first_unknown_values_of_an_answer_are_looked_at() {
     }
     let reports = noticed("webhook:acquiring", "unknown-value");
     assert_eq!(reports.len(), 256);
+}
+
+/// A body that ends in the middle of a value is the network's doing, not the bank's.
+#[test]
+fn a_body_that_breaks_off_gives_no_report() {
+    #[derive(serde::Deserialize)]
+    struct Model {
+        #[serde(rename = "amount")]
+        _amount: i64,
+    }
+    let call = |body: &[u8]| {
+        super::webhook::<Model>(
+            "webhook:corporate",
+            &super::Via::DIRECT,
+            &http::HeaderMap::new(),
+            body,
+            400,
+            Some(super::Action::Answered400),
+            false,
+        );
+    };
+    for body in [
+        &br#"{"amount":"#[..],
+        br#"{"amount":1"#,
+        br#"[{"a":"b"#,
+        b"  {",
+        br#""abc"#,
+    ] {
+        call(body);
+    }
+    assert!(noticed("webhook:corporate", "unparsed").is_empty());
+    // A whole body that is no JSON is the bank's.
+    call(b"<html></html>");
+    assert_eq!(noticed("webhook:corporate", "unparsed").len(), 1);
 }
 
 /// The key of "already seen" is the report's own, so another field that does not decode
@@ -973,4 +1015,151 @@ async fn a_known_field_the_model_does_not_read_is_not_new() {
     } else {
         assert!(paths.is_empty());
     }
+}
+
+/// `count` paths of the new fields noticed for `place`, sorted.
+fn new_paths(place: &str) -> Vec<String> {
+    let mut paths: Vec<String> = noticed(place, "new-field")
+        .iter()
+        .map(|r| payload(r)["expected"]["path"].as_str().unwrap().to_owned())
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// What `paths` are with `autoreport`; without it no new field is looked for.
+fn with_autoreport(paths: &[&str]) -> Vec<String> {
+    if cfg!(feature = "autoreport") {
+        paths.iter().map(|&path| path.to_owned()).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+async fn answer<T: serde::de::DeserializeOwned + 'static>(route: &'static str, body: &str) {
+    let server = server(route, 200, body, "application/json").await;
+    transport(&server)
+        .execute::<T>(ApiRequest::get(route), &NoAuth)
+        .await
+        .unwrap();
+}
+
+#[derive(serde::Deserialize)]
+struct Plain {
+    #[serde(rename = "n")]
+    _n: i64,
+}
+
+#[tokio::test]
+async fn an_answer_that_cannot_be_looked_at_leaves_the_look_to_the_next_one() {
+    // Over 256 KiB.
+    let route = "/api/merchant/pos-transaction-cancel/status";
+    let long = format!(r#"{{"n":1,"pad":"{}"}}"#, "x".repeat(300 * 1024));
+    answer::<Plain>(route, &long).await;
+    answer::<Plain>(route, r#"{"n":1,"later":true}"#).await;
+    assert_eq!(
+        new_paths("GET /api/merchant/pos-transaction-cancel/status"),
+        with_autoreport(&["?"])
+    );
+
+    // Nested too deep to be read as a tree, in a field the model passes over.
+    let route = "/api/merchant/invoice/fiscal-checks";
+    let deep = format!(r#"{{"n":1,"pad":{}{}}}"#, "[".repeat(200), "]".repeat(200));
+    answer::<Plain>(route, &deep).await;
+    answer::<Plain>(route, r#"{"n":1,"later":true}"#).await;
+    assert_eq!(
+        new_paths("GET /api/merchant/invoice/fiscal-checks"),
+        with_autoreport(&["?"])
+    );
+}
+
+#[derive(serde::Deserialize)]
+struct Outer {
+    #[serde(rename = "inner")]
+    _inner: Plain,
+}
+
+#[tokio::test]
+async fn an_err_code_and_its_text_at_the_top_are_known_everywhere() {
+    let body = r#"{"errCode":"x","errText":"y","inner":{"n":1,"errCode":"z"}}"#;
+    answer::<Outer>("/api/merchant/split-receiver/get-by-id", body).await;
+    assert_eq!(
+        new_paths("GET /api/merchant/split-receiver/get-by-id"),
+        with_autoreport(&["inner.?"])
+    );
+}
+
+macro_rules! six {
+    ($($name:ident)*) => {$(
+        #[derive(serde::Deserialize)]
+        struct $name {
+            #[serde(rename = "a")]
+            _a: Plain,
+            #[serde(rename = "b")]
+            _b: Plain,
+            #[serde(rename = "c")]
+            _c: Plain,
+            #[serde(rename = "d")]
+            _d: Plain,
+            #[serde(rename = "e")]
+            _e: Plain,
+            #[serde(rename = "f")]
+            _f: Plain,
+        }
+    )*};
+}
+six!(SixOne SixTwo);
+
+/// Those already reported are not counted, so the rest are heard of at the next look.
+/// Another model of the endpoint has a look of its own, which stands for the next one.
+#[tokio::test]
+async fn at_most_four_new_fields_are_reported_per_answer() {
+    let route = "/api/merchant/t2p/terminal/list";
+    let place = "GET /api/merchant/t2p/terminal/list";
+    let part = r#"{"n":1,"x":2}"#;
+    let body = format!(r#"{{"a":{part},"b":{part},"c":{part},"d":{part},"e":{part},"f":{part}}}"#);
+    answer::<SixOne>(route, &body).await;
+    assert_eq!(
+        new_paths(place),
+        with_autoreport(&["a.?", "b.?", "c.?", "d.?"])
+    );
+    answer::<SixTwo>(route, &body).await;
+    assert_eq!(
+        new_paths(place),
+        with_autoreport(&["a.?", "b.?", "c.?", "d.?", "e.?", "f.?"])
+    );
+}
+
+/// An `errCode` says why a field did not come, so nothing is warned about; it says
+/// nothing about a field of another type.
+#[tokio::test]
+async fn an_err_code_silences_only_a_field_that_did_not_come() {
+    #[derive(serde::Deserialize)]
+    struct Made {
+        #[serde(rename = "id")]
+        _id: String,
+        #[serde(rename = "n")]
+        _n: i64,
+    }
+    async fn write(route: &'static str, body: &str) {
+        let server = server(route, 200, body, "application/json").await;
+        let call = Call::<Made>::json(ApiRequest::get(route))
+            .with_code_in_data()
+            .with_answer_id("id");
+        let made = transport(&server).execute_call(call, &NoAuth).await;
+        assert!(made.is_err());
+    }
+    for (route, body) in [
+        ("/ext/v1/salary-contacts", r#"{"id":"i","errCode":"x"}"#),
+        ("/ext/v1/statement", r#"{"id":"i","errCode":5}"#),
+    ] {
+        write(route, body).await;
+        assert!(
+            noticed(&format!("GET {route}"), "unparsed").is_empty(),
+            "{body}"
+        );
+    }
+    let route = "/ext/v1/accounts";
+    write(route, r#"{"id":"i","n":"x","errCode":"y"}"#).await;
+    assert_eq!(noticed(&format!("GET {route}"), "unparsed").len(), 1);
 }

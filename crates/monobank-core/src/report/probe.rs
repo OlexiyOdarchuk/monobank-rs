@@ -131,10 +131,10 @@ pub(crate) fn note_enum() {
 }
 
 /// Called by `string_enum!` when it made `Unknown(value)`; `shown` is false for an enum
-/// whose values a report leaves out. An empty string is not noted: the bank documents
+/// whose values a report leaves out. An empty or blank string is not noted: the bank documents
 /// empty fields.
 pub(crate) fn note_unknown(value: &str, shown: bool) {
-    if value.is_empty() {
+    if value.trim().is_empty() {
         // The mark of a made-up leaf goes, as with any other value.
         let _ = with(|state| state.made_up &= state.synthetic > 0);
         return;
@@ -272,10 +272,63 @@ pub(crate) fn render(path: &[Seg]) -> (String, bool) {
     (out, false)
 }
 
+/// `path` up to the first hidden field, with the lists right after it: nothing about
+/// what is inside one is told.
+fn shown(path: &[Seg]) -> &[Seg] {
+    let Some(at) = path
+        .iter()
+        .position(|seg| hidden(std::slice::from_ref(seg)))
+    else {
+        return path;
+    };
+    let lists = path
+        .iter()
+        .skip(at + 1)
+        .take_while(|seg| **seg == Seg::Elem);
+    path.get(..at + 1 + lists.count()).unwrap_or(path)
+}
+
+/// The mismatch at `path`. One inside a hidden field is told as the field itself: its
+/// path, the type it has in the model and `string` for what came.
+fn mismatch(path: &[Seg], expected: JsonType, got: JsonType, is_enum: bool) -> Mismatch {
+    let Some(at) = path
+        .iter()
+        .position(|seg| hidden(std::slice::from_ref(seg)))
+    else {
+        let (path, in_map) = render(path);
+        return Mismatch {
+            path,
+            expected,
+            got,
+            is_enum,
+            in_map,
+            missing: false,
+            hidden: false,
+        };
+    };
+    // What follows the field tells its type, when the failure is deeper.
+    let (expected, is_enum) = match path.get(at + 1) {
+        Some(Seg::Elem) => (JsonType::ARRAY, false),
+        Some(_) => (JsonType::OBJECT, false),
+        None => (expected, is_enum),
+    };
+    let (path, in_map) = render(path.get(..=at).unwrap_or(path));
+    Mismatch {
+        path,
+        expected,
+        got: JsonType::STRING,
+        is_enum,
+        in_map,
+        missing: false,
+        hidden: true,
+    }
+}
+
 /// The path of an unknown value: as [`render`] writes it, but what is at or inside a
 /// hidden field keeps that field's name inside a map too (`metadata.gender`), so that the
 /// report knows to say nothing about its value.
 fn value_path(path: &[Seg]) -> String {
+    let path = shown(path);
     let (cut, _) = render(path);
     let map = path.iter().position(|seg| matches!(seg, Seg::MapValue(_)));
     let Some(map) = map.filter(|_| !describes_a_person(&cut)) else {
@@ -287,7 +340,10 @@ fn value_path(path: &[Seg]) -> String {
         Seg::Name(name) if describes_a_person(name) => {
             Some(render(rest.get(at..).unwrap_or_default()).0)
         }
-        Seg::MapValue(name) => name.map(str::to_owned),
+        Seg::MapValue(name) => name.map(|name| {
+            let lists = rest.iter().skip(at + 1).filter(|seg| **seg == Seg::Elem);
+            format!("{name}{}", "[]".repeat(lists.count()))
+        }),
         _ => None,
     });
     match own {
@@ -344,25 +400,38 @@ impl de::Error for Error {
 
     fn missing_field(field: &'static str) -> Self {
         let recorded = with(|state| {
-            if state.synthetic == 0 && state.lenient == 0 && state.found.mismatch.is_none() {
-                let mut path = state.path.clone();
-                path.push(Seg::Name(field));
-                let (path, in_map) = render(&path);
-                state.found.mismatch = Some(Mismatch {
-                    path,
-                    expected: JsonType::NONE,
-                    got: JsonType::NONE,
-                    is_enum: false,
-                    in_map,
-                    missing: true,
-                    hidden: false,
-                });
-            }
+            let mut path = state.path.clone();
+            path.push(Seg::Name(field));
+            absent(state, &path);
         });
         Self {
             recorded: recorded.is_some(),
         }
     }
+}
+
+/// Records that the field at `path` did not come, unless something before it did not fit.
+fn absent(state: &mut State, path: &[Seg]) {
+    if state.synthetic > 0 || state.lenient > 0 || state.found.mismatch.is_some() {
+        return;
+    }
+    // What is missing inside a hidden field is not named: the field could not be read.
+    let missing = shown(path).len() == path.len();
+    let mut missed = mismatch(path, JsonType::NONE, JsonType::NONE, false);
+    missed.missing = missing;
+    if missing {
+        missed.got = JsonType::NONE;
+    }
+    state.found.mismatch = Some(missed);
+}
+
+/// The field being read, which the call can't do without, did not come in any form that
+/// is one: it was blank, or the value that means none.
+pub(crate) fn note_missing() {
+    let _ = with(|state| {
+        let path = state.path.clone();
+        absent(state, &path);
+    });
 }
 
 /// Records a field that came twice, unless something before it did not fit.
@@ -377,6 +446,12 @@ fn repeated(field: &'static str) {
     });
 }
 
+/// A value of the JSON type `got` in a field the spec types as `expected`, which the
+/// decoder's own type cannot tell.
+pub(crate) fn note_mistyped(expected: JsonType, got: JsonType) {
+    record(expected, got);
+}
+
 /// Records the first mismatch at the current place.
 fn record(expected: JsonType, got: JsonType) {
     let _ = with(|state| {
@@ -384,19 +459,7 @@ fn record(expected: JsonType, got: JsonType) {
         if state.synthetic > 0 || state.lenient > 0 || state.found.mismatch.is_some() {
             return;
         }
-        let (path, in_map) = render(&state.path);
-        // A hidden field always shows as a string.
-        let hidden = hidden(&state.path);
-        let got = if hidden { JsonType::STRING } else { got };
-        state.found.mismatch = Some(Mismatch {
-            path,
-            expected,
-            got,
-            is_enum,
-            in_map,
-            missing: false,
-            hidden,
-        });
+        state.found.mismatch = Some(mismatch(&state.path, expected, got, is_enum));
     });
 }
 
@@ -437,7 +500,9 @@ fn learn(schema: Schema) {
 
 /// The hidden field `key` names, if it names one.
 fn hidden_name(key: &str) -> Option<&'static str> {
-    HIDDEN_VALUE_FIELDS.into_iter().find(|name| *name == key)
+    HIDDEN_VALUE_FIELDS
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(key))
 }
 
 /// Whether `path` is at or inside a field that describes a person.
@@ -451,7 +516,14 @@ fn hidden(path: &[Seg]) -> bool {
 
 fn new_field(key: &str, got: JsonType) {
     let _ = with(|state| {
-        if state.synthetic > 0 || (state.path.is_empty() && state.known.contains(&key)) {
+        // The bank's refusal may come beside an answer anywhere, listed in its spec or
+        // not.
+        let known = matches!(key, "errCode" | "errText") || state.known.contains(&key);
+        if state.synthetic > 0 || (state.path.is_empty() && known) {
+            return;
+        }
+        // A `null` has no type to tell; another row of a list may bring a value.
+        if got == JsonType::NULL {
             return;
         }
         // Nothing inside a hidden field is told of, and it shows as a string itself.
@@ -1010,6 +1082,27 @@ mod tests {
         assert!(describes_a_person(paths[1]));
     }
 
+    /// A `null` has no type to tell; in a list, a row with a value counts.
+    #[test]
+    fn a_new_key_that_is_null_is_not_counted() {
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Row {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Rows {
+            list: Vec<Row>,
+        }
+        let new = |body: &str| probe::<Rows>(&Node::read(body.as_bytes()).unwrap(), &[]).new_fields;
+        assert_eq!(new(r#"{"list":[{"id":"a","x":null}],"y":null}"#), []);
+        assert_eq!(
+            new(r#"{"list":[{"id":"a","x":null},{"id":"b","x":5},{"id":"c","x":null}]}"#),
+            [("list[].?".to_owned(), JsonType::INTEGER)]
+        );
+    }
+
     #[test]
     fn a_missing_field_is_named() {
         let found = findings(r#"{"clientId":"x","accounts":[]}"#);
@@ -1029,13 +1122,14 @@ mod tests {
             assert!(watch.saw_unknown());
         }
         {
-            // An empty field is documented; a blank one is not.
+            // An empty field is documented, and a blank one says no more.
             let watch = Watch::start();
             let empty: AccountType = serde_json::from_str(r#""""#).unwrap();
             assert_eq!(empty, AccountType::Unknown(String::new()));
             assert!(!watch.saw_unknown());
-            let _: AccountType = serde_json::from_str(r#"" ""#).unwrap();
-            assert!(watch.saw_unknown());
+            let blank: AccountType = serde_json::from_str(r#"" ""#).unwrap();
+            assert_eq!(blank, AccountType::Unknown(" ".to_owned()));
+            assert!(!watch.saw_unknown());
         }
         // Not watched: nothing is kept.
         let _: AccountType = serde_json::from_str(r#""PRIVATE""#).unwrap();

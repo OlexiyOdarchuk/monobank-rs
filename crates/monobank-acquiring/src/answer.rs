@@ -9,7 +9,9 @@
 use core::fmt;
 
 use jiff::Timestamp;
-use monobank_core::__private::{is_probing, note_unknown_unshown};
+use monobank_core::__private::{
+    is_probing, leniently, note_missing, note_not_integer, note_not_string, note_unknown_unshown,
+};
 use monobank_core::{ApiRequest, Call};
 use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -86,16 +88,23 @@ pub(crate) fn json<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<T
 
 /// A call that changes something and answers with `T`. `note` ends the text of every error
 /// that leaves the outcome open and says what to check; a decode error also names the id
-/// of what was made: the `id` field of the answer. That holds beside an `errCode` too, so
-/// `T` must require a field no refusal has (its status, its id).
+/// of what was made: the `id` field of the answer. A success with an `errCode` is the bank's
+/// refusal whatever else it has, and names that id too.
 pub(crate) fn of_write<T: DeserializeOwned + 'static>(
     request: ApiRequest,
     note: &'static str,
     id: &'static str,
 ) -> Call<T> {
-    json(request.changes_state(note))
-        .with_code_in_data()
-        .with_decode_id(id)
+    json(request.changes_state(note)).with_answer_id(id)
+}
+
+/// An [`of_write`] that charges a card. The answer tells of the payment, and its `errCode`
+/// why the payment failed, so beside data the code is part of the answer and not a refusal.
+pub(crate) fn of_payment<T: DeserializeOwned + 'static>(
+    request: ApiRequest,
+    note: &'static str,
+) -> Call<T> {
+    of_write(request, note, "invoiceId").with_code_in_data()
 }
 
 /// The `{"list": [...]}` wrapper of the bank's list answers; a missing or `null` list
@@ -129,7 +138,19 @@ where
     D: Deserializer<'de>,
     T: From<String>,
 {
-    text(deserializer)?.ok_or_else(|| D::Error::custom("an id that is missing or not an id"))
+    let value = Option::<Value>::deserialize(deserializer)?;
+    if is_probing() {
+        // Blank or `null` did not come, another type did.
+        match &value {
+            None => note_missing(),
+            Some(Value::String(text)) if monobank_core::is_blank(text) => note_missing(),
+            Some(value) if text_of(Some(value.clone())).is_none() => note_not_string(value),
+            Some(_) => {}
+        }
+    }
+    text_of(value)
+        .map(T::from)
+        .ok_or_else(|| D::Error::custom("an id that is missing or not an id"))
 }
 
 /// [`not_blank`] for a card's token.
@@ -138,6 +159,7 @@ pub(crate) fn card_token<'de, D: Deserializer<'de>>(
 ) -> Result<CardToken, D::Error> {
     let token = CardToken::deserialize(deserializer)?;
     if monobank_core::is_blank(token.expose_secret()) {
+        note_missing();
         return Err(D::Error::custom("an empty or blank value"));
     }
     Ok(token)
@@ -152,6 +174,7 @@ where
 {
     let value = T::deserialize(deserializer)?;
     if monobank_core::is_blank(&value.to_string()) {
+        note_missing();
         return Err(D::Error::custom("an empty or blank value"));
     }
     Ok(value)
@@ -196,12 +219,17 @@ where
     D: Deserializer<'de>,
     T: From<String>,
 {
-    Ok(match Option::<Value>::deserialize(deserializer)? {
-        Some(Value::String(text)) if !monobank_core::is_blank(&text) => Some(T::from(text)),
+    Ok(text_of(Option::<Value>::deserialize(deserializer)?).map(T::from))
+}
+
+/// The text [`text`] takes from `value`.
+fn text_of(value: Option<Value>) -> Option<String> {
+    match value {
+        Some(Value::String(text)) if !monobank_core::is_blank(&text) => Some(text),
         // A fraction, or a number past 64 bits, has already lost digits.
-        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(T::from(n.to_string())),
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(n.to_string()),
         _ => None,
-    })
+    }
 }
 
 /// A field of the type `T`, or `None` for a missing, `null` or blank one. An unreadable
@@ -223,8 +251,13 @@ where
 
 /// The currency of an amount. 0 is no currency.
 pub(crate) fn currency<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Currency, D::Error> {
+    if is_probing() {
+        // 0 keeps the probe walking past a `ccy` that did not fit.
+        let currency = probed_currency(deserializer, true)?;
+        return Ok(currency.unwrap_or(Currency::new(0)));
+    }
     let currency = Currency::deserialize(deserializer)?;
-    if currency.numeric() == 0 && !is_probing() {
+    if currency.numeric() == 0 {
         return Err(D::Error::custom("0 is not a currency"));
     }
     Ok(currency)
@@ -234,6 +267,11 @@ pub(crate) fn currency<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Cur
 pub(crate) fn lenient_currency<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Currency>, D::Error> {
+    if is_probing() {
+        return Ok(leniently(|| probed_currency(deserializer, false))
+            .ok()
+            .flatten());
+    }
     let currency: Option<Currency> = lenient(deserializer)?;
     Ok(currency.filter(|currency| currency.numeric() != 0))
 }
@@ -242,8 +280,35 @@ pub(crate) fn lenient_currency<'de, D: Deserializer<'de>>(
 pub(crate) fn optional_currency<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Currency>, D::Error> {
+    if is_probing() {
+        return probed_currency(deserializer, false);
+    }
     let currency: Option<Currency> = optional(deserializer)?;
     Ok(currency.filter(|currency| currency.numeric() != 0))
+}
+
+/// A `ccy` as a report's probe reads it. The spec types it as an integer, whatever other
+/// forms the SDK reads, and a `required` one that is `null`, blank or 0 did not come.
+fn probed_currency<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    required: bool,
+) -> Result<Option<Currency>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    let blank = value
+        .as_ref()
+        .and_then(Value::as_str)
+        .is_some_and(monobank_core::is_blank);
+    let currency = match &value {
+        Some(value) if !blank => Currency::deserialize(value)
+            .inspect_err(|_| note_not_integer(value))
+            .ok(),
+        _ => None,
+    };
+    let none = value.is_none() || blank || currency.is_some_and(|c| c.numeric() == 0);
+    if required && none {
+        note_missing();
+    }
+    Ok(currency)
 }
 
 /// A field of the type `T`, or `None` for a missing, `null`, blank or unreadable one. Not for
@@ -254,7 +319,10 @@ where
     T: DeserializeOwned,
 {
     if is_probing() {
-        return Option::<T>::deserialize(deserializer);
+        // What does not fit here does not fail the answer, so a report does not blame it.
+        return Ok(leniently(|| Option::<T>::deserialize(deserializer))
+            .ok()
+            .flatten());
     }
     let value = Option::<Value>::deserialize(deserializer)?;
     Ok(value
@@ -364,6 +432,56 @@ mod tests {
         // Digits would be lost.
         for json in ["18446744073709551616", "1.5", "true", "[]", "{}", "null"] {
             assert_eq!(rrn(json), None, "{json}");
+        }
+    }
+}
+
+#[cfg(all(test, feature = "tokio"))]
+mod report_tests {
+    use monobank_core::report::unread_reason;
+
+    use super::*;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Made {
+        #[serde(default, rename = "invoiceId", deserialize_with = "id")]
+        _invoice_id: String,
+    }
+
+    #[test]
+    fn an_id_of_another_type_did_come() {
+        for (value, reason) in [
+            ("true", "invoiceId: expected a string, got a boolean"),
+            ("1.5", "invoiceId: expected a string, got a number"),
+            ("[]", "invoiceId: expected a string, got an array"),
+            ("{}", "invoiceId: expected a string, got an object"),
+            ("null", "invoiceId: missing"),
+            (r#"" ""#, "invoiceId: missing"),
+        ] {
+            let body = format!(r#"{{"invoiceId":{value}}}"#);
+            assert_eq!(unread_reason::<Made>(body.as_bytes()), reason, "{value}");
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct Paid {
+        #[serde(default, rename = "amount", deserialize_with = "lenient")]
+        _amount: Option<i64>,
+        #[serde(default, rename = "ccy", deserialize_with = "lenient_currency")]
+        _ccy: Option<Currency>,
+        #[serde(rename = "status")]
+        _status: String,
+    }
+
+    #[test]
+    fn what_is_read_leniently_is_not_why_the_answer_failed() {
+        for body in [r#"{"amount":"x"}"#, r#"{"ccy":"zz"}"#, r#"{"ccy":true}"#] {
+            assert_eq!(
+                unread_reason::<Paid>(body.as_bytes()),
+                "status: missing",
+                "{body}"
+            );
         }
     }
 }

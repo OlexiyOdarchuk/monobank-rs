@@ -48,12 +48,24 @@ impl Environment {
 }
 
 id_type! {
+    #[no_debug]
     /// The id of an account-access consent (`consentId`), from
     /// [`Client::create_consent`](crate::Client::create_consent). The account calls send
-    /// it as `Consent-ID`.
+    /// it as `Consent-ID`. `Debug` shows only its last 4 characters.
     #[doc(alias = "consentId")]
     #[doc(alias = "Consent-ID")]
     pub struct ConsentId;
+}
+
+impl fmt::Debug for ConsentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.as_str().chars().count();
+        if count <= 8 {
+            return f.write_str("ConsentId(***)");
+        }
+        let tail: String = self.as_str().chars().skip(count - 4).collect();
+        write!(f, "ConsentId(***{tail})")
+    }
 }
 
 id_type! {
@@ -343,6 +355,7 @@ where
 {
     let text = String::deserialize(deserializer)?;
     if text.trim().is_empty() {
+        monobank_core::__private::note_missing();
         return Err(serde::de::Error::custom("an empty or blank value"));
     }
     Ok(T::from(text))
@@ -1294,5 +1307,22 @@ mod tests {
         assert_eq!((odd.on, odd.at), (None, None));
         let none: Row = serde_json::from_str(r#"{"on":null,"at":5}"#).unwrap();
         assert_eq!((none.on, none.at), (None, None));
+    }
+}
+
+#[cfg(all(test, feature = "tokio"))]
+mod missing_tests {
+    #[derive(serde::Deserialize)]
+    struct Part {
+        #[serde(rename = "status", deserialize_with = "super::not_blank")]
+        _status: String,
+    }
+
+    /// A report has a blank value of a field the call can't do without as one that did
+    /// not come.
+    #[test]
+    fn a_blank_value_did_not_come() {
+        let reason = monobank_core::report::unread_reason::<Part>(br#"{"status":" "}"#);
+        assert_eq!(reason, "status: missing");
     }
 }

@@ -37,7 +37,29 @@ pub(crate) fn reads() -> usize {
     READS.with(std::cell::Cell::get)
 }
 
+/// Whether `body` ends in the middle of a JSON value.
+pub(crate) fn broke_off(body: &[u8]) -> bool {
+    let body = body.trim_ascii();
+    !body.is_empty() && serde_json::from_slice::<de::IgnoredAny>(body).is_err_and(|e| e.is_eof())
+}
+
 impl Node {
+    /// Whether the body has an `errCode` of the bank: a text that is not blank, or a
+    /// number.
+    pub(crate) fn has_err_code(&self) -> bool {
+        let Self::Object(entries) = self else {
+            return false;
+        };
+        entries.iter().any(|(key, value)| {
+            key == "errCode"
+                && match value {
+                    Self::Str(code) => !code.trim().is_empty(),
+                    Self::Unsigned(_) | Self::Signed(_) | Self::Number(_) => true,
+                    _ => false,
+                }
+        })
+    }
+
     /// The tree of `body`, or `None` when it is not JSON. An empty body is `null`, as
     /// the transport decodes it.
     pub(crate) fn read(body: &[u8]) -> Option<Self> {

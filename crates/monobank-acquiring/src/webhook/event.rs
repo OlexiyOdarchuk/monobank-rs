@@ -1,12 +1,9 @@
 //! What the bank posts: the invoice, and how its redeliveries are recognised.
 
 use alloc::borrow::Cow;
-use alloc::collections::BTreeSet;
-use core::fmt::{self, Write as _};
+use core::fmt::Write as _;
 
-use monobank_core::webhook::{DedupKey, InvalidBody};
-use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use monobank_core::webhook::{DedupKey, InvalidBody, refuse_repeated_keys};
 use sha2::{Digest as _, Sha256};
 
 use crate::answer::Object;
@@ -87,66 +84,9 @@ pub(super) fn read_invoice(body: &[u8]) -> Result<Invoice, InvalidBody> {
         serde_json::from_slice::<Object<Invoice>>(body).map_err(InvalidBody::json)?;
     // `Invoice` takes the parts of the body that may be odd leniently, so it does not see
     // a key repeated in them.
-    serde_json::from_slice::<NoRepeatedKeys>(body).map_err(InvalidBody::json)?;
+    refuse_repeated_keys(body)?;
     invoice.body_digest = BodyDigest::of(body);
     Ok(invoice)
-}
-
-/// Any JSON value in which no object, at any depth, has a key twice.
-struct NoRepeatedKeys;
-
-impl<'de> Deserialize<'de> for NoRepeatedKeys {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(Self)
-    }
-}
-
-impl<'de> Visitor<'de> for NoRepeatedKeys {
-    type Value = Self;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("JSON without repeated keys")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
-        let mut keys = BTreeSet::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if !keys.insert(key) {
-                return Err(A::Error::custom("a repeated key"));
-            }
-            map.next_value::<Self>()?;
-        }
-        Ok(self)
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
-        while seq.next_element::<Self>()?.is_some() {}
-        Ok(self)
-    }
-
-    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
-        Ok(self)
-    }
-
-    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
-        Ok(self)
-    }
-
-    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
-        Ok(self)
-    }
-
-    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
-        Ok(self)
-    }
-
-    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
-        Ok(self)
-    }
-
-    fn visit_unit<E>(self) -> Result<Self, E> {
-        Ok(self)
-    }
 }
 
 /// Why `body` is not an invoice, without a value from it. The report's probe knows JSON
@@ -156,10 +96,26 @@ impl<'de> Visitor<'de> for NoRepeatedKeys {
 pub(super) fn unread_reason(body: &[u8]) -> String {
     let reason = monobank_core::report::unread_reason::<Invoice>(body);
     let named = !reason.starts_with("body: a value") && reason.contains(": ");
-    if named {
+    // The probe has a blank id or status, and a currency of 0, as fields that did not
+    // come; what they were is said here.
+    if named && !reason.ends_with(": missing") {
         return reason;
     }
-    own_reason(body).unwrap_or(reason)
+    if let Some(reason) = own_reason(body) {
+        return reason;
+    }
+    // The probe and `own_reason` stop at serde_json's depth and take a deeper body for no
+    // JSON; skipping a value has no such limit.
+    if serde_json::from_slice::<serde::de::IgnoredAny>(body).is_err() {
+        return reason;
+    }
+    if monobank_core::webhook::has_repeated_key(body) {
+        return monobank_core::webhook::REPEATED_KEY.to_owned();
+    }
+    if reason == "the body is not JSON" {
+        return "the body could not be decoded".to_owned();
+    }
+    reason
 }
 
 #[cfg(feature = "tokio")]

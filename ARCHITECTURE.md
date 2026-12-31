@@ -500,7 +500,11 @@ pub enum Error {
 `ApiError` has status, method, route (the path template, shown by `Display`/`Debug`),
 path (filled in, no query; only through `path()`, as ids can identify a person), `description`
 (`errorDescription` / `errText` / `message`), `code` (`errorCode` / `errCode`),
-`trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, and the raw body
+`trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, `id` (the bank's id
+of what a call made, from a success that is a refusal or has a status the call does not
+expect; only for the calls that name its field with `Call::with_answer_id`, by the rules and
+in the words of `DecodeError::id`; never `tokenRequestId` or monoКЕП's `requestId`, which
+must not get into a log and are in the body only; a consent's id is in the body only too), and the raw body
 truncated to 4 KiB (the error also keeps a longer body short of 64 KiB whole, behind a
 hidden accessor, for Open Banking's `client_messages`). `Display` shows `description`,
 `code` and `trace_id` (at most 128 characters; no other header) with control characters,
@@ -580,8 +584,13 @@ size, and the limit also counts what a user's HTTP client decompresses.
   beside it. The rule is the default, so no new call can forget it: a model whose fields may
   all be missing would read `{"errCode":"X","message":"no"}` as an empty answer, such as an
   access without an end. Only a call whose answer has an `errCode` of its own opts out with
-  `Call::with_code_in_data`: acquiring's invoice (why its payment failed) and the answers
-  to its writes that make something or move money, whose id must not be lost. There it is a refusal if no other
+  `Call::with_code_in_data`: acquiring's `invoice_status`, `sync_payment`, `payment_direct`
+  and `wallet_payment`, whose answers explain a payment by the code (agreed with
+  go-monobank-sdk, 2026-12-31; before that every write that makes something did, and the code
+  beside a readable answer was lost). The other writes keep the id of what was made in the
+  error, `ApiError::id`. An `errCode` in a success to a write leaves open whether it was done, and the
+  text says so, unless the answer itself says that nothing was done
+  (`Call::with_nothing_done`): a company registration with the status `FAILED`. For the four it is a refusal if no other
   key holds something (`errText`, a trace id, `null`, an empty text, list or object hold
   nothing; a number or a bool does) or if the model cannot read the answer and its error
   names no id of what was made (`DecodeError::id`; its text then has the code too). The strict rule is
@@ -627,7 +636,8 @@ size, and the limit also counts what a user's HTTP client decompresses.
 - A 4xx on a repeat of a call with an `Idempotency-Key`, after an attempt that may have
   reached the bank (as below), says that attempt may have been carried out and to repeat
   only with the same key: read as a clean refusal it could be paid again with a new one. A
-  4xx (429 too) on a repeat of any other change says so in the call's own words.
+  4xx (429 too) on a repeat of any other change says so in the call's own words. A 3xx, which
+  is not followed, is told as a 4xx here.
 - What a repeat of such a DELETE is told. An earlier attempt counts if it may have reached
   the bank: a lost or broken answer, a timeout after sending, 408 or 5xx; a refused
   connection and a 429 do not (the SDK does not repeat a 408 itself). After one:
@@ -701,12 +711,22 @@ monobank's support said on 2026-12-23). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
 `monobank-business` below). Salary contacts follow offsets and `hasMore`.
 Subscriptions and their charges (`monobank-acquiring`, `pages.rs`) follow `page` up to the
-last `totalPages` the bank gave: an empty page before it does not end the list, and the walk
-ends with `Error::Decode` after rows without any `totalPages`, three empty pages in a row
-with more promised (as go-monobank-sdk; #454), three times the same page, or another
-`currentPage` than the one asked for (a first page that says one less sets the count from 0
-for the walk). A subscription
-that comes on two pages is given once by its id, a charge by its `chargedAt` and all else.
+last `totalPages` the bank gave. An empty page before it does not end the list; an empty page
+with `totalPages: 0` does, whatever its `currentPage`, and a 0 beside rows counts as absent.
+`currentPage` must be the page asked for, counted from 1, or from 0 if the first page says
+one less. One exception: when `totalPages` is less than the page asked for (the list got
+shorter, or the walk started beyond it) and the answer is the last page, its new rows are
+given and the walk ends; rows on any other page past the end are an error, as the pages after
+them would be lost silently, and an empty page there is the end. The walk ends with `Error::Decode` after rows without any known
+`totalPages`, another `currentPage`, and, while more pages are promised, three empty pages in
+a row, three times the same page without a `currentPage` (with one, equal charges are other
+charges), or ten pages in a row without a row not given before, which the caller could not
+stop (#454; the same rules in go-monobank-sdk). A known limit: without a `currentPage`, two
+whole pages of new rows added between the requests look like the same page three times. A row that cannot be read ends the walk with
+an error, so an audit never misses it silently. A subscription
+that comes on two pages is given once by its id, a charge by the instant of its `chargedAt`
+and all else; a charge whose time is no instant is given every time it comes, as nothing
+tells it from another (agreed with go-monobank-sdk).
 Corporate grants follow `nextCursor` and stop when a cursor repeats (see "Per-API notes").
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
@@ -962,9 +982,17 @@ Personal, acquiring and business hand it on as `WebhookEvent::Unparsed` (200 onc
 succeeded, 500 if it failed) with the body, a reason that names the field and a report;
 installment, whose callback is a hint to ask the bank, answers 400. That is a body that is not
 JSON, one without its id, status, amount or currency, one where a field that is needed is
-empty or of another type, and one that names a key twice (`data`, `statementItem`, an amount):
-serde's derived readers refuse a repeated key, the readers that keep raw JSON check for it
-themselves, and the first or the last value is never taken. All of it runs after the
+empty or of another type, and one where an object, at any depth, has a key twice, also a key
+the SDK does not read (business: `version` too): what the bank meant is not known, so the SDK
+does not vouch for the rest. One check in core does it for all receivers and their free
+`parse` functions (`refuse_repeated_keys`, keys compared after unescaping); it reads only the
+strings of the body, so a number no type holds, deep nesting or bytes that are not UTF-8 in a
+field nobody reads still refuse nothing. The exception is `corporate::signature::parse_callback`:
+that callback is unsigned and only says which request to ask the bank about, so it is not
+checked for repeated keys. In the personal and corporate receivers, a repeated
+`data`, `statementItem`, `time` or `account` leaves the event's age or account unknown: it goes to
+the handler, never aside as stale or as another account's on one of two values. Any other
+repeated key changes neither check. The relay passes the bytes on as they came. All of it runs after the
 signature, so a forged odd body is a plain 401 with no line about the body and no key;
 `an_odd_body_is_no_payment` in `webhook_once.rs` holds every receiver to that on both
 frameworks, with a missing, a wrong and a foreign signature. `webhook_report.rs` holds them to
@@ -1266,8 +1294,10 @@ a known error format) and `new-field` (a key the model does not have).
 - Detection. The transport decodes as before, inside a thread-local watch that
   `string_enum!` marks when it makes an `Unknown`. Only when the decode failed, or the
   watch saw an unknown value, or (with `autoreport`) on the first success per endpoint and
-  model in the process (lock-free slots per route: `client_info` and `mono_id` share an
-  endpoint and are each checked), the body is read again into a tree and the model's own `Deserialize` is
+  model, and again on the first one an hour or more after the last such look, so that a
+  service which runs for weeks notices a field added later (lock-free slots per route: `client_info` and `mono_id` share an
+  endpoint and are each checked; a body over 256 KiB, or one that cannot be read into the
+  tree, takes no look), the body is read again into a tree and the model's own `Deserialize` is
   driven over it by a probe deserializer, which records the field names the model asks
   for, the first mismatch (path of names, expected and found JSON type), unknown enum
   values and keys the model lacks. So the models need no list or derive of their own.
@@ -1276,6 +1306,9 @@ a known error format) and `new-field` (a key the model does not have).
   documents for another call, `MissingData`). A call may name top-level keys its
   endpoint documents and its model does not read, which are then not new: the other
   answer of `GET /personal/client-info`, what the jar page sends besides `JarPage`.
+  `errCode` and `errText` at the top of a body are never new, on any endpoint or webhook;
+  deeper they are keys like any other. One answer or delivery reports at most 4 new
+  fields, not counting those the process has already reported; the rest at the next look.
   An access end that is not a time (`AccessEnd::Unknown`) and an unreadable
   `GrantInfo::granted_at` are reported as `unknown-value` without the value; `got.type` is
   the JSON type it came as (`integer` for a number), with the class and length of its
@@ -1294,6 +1327,12 @@ a known error format) and `new-field` (a key the model does not have).
   name, a map's key, every key of an error body), whose name the report no longer has, and
   in the Worker a path cut at a map, which names the map (the SDK still knows the field of
   an `unparsed` report there).
+  The names are compared without letter case. The path ends at a hidden field (with the
+  `[]` of its lists); a decode failure inside one is told as the field itself, with its
+  type in the model.
+  A body that ends in the middle of a JSON value broke off on the way and gives no report.
+  A new key whose value is `null` is not counted, as it has no type to tell; in a list it
+  counts if any row has a value.
   A report already given is recognised by its signature and shown value before the
   answer's shape and the payload are built. The reason of an `unparsed` report on a hidden
   field says "was a value, which the SDK could not read". After a failed decode for which
@@ -1308,8 +1347,16 @@ a known error format) and `new-field` (a key the model does not have).
   error format on a route whose list has no 4xx at all (the same rule in Go, #457): the
   spec says nothing there about mistakes in a request, and that is the ordinary answer
   to one.
-  An empty string in an enum field (or in a statement event's `type`) is not reported:
-  the bank documents empty fields; a blank one is reported. One answer or delivery
+  An empty or blank string (white space only) in an enum field (or in a statement event's
+  `type`) is not reported: the bank documents empty fields. In a field the call can't do
+  without (an id, a status, a link), a blank one did not come: the warn says it was
+  missing, and nothing is sent, as for a field that is not there.
+  Acquiring's `ccy` is an integer to a report, whatever form the SDK reads: a code as text
+  (`"980"`, `"UAH"`) is read and not reported, anything else that is no code is
+  `unparsed` with that expected type and the JSON type that came. A required `ccy` that is
+  `null`, blank or 0 did not come.
+  An answer to a call with the bank's `errCode` that lacks a field gives the error only,
+  no warn: the code says why. One answer or delivery
   reports at most 4 unknown values, not counting those the process has already reported;
   no more than its first 256 are looked at.
   A value that comes in a header (`ASPSP-SCA-Approach`) has no path and is left out, as
@@ -2220,8 +2267,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   a nested part that is (`paymentInfo`, `summary`, `pagination`) is `None`, so an odd detail
   does not lose the id of a payment. `src/answer.rs` has the readers.
   An `errCode` in a 200 follows core's rule ("Failure behaviour"); the calls that read an
-  answer beside it are `invoice_status` and the writes with an id (`answer::of_write`, the
-  monoPay key import). For a write without an answer a 204 is a success too. An empty text
+  answer beside it are `invoice_status` and the three that charge a card
+  (`answer::of_payment`), whose results have an `err_code`. For a write without an answer a 204 is a success too. An empty text
   is no data, 0 is no currency, and a date in the year 1 is no date (a precaution: some
   servers write "no date" so, the bank was not seen to; two such payments would be one for
   `reconcile`).
@@ -2489,7 +2536,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
 | A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (next row). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
-| A 2xx whose body is a refusal: a non-empty `errCode`, whatever stands beside it; for an acquiring invoice and the writes with an id (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read and that has no id | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
+| A 2xx whose body is a refusal: a non-empty `errCode`, whatever stands beside it; for an acquiring invoice and the three calls that charge a card (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read and that has no id | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
 | The connection is reset, or TLS closed without `close_notify`, in a body | As a body that breaks off, in both clients, also when the body has no length. Except on Windows with `native-tls`: there both take TLS closed without `close_notify` for the end of a body without a length. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |
@@ -2524,6 +2571,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 
 - Unit and property tests in each crate (money, currency, UUID, backoff,
   signatures round-trip).
+- Every call that changes something: `tests/write_answers.rs` of its crate runs it through
+  both clients against each kind of answer and checks the kind of the error, whether it says
+  that the action may have been done, the number of requests and the idempotency key. The
+  rules are written once, in core's hidden `write_answers` (feature `__report-names`); a call
+  of the source that is not in the table or among the reads fails the test.
 - Every endpoint: a `wiremock` test that checks method, path, query, headers, body JSON
   and decoding of the spec's example answer.
 - Cross-language vectors: the Go SDK (available locally) produces signatures, key ids,

@@ -185,3 +185,96 @@ mod tests {
         assert!(report.issue_url().len() <= super::super::MAX_ISSUE_URL);
     }
 }
+
+#[cfg(test)]
+mod place_tests {
+    use serde::{Deserialize, Deserializer};
+
+    use super::*;
+    use crate::__private::{is_probing, leniently, note_missing};
+
+    fn soft<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+        if is_probing() {
+            return Ok(leniently(|| Option::<i64>::deserialize(deserializer))
+                .ok()
+                .flatten());
+        }
+        Option::<serde_json::Value>::deserialize(deserializer).map(|v| v.and_then(|v| v.as_i64()))
+    }
+
+    #[derive(Deserialize)]
+    struct Soft {
+        #[serde(default, rename = "soft", deserialize_with = "soft")]
+        _soft: Option<i64>,
+        #[serde(rename = "hard")]
+        _hard: i64,
+    }
+
+    /// What does not fit a field that may be of any form is not why the body failed.
+    #[test]
+    fn a_field_that_cannot_fail_the_body_is_not_blamed() {
+        for (body, reason) in [
+            (r#"{"soft":"x"}"#, "hard: missing"),
+            (
+                r#"{"soft":"x","hard":"y"}"#,
+                "hard: expected an integer, got a string",
+            ),
+        ] {
+            assert_eq!(unread_reason::<Soft>(body.as_bytes()), reason, "{body}");
+        }
+    }
+
+    fn filled<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text.trim().is_empty() {
+            note_missing();
+            return Err(serde::de::Error::custom("blank"));
+        }
+        Ok(text)
+    }
+
+    #[derive(Deserialize)]
+    struct Item(
+        #[serde(deserialize_with = "filled")]
+        #[allow(dead_code, reason = "only decoded")]
+        String,
+    );
+
+    #[derive(Deserialize)]
+    struct Inner {
+        #[serde(rename = "type", deserialize_with = "filled")]
+        _kind: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Person {
+        #[serde(default, rename = "gender")]
+        _gender: Option<Inner>,
+        #[serde(default, rename = "documentType")]
+        _documents: Vec<Item>,
+    }
+
+    /// Of a hidden field nothing is told but its name.
+    #[test]
+    fn a_hidden_field_is_told_as_itself() {
+        for (body, reason) in [
+            (
+                r#"{"gender":{"type":5}}"#,
+                "gender: expected an object, got a string",
+            ),
+            (
+                r#"{"gender":{"type":" "}}"#,
+                "gender: a value of the right type that could not be read",
+            ),
+            (r#"{"documentType":[" "]}"#, "documentType: missing"),
+        ] {
+            let got = unread_reason::<Person>(body.as_bytes());
+            if body.contains(r#""type":" ""#) {
+                assert!(got.starts_with("gender: "), "{got}");
+                assert!(!got.contains("type:") && !got.contains("missing"), "{got}");
+            } else {
+                assert_eq!(got, reason, "{body}");
+            }
+        }
+    }
+}

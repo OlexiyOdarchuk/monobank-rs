@@ -66,8 +66,11 @@ afterEach(() => {
   assert.deepEqual(cloud?.faults ?? [], []);
 });
 
+// The kinds' goldens, and Go's second of an unparsed body.
+const SAMPLES = [...KINDS, 'unparsed-ccy'];
+
 describe('the shared goldens', () => {
-  for (const kind of KINDS) {
+  for (const kind of SAMPLES) {
     test(`${kind}: accepted, with the golden's signature`, async () => {
       assert.doesNotThrow(() => check(JSON.stringify(payload(kind)), NOW));
       assert.doesNotThrow(() => check(JSON.stringify(golden(kind).payload), NOW));
@@ -77,11 +80,11 @@ describe('the shared goldens', () => {
   }
 
   test('the title follows the form', () => {
-    for (const kind of KINDS) assert.equal(title(payload(kind)), golden(kind).issue.title, kind);
+    for (const kind of SAMPLES) assert.equal(title(payload(kind)), golden(kind).issue.title, kind);
   });
 
   test('the reason is the SDKs\' sentence; a value is told by its class and length', () => {
-    for (const kind of ['unparsed', 'unexpected-status', 'new-field']) {
+    for (const kind of ['unparsed', 'unparsed-ccy', 'unexpected-status', 'new-field']) {
       assert.equal(reason(payload(kind)), golden(kind).issue.reason, kind);
     }
     assert.equal(
@@ -340,7 +343,7 @@ describe('fields that describe a person', () => {
 
   test('a class or a length for them is refused with 400', async () => {
     const { env, github } = setup();
-    for (const path of ['gender', 'documentType', 'accounts[].gender', 'accounts.documentType', 'gender[]', 'gender.type', 'documentType[].type', 'accounts.gender.type']) {
+    for (const path of ['gender', 'documentType', 'accounts[].gender', 'accounts.documentType', 'gender[]', 'accounts[].documentType[]']) {
       const alone = hidden();
       alone.expected.path = path;
       assert.doesNotThrow(() => check(JSON.stringify(alone), NOW), path);
@@ -353,6 +356,19 @@ describe('fields that describe a person', () => {
         told.expected.path = path;
         told.got = got;
         assert.equal((await post(env, told)).status, 400, `${path} ${JSON.stringify(got)}`);
+      }
+    }
+    assert.equal(github.length, 0);
+  });
+
+  test('a path that goes on inside one is refused with 400', async () => {
+    const { env, github } = setup();
+    for (const path of ['gender.type', 'documentType[].type', 'accounts.gender.type', 'Gender.?']) {
+      for (const kind of ['unparsed', 'unknown-value', 'new-field']) {
+        const p = kind === 'unknown-value' ? hidden() : payload(kind);
+        p.expected = { ...p.expected, path };
+        p.got = { type: 'string' };
+        assert.equal((await post(env, p)).status, 400, `${kind} ${path}`);
       }
     }
     assert.equal(github.length, 0);
@@ -423,6 +439,17 @@ describe('fields that describe a person', () => {
     const text = github.find((c) => c.method === 'POST').data.body;
     assert.ok(text.includes('"got": {"type":"string"}'), text);
     assert.doesNotMatch(text, /class|characters|"length"/);
+  });
+});
+
+describe('a hidden name in any letter case', () => {
+  test('is hidden', () => {
+    const p = payload('unparsed');
+    for (const path of ['Gender', 'list[].DOCUMENTTYPE']) {
+      p.expected = { path, type: 'string' };
+      p.got = { type: 'string' };
+      assert.ok(reason(p).includes(`, and ${path} was a value, which the SDK could not read;`), reason(p));
+    }
   });
 });
 
