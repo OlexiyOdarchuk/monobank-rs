@@ -1524,7 +1524,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   relay's `api_url`. The bank's key always comes from the receiver's `key_client`, whatever the
   source; a test checks the relay API is never asked for `/bank/sync`.
   The relay's HTTP API (#56, `relay/api/`), its wire behaviour matched with
-  go-monobank-sdk #231: `relay_api(RelayApi)` on the builder (the ingress URL, an
+  go-monobank-sdk #231: `relay_api(RelayApi)` on the builder (the ingress URL, its host and port in the
+  form of a target added over HTTP (`check_ingress_url`), an
   optional admin secret of at least 32 characters not in the key form, of what `TokenAuth`
   sends, kept only as its SHA-256; `account_token_check(client)` with `account_client_id` or a bank source,
   where a value that cannot be a monobank token (over 128 bytes, or a byte outside

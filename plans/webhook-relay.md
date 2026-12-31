@@ -456,8 +456,9 @@ reported once with its id and owner (never the URL), kept in the file as it was,
 working again once the options allow it. "Gone" means the options have no admin secret
 (or no account check) at all: a new value of the secret keeps the admin's targets working.
 Registering a held-back URL again, or another URL in its slot, gets the error that keeps
-it held back (`409 TOO_MANY_TARGETS` or `KEY_FULL`, `422 TARGET_ADDRESS_FORBIDDEN`), and
-never stores the URL twice.
+it held back (`409 TOO_MANY_TARGETS` or `KEY_FULL`, `422 TARGET_ADDRESS_FORBIDDEN`, or
+`400 BAD_REQUEST` for a URL that is not written as a parser reads it), and never stores the
+URL twice.
 
 ### Pulling events
 
@@ -627,6 +628,10 @@ For targets registered over HTTP and adopted targets, and for their validation `
   control character, no backslash, no `%` without two hex digits, no `.` or `..` segment
   in the path. Otherwise `400 BAD_REQUEST`. A stored target that breaks it is held back.
   Static targets and the ingress URL are checked by it when the receiver is built.
+- The ingress URL's host and port are written as for targets added over HTTP: an IP address
+  in canonical form, a name in ASCII or its `xn--` form, a port without leading zeros;
+  otherwise the relay is not built, with an error that names the rule (agreed with
+  go-monobank-sdk on 2026-12-31). A local address, any port and `http` are allowed in it.
 - The host is resolved on **every** connection (not only at registration) and every
   address must be globally reachable. Refused (IANA special-purpose registries,
   "Globally Reachable = False"): `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`,

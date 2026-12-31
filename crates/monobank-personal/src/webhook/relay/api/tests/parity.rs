@@ -238,6 +238,63 @@ fn the_right_most_hop_is_read_after_a_hop_of_other_bytes() {
     }
 }
 
+/// The ingress is compared with the targets, so its host and port have one spelling, the
+/// one a target added over HTTP must have.
+#[test]
+fn the_host_and_the_port_of_the_ingress_are_written_as_for_targets() {
+    let build = |url: &str| {
+        RelayApi::new(url)
+            .build_with(None, Arc::new(|| 0))
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    };
+    const V6: &str = "an IPv6 address in canonical form";
+    const PORT: &str = "the port must be a number without leading zeros";
+    for (refused, rule, accepted) in [
+        (
+            "https://[2606:4700:0:0::1111]/s3cret",
+            V6,
+            "https://[2606:4700::1111]/s3cret",
+        ),
+        (
+            "https://relay.example:0443/s3cret",
+            PORT,
+            "https://relay.example:443/s3cret",
+        ),
+        (
+            "https://relay.example:08443/s3cret",
+            PORT,
+            "https://relay.example:8443/s3cret",
+        ),
+        (
+            "https://relay.example:/s3cret",
+            "the port is empty",
+            "https://relay.example/s3cret",
+        ),
+        (
+            "https://b\u{fc}cher.example/s3cret",
+            "the host must be ASCII, a name in its xn-- form",
+            "https://xn--bcher-kva.example/s3cret",
+        ),
+    ] {
+        let error = build(refused).expect_err(refused);
+        assert!(error.contains("the ingress URL"), "{refused}: {error}");
+        assert!(error.contains(rule), "{refused}: {error}");
+        assert!(!error.contains("s3cret"), "{refused}: {error}");
+        assert_eq!(build(accepted), Ok(()), "{accepted}");
+    }
+    // What only a target may not be: a local address, any port, plain http.
+    for local in [
+        "http://127.0.0.1:80/hook",
+        "http://[::1]:3000/hook",
+        "http://localhost:1/hook",
+        "https://10.0.0.7:65535/hook",
+        "https://RELAY.example./hook",
+    ] {
+        assert_eq!(build(local), Ok(()), "{local}");
+    }
+}
+
 /// The clients of both SDKs refuse such a token, so it could never arrive.
 #[test]
 fn an_admin_secret_no_client_would_send_is_refused_at_build() {
@@ -273,9 +330,6 @@ fn an_admin_secret_no_client_would_send_is_refused_at_build() {
             !error.contains("s3cret") && !error.contains("секрет"),
             "{error}"
         );
-        // The rule is the client's: it sends none of them as they are.
-        let as_sent = HeaderValue::from_str(&secret);
-        assert!(as_sent.is_err() || secret.trim() != secret, "{secret:?}");
     }
     for secret in [
         word.clone(),

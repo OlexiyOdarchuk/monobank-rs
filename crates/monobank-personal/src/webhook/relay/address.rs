@@ -145,6 +145,26 @@ pub(crate) fn check_target_url(
     })
 }
 
+/// Checks that the relay's own ingress URL has its host and port in the form a target
+/// added over HTTP must have, so that comparing the two as text finds the ingress. It may
+/// have what a target may not: a local address, any port, plain `http`. The caller has
+/// parsed the rest of the URL. The error is the rule, without the URL.
+pub(crate) fn check_ingress_url(raw: &str) -> Result<(), &'static str> {
+    let url = GoUrl::parse(raw).ok_or("it must be an absolute URL with a host")?;
+    if url.host.ends_with(b":") {
+        return Err("the port is empty");
+    }
+    let (_, port) = split_host_port(&url.host);
+    if port.len() > 1 && port.starts_with(b"0") {
+        return Err("the port must be a number without leading zeros");
+    }
+    match check_host(&url.host, true) {
+        Ok(()) => Ok(()),
+        Err(UrlRefusal::Forbidden(rule)) => Err(rule),
+        Err(UrlRefusal::Bad(_)) => Err("the host is not valid"),
+    }
+}
+
 fn check_port(host: &[u8]) -> Result<(), UrlRefusal> {
     const BAD_PORT: UrlRefusal =
         UrlRefusal::Forbidden("the port must be 443 or from 1025 to 65535");
@@ -345,18 +365,11 @@ impl<'a> GoUrl<'a> {
     /// What the relay's ingress is compared by: wider than [`same_url`], as servers take
     /// more than one spelling of a path for the same. The scheme and the query do not
     /// count, nor a trailing dot of the host, nor how the path is escaped, or slashes
-    /// and dots in it that change nothing. An international host name is compared in its
-    /// `xn--` form, the only one a target may have.
+    /// and dots in it that change nothing. The host and the port have one spelling:
+    /// [`check_ingress_url`] and [`check_target_url`] refuse the others.
     fn location(&self) -> Vec<u8> {
         let (name, port) = split_host_port(&self.host);
-        let international = std::str::from_utf8(name)
-            .ok()
-            .filter(|name| !name.is_ascii())
-            .and_then(|name| url::Host::parse(name).ok());
-        let mut name = match international {
-            Some(host) => host.to_string().into_bytes(),
-            None => name.to_ascii_lowercase(),
-        };
+        let mut name = name.to_ascii_lowercase();
         if name.ends_with(b".") {
             name.pop();
         }
@@ -1098,10 +1111,9 @@ mod tests {
         ] {
             assert_eq!(check_target_url(raw, INGRESS, false), Ok(()), "{raw}");
         }
-        // An international name is the same in its `xn--` form.
         assert!(forbidden(&check_target_url(
             "https://XN--bcher-kva.example/hook",
-            "https://b\u{fc}cher.example/hook",
+            "https://xn--bcher-kva.example/hook",
             false
         )));
         assert!(forbidden(&check_target_url(

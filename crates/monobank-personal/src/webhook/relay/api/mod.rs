@@ -31,6 +31,7 @@ pub use self::keys::{IssuedKey, KeyError, KeyId, KeyInfo, KeyRequest, KeyUpdate}
 use self::pull::{CURSOR_HEADER, PATH_EVENTS};
 pub(crate) use self::targets::Gets;
 pub use self::targets::{DEFAULT_FAILURE_TTL, DEFAULT_MAX_TARGETS};
+use super::address::check_ingress_url;
 use super::mailbox::{DEFAULT_MAILBOX_BYTES, Mailboxes};
 
 /// The keys and targets of a relay, for the delivery tasks.
@@ -130,6 +131,11 @@ impl RelayApi {
     /// receiver's webhook URL), is `ingress_url`. With nothing else set, only relay
     /// keys are accepted, keys are issued only in code
     /// ([`Relay::issue_key`](super::Relay::issue_key)), and they live in memory.
+    ///
+    /// The host and the port are written as for targets added over HTTP: an IP address in
+    /// canonical form, a name in ASCII (an international one in its `xn--` form), a port
+    /// without leading zeros; the receiver's `build` refuses any other. A local address,
+    /// any port and plain `http` are allowed.
     pub fn new(ingress_url: impl Into<String>) -> Self {
         Self {
             ingress_url: ingress_url.into(),
@@ -332,6 +338,8 @@ impl RelayApi {
                  such as spaces or `..`",
             )
         })?;
+        check_ingress_url(&self.ingress_url)
+            .map_err(|rule| invalid(format!("relay_api: the ingress URL: {rule}")))?;
         if self.max_keys == 0 {
             return Err(invalid("relay_api: max_keys must be at least 1"));
         }
@@ -369,7 +377,10 @@ impl RelayApi {
                          line break from a file, say): remove it",
                     ));
                 }
-                if HeaderValue::from_str(value).is_err() {
+                // By the bytes, not by `HeaderValue::from_str`: which values that takes
+                // depends on the version of `http`. A space or a tab inside is sent.
+                let sent = |b: u8| b == b'\t' || (b' '..=b'~').contains(&b);
+                if !value.bytes().all(sent) {
                     return Err(invalid(
                         "relay_api: the admin secret has characters other than visible \
                          ASCII, which no client sends as X-Token",
