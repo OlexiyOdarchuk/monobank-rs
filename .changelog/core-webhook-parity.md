@@ -1,5 +1,5 @@
 - Every webhook receiver runs one delivery of an event at a time in its process, however
-  long the handler takes. A repeat that comes meanwhile waits for the first and gets its
+  long the handler of `handle` or of a ready route takes. A repeat that comes meanwhile waits for the first and gets its
   result; it used to be answered 503, or, past the 30 s lease, to run the handler again. The
   503 (`InProgress`) is left for an event another process handles.
 - The states of one payment (business), order (installment) or invoice (acquiring) are
@@ -18,7 +18,9 @@
   runtime with time enabled.
 - Changed: while a `Pending` from `receive` lives, another `receive` of the same event, or of
   another state of the same object, waits for it for up to 3 s and then fails with
-  `InProgress`; so does a direct `handle`. The `Pending` holds them for its lease at most.
+  `InProgress`; so does a direct `handle`. The `Pending` holds them for its lease at
+  most: after it the event can be processed a second time, in the same process too. Begin
+  `Pending::handle`, or confirm, within the lease.
 - The personal relay answers 503 when its record of an event is held by a delivery that did
   not get to send it, so the event is not lost for the targets.
 - Changed: `MemoryDeduper` holds 100 000 keys by default (was 10 000), forgets the key least

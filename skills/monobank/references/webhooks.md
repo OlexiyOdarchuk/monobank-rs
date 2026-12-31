@@ -57,7 +57,7 @@ store all instances share: `claim` takes a free key in one step (`Claim::Claimed
 (`dedup_lease`, default 30 s). Each call to the store has 2 s. The trait's docs give the Redis and SQL steps.
 
 Inside one process a receiver runs one delivery of an event at a time: a repeat waits for the
-first and gets its result, however long the handler takes; states of one payment (business),
+first and gets its result, however long the handler of `handle` takes; states of one payment (business),
 order (installment) or invoice (acquiring) run one after the other (this orders nothing). An
 event handled but not recorded is remembered (the last 1024). Between processes only the
 deduper's lease holds: 503 (`InProgress`), and a second run once a handler outlives it.
@@ -66,7 +66,9 @@ ends, `Receiver::wait_for_handlers(timeout)` waits for handlers whose sender hun
 returns how many did not finish: with axum after the server stopped, with actix-web between
 `handle.pause()` and `handle.stop(true)`; a relay's `shutdown` comes before both. In a `handle`
 or `receive` you call yourself, a delivery waits for another 3 s at most, then gets
-`InProgress` (503): hold a `Pending` briefly, put slow work on a queue.
+`InProgress` (503): hold a `Pending` briefly, put slow work on a queue. A `Pending` holds its
+event only until its lease ends; after that the event can run a second time in the same
+process too, so confirm, or begin `Pending::handle`, within the lease.
 
 <!-- example: monobank/webhook_dedup#deduper -->
 ```rust

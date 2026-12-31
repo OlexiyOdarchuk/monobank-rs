@@ -444,7 +444,8 @@ pub struct CheckedHead {
 /// [`WebhookError::InProgress`] (503); another state of the same object, too. Two states of one payment are
 /// handled one after the other; this orders nothing. An event that was handled but that
 /// the deduper could not record is remembered, the last 1024 of them, and not handled
-/// again. All that holds inside one process; between processes and across a restart
+/// again. All that holds inside one process, and for a [`Pending`] from `receive` only
+/// until its lease ends; between processes and across a restart
 /// there is the deduper's claim alone, and a delivery to another process while it holds
 /// is answered 503 ([`WebhookError::InProgress`]).
 ///
@@ -895,7 +896,9 @@ impl Receiver {
     /// put slow work on a queue and confirm the event at once. It holds them until it is confirmed,
     /// released or dropped, and no longer than the
     /// [lease](ReceiverBuilder::dedup_lease), so one that got lost does not block them for
-    /// ever; [`Pending::handle`] holds them for as long as its handler runs.
+    /// ever. After the lease the event can be processed a second time, in this process too, so
+    /// confirm it before, or begin [`Pending::handle`] before: that one holds them for as long
+    /// as its handler runs.
     ///
     /// # Panics
     ///

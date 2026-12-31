@@ -32,7 +32,8 @@ impl Receiver {
     /// with the tasks on its runtime. A handler whose sender reset the connection is then cut,
     /// and its claim stays until the lease runs out. So stop in this order:
     /// `ServerHandle::pause`, [`wait_for_handlers`](Self::wait_for_handlers) on a clone of
-    /// the receiver, `ServerHandle::stop(true)`. If the handler panics, the answer is 500 and its
+    /// the receiver, `ServerHandle::stop(true)`, whose shutdown timeout begins only
+    /// then. If the handler panics, the answer is 500 and its
     /// claim is released for a retry; a panic elsewhere (a deduper's) is answered 500 and
     /// reported too, and its claim runs out with the lease.
     ///

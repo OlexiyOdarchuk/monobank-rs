@@ -431,6 +431,14 @@ impl<T, D: Deduper> Pending<T, D> {
         self.event
     }
 
+    /// The event is being dealt with, so its process holds it past the lease too, if the
+    /// lease has not ended yet.
+    fn keep_held(&mut self) {
+        if let Some(held) = &mut self.held {
+            held.keep();
+        }
+    }
+
     /// Marks the event processed: the bank's later deliveries of it are
     /// [`Delivery::Duplicate`]. Then answer 200.
     ///
@@ -444,7 +452,8 @@ impl<T, D: Deduper> Pending<T, D> {
     /// # Panics
     ///
     /// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
-    pub async fn confirm(self) {
+    pub async fn confirm(mut self) {
+        self.keep_held();
         if let Some(claim) = &self.claim {
             if claim.since.elapsed() > claim.lease {
                 warn_past_the_lease();
@@ -466,7 +475,8 @@ impl<T, D: Deduper> Pending<T, D> {
     ///
     /// [`WebhookError::Deduper`] if the deduper's store fails or does not answer within
     /// 2 s; the claim then holds until its lease runs out, and the redelivery after that is processed.
-    pub async fn release(self) -> Result<(), WebhookError> {
+    pub async fn release(mut self) -> Result<(), WebhookError> {
+        self.keep_held();
         match &self.claim {
             Some(claim) => in_store_time(self.dedup.release(&claim.key, &claim.token))
                 .await
@@ -482,6 +492,10 @@ impl<T, D: Deduper> Pending<T, D> {
     ///
     /// A failed confirm or release is logged and handled as in [`handle_with`].
     ///
+    /// Call it within the lease: a receiver then holds the event until the handler is done.
+    /// Once the lease has ended, another delivery may have been given the event, and the
+    /// handler runs a second time.
+    ///
     /// # Panics
     ///
     /// Outside a tokio runtime with time enabled, which the time limit of the store's calls needs.
@@ -489,21 +503,19 @@ impl<T, D: Deduper> Pending<T, D> {
     /// # Errors
     ///
     /// [`WebhookError::Handler`] with the handler's error.
-    pub async fn handle<F, Fut, E>(self, handler: F) -> Result<(), WebhookError>
+    pub async fn handle<F, Fut, E>(mut self, handler: F) -> Result<(), WebhookError>
     where
         F: FnOnce(T) -> Fut,
         Fut: Future<Output = Result<(), E>>,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
+        self.keep_held();
         let Self {
             event,
             claim,
             dedup,
-            mut held,
+            held,
         } = self;
-        if let Some(held) = &mut held {
-            held.keep();
-        }
         let Some(claim) = claim else {
             return handler(event).await.map_err(WebhookError::handler);
         };
@@ -604,7 +616,8 @@ impl fmt::Display for WebhookNotice {
 /// can run twice at once, a repeat is answered 503 instead of waiting for the first
 /// delivery's result, an event that was handled but not recorded runs again after the
 /// lease, and two states of one payment, order or invoice may run at the same time. The
-/// `Receiver` of each API crate prevents all of these inside one process.
+/// `Receiver` of each API crate prevents all of these inside one process, for its `handle`
+/// and its ready routes; for a [`Pending`] from its `receive`, only until the lease ends.
 ///
 /// `lease` should be within [`MIN_LEASE`]..=[`MAX_LEASE`] (1 to 59 s; receivers check
 /// it with [`check_lease`] when they are built): longer than the handler takes,

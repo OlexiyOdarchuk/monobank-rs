@@ -168,6 +168,8 @@ impl Client {
     /// To go on later, start the next walk at `to`, or at the time just before the first
     /// `next` if that is earlier or `to` is `None`; not at the second after it, as an
     /// operation may still come in that second. Skip the operations you already have.
+    /// If your clock may be ahead of the bank's, start a little earlier: you skip the
+    /// rows you already have anyway.
     ///
     /// # Errors
     ///

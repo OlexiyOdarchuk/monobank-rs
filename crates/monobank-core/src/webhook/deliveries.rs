@@ -453,7 +453,8 @@ impl Held {
         })));
     }
 
-    /// Keeps the locks for as long as this lives: a handler runs, so the event is not lost.
+    /// Keeps the locks for as long as this lives: the event is being handled, recorded or
+    /// freed, so it is not lost. Does nothing once the lease ended.
     pub(super) fn keep(&mut self) {
         self.expiry = None;
     }

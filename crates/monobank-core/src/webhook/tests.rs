@@ -1314,6 +1314,62 @@ async fn a_pending_event_being_handled_is_held_past_its_lease() {
     assert!(repeat.is_duplicate());
 }
 
+/// A store that takes 1.5 s to record or to free an event.
+struct Slow(MemoryDeduper);
+
+const SLOW: Duration = Duration::from_millis(1500);
+
+impl Deduper for Slow {
+    fn claim<'a>(
+        &'a self,
+        key: &'a str,
+        lease: Duration,
+    ) -> crate::BoxFuture<'a, crate::Result<Claim>> {
+        self.0.claim(key, lease)
+    }
+    fn confirm<'a>(&'a self, key: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
+        Box::pin(async move {
+            tokio::time::sleep(SLOW).await;
+            self.0.confirm(key).await
+        })
+    }
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a ClaimToken,
+    ) -> crate::BoxFuture<'a, crate::Result<()>> {
+        Box::pin(async move {
+            tokio::time::sleep(SLOW).await;
+            self.0.release(key, token).await
+        })
+    }
+}
+
+/// Confirmed or released a second before the lease ends, and the store is slow: the event
+/// is held until the store has answered, not until the lease ends.
+#[tokio::test(start_paused = true)]
+async fn a_pending_event_is_held_while_the_store_records_or_frees_it() {
+    for confirm in [true, false] {
+        let d = deliveries(Slow(MemoryDeduper::new()));
+        let first = d.receive(Event(Some("tx1")), d.direct()).await.unwrap();
+        let pending = first.into_new().unwrap();
+        tokio::time::sleep(LEASE - Duration::from_secs(1)).await;
+        let start = Instant::now();
+        let ending = tokio::spawn(async move {
+            if confirm {
+                pending.confirm().await;
+            } else {
+                pending.release().await.unwrap();
+            }
+        });
+        tokio::task::yield_now().await;
+        let repeat = d.receive(Event(Some("tx1")), d.direct()).await.unwrap();
+        assert_eq!(start.elapsed(), SLOW, "confirm: {confirm}");
+        assert_eq!(repeat.is_duplicate(), confirm);
+        ending.await.unwrap();
+    }
+}
+
 /// The call that records the event is dropped halfway: it was handled all the same.
 #[tokio::test(start_paused = true)]
 async fn a_confirm_cut_short_is_remembered() {

@@ -282,7 +282,7 @@ async fn client_info_decodes_the_spec_example() {
         .unwrap();
     assert_eq!(info.client_id, Some(ClientId::new("3MSaMMtczs")));
     assert_eq!(info.is_adult, Some(true));
-    assert_eq!(info.permissions, Permissions::from_letters("psf"));
+    assert_eq!(info.permissions, Some(Permissions::from_letters("psf")));
     assert_eq!(info.accounts[0].balance, Some(10_000_000));
     assert_eq!(info.jars.len(), 1);
     assert_eq!(info.managed_clients[0].accounts.len(), 1);

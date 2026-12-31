@@ -113,7 +113,8 @@ more. The dedup window is yours to pick: at least the bank's whole redelivery sp
 
 In one process, a delivery that arrives while the same event is still being processed waits
 for the result: after a success it is a duplicate (200), after a failure the handler runs
-again. However long the handler takes, it does not run twice at once. The states of one
+again. However long the handler of `handle` or of a ready route takes, it does not run twice
+at once. The states of one
 payment, order or acquiring invoice are handled one after the other too, but the bank may
 send them in any order: compare the time or the status with what you stored.
 
@@ -149,7 +150,10 @@ If the receiver has a relay, `Relay::shutdown` comes first.
 Those routes let a repeat wait for as long as the bank does. If you call `handle` or `receive`
 yourself, a delivery waits for another 3 seconds at most and then gets `InProgress` (503). While
 you hold a `Pending`, the repeats of its event and the next states of its order get that 503,
-and the bank gives up after a few attempts: put slow work on a queue and confirm at once.
+and the bank gives up after a few attempts: put slow work on a queue and confirm at once. A
+`Pending` holds the event only until its lease ends. After that the event can be processed a
+second time, in the same process too, so confirm it, or begin `Pending::handle`, within the
+lease.
 
 | The receiver answers | Because |
 |---|---|
