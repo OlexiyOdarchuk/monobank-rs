@@ -474,8 +474,9 @@ fn a_wrong_basket_or_address_is_refused_before_sending() {
     for error in refused {
         assert!(matches!(error, Some(Error::InvalidRequest(_))), "{error:?}");
     }
-    let hook = "https://shop.ua/hook#x";
-    let page = "https://shop.ua/a b";
+    // Refused by a build without `std` too; the rest of the check is tested with it.
+    let hook = "shop.ua/hook";
+    let page = "shop.ua/paid";
     let refused: [(Option<Error>, &str); 10] = [
         (
             calls::create_invoice(&invoice().webhook_url(hook)).err(),

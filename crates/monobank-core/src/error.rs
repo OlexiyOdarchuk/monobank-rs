@@ -295,6 +295,8 @@ struct DecodeErrorInner {
     body: String,
     note: Option<&'static str>,
     id: Option<(&'static str, String)>,
+    /// The list item that did not decode, counting from 1.
+    item: Option<usize>,
 }
 
 impl DecodeError {
@@ -316,6 +318,7 @@ impl DecodeError {
             body: truncated_text(body),
             note: None,
             id: None,
+            item: None,
         }))
     }
 
@@ -347,6 +350,15 @@ impl DecodeError {
     #[must_use]
     pub fn id(&self) -> Option<&str> {
         self.0.id.as_ref().map(|(_, id)| id.as_str())
+    }
+
+    /// Adds which item of the answer's list did not decode, counting from 1, to the
+    /// error's text. A position only: nothing from the body.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_item(mut self, number: usize) -> Self {
+        self.0.item = Some(number);
+        self
     }
 
     /// Whether a note was added.
@@ -434,6 +446,9 @@ impl fmt::Display for DecodeError {
         if self.line() > 0 {
             write!(f, ", at line {}, column {}", self.line(), self.column())?;
         }
+        if let Some(number) = e.item {
+            write!(f, "; item {number} of the list cannot be read")?;
+        }
         if let Some(note) = e.note {
             write!(f, "; {note}")?;
         }
@@ -454,6 +469,7 @@ impl fmt::Debug for DecodeError {
             .field("category", &self.category())
             .field("line", &self.line())
             .field("column", &self.column())
+            .field("item", &e.item)
             .field("body", &Omitted(e.body.len()))
             .field("note", &e.note)
             .field("id", &self.id())

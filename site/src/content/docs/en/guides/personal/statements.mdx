@@ -72,7 +72,7 @@ What `statement_stream(&account.id, from, to)` does:
   hour, newer rows are left out without an error.
 - **Going on later.** Start the next stream at `to`, or at the time just before the first
   poll if that is earlier or `to` is `None`; not at the second after it, as a row may still
-  come in that second. Skip the rows you already have.
+  come in that second. Skip the rows you already have. If your clock may be ahead of the bank's, start a little earlier: you skip the rows you already have anyway.
 - **Cheap.** Nothing is fetched until you poll it, at most one answer (500 rows) is held
   in memory, and dropping the stream stops it: no task keeps running.
 
