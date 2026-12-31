@@ -1,5 +1,5 @@
 // Acquiring from the invoice to the refund (guides/acquiring/accept-payment). Your code
-// is the shop's code, the SDK stands between it and the bank, the phone the buyer's. Every call and every answer
+// is the shop's, the phone the buyer's. Every call and every answer
 // goes over the SDK; the buyer has nothing to do with him. In order:
 //   1 the invoice goes to the bank                         create_invoice
 //   2 the address of the payment page comes back to the

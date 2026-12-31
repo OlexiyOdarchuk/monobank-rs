@@ -1,4 +1,4 @@
-// The test mode (guides/acquiring/testing, "What Mode::Test does"). the SDK is a client
+// The test mode (guides/acquiring/testing, "What Mode::Test does"). The SDK is a client
 // built with Mode::Test: the flask on the post says so. Your code asks for three things:
 //   an invoice: passed on to the bank as it is, and the answer comes back;
 //   a split between two receivers: refused before anything is sent. The board says why: a

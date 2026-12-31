@@ -73,7 +73,7 @@ export default function lostAnswer(cast = CASTS.rust) {
   loss.strike(t);
   sdk.look.to(t - 0.4, t - 0.1, { x: 24, y: -10 });
 
-  // ---- the SDK does not know, and says so to your code.
+  // ---- The SDK does not know, and says so to your code.
   t += 1.5;
   sdk.look.to(t - 0.2, t, sdk.held(10));
   sdk.raise(t - 0.1, t + 0.25, 32);
