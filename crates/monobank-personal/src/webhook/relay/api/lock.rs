@@ -100,7 +100,17 @@ pub(super) async fn wait_with(
 
 /// One try: `None` while another relay has the lock.
 fn look(path: &Path, try_lock: TryLock) -> Result<Option<StateLock>, LockError> {
-    let file = open(&lock_path(path)).map_err(|error| failed("opened", &error))?;
+    let file = match open(&lock_path(path)) {
+        Ok(file) => file,
+        Err(error) if is_not_shared(&error) => return Ok(None),
+        // Going on without the lock would last after somebody made the directory.
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Err(LockError::Failed(LoadError(
+                "its directory does not exist".to_owned(),
+            )));
+        }
+        Err(error) => return Err(failed("opened", &error)),
+    };
     let Some(file) = file else {
         tracing::warn!(
             "monobank relay: the lock file of the state file cannot be created; starting \
@@ -139,7 +149,8 @@ fn failed(what: &str, error: &io::Error) -> LockError {
 }
 
 /// Opens the lock file, or creates it readable by its owner only. `None`: it is not
-/// there and cannot be created, so no relay can hold it.
+/// there and may not be created, so no relay can hold it. `NotFound`: neither is its
+/// directory.
 pub(super) fn open(path: &Path) -> io::Result<Option<File>> {
     if let Some(file) = open_existing(path)? {
         return Ok(Some(file));
@@ -152,15 +163,9 @@ pub(super) fn open(path: &Path) -> io::Result<Option<File>> {
         options.mode(0o600);
     }
     match options.open(path) {
-        Ok(file) => {
-            restrict(&file);
-            Ok(Some(file))
-        }
-        // Another relay may have created it meanwhile. `NotFound`: the directory of the
-        // state file is not there, as its saves will say.
-        Err(error) if is_denied(&error) || error.kind() == ErrorKind::NotFound => {
-            open_existing(path)
-        }
+        Ok(file) => Ok(Some(file)),
+        // Another relay may have created it meanwhile.
+        Err(error) if is_denied(&error) => open_existing(path),
         Err(error) => Err(error),
     }
 }
@@ -171,12 +176,7 @@ fn open_existing(path: &Path) -> io::Result<Option<File>> {
     let mut denied = None;
     for (read, write) in [(true, true), (false, true), (true, false)] {
         match OpenOptions::new().read(read).write(write).open(path) {
-            Ok(file) => {
-                if write {
-                    restrict(&file);
-                }
-                return Ok(Some(file));
-            }
+            Ok(file) => return Ok(Some(file)),
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) if is_denied(&error) => denied = Some(error),
             Err(error) => return Err(error),
@@ -192,20 +192,6 @@ fn is_denied(error: &io::Error) -> bool {
     )
 }
 
-/// Makes the file 0600, whatever the umask or an older mode. The file holds nothing, so
-/// one that is another user's to change is locked as it is.
-#[cfg(unix)]
-fn restrict(file: &File) {
-    use std::os::unix::fs::PermissionsExt as _;
-    let private = |meta: std::fs::Metadata| meta.permissions().mode() & 0o777 == 0o600;
-    if !file.metadata().is_ok_and(private) {
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-    }
-}
-
-#[cfg(not(unix))]
-fn restrict(_file: &File) {}
-
 /// `EACCES`: SMB on Linux says so, not `EWOULDBLOCK`, of a file another client has locked.
 /// `EPERM`, the same kind in `std`, is not that.
 fn is_busy(error: &io::Error) -> bool {
@@ -217,11 +203,25 @@ fn is_read_only_handle(error: &io::Error) -> bool {
     cfg!(unix) && error.raw_os_error() == Some(9)
 }
 
-/// Whether `error` says that files cannot be locked here at all. `ENOLCK` does not: an NFS
-/// lock service that is down for a while answers it too.
+/// Whether `error` says that there are no locks here at all.
 fn has_no_locks(error: &io::Error) -> bool {
-    // ERROR_INVALID_FUNCTION: a Windows file system without locks; `std` has no kind for it.
-    error.kind() == ErrorKind::Unsupported || (cfg!(windows) && error.raw_os_error() == Some(1))
+    // ENOLCK: NFS without a lock service. ERROR_INVALID_FUNCTION: a Windows file system
+    // without locks. `std` has no kind for either.
+    let code = if cfg!(windows) {
+        1
+    } else if cfg!(any(target_os = "linux", target_os = "android")) {
+        37
+    } else {
+        // macOS and the BSDs.
+        77
+    };
+    error.kind() == ErrorKind::Unsupported || error.raw_os_error() == Some(code)
+}
+
+/// `ERROR_SHARING_VIOLATION` of opening the lock file: somebody has it open and shares it
+/// with nobody.
+fn is_not_shared(error: &io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(32)
 }
 
 /// `<state file>.lock`.

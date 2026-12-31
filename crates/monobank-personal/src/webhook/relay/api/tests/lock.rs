@@ -427,7 +427,7 @@ async fn without_locks_in_the_file_system_the_relay_starts_with_one_warning() {
 }
 
 /// What `flock` answers on network file systems, by the kernel's code and flock(2): no
-/// such disk is at hand. Only "not supported" lets the relay start without the lock.
+/// such disk is at hand.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn a_busy_smb_file_is_waited_for_and_the_other_errors_stop_the_start() {
@@ -447,11 +447,6 @@ async fn a_busy_smb_file_is_waited_for_and_the_other_errors_stop_the_start() {
     fn bad_handle(_: &File) -> Result<(), TryLockError> {
         Err(TryLockError::Error(io::Error::from_raw_os_error(9)))
     }
-    /// Too many locks, or an NFS lock service that does not answer: ENOLCK.
-    fn no_lock(_: &File) -> Result<(), TryLockError> {
-        let code = if cfg!(target_os = "macos") { 77 } else { 37 };
-        Err(TryLockError::Error(io::Error::from_raw_os_error(code)))
-    }
     /// EINVAL.
     fn invalid(_: &File) -> Result<(), TryLockError> {
         Err(TryLockError::Error(io::Error::from_raw_os_error(22)))
@@ -460,9 +455,8 @@ async fn a_busy_smb_file_is_waited_for_and_the_other_errors_stop_the_start() {
     fn not_permitted(_: &File) -> Result<(), TryLockError> {
         Err(TryLockError::Error(io::Error::from_raw_os_error(1)))
     }
-    let cases: [(&str, super::super::lock::TryLock); 4] = [
+    let cases: [(&str, super::super::lock::TryLock); 3] = [
         ("EBADF", bad_handle),
-        ("ENOLCK", no_lock),
         ("EINVAL", invalid),
         ("EPERM", not_permitted),
     ];
@@ -472,6 +466,68 @@ async fn a_busy_smb_file_is_waited_for_and_the_other_errors_stop_the_start() {
         assert!(matches!(failed, Err(LockError::Failed(_))), "{name}");
         assert!(lines.0.lock().unwrap().is_empty(), "{name}");
     }
+}
+
+/// `ENOLCK`: NFS without a lock service has no locks, as in go-monobank-sdk.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_missing_lock_service_is_a_file_system_without_locks() {
+    let path = temp_file("lock-enolck");
+    let (lines, _logs) = log_lines();
+    let none = |_: &File| {
+        let code = if cfg!(target_os = "macos") { 77 } else { 37 };
+        Err(TryLockError::Error(io::Error::from_raw_os_error(code)))
+    };
+    wait_with(&path, SHORT, none).await.unwrap();
+    let logged = lines.0.lock().unwrap().clone();
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(logged[0].starts_with("WARN"), "{logged:?}");
+}
+
+/// Somebody has the lock file open and shares it with nobody.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_lock_file_that_is_not_shared_is_busy() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let path = temp_file("lock-unshared");
+    let mut options = File::options();
+    options
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0);
+    let alone = options.open(lock_file(&path)).unwrap();
+    in_use(builder(&path).build(), &path);
+    in_use(builder(&path).build_within(SHORT).await, &path);
+    drop(alone);
+    builder(&path).build().unwrap();
+}
+
+/// A lock beside a state file that is not there yet would not be held once it is.
+#[tokio::test]
+async fn a_missing_directory_is_an_error() {
+    let beside = temp_file("lock-no-directory");
+    let path = beside.parent().unwrap().join("new").join("state.json");
+    let (lines, _logs) = log_lines();
+    for error in [
+        builder(&path).build().unwrap_err(),
+        builder(&path).build_within(LONG).await.unwrap_err(),
+    ] {
+        assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+        let text = error.to_string();
+        assert!(text.contains("directory does not exist"), "{text}");
+        let dir = path.parent().unwrap().to_str().unwrap();
+        assert!(!text.contains(dir), "{text}");
+    }
+    assert!(lines.0.lock().unwrap().is_empty());
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    builder(&path).build().unwrap();
+}
+
+#[test]
+fn the_future_of_build_async_is_send() {
+    fn send(_: impl Send) {}
+    send(builder(Path::new("state.json")).build_async());
 }
 
 #[tokio::test]
@@ -499,7 +555,7 @@ async fn a_lock_file_left_behind_blocks_nobody_and_is_kept() {
     drop(first);
     assert_eq!(std::fs::read(&left).unwrap(), b"left");
     #[cfg(unix)]
-    assert_eq!(mode(&left), 0o600);
+    assert_eq!(mode(&left), 0o666, "set only when it is created");
 }
 
 #[cfg(unix)]

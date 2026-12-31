@@ -1976,25 +1976,26 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   fsync, rename, fsync of the directory; loading tidies temps, refuses unknown fields
   and drops expired keys; a stored target whose URL the relay cannot use, or that the
   options no longer allow, is held back with a `warn` and stays in the file, #450).
-  One relay per state file (`lock.rs`; maintainer, 2026-12-31, the same in
-  go-monobank-sdk): each process saves its own copy, so changes made in one would be
-  lost. The system's lock (`File::try_lock`) on `<state file>.lock`, a neighbour because
-  the state file is replaced on every save, is held from before the file is read until
-  `Relay::shutdown` has seen the last save, or until the last task that may save drops
-  the `KeyStore` (a dropped `Relay` lets its idle target tasks end). `build` is
-  synchronous, so it tries once; `build_async` checks the options, then tries every
-  250 ms for 30 s (one `warn`, then one `info`); both end in `Error::StateFileInUse`. Two
-  receivers of one process follow the same rule: `flock` and `LockFileEx` belong to the
-  open file, not to the process. The lock file is 0600, a symlink at it is followed, and it is
-  never deleted (a third relay could lock a new file while the second holds the old
-  one). It is opened for reading and writing, else for writing, else for reading; one that is
-  there and cannot be opened is an error; one that cannot be created is one `warn` and a start
-  without the lock. Of the errors of `try_lock` only "not supported" is that too:
-  `EACCES` is a busy file (SMB on Linux), and any other, such as `EBADF` (NFS, a file
-  opened read-only) or `ENOLCK`, stops the start at once. These answers of network file
-  systems are from the kernel's code and flock(2), not tried on a real disk. The path is
-  made absolute once, when the receiver is built, with `..` kept (after a symlink it is
-  another directory).
+  One relay per state file (`lock.rs`; maintainer, 2026-12-31, the same in go-monobank-sdk):
+  each process saves its own copy, so changes made in one would be lost. The system's lock
+  (`File::try_lock`) on `<state file>.lock`, a neighbour because the state file is replaced
+  on every save, is held from before the file is read until `Relay::shutdown` has seen the
+  last save, or until the last task that may save drops the `KeyStore` (a dropped `Relay`
+  lets its idle target tasks end). `build` is synchronous, so it tries once; `build_async`
+  checks the options, then tries every 250 ms for 30 s (one `warn`, then one `info`); both
+  end in `Error::StateFileInUse`. Two receivers of one process follow the same rule: `flock`
+  and `LockFileEx` belong to the open file, not to the process. The lock file's permissions
+  (0600) are set when it is created, a symlink at it is followed, and it is never deleted (a
+  third relay could lock a new file while the second holds the old one). It is opened for
+  reading and writing, else for writing, else for reading; one that is there and cannot be
+  opened is an error; one that may not be created (no rights, a read-only file system) is
+  one `warn` and a start without the lock, but a missing directory is an error. Of the
+  errors of `try_lock` "not supported" and `ENOLCK` (NFS without a lock service) are that
+  `warn` too; `EACCES` (SMB on Linux) and a sharing violation of the opening (Windows) are a
+  busy file; any other, such as `EBADF` (NFS, a file opened read-only), stops the start at
+  once. These answers of network file systems are from the kernel's code and flock(2), not
+  tried on a real disk. The path is made absolute once, when the receiver is built, with
+  `..` kept (after a symlink it is another directory).
   Key and target
   changes are one at a time behind a tokio mutex held over
   the file write, run in a spawned task on the blocking pool so a dropped request

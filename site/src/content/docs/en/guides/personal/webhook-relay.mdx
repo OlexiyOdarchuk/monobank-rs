@@ -268,7 +268,7 @@ answer; any other works again when the pause ends.
 
 Each process saves its own copy of the state file, so with two at once the changes made in
 one are lost. The relay therefore locks a file next to it, `<state file>.lock`, until
-`shutdown` returns or the process ends, and a second relay on the same file does not start
+`shutdown` returns, the receiver is dropped or the process ends, and a second relay on the same file does not start
 meanwhile:
 
 - `Receiver::builder()…build_async().await` waits up to 30 seconds for the other to stop,
@@ -283,9 +283,14 @@ When you deploy:
   Kubernetes, set the `Recreate` strategy.
 - Give the old process less than 30 seconds to stop, `shutdown`'s `timeout` included, or
   the new one gives up before it.
-- Keep the state file on a local disk: locks on network file systems differ, and
-  some have none. Without them, or when the `.lock` file cannot be created (a read-only directory), the relay
-  writes a `warn` and starts without the lock.
+- Call `shutdown`: a relay that is only dropped keeps the lock until its waiting retries are
+  over, which can take longer than those 30 seconds.
+- Give every process the same path: a symlink or a hard link to the state file is another
+  file for the lock.
+- Keep the state file on a local disk: locks on network file systems differ, and some have
+  none. Without them, or when the `.lock` file may not be created (a read-only directory),
+  the relay writes a `warn` and starts without the lock. The directory must exist, or the
+  relay does not start.
 - Leave the `.lock` file where it is. One left by a stopped or killed process blocks
   nobody.
 

@@ -7,6 +7,12 @@
   process must be ready before the old one stops cannot work with a state file: stop the old
   one first (in Kubernetes, the `Recreate` strategy).
 
+### Changed
+
+- Relay: with a `RelayApi::state_file`, `ReceiverBuilder::build` fails at once while another
+  process still has the state file, and when the file's directory does not exist. Use
+  `build_async` where a restart may start the new process before the old one has stopped.
+
 ### Fixed
 
 - Relay: a receiver dropped without `shutdown` lets its idle target tasks end, instead of

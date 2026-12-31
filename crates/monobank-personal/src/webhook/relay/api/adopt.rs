@@ -226,7 +226,8 @@ impl Relay {
     ///         RelayApi::new("https://relay.example/mono/hook")
     ///             .state_file("/var/lib/relay/state.json"),
     ///     )
-    ///     .build()?;
+    ///     .build_async()
+    ///     .await?;
     /// // Once the ingress is served:
     /// loop {
     ///     match receiver.relay().adopt_existing(&owner).await {

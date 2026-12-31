@@ -239,8 +239,9 @@ impl RelayApi {
     /// changes made in one are lost. The relay therefore holds the system's lock on a file
     /// next to it, `<state file>.lock`, from before it reads the state file until
     /// [`Relay::shutdown`](super::Relay::shutdown) returns, or, without `shutdown`, until
-    /// the receiver's clones are dropped and what it had queued is done. Another relay on
-    /// the same path, in another process or in this one, cannot start meanwhile:
+    /// the receiver's clones are dropped and what it had queued is done, waiting retries
+    /// included: with a target that is down, longer than the 30 seconds below. Another
+    /// relay on the same path, in another process or in this one, cannot start meanwhile:
     ///
     /// - [`build_async`](crate::webhook::ReceiverBuilder::build_async) waits for it up to
     ///   30 seconds, then returns
@@ -253,11 +254,13 @@ impl RelayApi {
     /// with a state file: stop the old one first (in Kubernetes, the `Recreate` strategy).
     ///
     /// The lock ends with the process, even a killed one, so a `.lock` file left behind
-    /// blocks nobody; it is made 0600 and never deleted: do not delete it while a relay
-    /// runs. Keep the state file on a local disk: locks on network file systems differ, and
-    /// some have none. Where there are none, or the lock file cannot be created (a read-only
-    /// directory), the relay logs one `warn` and starts without the lock. A lock file that
-    /// is there and cannot be opened or locked is an error.
+    /// blocks nobody; it is created with mode 0600 and never deleted: do not delete it while
+    /// a relay runs. The lock goes by the path: a symlink or a hard link to the state file is
+    /// another file for it, so give every process the same path. Keep the state file on a
+    /// local disk: locks on network file systems differ, and some have none. Where there are
+    /// none, or the lock file may not be created (a read-only directory), the relay logs one
+    /// `warn` and starts without the lock. A lock file that is there and cannot be opened or
+    /// locked is an error, and so is a directory that does not exist.
     #[must_use]
     pub fn state_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.state_file = Some(path.into());
