@@ -17,7 +17,8 @@ use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{
-    ExternalReference, Iban, PaymentId, invalid, null_as_default, require_text, text_or_number,
+    ExternalReference, Iban, PaymentId, invalid, lenient, lenient_or_default, null_as_default,
+    require_iban, require_text, text_or_number,
 };
 #[cfg(feature = "tokio")]
 use crate::pages;
@@ -86,11 +87,22 @@ fn lenient_currency<'de, D: serde::Deserializer<'de>>(
     Ok(Currency::deserialize(value).ok())
 }
 
+/// A time in Unix seconds, or `None` for anything else.
+fn lenient_seconds<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Timestamp>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_i64()
+        .and_then(|second| Timestamp::from_second(second).ok()))
+}
+
 /// One operation of an account's statement (`StatementItem`).
 ///
 /// `Debug` hides the receipt id, purpose, counterparty and real payer.
 /// The spec marks no field required; `id`, `time` and `amount` are read as required all the same,
-/// as a row without them cannot be told apart or placed in time.
+/// as a row without them cannot be told apart or placed in time. `reverse` must be a flag if
+/// it comes. Any other field of an unexpected form is absent, and the row stays.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -98,7 +110,11 @@ pub struct StatementItem {
     /// The payment's id (`id`).
     pub id: PaymentId,
     /// Your id of the payment, if you gave one (`externalReference`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "text_or_number",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub external_reference: Option<ExternalReference>,
     /// When it was created (`time`, Unix seconds).
     #[serde(with = "unix_seconds")]
@@ -106,12 +122,13 @@ pub struct StatementItem {
     /// When it was carried out (`completedTime`, Unix seconds).
     #[serde(
         default,
-        with = "unix_seconds_option",
+        serialize_with = "unix_seconds_option::serialize",
+        deserialize_with = "lenient_seconds",
         skip_serializing_if = "Option::is_none"
     )]
     pub completed_time: Option<Timestamp>,
     /// The purpose of the payment (`description`).
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_or_default")]
     pub description: String,
     /// The amount in minor units of the account's currency (`amount`): negative for
     /// money out. See [`amount()`](Self::amount).
@@ -126,7 +143,11 @@ pub struct StatementItem {
     )]
     pub currency_code: Option<Currency>,
     /// The receipt number for check.gov.ua (`receiptId`), if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub receipt_id: Option<String>,
     /// The counterparty's ЄДРПОУ (`counterEdrpou`): who paid in, or who was paid.
     #[serde(
@@ -136,20 +157,36 @@ pub struct StatementItem {
     )]
     pub counter_edrpou: Option<String>,
     /// The counterparty's IBAN (`counterIban`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub counter_iban: Option<Iban>,
     /// The counterparty's name (`counterName`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub counter_name: Option<String>,
     /// Whether this is a reversal (`reverse`).
     #[serde(default, deserialize_with = "null_as_default")]
     pub reverse: bool,
     /// Where the operation is (`status`); `None` if the bank leaves it out (the spec
-    /// marks no field required).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// marks no field required) or sends something that is not a text.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub status: Option<OperationStatus>,
     /// Who really pays, for budget payments (`ultimateDebit`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub ultimate_debit: Option<StatementUltimateDebit>,
 }
 
@@ -237,6 +274,7 @@ impl StatementQuery {
 
 /// Which operation [`Client::statement_payment`](crate::LinkClient::statement_payment) reads: by the bank's id or by yours.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PaymentLookup {
     /// By the bank's id (`id`).
     Id(PaymentId),
@@ -282,8 +320,8 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `account` is empty,
-    ///   `from` is before 1970, `to` is not after `from` in whole seconds (`to ==
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `account` is not an
+    ///   IBAN, `from` is before 1970, `to` is not after `from` in whole seconds (`to ==
     ///   from` included), or `limit` is not 1 to 500; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a period or account the bank
     ///   refuses; 403 for a wrong token; 404 for an account that is not the
@@ -327,7 +365,7 @@ endpoints! {
         account: &Iban,
         query: &StatementQuery,
     ) -> Vec<StatementItem> {
-        require_text(account.as_str(), "the account's IBAN is empty")?;
+        require_iban(account, "the account")?;
         let from = query.from.as_second();
         if from < 0 {
             return Err(invalid("the statement must not start before 1970"));
@@ -371,7 +409,8 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the id is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the id is empty
+    ///   or has a control character;
     ///   nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 404 when no such operation is in the
     ///   statement (yet); 400, 403, 406 as the spec lists them.
@@ -399,11 +438,11 @@ endpoints! {
     pub fn statement_payment(&self, lookup: &PaymentLookup) -> StatementItem {
         match lookup {
             PaymentLookup::Id(id) => {
-                require_text(id.as_str(), "the payment id is empty")?;
+                require_text(id.as_str(), "the payment id")?;
                 ApiRequest::get(STATEMENT_ITEM).query("id", id.as_str())
             }
             PaymentLookup::ExternalReference(reference) => {
-                require_text(reference.as_str(), "the external reference is empty")?;
+                require_text(reference.as_str(), "the external reference")?;
                 ApiRequest::get(STATEMENT_ITEM).query("externalReference", reference.as_str())
             }
         }
@@ -429,9 +468,11 @@ impl Client {
     ///   has confirmed) and yields each part's operations in the bank's order.
     /// - A full answer (500 operations) is followed by a call for the rest of the
     ///   part, from the second where it was cut, which is asked again; the
-    ///   operations already yielded are dropped there: one for each yielded, with the
-    ///   same id, second and [`reverse`](StatementItem::reverse), and the same amount or
-    ///   (a hold that closed) another one of the same sign.
+    ///   operations already yielded are dropped there: one for each yielded, an equal one
+    ///   or one that changed since (a hold that closed) with the same id, second and
+    ///   [`reverse`](StatementItem::reverse). If the bank then has more operations with these
+    ///   three the same than were yielded, one of them is new and nothing says which: those
+    ///   that changed come twice, so that none is lost.
     /// - 500 or more operations in one second cannot be told apart by time: the
     ///   stream reads the rest of the period on both sides of that second, then ends
     ///   with [`Error::PageOverflow`](crate::Error::PageOverflow).
@@ -471,8 +512,8 @@ impl Client {
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `to` is before
     ///   `from`, or `from` is more than an hour in the future (in the future with
-    ///   `to = None`), or `from` is before 1970, or `account` is empty; nothing was
-    ///   sent.
+    ///   `to = None`), or `from` is before 1970, or `account` is not an IBAN;
+    ///   nothing was sent.
     /// - [`Error::PageOverflow`](crate::Error::PageOverflow): 500 or more operations
     ///   share one second, so some of them may be missing.
     ///   [`at`](crate::PageOverflow::at) is the first such second the stream met; a
@@ -512,7 +553,7 @@ impl Client {
         to: Option<Timestamp>,
     ) -> impl Stream<Item = monobank_core::Result<StatementItem>> + Send + 'static {
         // Before the period, as `calls::StatementPager::new` and the blocking client do.
-        if let Err(refused) = require_text(account.as_str(), "the account's IBAN is empty") {
+        if let Err(refused) = require_iban(account, "the account") {
             return Either::Left(futures_util::stream::once(core::future::ready(Err(
                 refused,
             ))));

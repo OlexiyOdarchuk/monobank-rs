@@ -108,7 +108,7 @@ impl WebhookSettings {
     }
 
     fn check(&self) -> Result<()> {
-        require_text(&self.login, "the webhook login is empty")?;
+        require_text(&self.login, "the webhook login")?;
         if self.token_secret.expose_secret().trim().is_empty() {
             return Err(invalid("the webhook token secret is empty"));
         }

@@ -16,10 +16,11 @@ use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{
-    CardNumber, Document, DocumentType, Iban, Identity, Inn, MaskedPan, Page, PersonId, invalid,
-    invalid_row, is_uuid, lenient_time, not_blank, null_as_default, require_text,
+    CardNumber, Document, DocumentType, Iban, Identity, Inn, MaskedPan, Page, PersonId,
+    check_period, check_row_iban, empty, has_control, invalid, invalid_row, is_uuid, lenient,
+    lenient_or_default, lenient_time, no_control, not_blank, require_iban, require_text,
+    require_uuid_key,
 };
-use crate::common::{empty, require_uuid_key};
 #[cfg(feature = "tokio")]
 use crate::pages;
 use crate::payments::{AMOUNT_RULE, is_amount};
@@ -40,6 +41,8 @@ const RECIPIENTS_SEARCH: &str = "/ext/v2/payments/salary/registries/recipients/s
 /// The most recipients one batch may have (`maxItems` of the spec). A registry holds
 /// up to 100 000 in all.
 pub const MAX_BATCH_RECIPIENTS: usize = 1000;
+
+const PERIOD_ORDER: &str = "the registry's period ends before it starts";
 
 id_type! {
     /// The id of a salary contact (`id`, a UUID).
@@ -98,29 +101,58 @@ pub struct SalaryContact {
     #[serde(
         rename = "leClientID",
         default,
+        deserialize_with = "lenient",
         skip_serializing_if = "Option::is_none"
     )]
     pub le_client_id: Option<i64>,
     /// The full name (`fullName`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub full_name: Option<String>,
     /// The tax number (`inn`), when no document is given.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub inn: Option<Inn>,
     /// The document's kind (`documentType`), when there is no tax number.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub document_type: Option<DocumentType>,
     /// The document's number (`documentNumber`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub document_number: Option<String>,
     /// The document's series (`documentSeries`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub document_series: Option<String>,
     /// The account salary goes to (`iban`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub iban: Option<Iban>,
     /// The card, masked by the bank (`pan`, such as `4444****18`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pan: Option<MaskedPan>,
 }
 
@@ -155,8 +187,8 @@ pub struct SalaryContactPage {
     /// Whether there is a next page (`hasMore`); `None` when the bank leaves it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_more: Option<bool>,
-    /// The contacts (`contacts`).
-    #[serde(default, deserialize_with = "null_as_default")]
+    /// The contacts (`contacts`). An answer without the list is an error, not an empty
+    /// page.
     pub contacts: Vec<SalaryContact>,
 }
 
@@ -240,6 +272,22 @@ impl NewSalaryContact {
     pub fn pan(mut self, card: CardNumber) -> Self {
         self.pan = Some(card);
         self
+    }
+
+    fn check(&self) -> Result<()> {
+        require_text(&self.last_name, "the contact's last name (lastName)")?;
+        require_text(&self.first_name, "the contact's first name (firstName)")?;
+        if let Some(name) = &self.middle_name {
+            no_control(name, "the contact's patronymic (middleName)")?;
+        }
+        self.person.check().map_err(invalid)?;
+        if let Some(iban) = &self.iban {
+            require_iban(iban, "the contact's account (iban)")?;
+        }
+        if let Some(pan) = &self.pan {
+            require_text(pan.as_str(), "the contact's card number (pan)")?;
+        }
+        Ok(())
     }
 }
 
@@ -379,8 +427,14 @@ impl SalaryRecipient {
     /// What is wrong with this row, if anything, as fixed text.
     fn check(&self) -> core::result::Result<(), &'static str> {
         self.person.check()?;
-        if monobank_core::is_blank(self.iban.as_str()) {
-            return Err("the IBAN is empty");
+        check_row_iban(&self.iban)?;
+        if self
+            .full_name
+            .iter()
+            .chain(&self.additional_purpose)
+            .any(|text| has_control(text))
+        {
+            return Err("the full name or the additional purpose has a control character");
         }
         if self.amount.currency() != Currency::UAH {
             return Err("salary amounts are in hryvnias (kopiyky on the wire): use Currency::UAH");
@@ -628,8 +682,15 @@ pub struct SalaryRegistryCreated {
     /// The registry's id (`id`), for [`Client::salary_registry_status`](crate::LinkClient::salary_registry_status).
     #[serde(deserialize_with = "not_blank")]
     pub id: SalaryRegistryId,
-    /// Its status (`state`, such as `SAVED`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Its status (`state`, such as `SAVED`); `None` if missing or not a text. The registry
+    /// is created all the same: read
+    /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) with the
+    /// [`id`](Self::id) before you go on.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub state: Option<RegistryStatus>,
     /// When it was created (`createTimestamp`); `None` if missing or not RFC 3339.
     #[serde(
@@ -662,7 +723,11 @@ pub struct SalaryRegistryStatus {
     pub updated_at: Option<Timestamp>,
     /// Why it was declined (`declineReason`), only with
     /// [`RegistryStatus::Failed`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub decline_reason: Option<String>,
 }
 
@@ -684,14 +749,15 @@ impl fmt::Debug for SalaryRegistryStatus {
 #[doc(alias = "SalaryRegistryTypeResponse")]
 pub struct SalaryRegistryType {
     /// The value to send as the registry's type (`alias`).
+    #[serde(deserialize_with = "not_blank")]
     pub alias: RegistryTypeAlias,
     /// What it is (`description`, such as "Аванс по зарплаті").
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_or_default")]
     pub description: String,
     /// Whether recipients of this type may have an
     /// [`additional_purpose`](SalaryRecipient::additional_purpose)
     /// (`additionalPurposeAllowed`); the bank leaves the field out when they may not.
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_or_default")]
     pub additional_purpose_allowed: bool,
 }
 
@@ -716,10 +782,21 @@ pub struct SalaryRegistryBatchAccepted {
     #[serde(deserialize_with = "not_blank")]
     pub id: SalaryRegistryId,
     /// Your reference (`registryReference`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub registry_reference: Option<RegistryReference>,
-    /// Where the registry is (`state`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Where the registry is (`state`); `None` if missing or not a text. The batch is taken
+    /// all the same: read
+    /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) with the
+    /// [`id`](Self::id) before you go on.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub state: Option<BatchRegistryState>,
     /// When it was created (`createTimestamp`); `None` if missing or not RFC 3339.
     #[serde(
@@ -734,6 +811,7 @@ pub struct SalaryRegistryBatchAccepted {
 /// Which registry [`Client::search_salary_registry_recipients`](crate::LinkClient::search_salary_registry_recipients) searches: by the
 /// bank's id or by your reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RegistryLookup {
     /// By the bank's id (`registryId`), from a batch upload's answer.
     Id(SalaryRegistryId),
@@ -852,7 +930,7 @@ monobank_core::string_enum! {
 #[doc(alias = "SalaryRegistryRecipientError")]
 pub struct RecipientError {
     /// The error's text (`description`).
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_or_default")]
     pub description: String,
 }
 
@@ -877,35 +955,64 @@ pub struct RegistryRecipient {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<RegistryRowId>,
     /// The full name, if given (`fullName`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub full_name: Option<String>,
     /// The tax number, if given (`inn`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub inn: Option<Inn>,
     /// The document's kind, if given (`documentType`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub document_type: Option<DocumentType>,
     /// The document's number (`documentNumber`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub document_number: Option<String>,
     /// The document's series (`documentSeries`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub document_series: Option<String>,
     /// The account, if given (`iban`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub iban: Option<Iban>,
     /// The amount in kopiyky (`amount`); see [`amount()`](Self::amount).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<i64>,
     /// The payment's status (`status`).
+    #[serde(deserialize_with = "not_blank")]
     pub status: RecipientPaymentStatus,
     /// The receipt number for check.gov.ua (`receiptId`), only for `DONE` and
     /// `REVERSED`, and even then may be missing for a while.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub receipt_id: Option<String>,
     /// The row's validation errors (`errors`), only with
     /// [`RecipientPaymentStatus::Failed`].
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_or_default")]
     pub errors: Vec<RecipientError>,
 }
 
@@ -945,8 +1052,9 @@ pub struct RecipientSearchResult {
     #[serde(deserialize_with = "not_blank")]
     pub registry_state: RegistryProcessingState,
     /// The rows found, in the registry's order (`recipients`): one person may be in a
-    /// registry more than once, say with two accounts.
-    #[serde(default, deserialize_with = "null_as_default")]
+    /// registry more than once, say with two accounts. An answer without the list is an
+    /// error: nobody found is a 404
+    /// [`RECIPIENT_NOT_FOUND`](crate::error_code::RECIPIENT_NOT_FOUND).
     pub recipients: Vec<RegistryRecipient>,
 }
 
@@ -1018,8 +1126,8 @@ endpoints! {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `query` has 1 or 2
-    ///   characters, spaces included (`minLength: 3` of the spec), or the page's limit
-    ///   is not 1 to 500; nothing was sent.
+    ///   characters, spaces included (`minLength: 3` of the spec), or a control
+    ///   character, or the page's limit is not 1 to 500; nothing was sent.
     /// - As [`salary_contacts`](crate::LinkClient::salary_contacts).
     #[doc(alias = "/ext/v1/salary-contacts/search")]
     #[doc(alias = "search-salary-contacts")]
@@ -1034,6 +1142,7 @@ endpoints! {
                 "a contact search query has at least 3 characters, or is empty",
             ));
         }
+        no_control(query, "the contact search query")?;
         page.check()?;
         ApiRequest::get(CONTACTS_SEARCH)
             .query_opt("query", (!query.is_empty()).then_some(query))
@@ -1074,8 +1183,10 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): a given tax number,
-    ///   document number or document kind is blank; nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the last or the first
+    ///   name, or a given document number, document kind or card number is blank; a given
+    ///   tax number is not 10 digits; a given account is not an IBAN; or a text has a
+    ///   control character. Nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for data the bank refuses; otherwise as
     ///   [`salary_contacts`](crate::LinkClient::salary_contacts).
     /// - [`Error::Transport`](crate::Error::Transport),
@@ -1084,7 +1195,7 @@ endpoints! {
     #[doc(alias = "/ext/v1/salary-contacts")]
     #[doc(alias = "create-salary-contact")]
     pub fn create_salary_contact(&self, contact: &NewSalaryContact) -> () {
-        contact.person.check().map_err(invalid)?;
+        contact.check()?;
         empty(ApiRequest::post(CONTACTS).json(contact)?)
     }
 
@@ -1178,13 +1289,19 @@ endpoints! {
     /// [`submit_salary_registry_batch`](crate::LinkClient::submit_salary_registry_batch) (`v2`):
     /// at most 1000 recipients per batch, 100 000 in the registry.
     ///
+    /// An answer with an id and without a `state` is not an error, so that the id is not
+    /// lost: [`state`](SalaryRegistryCreated::state) is `None`, and
+    /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) says where the
+    /// registry is. Read it before you go on.
+    ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,
-    ///   the sender's IBAN, the registry's name or its type is empty or blank, there
-    ///   are no recipients, a recipient has no full name, a blank tax number or
-    ///   document number, an amount not in hryvnias or not 1 to 10 000 000 000 kopiyky,
-    ///   or `to` is before `from`; nothing was sent.
+    ///   the registry's name or its type is empty or blank, there
+    ///   are no recipients, a recipient has no full name, a tax number that is not 10
+    ///   digits, a blank document number, an amount not in hryvnias or not 1 to
+    ///   10 000 000 000 kopiyky, an account is not an IBAN, a text has a control character,
+    ///   `to` is before `from`, or a year is not 1 to 9999; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a registry the bank refuses, among
     ///   them [`SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED`](crate::error_code::SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED);
     ///   403, 404, 406, 429 as the spec lists them. A 5xx: the bank may have the
@@ -1233,20 +1350,18 @@ endpoints! {
         key: &IdempotencyKey,
     ) -> SalaryRegistryCreated {
         require_uuid_key(key)?;
-        require_text(registry.sender_iban.as_str(), "the sender's IBAN is empty")?;
+        require_iban(&registry.sender_iban, "the sender's account (senderIban)")?;
         // `required` in the spec only means the key is present; refusing a blank
         // value is the SDK's own rule, as for the payment texts.
         require_text(
             &registry.registry_name,
-            "the registry's name (registryName) is empty or blank",
+            "the registry's name (registryName)",
         )?;
         require_text(
             registry.salary_registry_type.as_str(),
-            "the registry's type (salaryRegistryType) is empty or blank",
+            "the registry's type (salaryRegistryType)",
         )?;
-        if registry.to < registry.from {
-            return Err(invalid("the registry's period ends before it starts"));
-        }
+        check_period(registry.from, registry.to, PERIOD_ORDER)?;
         if registry.recipients.is_empty() {
             return Err(invalid("a salary registry needs at least one recipient"));
         }
@@ -1337,14 +1452,21 @@ endpoints! {
     /// [`Error::may_have_been_done`](crate::Error::may_have_been_done) is true for the error
     /// that remains, the bank may have the batch: send it again **with the same key**. A new key may add it twice.
     ///
+    /// Never give one key to two different batches: to the bank the second is a repeat of
+    /// the first, so its people are not added and the call may still succeed.
+    ///
+    /// An answer with an id and without a `state` is not an error, so that the id is not
+    /// lost: [`state`](SalaryRegistryBatchAccepted::state) is `None`. Read
+    /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) before you go on.
+    ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,
-    ///   the batch has no recipients or more than 1000, the reference, the sender's
-    ///   IBAN or the registry's type is empty or blank, a
-    ///   recipient has both a tax number and a document or neither, a blank one, or an
-    ///   amount not in
-    ///   hryvnias or not 1 to 10 000 000 000 kopiyky, or `to` is before `from`;
+    ///   the batch has no recipients or more than 1000, the reference or the registry's
+    ///   type is empty or blank, a recipient has both a tax number and a document or
+    ///   neither, a tax number that is not 10 digits, a blank document number, or an amount
+    ///   not in hryvnias or not 1 to 10 000 000 000 kopiyky, an account is not an IBAN, a
+    ///   text has a control character, `to` is before `from`, or a year is not 1 to 9999;
     ///   nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 when the batch's details differ from
     ///   the first batch's, or
@@ -1366,16 +1488,17 @@ endpoints! {
         require_uuid_key(key)?;
         require_text(
             batch.registry_reference.as_str(),
-            "the registry reference is empty",
+            "the registry reference",
         )?;
-        require_text(batch.sender_iban.as_str(), "the sender's IBAN is empty")?;
+        require_iban(&batch.sender_iban, "the sender's account (senderIban)")?;
         require_text(
             batch.salary_registry_type.as_str(),
-            "the registry's type (salaryRegistryType) is empty or blank",
+            "the registry's type (salaryRegistryType)",
         )?;
-        if batch.to < batch.from {
-            return Err(invalid("the registry's period ends before it starts"));
+        if let Some(name) = &batch.registry_name {
+            no_control(name, "the registry's name (registryName)")?;
         }
+        check_period(batch.from, batch.to, PERIOD_ORDER)?;
         if !(1..=MAX_BATCH_RECIPIENTS).contains(&batch.recipients.len()) {
             return Err(invalid("a salary batch has 1 to 1000 recipients"));
         }
@@ -1406,21 +1529,36 @@ endpoints! {
     /// `{"registryReference": ...}`.
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/finalize-salary-registry-batch).
     ///
-    /// Sent once: the spec has no idempotency key here and does not say what a repeat
-    /// does.
+    /// Sent once: the spec has no idempotency key here and does not say whether a second
+    /// call is safe. When the answer was lost
+    /// ([`Error::Transport`](crate::Error::Transport), a 5xx), read
+    /// [`salary_registry_status`](crate::LinkClient::salary_registry_status) with the id
+    /// from a batch's answer:
+    ///
+    /// - A status other than `API_LOADING`: the call was most likely carried out, as the
+    ///   spec describes no other way out of it. `ADDED` settles it.
+    /// - Still `API_LOADING`: this settles nothing. A finalized registry stays there too
+    ///   until its batches are processed, and no answer says whether it was finalized,
+    ///   whether batches are left or how long they take. Wait and read again. If it does not
+    ///   change, a second call is your decision, or ask the bank's support. A 400 to it may
+    ///   be the trace of your first call.
+    ///
+    /// The spec does not list `API_LOADING` and `ADDED` among the values of the status call:
+    /// they would come as [`RegistryStatus::Unknown`].
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `reference` is
-    ///   empty; nothing was sent.
-    /// - [`Error::Api`](crate::Error::Api): 400, 403 as the spec lists them.
+    ///   empty or has a control character; nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 400, 403 as the spec lists them. After a 5xx
+    ///   the registry may have been finalized, see above.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the registry may
     ///   have been finalized.
     #[doc(alias = "/ext/v2/payments/salary/registries/finalize")]
     #[doc(alias = "finalize-salary-registry-batch")]
     pub fn finalize_salary_registry(&self, reference: &RegistryReference) -> () {
-        require_text(reference.as_str(), "the registry reference is empty")?;
+        require_text(reference.as_str(), "the registry reference")?;
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
@@ -1447,8 +1585,8 @@ endpoints! {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the registry id is
-    ///   not a UUID, or the reference, the tax number or the document number is
-    ///   empty; nothing was sent.
+    ///   not a UUID, the reference or the document number is empty or has a control
+    ///   character, or the tax number is not 10 digits; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api), with these
     ///   [`code`](crate::ApiError::code)s ([`error_code`](crate::error_code)):
     ///   - 400 [`VALIDATION_ERROR`](crate::error_code::VALIDATION_ERROR): the registry
@@ -1493,7 +1631,7 @@ endpoints! {
         match &search.registry {
             RegistryLookup::Id(id) => require_uuid(id.as_str(), "a salary registry id is a UUID")?,
             RegistryLookup::Reference(reference) => {
-                require_text(reference.as_str(), "the registry reference is empty")?;
+                require_text(reference.as_str(), "the registry reference")?;
             }
         }
         search.person.check().map_err(invalid)?;
@@ -1513,11 +1651,12 @@ impl Client {
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/get-salary-contacts).
     ///
     /// The offset grows until the bank says there are no more (`hasMore: false`; without `hasMore`, a page that is
-    /// not full) or sends an empty page. The list is read by offset: a contact added or
+    /// not full). The list is read by offset: a contact added or
     /// deleted while the stream runs can shift the rest, so one may be skipped; one
     /// that comes twice is yielded once. A third equal page in a row is an
     /// [`Error::Decode`](crate::Error::Decode), whatever `hasMore` says: the offset is not
-    /// followed. Nothing is fetched until the stream is polled; dropping it stops it.
+    /// followed. So is, while there are more, an empty page or the tenth page in a row
+    /// without a new contact: the stream never ends as if it had read the whole list. Nothing is fetched until the stream is polled; dropping it stops it.
     ///
     /// # Errors
     ///

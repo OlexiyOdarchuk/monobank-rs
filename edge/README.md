@@ -104,6 +104,10 @@ report holds names and JSON types only. The Worker:
 - computes the signature itself, `sha256("v1|kind|where|expected|got|action")`, and stores
   the checked report in KV. It asks GitHub for nothing. A repeat of a signature is a write
   only when it is the first of a UTC day or comes from a new SDK version;
+- answers 202 only once the report is stored. The store goes to `ctx.waitUntil`, so it goes on
+  when the request ends before it. An equal report that arrives meanwhile (at the same
+  instance) gets 503 "The report is being stored" at once: it does not wait for another
+  request's store. After a minute an unfinished store no longer counts;
 - keeps at most 100 reports waiting. A new signature that finds no place gets 503 and is not
   stored; the SDKs only log that, and a later process sends the report again.
 

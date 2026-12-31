@@ -778,8 +778,14 @@ Which rows of the next answer are the ones already given (#450; the personal, co
 corp-api streams alike): only rows at the second where the full answer was cut, since only
 that second is asked again. Each row given drops at most one row there, matched in three
 passes, each over what the pass before left: an equal row; the same id and amount; the same id
-and sign of the amount (a hold may close with another amount between two answers). In
-corp-api the `reverse` flag must be the same too; the personal API has none, but a reversal's
+and sign of the amount (a hold may close with another amount between two answers). corp-api
+matches an equal row, then the same id, `reverse` flag and sign of the amount, then the same
+with an amount of 0 on one side (a hold may close with nothing to pay; a reversal is never
+dropped by it, as its flag or its sign differs). Before the last two it counts: if the answer
+has more rows with an id, second and flag than were given, one is new and nothing says which
+(a hold that closed may have a new receipt number, and the new row the old amount), so all of
+them are given: a row twice rather than a row lost (agreed with
+go-monobank-sdk). The personal API has no such flag, but a reversal's
 amount has the other sign. A row with an empty id matches only an equal one. An id alone is
 not enough: nothing says which id a reversal has, and an id seen at another second would drop
 a row without an error. Whole rows alone are not enough either: `hold`, a balance or a receipt
@@ -1418,7 +1424,8 @@ a known error format) and `new-field` (a key the model does not have).
   not a plain release (a pre-release tag, or `0.0.0`, the workspace's version between
   releases), a debug build, a process cargo started (`CARGO` or `CARGO_MANIFEST_DIR`
   set: `cargo test --release`), a client with an overridden base URL (a mock server) or one
-  whose HTTP client the app adjusts (its proxy is unseen). Only the final application
+  whose HTTP client the app adjusts (its proxy is unseen), nor from business webhooks and
+  installment callbacks (their secret comes from the application). Only the final application
   should turn it on: Cargo unifies features across the build.
 - Every part comes from a closed vocabulary: `src/report/vocabulary.json` (endpoints with
   their client and documented statuses, and the JSON names) is the crate's copy of
@@ -2128,9 +2135,22 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   says it may have been done (core does it for every call that is not a read). Ids that the spec
   types as UUIDs are checked, so a value like `search` cannot turn
   `/salary-contacts/{id}` into another endpoint. A statement row needs only `id`,
-  `time` and `amount`; an unknown or missing `currencyCode` or `status` is `None`, so
-  one odd row cannot fail a page. Lists, flags and descriptions sent as `null` read as
-  missing; amounts and required ids do not.
+  `time` and `amount` (an empty id is given: see "Pagination"); an unknown or missing
+  `currencyCode` or `status` is `None`, so
+  one odd row cannot fail a page. In every answer an optional field nothing hangs on (a
+  text, a time, a side state) is absent when it is blank, `null` or of another form
+  (`common::lenient`), so a created registry's id outlives a `state: 5`; if an answer to a
+  registry upload cannot be read at all, `DecodeError::id` names the registry. Strict stay
+  ids, amounts, `reverse`, `hasMore`, `registryState`, a recipient's `status` and a registry's
+  or an import's. `contacts` and `recipients` must be lists: a missing one is an error, not
+  "nobody". `payslip_pdf` gives only a body that begins with `%PDF-`.
+  Before sending, an account must have the form of an IBAN (`monobank_core::is_iban`, shared
+  with Open Banking; 29 characters for `UA`; the check digits are not verified), an `inn` 10
+  digits (the spec's recipient search), a year 1 to 9999, a contact's names may not be blank
+  and no text may have a control character (a payment's purpose and a payslip line's value may
+  have line breaks and tabs). The spec gives the receiver's code and name no form, so only the
+  two swapped are refused: a name of 8 to 10 digits, or a code without a digit that is not all
+  Latin letters (a passport number may be).
   `statement_stream` has no cursor to follow: it narrows the period past each full
   page of 500, re-asks the boundary second and drops the rows it has yielded there (the
   rule is under "Pagination"), and reads the
@@ -2173,7 +2193,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   gives the stream's rows, calls and error. Unlike personal's, its `next_call` gives
   `Some(Err(PageOverflow))` once after the last call, since the overflow is reported
   after every other row. Seen ids are a `BTreeSet`, in the contact streams too, whose
-  offsets are a pure machine as well (`ContactWalk`). Features: `std`, `tokio` (both
+  offsets are a pure machine as well (`ContactWalk`: a contact without an id is given each
+  time, but counts as new only if an equal one has not come). Features: `std`, `tokio` (both
   default) and `blocking`. Without `std` the crate is `no_std` + `alloc` (checked with
   `cargo +1.89 build -p monobank-business --no-default-features --target
   riscv32imc-unknown-none-elf` and core's single-core `portable_atomic` cfg): the
@@ -2188,7 +2209,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `LinkClient` alias (the async client, else the blocking one, else `calls`), so no
   link breaks with a feature off.
   Contact streams follow `hasMore`, or without it go on while pages are full, and
-  yield each contact id once.
+  yield each contact id once. While more are promised, an empty page, the third equal page
+  in a row and the tenth page in a row without a new contact are `Error::Decode`: the stream
+  never ends as if the list were whole.
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first
   letter), card numbers, salary amounts, payment purposes and codes, statement receipt
   ids, registry names, decline reasons and the webhook URLs' paths and secrets.
@@ -2247,7 +2270,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `IssuedToken::response()` is the only place the 200 is built: axum, actix-web and the
   Laravel route all answer with it, and so can a user's handler.
   `TokenCredentials::problem()` says why a pair would be refused, as a non-exhaustive
-  `CredentialsProblem` (`EmptyLogin`, `EmptySecret`, `ShortSecret`); `build` and Laravel's
+  `CredentialsProblem` (`EmptyLogin`, `EmptySecret`, `ShortSecret`; blank counts as empty, as in
+  `WebhookSettings`); `build` and Laravel's
   start both use it, so the rules are in one place. The build error itself carries only
   text (#345): typed data in it needed a boxed detail in core's `InvalidRequest`, which
   cost that type its `Clone` and printed the reason twice in an error chain, while the
@@ -2258,10 +2282,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   see every refusal; each returns the `TokenError` to answer with
   (`TokenError::TooLarge` cannot be built outside the crate, as its fields are
   `#[non_exhaustive]`).
-  Payment amounts retain their decimal digits and `currencyCode` is kept as sent.
+  Payment amounts retain their decimal digits and `currencyCode` is kept as sent;
+  a blank one makes the event `Unparsed` (`payment.currencyCode: empty`, named after an empty
+  id and before an empty status; agreed with go-monobank-sdk, 2026-12-31).
   `version` is not read (the spec says to ignore unknown fields of later compatible
   versions). A signed body the SDK cannot read (a field of another JSON type, a
-  missing field, an empty id, not JSON) is answered 200 and handed over as
+  missing field, an empty id, currency or status, not JSON) is answered 200 and handed over as
   `WebhookEvent::Unparsed` with the body, a reason and a report
   (`where=webhook:business`), as in every receiver (#109/#130). The reasons and what
   is refused are go-monobank-sdk's, held by its fixtures; the four cases the two read

@@ -164,17 +164,7 @@ impl Iban {
     /// the whole value: the spec's patterns are not anchored, but a pattern that matched
     /// anywhere inside would allow anything around it.
     pub(crate) fn fits_pattern(&self) -> bool {
-        let bytes = self.0.as_bytes();
-        (5..=34).contains(&bytes.len())
-            && bytes
-                .get(..2)
-                .is_some_and(|country| country.iter().all(u8::is_ascii_uppercase))
-            && bytes
-                .get(2..4)
-                .is_some_and(|check| check.iter().all(u8::is_ascii_digit))
-            && bytes
-                .get(4..)
-                .is_some_and(|rest| rest.iter().all(u8::is_ascii_alphanumeric))
+        monobank_core::is_iban(&self.0)
     }
 }
 
