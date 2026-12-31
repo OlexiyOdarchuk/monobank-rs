@@ -701,11 +701,19 @@ monobank's support said on 2026-12-23). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
 `monobank-business` below). Salary contacts follow offsets and `hasMore`.
 Subscriptions and their charges (`monobank-acquiring`, `pages.rs`) follow `page` up to the
-last `totalPages` the bank gave: an empty page before it does not end the list, and the walk
-ends with `Error::Decode` after rows without any `totalPages`, three empty pages in a row
-with more promised (as go-monobank-sdk; #454), three times the same page, or another
-`currentPage` than the one asked for (a first page that says one less sets the count from 0
-for the walk). A subscription
+last `totalPages` the bank gave. An empty page before it does not end the list; an empty page
+with `totalPages: 0` does, whatever its `currentPage`, and a 0 beside rows counts as absent.
+`currentPage` must be the page asked for, counted from 1, or from 0 if the first page says
+one less. One exception: when `totalPages` is less than the page asked for (the list got
+shorter, or the walk started beyond it) and the answer is the last page, its new rows are
+given and the walk ends; rows on any other page past the end are an error, as the pages after
+them would be lost silently, and an empty page there is the end. The walk ends with `Error::Decode` after rows without any known
+`totalPages`, another `currentPage`, and, while more pages are promised, three empty pages in
+a row, three times the same page without a `currentPage` (with one, equal charges are other
+charges), or ten pages in a row without a row not given before, which the caller could not
+stop (#454; the same rules in go-monobank-sdk). A known limit: without a `currentPage`, two
+whole pages of new rows added between the requests look like the same page three times. A row that cannot be read ends the walk with
+an error, so an audit never misses it silently. A subscription
 that comes on two pages is given once by its id, a charge by the instant of its `chargedAt`
 and all else; a charge whose time is no instant is given every time it comes, as nothing
 tells it from another (agreed with go-monobank-sdk).
