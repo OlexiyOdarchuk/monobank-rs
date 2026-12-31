@@ -412,7 +412,7 @@ impl de::Error for Error {
 
 /// Records that the field at `path` did not come, unless something before it did not fit.
 fn absent(state: &mut State, path: &[Seg]) {
-    if state.synthetic > 0 || state.found.mismatch.is_some() {
+    if state.synthetic > 0 || state.lenient > 0 || state.found.mismatch.is_some() {
         return;
     }
     // What is missing inside a hidden field is not named: the field could not be read.
@@ -446,16 +446,17 @@ fn repeated(field: &'static str) {
     });
 }
 
-/// A value of the JSON type `got` in a field the spec types as an integer.
-pub(crate) fn note_not_integer(got: JsonType) {
-    record(JsonType::INTEGER, got);
+/// A value of the JSON type `got` in a field the spec types as `expected`, which the
+/// decoder's own type cannot tell.
+pub(crate) fn note_mistyped(expected: JsonType, got: JsonType) {
+    record(expected, got);
 }
 
 /// Records the first mismatch at the current place.
 fn record(expected: JsonType, got: JsonType) {
     let _ = with(|state| {
         let is_enum = std::mem::take(&mut state.next_is_enum);
-        if state.synthetic > 0 || state.found.mismatch.is_some() {
+        if state.synthetic > 0 || state.lenient > 0 || state.found.mismatch.is_some() {
             return;
         }
         state.found.mismatch = Some(mismatch(&state.path, expected, got, is_enum));
@@ -515,7 +516,10 @@ fn hidden(path: &[Seg]) -> bool {
 
 fn new_field(key: &str, got: JsonType) {
     let _ = with(|state| {
-        if state.synthetic > 0 || (state.path.is_empty() && state.known.contains(&key)) {
+        // The bank's refusal may come beside an answer anywhere, listed in its spec or
+        // not.
+        let known = matches!(key, "errCode" | "errText") || state.known.contains(&key);
+        if state.synthetic > 0 || (state.path.is_empty() && known) {
             return;
         }
         // A `null` has no type to tell; another row of a list may bring a value.

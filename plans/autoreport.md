@@ -64,6 +64,11 @@ More rules shared with Go (2026-12-31):
 
 - New fields are looked for on the first good answer of an endpoint and model, then at
   most once an hour since the last look; the same report still goes out once per process.
+- A body over 256 KiB, or one that cannot be looked at, does not use up the hourly look.
+- `errCode` and `errText` at the top level are known keys everywhere; deeper they are new
+  like any other.
+- At most 4 new `new-field` reports per answer, counted after those already reported.
+- An optional `ccy` that is blank, `null` or 0 in an answer that decodes says nothing.
 - A new key whose value is `null` is not counted; in a list it counts if any row has a
   value, with that value's type.
 - A body that ends in the middle of a JSON value gives no warn and no report.

@@ -301,6 +301,15 @@ pub mod __private {
         let _ = value;
     }
 
+    /// As [`note_not_integer`], for a field the spec types as a string.
+    #[inline]
+    pub fn note_not_string(value: &serde_json::Value) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_not_string(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
+
     /// Called by `string_enum!` when it kept a value as `Unknown`.
     #[inline]
     pub fn note_unknown(value: &str) {

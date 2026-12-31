@@ -343,7 +343,7 @@ describe('fields that describe a person', () => {
 
   test('a class or a length for them is refused with 400', async () => {
     const { env, github } = setup();
-    for (const path of ['gender', 'documentType', 'accounts[].gender', 'accounts.documentType', 'gender[]', 'gender.type', 'documentType[].type', 'accounts.gender.type']) {
+    for (const path of ['gender', 'documentType', 'accounts[].gender', 'accounts.documentType', 'gender[]', 'accounts[].documentType[]']) {
       const alone = hidden();
       alone.expected.path = path;
       assert.doesNotThrow(() => check(JSON.stringify(alone), NOW), path);
@@ -356,6 +356,19 @@ describe('fields that describe a person', () => {
         told.expected.path = path;
         told.got = got;
         assert.equal((await post(env, told)).status, 400, `${path} ${JSON.stringify(got)}`);
+      }
+    }
+    assert.equal(github.length, 0);
+  });
+
+  test('a path that goes on inside one is refused with 400', async () => {
+    const { env, github } = setup();
+    for (const path of ['gender.type', 'documentType[].type', 'accounts.gender.type', 'Gender.?']) {
+      for (const kind of ['unparsed', 'unknown-value', 'new-field']) {
+        const p = kind === 'unknown-value' ? hidden() : payload(kind);
+        p.expected = { ...p.expected, path };
+        p.got = { type: 'string' };
+        assert.equal((await post(env, p)).status, 400, `${kind} ${path}`);
       }
     }
     assert.equal(github.length, 0);
