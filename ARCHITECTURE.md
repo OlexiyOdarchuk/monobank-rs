@@ -1078,7 +1078,11 @@ a known error format) and `new-field` (a key the model does not have).
   always shows as a string, whatever JSON type it came as: in `got` of every kind and in
   every shape of a body (responses, requests, webhooks), without keys or elements.
   A report already given is recognised by its signature and shown value before the
-  answer's shape and the payload are built.
+  answer's shape and the payload are built. The reason of an `unparsed` report on a hidden
+  field says "was a value, which the SDK could not read". After a failed decode for which
+  no field can be named, the bodies of that place, action and model are not read for a
+  minute (Go's `unplacedEvery`); a failure with a place there waits that minute too, as
+  telling them apart takes the reading.
   The statuses are those of the specs; for acquiring, of the ReDoc spec and the docs
   portal's together (`scripts/report-vocab.py`).
   `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,

@@ -185,6 +185,7 @@ pub(crate) struct Behaviour {
     pub(crate) is_enum: bool,
     in_map: bool,
     missing: bool,
+    hidden: bool,
     pub(crate) got: JsonType,
     /// For `unknown-value`: the value when it may be shown, else `?`. Empty otherwise.
     pub(crate) value: String,
@@ -281,6 +282,7 @@ impl Behaviour {
             is_enum: false,
             in_map: false,
             missing: false,
+            hidden: false,
             got: JsonType::NONE,
             value: String::new(),
             length: 0,
@@ -317,6 +319,7 @@ impl Behaviour {
                     report.is_enum = m.is_enum;
                     report.in_map = m.in_map;
                     report.missing = m.missing;
+                    report.hidden = m.hidden || vocab::describes_a_person(&report.path);
                 }
             }
             What::UnexpectedStatus(got) => {
@@ -640,12 +643,20 @@ impl Behaviour {
                     } else {
                         path.to_owned()
                     };
-                    let _ = write!(
-                        out,
-                        ", and {place} was {} where the SDK expects {}",
-                        self.got.article(),
-                        self.expected.article()
-                    );
+                    if self.hidden {
+                        // Its type is not told, so neither is what was expected.
+                        let _ = write!(
+                            out,
+                            ", and {place} was a value, which the SDK could not read"
+                        );
+                    } else {
+                        let _ = write!(
+                            out,
+                            ", and {place} was {} where the SDK expects {}",
+                            self.got.article(),
+                            self.expected.article()
+                        );
+                    }
                 }
             }
             Kind::UnexpectedStatus => {

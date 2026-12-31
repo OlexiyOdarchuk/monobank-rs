@@ -15,3 +15,5 @@
 - In reports a hidden field (`gender`, `documentType`) always shows as a string.
 - A behaviour already reported no longer costs building the report's shape and text again
   for every answer.
+- A body that does not decode and in which no field can be named is read for a report at
+  most once a minute, not for every answer.

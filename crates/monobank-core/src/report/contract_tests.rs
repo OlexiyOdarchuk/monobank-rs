@@ -709,6 +709,7 @@ fn a_webhook_report_has_no_request_and_no_status() {
             is_enum: false,
             in_map: false,
             missing: false,
+            hidden: false,
         })),
         Action::Answered200ToOnUnparsed,
         &Seen {
@@ -1004,6 +1005,12 @@ mod hidden_fields {
                 assert_eq!(payload["expected"]["path"], path, "{body}");
                 assert_eq!(payload["response"]["body"], shape, "{body}");
                 only_strings(&report, &TYPES[..2]);
+                let place = match path {
+                    "byId" => "a value in byId",
+                    path => path,
+                };
+                let told = format!(", and {place} was a value, which the SDK could not read;");
+                assert!(report.reason().contains(&told), "{}", report.reason());
             }
         }
     }

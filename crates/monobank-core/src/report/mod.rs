@@ -13,6 +13,7 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
+use std::time::Instant;
 
 use http::HeaderMap;
 use serde::de::DeserializeOwned;
@@ -433,9 +434,29 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         if decoded && !unknown && !new_fields {
             return;
         }
+        // A failure that named no place is looked at again a minute later.
+        let unplaced_key = match outcome {
+            Outcome::Failed(action) => Some(format!(
+                "{}\0{}\0{}",
+                place_name(seen.place),
+                action.as_str(),
+                std::any::type_name::<T>()
+            )),
+            Outcome::Decoded { .. } => None,
+        };
+        let now = Instant::now();
+        if unplaced_key
+            .as_deref()
+            .is_some_and(|key| state::unplaced_lately(key, now))
+        {
+            return;
+        }
         let too_long = body.len() > MAX_SCAN;
         let tree = if too_long { None } else { Node::read(body) };
         let Some(tree) = tree else {
+            if let Some(key) = &unplaced_key {
+                state::unplaced(key, now);
+            }
             if let Outcome::Failed(action) = outcome {
                 let what = What::Unparsed(None);
                 let draft = Behaviour::draft(Env::current(), what, action, seen);
@@ -454,6 +475,9 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             |what: What, action: Action| Behaviour::draft(Env::current(), what, action, seen);
         let report = |what: What, action: Action| notice_new(draft(what, action), body);
         if let Outcome::Failed(action) = outcome {
+            if let (None, Some(key)) = (&found.mismatch, &unplaced_key) {
+                state::unplaced(key, now);
+            }
             report(What::Unparsed(found.mismatch.clone()), action);
             return;
         }

@@ -704,6 +704,29 @@ async fn a_known_behaviour_is_not_built_again() {
     assert_eq!(built(), first);
 }
 
+/// A decode error that names no place is read for once a minute: reading a large body
+/// for it again each time costs more than it tells.
+#[tokio::test]
+async fn a_body_without_a_place_is_not_read_for_every_answer() {
+    #[derive(serde::Deserialize)]
+    struct Model {
+        #[serde(rename = "amount")]
+        _amount: i64,
+    }
+    let route = "/api/merchant/wallet";
+    let server = server(route, 200, "not json", "application/json").await;
+    let call = async || {
+        let _ = transport(&server)
+            .execute::<Model>(ApiRequest::get(route), &NoAuth)
+            .await;
+    };
+    let before = super::tree::reads();
+    call().await;
+    assert_eq!(super::tree::reads(), before + 1);
+    call().await;
+    assert_eq!(super::tree::reads(), before + 1);
+}
+
 /// The key of "already seen" is the report's own, so another field that does not decode
 /// is heard of too.
 #[tokio::test]

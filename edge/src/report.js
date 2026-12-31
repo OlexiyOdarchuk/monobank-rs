@@ -379,7 +379,10 @@ export function reason(report) {
       if (report.got.class !== undefined) out += ` (${report.got.class}, ${report.got.length} characters)`;
       break;
     case 'unparsed':
-      out += `, and ${p} was ${article(report.got.type)} where the SDK expects ${article(report.expected.type)}`;
+      // A hidden field always shows as a string, so its types would mislead.
+      out += describesAPerson(p)
+        ? `, and ${p} was a value, which the SDK could not read`
+        : `, and ${p} was ${article(report.got.type)} where the SDK expects ${article(report.expected.type)}`;
       break;
     case 'unexpected-status':
       out += ', a status or an error body the SDK does not expect';

@@ -65,6 +65,8 @@ pub(crate) struct Mismatch {
     pub(crate) in_map: bool,
     /// A field the model needs was not there; `path` names it.
     pub(crate) missing: bool,
+    /// It is at or inside a field that describes a person; the path may not say so.
+    pub(crate) hidden: bool,
 }
 
 /// What a probe found.
@@ -335,6 +337,7 @@ impl de::Error for Error {
                     is_enum: false,
                     in_map,
                     missing: true,
+                    hidden: false,
                 });
             }
         });
@@ -353,11 +356,8 @@ fn record(expected: JsonType, got: JsonType) {
         }
         let (path, in_map) = render(&state.path);
         // A hidden field always shows as a string.
-        let got = if hidden(&state.path) {
-            JsonType::STRING
-        } else {
-            got
-        };
+        let hidden = hidden(&state.path);
+        let got = if hidden { JsonType::STRING } else { got };
         state.found.mismatch = Some(Mismatch {
             path,
             expected,
@@ -365,6 +365,7 @@ fn record(expected: JsonType, got: JsonType) {
             is_enum,
             in_map,
             missing: false,
+            hidden,
         });
     });
 }

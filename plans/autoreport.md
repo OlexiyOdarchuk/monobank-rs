@@ -53,6 +53,10 @@ Rules of `unknown-value` shared with Go (2026-12-30):
   every shape of a body, whatever JSON type it came as, without keys or elements.
 - A report already given is recognised by its signature (and the shown value) before the
   shape of the answer and the payload are built.
+- The reason of an `unparsed` report on a hidden field: "was a value, which the SDK could
+  not read".
+- A decode error for which no field is named: the body is read for it at most once a
+  minute.
 
 ## SDK side (`monobank_core::report`)
 

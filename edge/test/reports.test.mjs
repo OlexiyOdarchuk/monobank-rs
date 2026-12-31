@@ -385,6 +385,20 @@ describe('fields that describe a person', () => {
   });
 });
 
+describe('a hidden field that did not decode', () => {
+  test('the reason names no type', () => {
+    const p = payload('unparsed');
+    for (const path of ['gender', 'list[].documentType']) {
+      p.expected = { path, type: 'string' };
+      p.got = { type: 'string' };
+      assert.ok(reason(p).includes(`, and ${path} was a value, which the SDK could not read;`), reason(p));
+    }
+    p.expected = { path: 'list[].type', type: 'string' };
+    p.got = { type: 'integer' };
+    assert.ok(reason(p).includes(', and list[].type was an integer where the SDK expects a string;'), reason(p));
+  });
+});
+
 describe('an unknown value that did not come as a string', () => {
   const integer = () => payload('unknown-value-integer');
 
