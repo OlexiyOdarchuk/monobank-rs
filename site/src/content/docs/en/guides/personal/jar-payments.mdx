@@ -1,5 +1,5 @@
 ---
-title: "Payments into a monobank jar: tickets for a charity event"
+title: "Payments into a monobank jar: tickets, fairs and auctions for a fundraiser"
 description: "Take payments into a monobank jar and confirm each order in Rust: a link with price and code, webhook or statement, duplicates and late payments."
 sidebar:
   order: 5
@@ -9,10 +9,11 @@ counterpart: guides/personal/jar-payments
 
 import Example from '~/components/Example.astro';
 
-**The task:** you sell tickets for a charity concert or evening. The money goes into a jar
-as a donation, but for every ticket you need to know that it was paid for. A jar fits this
-very well: buyers pay the way they are used to, the money lands in the fundraiser at once,
-and your server confirms the orders by itself.
+**The task:** you raise money for charity: you sell tickets for a concert, things at a fair
+or lots at an auction. The money goes into a jar as a donation, but for every order you need
+to know that it was paid for. A jar fits this very well: buyers pay the way they are used
+to, the money lands in the fundraiser at once, and your server confirms the orders by
+itself. The example below sells tickets; a fair or an auction works the same way.
 
 The pattern:
 
@@ -24,8 +25,9 @@ The pattern:
    confirms the order. Anything that does not match goes to a person to review.
 
 :::note[Jars for fundraising, acquiring for sales]
-Jars are meant for fundraising and savings. A ticket to a charity event whose proceeds go to
-the fundraiser fits that. To sell goods or services you need acquiring (plata by mono,
+Jars are meant for fundraising and savings. A charity event, fair or auction whose proceeds
+go to the fundraiser fits that. To sell goods or services for yourself, as a sole proprietor
+(ФОП) or a company, you need acquiring (plata by mono,
 the `acquiring` feature): there every payment has its own invoice, status, signed callback
 and refund. See [Choosing an API](/rust/en/start/choosing-an-api/) and the
 [`monobank::acquiring`](https://docs.rs/monobank/latest/monobank/acquiring/) module.
