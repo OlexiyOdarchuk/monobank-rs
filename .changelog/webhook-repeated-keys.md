@@ -10,4 +10,4 @@
 - The personal and corporate receivers no longer set an unreadable event aside as too old by
   `data.time` when `statementItem` or its `time` came twice: its age is not known.
 - The acquiring receiver reads an invoice with a number out of range or very deep nesting in a
-  field the SDK does not read.
+  field the SDK does not read, outside `paymentInfo`.

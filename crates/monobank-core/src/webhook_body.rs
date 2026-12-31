@@ -245,6 +245,10 @@ mod tests {
             (r#"{"a\"":1,"a":2}"#, false),
             (r#"{"a\\":1,"b":"{\"b\":1,\"b\":2}"}"#, false),
             (r#"{"":1,"":2}"#, true),
+            // The string ends at the quote that is not escaped.
+            (r#"{"x":"\"","a":1,"a":2}"#, true),
+            (r#"{"x":"\\","a":1,"a":2}"#, true),
+            (r#"{"x":"\\\"","a":1,"b":2}"#, false),
             (r#"{"a":1e400,"A":-0}"#, false),
             (r#"{"a":1e400,"a":-0}"#, true),
             ("7", false),
@@ -283,6 +287,11 @@ mod tests {
             Just("1e999".to_owned()),
             Just("null".to_owned()),
             Just(r#""{\"a\":1,\"a\":[""#.to_owned()),
+            // An odd number of escaped quotes: a reader that ends the string at one of them
+            // takes what follows for the inside of a string.
+            Just(r#""\"""#.to_owned()),
+            Just(r#""\\""#.to_owned()),
+            Just(r#""\\\"""#.to_owned()),
         ]
         .prop_map(|text| (text, false));
         leaf.prop_recursive(4, 24, 4, |inner| {

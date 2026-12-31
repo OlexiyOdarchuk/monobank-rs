@@ -298,6 +298,27 @@ mod tests {
     }
 
     #[test]
+    fn only_what_is_no_json_is_said_to_be_none() {
+        let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
+        for (body, reason) in [
+            (
+                paid_but("980", &format!(r#"980,"new":{deep},"x":1,"x":2"#)),
+                "the body has a key twice",
+            ),
+            (
+                paid_but("980", &format!(r#"980,"paymentInfo":{{"new":{deep}}}"#)),
+                "the body could not be decoded",
+            ),
+            (PAID.replace('}', r#","x":1,"x":2"#), "the body is not JSON"),
+        ] {
+            let WebhookEvent::Unparsed(event) = WebhookEvent::from_verified(body.as_bytes()) else {
+                panic!("{reason}")
+            };
+            assert_eq!(event.reason(), reason);
+        }
+    }
+
+    #[test]
     fn an_odd_date_does_not_lose_the_invoice() {
         for date in [
             "",

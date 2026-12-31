@@ -1239,6 +1239,19 @@ mod tests {
     }
 
     #[test]
+    fn a_key_twice_below_the_depth_that_is_read_is_said_without_a_path() {
+        let deep = |inner: &str| {
+            let list = format!("{}{inner}{}", "[".repeat(200), "]".repeat(200));
+            item(&format!(r#""new":{list}"#))
+        };
+        assert_eq!(
+            reason(&deep(r#"{"x":1,"x":2}"#)),
+            "the body has a key twice"
+        );
+        assert!(crate::webhook::parse(deep(r#"{"x":1}"#).as_bytes()).is_ok());
+    }
+
+    #[test]
     fn the_reason_names_the_path_and_the_kinds() {
         assert_eq!(
             reason(&item(r#""amount":-95000.5"#)),

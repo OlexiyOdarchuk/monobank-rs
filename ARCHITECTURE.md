@@ -977,7 +977,9 @@ the SDK does not read (business: `version` too): what the bank meant is not know
 does not vouch for the rest. One check in core does it for all receivers and their free
 `parse` functions (`refuse_repeated_keys`, keys compared after unescaping); it reads only the
 strings of the body, so a number no type holds, deep nesting or bytes that are not UTF-8 in a
-field nobody reads still refuse nothing. In the personal and corporate receivers, a repeated
+field nobody reads still refuse nothing. The exception is `corporate::signature::parse_callback`:
+that callback is unsigned and only says which request to ask the bank about, so it is not
+checked for repeated keys. In the personal and corporate receivers, a repeated
 `data`, `statementItem`, `time` or `account` leaves the event's age or account unknown: it goes to
 the handler, never aside as stale or as another account's on one of two values. Any other
 repeated key changes neither check. The relay passes the bytes on as they came. All of it runs after the

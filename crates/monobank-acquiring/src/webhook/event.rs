@@ -104,15 +104,19 @@ pub(super) fn unread_reason(body: &[u8]) -> String {
     if let Some(reason) = own_reason(body) {
         return reason;
     }
-    if reason != NOT_JSON && monobank_core::webhook::has_repeated_key(body) {
+    // The probe and `own_reason` stop at serde_json's depth and take a deeper body for no
+    // JSON; skipping a value has no such limit.
+    if serde_json::from_slice::<serde::de::IgnoredAny>(body).is_err() {
+        return reason;
+    }
+    if monobank_core::webhook::has_repeated_key(body) {
         return monobank_core::webhook::REPEATED_KEY.to_owned();
+    }
+    if reason == "the body is not JSON" {
+        return "the body could not be decoded".to_owned();
     }
     reason
 }
-
-/// What the report's probe says of a body that is not JSON.
-#[cfg(feature = "tokio")]
-const NOT_JSON: &str = "the body is not JSON";
 
 #[cfg(feature = "tokio")]
 fn own_reason(body: &[u8]) -> Option<String> {
