@@ -1831,7 +1831,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   reads, so the entry never stands for an event passed on or handled), before the receiver
   confirms it, and logged at `warn` once. A duplicate of it with fewer hops than the limit
   runs the relay step alone, not the handler; the `relay|` key then keeps it from a second
-  time, so a real loop still ends. A store failure there is 503. After a restart this needs
+  time, so a real loop still ends. The process also remembers these events (at most 10 000,
+  24 h) and what became of them, so a repeat of one that is done is 200 while the record's
+  store cannot be reached. Only an event known to wait is 503 then; one this process knows
+  nothing of is taken as done, with a `warn`. After a restart this needs
   both the deduper and the record persistent; with both in memory the event is new again.
   With targets or a relay source, an
   event whose `statementItem.time` is older than `max_event_age` (24 h) is answered

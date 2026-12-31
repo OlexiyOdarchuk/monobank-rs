@@ -2544,6 +2544,30 @@ mod router {
         assert!(deduper.is_empty() && rejected.lock().unwrap().is_empty());
     }
 
+    /// With no signature and no length the body is waited for no longer than
+    /// `body_timeout`, when that is shorter than the second it has otherwise.
+    async fn an_empty_post_is_waited_for_no_longer_than_the_body_timeout(framework: Framework) {
+        let server = bank(&key_one(), ID_ONE).await;
+        let mut took = Vec::new();
+        for limit in [50, 3_600_000] {
+            let router = Receiver::builder()
+                .key_client(key_client(&server))
+                .body_timeout(Duration::from_millis(limit))
+                .build()
+                .unwrap()
+                .ready(|_: WebhookEvent| async { Ok::<_, std::convert::Infallible>(()) });
+            let url = serve(framework, router).await;
+            let start = std::time::Instant::now();
+            assert_eq!(
+                post_part(&url, "Transfer-Encoding: chunked\r\n", b"").await,
+                401
+            );
+            took.push(start.elapsed());
+        }
+        assert!(took[0] < Duration::from_millis(900), "{took:?}");
+        assert!(took[1] >= Duration::from_millis(900), "{took:?}");
+    }
+
     /// Runs each test above once with every framework that is on.
     macro_rules! on_each_framework {
         ($($name:ident),* $(,)?) => {
@@ -2570,6 +2594,7 @@ mod router {
 
     on_each_framework!(
         a_request_without_a_signature_is_401_before_its_body,
+        an_empty_post_is_waited_for_no_longer_than_the_body_timeout,
         the_router_answers_the_bank,
         a_panic_outside_the_handler_answers_500_and_is_reported_once,
         the_router_answers_the_banks_empty_test_post_200_without_the_handler,

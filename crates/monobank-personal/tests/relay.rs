@@ -648,6 +648,115 @@ impl Deduper for Down {
     }
 }
 
+/// A store that can be unreachable for a while.
+#[derive(Default)]
+struct Flaky {
+    store: MemoryDeduper,
+    down: std::sync::atomic::AtomicBool,
+}
+
+impl Flaky {
+    fn set_down(&self, down: bool) {
+        self.down.store(down, Ordering::SeqCst);
+    }
+
+    fn now(&self) -> &dyn Deduper {
+        if self.down.load(Ordering::SeqCst) {
+            &Down
+        } else {
+            &self.store
+        }
+    }
+}
+
+impl Deduper for Flaky {
+    fn claim<'a>(
+        &'a self,
+        key: &'a str,
+        lease: Duration,
+    ) -> BoxFuture<'a, monobank_personal::Result<Claim>> {
+        self.now().claim(key, lease)
+    }
+
+    fn confirm<'a>(&'a self, key: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
+        self.now().confirm(key)
+    }
+
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a ClaimToken,
+    ) -> BoxFuture<'a, monobank_personal::Result<()>> {
+        self.now().release(key, token)
+    }
+}
+
+/// A repeat of an event that is done is answered 200 while the record is down: one passed
+/// on at once, one passed on when it came with fewer hops, and one that another instance
+/// passed on. One that is still to be passed on is 503, and is passed on later.
+#[tokio::test]
+async fn a_repeat_of_a_done_event_is_200_while_the_record_is_down() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let (deduper, record) = (store(), Arc::new(Flaky::default()));
+    let instance = || {
+        Receiver::builder()
+            .relay_accounts([ACCOUNT])
+            .key_client(key_client(&bank))
+            .deduper(Arc::clone(&deduper))
+            .relay_record(Arc::clone(&record))
+            .relay_to(target.uri(), Filter::default())
+            .build()
+            .unwrap()
+    };
+    let (here, there) = (instance(), instance());
+    let runs = AtomicUsize::new(0);
+
+    let at_once = body("at-once", -100);
+    handled(&here, &signed(&at_once), &at_once, &runs).await;
+    let later = body("later", -100);
+    handled(&here, &after_hops(&signed(&later), "4"), &later, &runs).await;
+    handled(&here, &signed(&later), &later, &runs).await;
+    let elsewhere = body("elsewhere", -100);
+    let elsewhere_signed = signed(&elsewhere);
+    handled(
+        &here,
+        &after_hops(&elsewhere_signed, "4"),
+        &elsewhere,
+        &runs,
+    )
+    .await;
+    handled(&there, &elsewhere_signed, &elsewhere, &runs).await;
+    // Here the record says that it was passed on; from then on it is not asked again.
+    handled(&here, &elsewhere_signed, &elsewhere, &runs).await;
+    let waiting = body("waiting", -100);
+    handled(&here, &after_hops(&signed(&waiting), "4"), &waiting, &runs).await;
+
+    record.set_down(true);
+    for body in [&at_once, &later, &elsewhere] {
+        for headers in [signed(body), after_hops(&signed(body), "4")] {
+            handled(&here, &headers, body, &runs).await;
+        }
+    }
+    let error = here
+        .handle(&signed(&waiting), waiting.as_bytes(), ok)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), 503);
+
+    record.set_down(false);
+    handled(&here, &signed(&waiting), &waiting, &runs).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 4, "one run for each event");
+    for _ in 0..500 {
+        if posts(&target).await.len() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(posts(&target).await.len(), 4, "each passed on once");
+}
+
 /// When the record cannot keep that an event was not passed on, the event is refused and
 /// released, as when it cannot record one that is.
 #[tokio::test]

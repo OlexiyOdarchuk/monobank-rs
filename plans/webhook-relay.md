@@ -622,7 +622,9 @@ An event that was not passed on because of its hop count is passed on when it co
 with a lower one (2026-12-31): the relay keeps it in the record of relayed events, bounded in
 number and time like the rest of it, and a duplicate with fewer hops runs the relay step
 but not the user's handler. The record of what was relayed holds for it too, so it is passed
-on once and a loop still ends. Rust: the key is `relay-hops|` and the dedup key. After a
+on once and a loop still ends. A repeat of an event that is done, passed on by this process
+or found in the record as passed on by another, is `200` even while the record cannot be
+reached; one that is known to wait is `503`. Rust: the key is `relay-hops|` and the dedup key. After a
 restart, or when another instance gets the second delivery, this works if the deduper and
 the record are both in a store that outlives the process or is shared. With both in memory
 a restart makes the event new, and the handler runs again. With only the deduper persistent
