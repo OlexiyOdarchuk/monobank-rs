@@ -343,14 +343,10 @@ pub(crate) const KNOWN_ARCH: [&str; 16] = [
 /// length: they describe a person. `edge/report/hidden.json` is the Worker's copy.
 pub(crate) const HIDDEN_VALUE_FIELDS: [&str; 2] = ["documentType", "gender"];
 
-/// Whether the field at `path` (`accounts[].gender`) is one of [`HIDDEN_VALUE_FIELDS`].
+/// Whether `path` (`accounts[].gender`) is at or inside one of [`HIDDEN_VALUE_FIELDS`].
 pub(crate) fn describes_a_person(path: &str) -> bool {
-    let name = path
-        .rsplit('.')
-        .next()
-        .unwrap_or(path)
-        .trim_end_matches("[]");
-    HIDDEN_VALUE_FIELDS.contains(&name)
+    path.split('.')
+        .any(|name| HIDDEN_VALUE_FIELDS.contains(&name.trim_end_matches("[]")))
 }
 
 /// The statuses a webhook answer may have in a report.

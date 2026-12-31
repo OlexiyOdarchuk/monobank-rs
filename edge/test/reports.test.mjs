@@ -340,7 +340,7 @@ describe('fields that describe a person', () => {
 
   test('a class or a length for them is refused with 400', async () => {
     const { env, github } = setup();
-    for (const path of ['gender', 'documentType', 'accounts[].gender', 'accounts.documentType', 'gender[]']) {
+    for (const path of ['gender', 'documentType', 'accounts[].gender', 'accounts.documentType', 'gender[]', 'gender.type', 'documentType[].type', 'accounts.gender.type']) {
       const alone = hidden();
       alone.expected.path = path;
       assert.doesNotThrow(() => check(JSON.stringify(alone), NOW), path);
@@ -359,7 +359,7 @@ describe('fields that describe a person', () => {
   });
 
   test('any other field needs all three', () => {
-    for (const path of ['accounts[].type', 'type', 'gender.type']) {
+    for (const path of ['accounts[].type', 'type']) {
       for (const got of [{ type: 'string' }, { class: 'lowercase', type: 'string' }, { length: 3, type: 'string' }]) {
         const p = hidden();
         p.expected.path = path;

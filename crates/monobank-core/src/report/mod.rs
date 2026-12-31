@@ -408,6 +408,10 @@ fn place_name(place: Place<'_>) -> String {
     }
 }
 
+/// How many of an answer's unknown values are looked at: those already reported cost a
+/// draft and a hash each, for every answer.
+const MAX_UNKNOWN_LOOKED_AT: usize = 256;
+
 /// How many unknown values not reported before one answer or delivery may report.
 const MAX_NEW_UNKNOWN: usize = 4;
 
@@ -484,7 +488,7 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         // Counted after the ones already reported, so that the rest of an answer that
         // stays the same are heard of the next times.
         let mut new = 0;
-        for (path, value) in &found.unknown {
+        for (path, value) in found.unknown.iter().take(MAX_UNKNOWN_LOOKED_AT) {
             if new == MAX_NEW_UNKNOWN {
                 break;
             }

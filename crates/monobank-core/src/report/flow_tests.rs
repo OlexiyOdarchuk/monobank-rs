@@ -727,6 +727,63 @@ async fn a_body_without_a_place_is_not_read_for_every_answer() {
     assert_eq!(super::tree::reads(), before + 1);
 }
 
+/// So is valid JSON in which the probe finds nothing that does not fit.
+#[test]
+fn a_body_in_which_no_field_is_found_is_not_read_for_every_delivery() {
+    #[derive(serde::Deserialize)]
+    struct Model {
+        #[serde(rename = "amount")]
+        _amount: i64,
+    }
+    let call = || {
+        super::webhook::<Model>(
+            "webhook:installment",
+            &super::Via::DIRECT,
+            &http::HeaderMap::new(),
+            br#"{"amount":1}"#,
+            400,
+            Some(super::Action::Answered400),
+            false,
+        );
+    };
+    let before = super::tree::reads();
+    call();
+    call();
+    assert_eq!(super::tree::reads(), before + 1);
+}
+
+/// Those already reported do not count towards the four, so what one answer costs is
+/// bounded by how many of its values are looked at.
+#[test]
+fn only_the_first_unknown_values_of_an_answer_are_looked_at() {
+    // Words a report may show, so that each value is a report of its own.
+    let word = |at: u8| {
+        format!(
+            "q{}{}",
+            char::from(b'a' + at / 26),
+            char::from(b'a' + at % 26)
+        )
+    };
+    let values: Vec<String> = (0..=255)
+        .map(word)
+        .chain(["zzz", "zzy"].map(str::to_owned))
+        .collect();
+    let body = serde_json::json!({ "type": values }).to_string();
+    for _ in 0..80 {
+        super::webhook::<Shades>(
+            "webhook:acquiring",
+            &super::Via::DIRECT,
+            &http::HeaderMap::new(),
+            body.as_bytes(),
+            200,
+            None,
+            true,
+        );
+    }
+    let reports = noticed("webhook:acquiring", "unknown-value");
+    assert_eq!(reports.len(), 256);
+}
+
 /// The key of "already seen" is the report's own, so another field that does not decode
 /// is heard of too.
 #[tokio::test]

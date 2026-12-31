@@ -1073,13 +1073,14 @@ a known error format) and `new-field` (a key the model does not have).
   class and length too: these fields describe a person, so nothing about their value is
   sent, and their `got` is `{"type":"string"}` in the payload, the log line, the issue
   link and the signature. The list is `HIDDEN_VALUE_FIELDS` in the crate and
-  `edge/report/hidden.json` in the Worker (a test keeps them equal), matched against the
-  last name of the path; the Worker refuses a class or a length for them. A hidden field
+  `edge/report/hidden.json` in the Worker (a test keeps them equal), matched against
+  every name of the path, a map's key included: nothing about what is inside a hidden
+  field is told; the Worker refuses a class or a length for them. A hidden field
   always shows as a string, whatever JSON type it came as: in `got` of every kind and in
   every shape of a body (responses, requests, webhooks), without keys or elements.
   Before sending, the SDK and the Worker refuse a report whose `got` or body shape shows
   anything else at a hidden field. They know the field by its name: the key in a shape and
-  the last name of the path. Not covered: a value under `?` (a key the model does not
+  any name of the path. Not covered: a value under `?` (a key the model does not
   name, a map's key, every key of an error body), whose name the report no longer has, and
   in the Worker a path cut at a map, which names the map (the SDK still knows the field of
   an `unparsed` report there).
@@ -1099,7 +1100,8 @@ a known error format) and `new-field` (a key the model does not have).
   to one.
   An empty string in an enum field (or in a statement event's `type`) is not reported:
   the bank documents empty fields; a blank one is reported. One answer or delivery
-  reports at most 4 unknown values, not counting those the process has already reported.
+  reports at most 4 unknown values, not counting those the process has already reported;
+  no more than its first 256 are looked at.
   A value that comes in a header (`ASPSP-SCA-Approach`) has no path and is left out, as
   in Go.
   Webhook receivers (statement, acquiring, installment, business) report a signed body

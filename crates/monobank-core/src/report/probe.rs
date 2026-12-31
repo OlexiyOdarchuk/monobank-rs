@@ -26,7 +26,7 @@ use serde::de::{
 };
 
 use super::tree::Node;
-use super::vocab::{JsonType, describes_a_person};
+use super::vocab::{HIDDEN_VALUE_FIELDS, JsonType, describes_a_person};
 
 /// One step of a path inside the body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +35,8 @@ pub(crate) enum Seg {
     Name(&'static str),
     /// An element of an array.
     Elem,
-    /// A value of a map: the key is data.
-    MapValue,
+    /// A value of a map: the key is data, kept only when it names a hidden field.
+    MapValue(Option<&'static str>),
     /// A key the model does not read.
     Unknown,
 }
@@ -253,7 +253,7 @@ pub(crate) fn render(path: &[Seg]) -> (String, bool) {
                 out.push_str(name);
             }
             Seg::Elem => out.push_str("[]"),
-            Seg::MapValue => return (out, true),
+            Seg::MapValue(_) => return (out, true),
             Seg::Unknown => {
                 if !out.is_empty() {
                     out.push('.');
@@ -265,24 +265,28 @@ pub(crate) fn render(path: &[Seg]) -> (String, bool) {
     (out, false)
 }
 
-/// The path of an unknown value: as [`render`] writes it, but a field that describes a
-/// person keeps its name inside a map too (`metadata.gender`), so that the report knows
-/// to say nothing about its value.
+/// The path of an unknown value: as [`render`] writes it, but what is at or inside a
+/// hidden field keeps that field's name inside a map too (`metadata.gender`), so that the
+/// report knows to say nothing about its value.
 fn value_path(path: &[Seg]) -> String {
     let (cut, _) = render(path);
-    let map = path.iter().position(|seg| *seg == Seg::MapValue);
-    let field = path.iter().rposition(|seg| matches!(seg, Seg::Name(_)));
-    let own = match (map, field) {
-        (Some(map), Some(field)) if map < field => render(path.get(field..).unwrap_or_default()).0,
-        _ => return cut,
-    };
-    if !describes_a_person(&own) {
+    let map = path.iter().position(|seg| matches!(seg, Seg::MapValue(_)));
+    let Some(map) = map.filter(|_| !describes_a_person(&cut)) else {
         return cut;
-    }
-    if cut.is_empty() {
-        own
-    } else {
-        format!("{cut}.{own}")
+    };
+    let rest = path.get(map..).unwrap_or_default();
+    let own = rest.iter().enumerate().find_map(|(at, seg)| match seg {
+        // With what follows it, such as `documentType[]`.
+        Seg::Name(name) if describes_a_person(name) => {
+            Some(render(rest.get(at..).unwrap_or_default()).0)
+        }
+        Seg::MapValue(name) => name.map(str::to_owned),
+        _ => None,
+    });
+    match own {
+        Some(own) if cut.is_empty() => own,
+        Some(own) => format!("{cut}.{own}"),
+        None => cut,
     }
 }
 
@@ -297,7 +301,7 @@ pub(crate) fn schema_key(path: &[Seg]) -> String {
                 out.push_str(name);
             }
             Seg::Elem => out.push_str("[]"),
-            Seg::MapValue => out.push_str("{}"),
+            Seg::MapValue(_) => out.push_str("{}"),
             Seg::Unknown => out.push_str(".?"),
         }
     }
@@ -405,10 +409,18 @@ fn learn(schema: Schema) {
     });
 }
 
+/// The hidden field `key` names, if it names one.
+fn hidden_name(key: &str) -> Option<&'static str> {
+    HIDDEN_VALUE_FIELDS.into_iter().find(|name| *name == key)
+}
+
 /// Whether `path` is at or inside a field that describes a person.
 fn hidden(path: &[Seg]) -> bool {
-    path.iter()
-        .any(|seg| matches!(seg, Seg::Name(name) if describes_a_person(name)))
+    path.iter().any(|seg| match seg {
+        Seg::Name(name) => describes_a_person(name),
+        Seg::MapValue(name) => name.is_some(),
+        Seg::Elem | Seg::Unknown => false,
+    })
 }
 
 fn new_field(key: &str, got: JsonType) {
@@ -732,7 +744,7 @@ impl<'de> MapAccess<'de> for Map<'_> {
                     Seg::Unknown
                 }
             },
-            Some(None) | None => Seg::MapValue,
+            Some(None) | None => Seg::MapValue(hidden_name(key)),
         };
         self.value = Some((node, seg));
         let key: StrDeserializer<'_, Error> = key.as_str().into_deserializer();

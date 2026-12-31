@@ -897,7 +897,12 @@ fn a_field_that_describes_a_person_has_nothing_of_its_value_in_a_report() {
     untold.path = "type".to_owned();
     assert_eq!(super::validate::check(&untold), Err("got"));
     // Any other field, a name that only ends alike included, keeps the class and length.
-    for path in ["type", "genderKind", "accounts.transgender", "gender.type"] {
+    for path in [
+        "type",
+        "genderKind",
+        "accounts.transgender",
+        "genderKind.type",
+    ] {
         let report = report(path);
         let payload: Value = serde_json::from_str(report.payload()).unwrap();
         assert_eq!(
@@ -1071,6 +1076,95 @@ mod hidden_fields {
         let tree = Node::read(br#"{"gender":{"zip":17}}"#).unwrap();
         let (shape, _) = shape::of_tree(&tree, &HashMap::new());
         assert_eq!(shape.to_json(), r#"{"?":"string"}"#);
+    }
+
+    /// Nothing about what is inside a hidden field is told, however deep or however the
+    /// field is named: by the model or by a map's key.
+    #[test]
+    fn what_is_inside_a_hidden_field_is_hidden_too() {
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Inside {
+            #[serde(rename = "type")]
+            kind: AccountType,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Deep {
+            #[serde(default)]
+            document_type: Vec<Inside>,
+            #[serde(default)]
+            fields: HashMap<String, AccountType>,
+            #[serde(default)]
+            metadata: HashMap<String, Inside>,
+        }
+        for (body, path) in [
+            (
+                r#"{"documentType":[{"type":"zip"}]}"#,
+                "documentType[].type",
+            ),
+            (r#"{"fields":{"gender":"zip"}}"#, "fields.gender"),
+            (
+                r#"{"metadata":{"gender":{"type":"zip"}}}"#,
+                "metadata.gender",
+            ),
+        ] {
+            let (found, tree, _) = read::<Deep>(body);
+            let (at, value) = found.unknown.first().cloned().unwrap();
+            assert_eq!(at, path, "{body}");
+            let told = report(What::UnknownValue { path: at, value }, tree);
+            assert_eq!(
+                payload(&told)["got"],
+                serde_json::json!({"type":"string"}),
+                "{body}"
+            );
+            only_strings(&told, &["zip", "lowercase"]);
+        }
+        for body in [
+            r#"{"documentType":[{"type":17}]}"#,
+            r#"{"fields":{"gender":17}}"#,
+            r#"{"metadata":{"documentType":{"type":17}}}"#,
+        ] {
+            let (found, tree, _) = read::<Deep>(body);
+            let told = report(What::Unparsed(found.mismatch), tree);
+            assert_eq!(
+                payload(&told)["got"],
+                serde_json::json!({"type":"string"}),
+                "{body}"
+            );
+            assert!(told.is_hidden(), "{body}");
+            only_strings(&told, &["integer"]);
+        }
+    }
+
+    #[test]
+    fn a_hidden_value_stays_a_string_when_told_what_it_came_as() {
+        let what = What::UnknownValue {
+            path: "gender".to_owned(),
+            value: "17".to_owned(),
+        };
+        let report = report(what, Shape::default()).came_as(JsonType::INTEGER);
+        assert_eq!(
+            payload(&report)["got"],
+            serde_json::json!({"type":"string"})
+        );
+    }
+
+    #[test]
+    fn a_new_field_inside_a_hidden_field_is_not_told_of() {
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Inside {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Outer {
+            gender: Inside,
+        }
+        let (found, _, _) = read::<Outer>(r#"{"gender":{"id":"x","amount":17}}"#);
+        assert!(found.new_fields.is_empty(), "{:?}", found.new_fields);
     }
 
     /// The check before sending, so that a fault in building a report sends nothing.

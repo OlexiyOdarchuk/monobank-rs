@@ -339,9 +339,9 @@ export function check(text, now = Date.now()) {
 
 // --- the text of the issue ------------------------------------------------------------------
 
-// The field a path ends in, such as `accounts[].gender`, is one of report/hidden.json.
+// Whether `path`, such as `accounts[].gender`, is at or inside a field of report/hidden.json.
 function describesAPerson(path) {
-  return HIDDEN.includes(path.split('.').at(-1).replace(/(\[\])+$/, ''));
+  return path.split('.').some((name) => HIDDEN.includes(name.replace(/(\[\])+$/, '')));
 }
 
 function canonicalExpected(expected) {
