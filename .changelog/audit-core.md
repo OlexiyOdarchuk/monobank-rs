@@ -26,3 +26,5 @@
   docs say what to turn off for other loggers.
 - A client whose base URL is a webhook relay no longer reports the relay's refusals (`errCode`s
   such as `TARGET_ADDRESS_FORBIDDEN`) as undocumented behaviour of the bank.
+- On macOS with `native-tls`, a certificate from an unknown issuer, or one valid for too long,
+  is a permanent failure: `poll_invoice` ends at once.

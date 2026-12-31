@@ -670,7 +670,10 @@ fn system_tls_failed(debug: &str) -> bool {
         // revoked, not trusted.
         | -67602
         | -67820..=-67818
-        | -67843 => true,
+        | -67843
+        // Too long a validity; no issuer among the trusted roots.
+        | -67901
+        | -25318 => true,
         // The bits of an `HRESULT` (`winerror.h`).
         _ => matches!(
             code.cast_unsigned(),
@@ -997,6 +1000,8 @@ mod tests {
             -9843,          // errSSLHostNameMismatch
             -9847,          // errSSLPeerRecordOverflow
             -67_843,        // errSecNotTrusted
+            -67_901,        // the validity period exceeds the maximum
+            -25_318,        // errSecCreateChainFailed
             -2_146_893_048, // SEC_E_INVALID_TOKEN
             -2_146_893_019, // SEC_E_UNTRUSTED_ROOT
             -2_146_762_487, // CERT_E_UNTRUSTEDROOT
