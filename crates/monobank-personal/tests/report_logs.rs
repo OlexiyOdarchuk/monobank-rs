@@ -1,4 +1,4 @@
-//! The report of undocumented fields in the answers of `JarClient::by_short_id`: the
+//! The report of undocumented fields in the answers of the jar endpoints: the
 //! warn names the endpoint and nothing of the body, and nothing is sent (a debug build
 //! with a changed base URL).
 //!
@@ -14,7 +14,7 @@
 use std::fmt::{self, Write as _};
 use std::sync::{Arc, Mutex};
 
-use monobank_personal::jar::{JarClient, ShortJarId};
+use monobank_personal::jar::{JarClient, LongJarId, ShortJarId};
 use monobank_personal::payment::{ExternalId, Payee, PaymentRequest};
 use monobank_personal::{Client, Currency, Error, Money, RetryPolicy, Secret};
 use tracing::field::{Field, Visit};
@@ -156,6 +156,37 @@ async fn an_unknown_field_of_a_jar_answer_is_reported_once() {
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(seen[0].contains("POST /api/handler"), "{seen:?}");
     for private in ["Збір", "Власник", "somethingNew", "extABC123"] {
+        assert!(!seen[0].contains(private), "{private} in {seen:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_field_of_a_jar_by_its_long_id_is_reported() {
+    let reports = Reports::default();
+    let _guard = tracing::subscriber::set_default(reports.clone());
+    let api = MockServer::start().await;
+    let id = "abcdefghijklmnopqrstuvwxyz012345";
+    // `blago` is known of and not read; the other key is new.
+    let body = r#"{"amount":50,"goal":1,"ownerIcon":"https://example.com/a.png",
+        "title":"Збір","ownerName":"Власник","currency":980,"description":"опис",
+        "jarId":"short","blago":false,"closed":false,"somethingNew":1}"#;
+    Mock::given(method("GET"))
+        .and(path(format!("/bank/jar/{id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&api)
+        .await;
+    let client = JarClient::builder()
+        .base_url(api.uri())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+
+    client.by_long_id(&LongJarId::new(id)).await.unwrap();
+
+    let seen = reports.0.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].contains("GET /bank/jar/{longJarId}"), "{seen:?}");
+    for private in ["Збір", "Власник", "somethingNew", id] {
         assert!(!seen[0].contains(private), "{private} in {seen:?}");
     }
 }

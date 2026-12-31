@@ -58,7 +58,7 @@ getrandom = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["time", "sync"], optional = true }
+tokio = { workspace = true, features = ["time", "sync", "rt"], optional = true }
 # The signature of a report of undocumented behaviour.
 sha2 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }

@@ -80,10 +80,11 @@
 //!   runs out after the [lease](ReceiverBuilder::dedup_lease) and the bank's
 //!   redelivery is processed), but a task of its own lets the processing finish.
 //!   The examples below do this; `Receiver::into_router` does it for you.
-//! - A delivery of an event that another delivery is processing right now is answered
-//!   503 ([`WebhookError::InProgress`]), allowing a later attempt.
+//! - A delivery of an event that another one is processing right now waits for its
+//!   result; if another process holds the event, it is answered 503
+//!   ([`WebhookError::InProgress`]), allowing a later attempt.
 //! - A request that names an unknown key id in `X-Key-Id` makes the receiver fetch the
-//!   bank's key again, at most once per 30 s. Only the current key is accepted: after
+//!   bank's key again, at most once per 30 s (5 s after a failed fetch). Only the current key is accepted: after
 //!   a fetch, a key id that is not the bank's is 401. Inside the throttle, or when the
 //!   fetch failed, it is 503 (it could be the bank right after it changed its key), so
 //!   scanners and forged requests also show up as 5xx in monitoring.

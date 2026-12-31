@@ -65,6 +65,8 @@ tower = { workspace = true }
 # re-exports. The time-zone database: the system's, or bundled on Windows. Both crates
 # are already in the tree through other dependencies.
 jiff = { workspace = true, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+# The test that no log line holds anything of a refused request captures the events.
+tracing = { workspace = true }
 # The actix-web example serves the webhooks with it (with `actix-web`).
 actix-web = { workspace = true }
 # The HTTP client of the `relay_pull` example, which pulls events from a relay. Already

@@ -175,7 +175,7 @@
 //! receiver's (a known limitation; the answer to the bank is the same 413).
 //!
 //! A 4xx answer has a fixed text (`invalid signature`, `invalid body`, `body too
-//! large`, `request body did not arrive whole`): nothing from the request goes back to the
+//! large`, `the body did not arrive whole`): nothing from the request goes back to the
 //! sender.
 //!
 //! # What reaches the Laravel log
@@ -240,7 +240,10 @@
 //! Laravel lets the requests in flight finish (`SERVER_SHUTDOWN_TIMEOUT`). A process
 //! killed before a delivery's handling ends leaves its claim in the cache until the
 //! receiver's lease ends, 30 s after it was made: a redelivery before that is answered
-//! 503, a later one runs the listeners from the beginning. Listeners that run longer than
+//! 503, a later one runs the listeners from the beginning. In the process that still
+//! runs the listeners, a repeat of the event (or, except on the personal route, another
+//! state of its invoice, order or payment) waits 3 s at most and is then answered 503.
+//! Listeners that run longer than
 //! the lease can overlap with a redelivery, so make them safe to repeat and queue long
 //! work.
 
@@ -1002,7 +1005,7 @@ fn client_text(error: &monobank::webhook::WebhookError) -> &'static str {
         WebhookError::Signature(_) => "invalid signature",
         WebhookError::InvalidBody(_) => "invalid body",
         WebhookError::TooLarge { .. } => "body too large",
-        WebhookError::IncompleteBody => "request body did not arrive whole",
+        WebhookError::IncompleteBody => "the body did not arrive whole",
         _ => "invalid request",
     }
 }

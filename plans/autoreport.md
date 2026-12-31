@@ -26,18 +26,38 @@ for jars (no spec), an embedded or blocking mode (Rust has none).
 
 | Kind | Seen where | `expected` / `got` | Actions |
 |---|---|---|---|
-| `unknown-value` | a `string_enum!` decoded into `Unknown(_)` | `{"enum":true,"path":..,"type":"string"}` / `{"class":..,"length":..,"type":"string"}` | `decoded-as-unknown`, `answered-200-to-OnUnknownType` |
+| `unknown-value` | a `string_enum!` decoded into `Unknown(_)` | `{"enum":true,"path":..,"type":"string"}` / `{"class":..,"length":..,"type":..}`: `type` is what the value came as, `string` but for a time that came as something else | `decoded-as-unknown`, `answered-200-to-OnUnknownType` |
 | `unparsed` | a 2xx body or a signed webhook body that does not decode | the first field that does not fit, its expected and actual JSON type | `returned-decode-error`, `answered-200-to-OnUnparsed`, `answered-400`, `answered-500` |
 | `unexpected-status` | a status the spec does not list for the endpoint, or an error body in no known format | `{"path":"","type":"object"}` / the body's JSON type | `returned-api-error` |
 | `new-field` | a key the model does not read; only with `autoreport`, once per endpoint and model per process | `{"path":"a.b.?","type":"object"}` / the new value's type | `decoded-as-unknown` |
 
 For the fields that describe a person, `gender` and `documentType`, `got` of
-`unknown-value` is `{"type":"string"}` alone (2026-12-30, #457): nothing about their value
+every kind is `{"type":"string"}` alone (2026-12-30, #457): nothing about their value
 is sent. The golden is `unknown-value-hidden.json`, written here for Go to copy.
 
 Not reported as `unexpected-status`: 401, 403, 404 on a path with an id, 429, every 5xx,
 a non-JSON error body. A route with no documented statuses (jars, routes not in a spec)
 has no `unexpected-status`.
+Nor a 400 with a known error format on a route whose list has no 4xx at all (2026-12-30,
+#457, the same in Go).
+
+Rules of `unknown-value` shared with Go (2026-12-30):
+
+- An empty string in an enum field is not reported (the bank documents empty fields, in
+  monoID for one); the value stays `Unknown("")`, and a string of spaces is reported.
+- No more than the first 256 unknown values of an answer are looked at.
+- At most 4 unknown values per answer or delivery, counted after leaving out those the
+  process has already reported. The limits of the process (1024 seen, 20 sent an hour)
+  stay.
+- Headers have no path, so a value that comes in one (`SCAApproach`) is left out.
+- A hidden field (`gender`, `documentType`) always shows as a string: in `got` and in
+  every shape of a body, whatever JSON type it came as, without keys or elements.
+- A report already given is recognised by its signature (and the shown value) before the
+  shape of the answer and the payload are built.
+- The reason of an `unparsed` report on a hidden field: "was a value, which the SDK could
+  not read".
+- A decode error for which no field is named: the body is read for it at most once a
+  minute.
 
 ## SDK side (`monobank_core::report`)
 
@@ -52,6 +72,8 @@ of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of i
   copy of `edge/report/`: a crate on crates.io cannot read files outside itself. A test
   checks the two agree, and another that every endpoint the API crates document (doc
   alias next to its method and path) is in it.
+  An acquiring route's statuses are those of the ReDoc spec and the docs portal's spec
+  together (2026-12-30).
 - `class`: `enum_class` and the rule for showing a value in the local link, exactly the
   rules of the 2026-12-18 comment.
 - `probe`: a deserializer over a tree of the body (integers and numbers told apart by

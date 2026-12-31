@@ -6,7 +6,8 @@
 //! client's rate limiter counts these calls under, so
 //! `IntervalLimiter::per_key(..)` paces each consent's `frequencyPerDay` on its own. Give
 //! such a client `RetryPolicy::none()`: its repeats wait for the limiter's interval too,
-//! which is hours here.
+//! which is hours here. Repeated reads may count towards the budget as well (the spec
+//! does not say).
 //!
 //! When the customer is in front of your app, say so with
 //! `Client::with_psu_ip_address`; for a refresh in the background, do not. The pure
@@ -29,7 +30,8 @@ use serde::{Deserialize, Serialize};
 use crate::LinkClient as Client;
 use crate::common::{
     AccountId, Amount, ConsentId, CurrencyCode, Href, Iban, Initial, PSU_IP_ADDRESS, PageId,
-    Redacted, lenient_date, lenient_timestamp, psu_ip_header, redact_opt, require,
+    Redacted, lenient_code_text, lenient_date, lenient_lines, lenient_timestamp, null_as_default,
+    psu_ip_header, redact_opt, require,
 };
 use crate::prelude::*;
 
@@ -91,7 +93,11 @@ pub struct AccountDetails {
     /// Its balances, with [`Client::accounts_with_balances`] (`balances`). The spec
     /// does not say how this goes with the consent's rights, so an account may come
     /// without them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_default"
+    )]
     pub balances: Vec<Balance>,
 }
 
@@ -120,6 +126,7 @@ pub struct Balances {
     /// The account (`account`).
     pub account: AccountSummary,
     /// Its balances (`balances`).
+    #[serde(deserialize_with = "null_as_default")]
     pub balances: Vec<Balance>,
 }
 
@@ -149,7 +156,7 @@ impl BookingStatus {
 }
 
 /// What [`Client::transactions`] asks for: the rows (`bookingStatus`, required), the
-/// period, and the page.
+/// period, and the page. `Debug` hides the page's cursor.
 ///
 /// ```
 /// use jiff::civil::date;
@@ -160,13 +167,24 @@ impl BookingStatus {
 ///     .date_to(date(2026, 11, 30));
 /// # let _ = query;
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[must_use]
 pub struct TransactionsQuery {
     booking_status: BookingStatus,
     date_from: Option<Date>,
     date_to: Option<Date>,
     page: Option<PageId>,
+}
+
+impl fmt::Debug for TransactionsQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransactionsQuery")
+            .field("booking_status", &self.booking_status)
+            .field("date_from", &self.date_from)
+            .field("date_to", &self.date_to)
+            .field("page", &redact_opt(self.page.as_ref()))
+            .finish()
+    }
 }
 
 impl TransactionsQuery {
@@ -252,10 +270,12 @@ pub struct CardTransaction {
     #[serde(rename = "tradeName", default, skip_serializing_if = "Option::is_none")]
     pub trade_name: Option<String>,
     /// The merchant category code as sent (`merchantCategoryCode`); see
-    /// [`mcc`](Self::mcc).
+    /// [`mcc`](Self::mcc). A number, which the spec does not allow, is kept as its
+    /// text; `None` also for a value of another type.
     #[serde(
         rename = "merchantCategoryCode",
         default,
+        deserialize_with = "lenient_code_text",
         skip_serializing_if = "Option::is_none"
     )]
     pub merchant_category_code: Option<String>,
@@ -324,11 +344,13 @@ pub struct Transaction {
     )]
     pub card_transaction: Option<CardTransaction>,
     /// The payment's purpose (`remittanceInformationUnstructured`): one line of at
-    /// most 140 characters, in a list as the API sends it.
+    /// most 140 characters, in a list as the API sends it. A value that is not a list
+    /// is kept as one line, and one that is not text as its JSON text.
     #[serde(
         rename = "remittanceInformationUnstructured",
         default,
-        skip_serializing_if = "Vec::is_empty"
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_lines"
     )]
     pub remittance_information_unstructured: Vec<String>,
 }
@@ -373,15 +395,23 @@ pub struct ReportLinks {
 #[doc(alias = "accountReport")]
 pub struct AccountReport {
     /// Booked rows (`booked`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_default"
+    )]
     pub booked: Vec<Transaction>,
     /// Rows not booked yet (`pending`). Not in the spec, which lists only `booked`
     /// although `bookingStatus` can ask for pending rows; this is where the Berlin
     /// Group puts them. Empty if the bank sends none here.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "null_as_default"
+    )]
     pub pending: Vec<Transaction>,
     /// The pages (`_links`).
-    #[serde(rename = "_links", default)]
+    #[serde(rename = "_links", default, deserialize_with = "null_as_default")]
     pub links: ReportLinks,
 }
 
@@ -400,11 +430,25 @@ impl TransactionsPage {
     /// The cursor of the next page: the `pageId` of `_links.next`, or `None` on the
     /// last page. The link may be absolute or relative to the API's host; only its
     /// query is read, as a form (`+` is a space, `%XX` a byte).
+    ///
+    /// `None` also for a `next` link whose `href` has no `pageId`, where the statement
+    /// is not complete: [`TransactionsPager`] and `transactions_stream` end with an
+    /// error there. A loop of your own can tell by [`ReportLinks::next`], which then
+    /// has a non-empty `href`. An empty `href` is the end of the statement.
     #[must_use]
     pub fn next_page(&self) -> Option<PageId> {
         let next = self.transactions.as_ref()?.links.next.as_ref()?;
         let page = query_value(&next.href, "pageId")?;
         (!page.is_empty()).then(|| PageId::new(page))
+    }
+
+    /// Whether `_links.next` leads anywhere: an empty (or `null`) `href` does not, as
+    /// a last page may look like that.
+    fn has_next_link(&self) -> bool {
+        self.transactions
+            .as_ref()
+            .and_then(|report| report.links.next.as_ref())
+            .is_some_and(|next| !next.href.is_empty())
     }
 
     /// The rows of the page, booked then pending.
@@ -423,6 +467,7 @@ impl TransactionsPage {
 
 #[derive(Deserialize)]
 pub(crate) struct AccountsBody {
+    #[serde(deserialize_with = "null_as_default")]
     accounts: Vec<AccountDetails>,
 }
 
@@ -624,9 +669,10 @@ pub(crate) mod account_calls {
 /// Ask [`next_call`](Self::next_call) for the next page's call, run it, and hand its
 /// answer to [`take`](Self::take), which gives the page's rows, booked then pending,
 /// and remembers the next cursor. The walk ends when `next_call` gives `None`. A next
-/// cursor that was already followed (the bank looping) ends it with one
-/// [`Error::Decode`] from `next_call`, after that page's rows. If a call fails, stop:
-/// the pager has nothing to repeat.
+/// cursor that was already followed (the bank looping), or a next link without a
+/// `pageId` (an empty `href` is the end instead), ends it with one [`Error::Decode`]
+/// from `next_call`, after that page's rows. If a call fails, stop: the pager has
+/// nothing to repeat.
 ///
 /// ```
 /// use monobank_openbanking::account::{BookingStatus, TransactionsQuery};
@@ -661,8 +707,8 @@ pub struct TransactionsPager {
     pending: Option<TransactionsQuery>,
     /// The cursors already followed (the starting one too).
     seen: BTreeSet<PageId>,
-    /// The last page's next cursor was already followed.
-    looped: bool,
+    /// Why the last page's next link cannot be followed, until `next_call` says so.
+    stuck: Option<&'static str>,
 }
 
 impl fmt::Debug for TransactionsPager {
@@ -674,8 +720,9 @@ impl fmt::Debug for TransactionsPager {
             .field("psu_ip_address", &redact_opt(self.psu_ip_address.as_ref()))
             .field("query", &self.query)
             .field("pending", &self.pending)
-            .field("seen", &self.seen)
-            .field("looped", &self.looped)
+            // How many, not which: they are page cursors.
+            .field("seen", &self.seen.len())
+            .field("stuck", &self.stuck)
             .finish()
     }
 }
@@ -698,7 +745,7 @@ impl TransactionsPager {
             query: Some(query),
             pending: None,
             seen,
-            looped: false,
+            stuck: None,
         }
     }
 
@@ -708,12 +755,11 @@ impl TransactionsPager {
     ///
     /// Once, then `None`: [`Error::InvalidRequest`] if the call cannot be made (a blank
     /// consent id, an IPv6 address); [`Error::Decode`] if the last page's next cursor
-    /// was already followed. A blank account id is refused later, when the path of the
+    /// was already followed, or it had a next link without a `pageId`. A blank account id is refused later, when the path of the
     /// call's request is built ([`ApiRequest::path`](monobank_core::ApiRequest::path)).
     pub fn next_call(&mut self) -> Option<Result<Call<TransactionsPage>>> {
-        if self.looped {
-            self.looped = false;
-            return Some(Err(looped()));
+        if let Some(why) = self.stuck.take() {
+            return Some(Err(unfollowable(why)));
         }
         let query = self.query.take()?;
         let call =
@@ -727,30 +773,33 @@ impl TransactionsPager {
     /// The rows of `page`, the answer to the last call, booked then pending; its next
     /// cursor is the next call's.
     pub fn take(&mut self, page: TransactionsPage) -> Vec<Transaction> {
-        if let Some(query) = self.pending.take()
-            && let Some(next) = page.next_page()
-        {
-            if self.seen.insert(next.clone()) {
-                self.query = Some(query.page(next));
-            } else {
-                self.looped = true;
+        if let Some(query) = self.pending.take() {
+            match page.next_page() {
+                Some(next) if self.seen.insert(next.clone()) => {
+                    self.query = Some(query.page(next));
+                }
+                Some(_) => self.stuck = Some(LOOPED),
+                None if page.has_next_link() => self.stuck = Some(NO_PAGE_ID),
+                None => {}
             }
         }
         page.into_rows().collect()
     }
 }
 
-/// The bank sent a next-page cursor that was already followed: an answer the walk
-/// cannot use, so a decode error (no body is kept: it holds personal data).
-fn looped() -> Error {
+const LOOPED: &str = "the bank's next statement page was already read; stopping instead of looping";
+const NO_PAGE_ID: &str = "the bank's next statement page link has no pageId; \
+     stopping, as the statement is not complete";
+
+/// The bank sent a next-page link the walk cannot follow, so a decode error (no body
+/// is kept: it holds personal data).
+fn unfollowable(why: &'static str) -> Error {
     use serde::de::Error as _;
     Error::Decode(DecodeError::new(
         Method::GET,
         TRANSACTIONS,
         StatusCode::OK,
-        serde_json::Error::custom(
-            "the bank's next statement page was already read; stopping instead of looping",
-        ),
+        serde_json::Error::custom(why),
         b"",
     ))
 }

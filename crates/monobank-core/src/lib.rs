@@ -276,6 +276,16 @@ pub mod __private {
         let _ = value;
     }
 
+    /// For a value a lenient decoder could not read, such as a time: reported without
+    /// it, with its JSON type.
+    #[inline]
+    pub fn note_unreadable(value: &serde_json::Value) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_unreadable(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
+
     /// Whether a report of undocumented behaviour reads the body now, to find what in it
     /// is new. A decoder that reads a copy of a value then reads the value itself, in
     /// [`leniently`], or the report cannot say where in the body it is.

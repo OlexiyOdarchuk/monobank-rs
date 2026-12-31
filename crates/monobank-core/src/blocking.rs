@@ -425,6 +425,13 @@ impl TransportBuilder {
         self
     }
 
+    /// The same as [`root_certificate`](Self::root_certificate) here: the blocking
+    /// client's roots always replace the system's. It exists for the builders that
+    /// promise that of both clients.
+    pub fn trust_only_root_certificate(self, pem: impl AsRef<[u8]>) -> Self {
+        self.root_certificate(pem)
+    }
+
     /// Checks the settings the user gave and makes the transport.
     ///
     /// # Errors
