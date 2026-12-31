@@ -98,7 +98,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// forger could send is let through by this, and it is not logged as a rejection
 /// (`on_rejected` does not see it).
 ///
-/// What the bank does, as observed on 2026-12-16 (issue #7; the spec `v250818`
+/// What the bank does, as observed on 2026-12-16 (issue #7; the spec `v261218`
 /// documents no signature on events): every event is signed, `X-Key-Id` names the key
 /// of `GET /bank/sync`, and `X-Sign` is base64 of a raw `r||s` ECDSA signature over
 /// SHA-256 of the body (see [`verify`](super::verify)). So the signature is

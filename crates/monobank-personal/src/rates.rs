@@ -129,8 +129,8 @@ impl Rates {
     ///    `rateCross` is used. A row with no usable rate is skipped, and the next row
     ///    for the pair is tried. A negative rate is an error, not an absent one: the
     ///    row's data is wrong.
-    /// 3. No row for the pair, and neither currency is the hryvnia: through the
-    ///    hryvnia, `amount` to UAH by rule 2, then UAH to `to`.
+    /// 3. No row for the pair, or none with a usable rate, and neither currency is the
+    ///    hryvnia: through the hryvnia, `amount` to UAH by rule 2, then UAH to `to`.
     ///
     /// Rates are per major unit, so the decimals of both currencies count: 100 yen
     /// (0 decimals) at 0.2824 is 28.24 hryvnias (2824 kopecks). The result is rounded

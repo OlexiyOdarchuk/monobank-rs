@@ -308,7 +308,7 @@ monobank_core::endpoints! {
             let other = answer
                 .external_payment_id
                 .as_ref()
-                .is_some_and(|id| !monobank_core::same_id(id.as_str(), asked.as_str()));
+                .is_some_and(|id| !monobank_core::is_same_id(asked.as_str(), id.as_str()));
             if other {
                 Err(answer::another_object(PAYMENT_STATUS).into())
             } else {

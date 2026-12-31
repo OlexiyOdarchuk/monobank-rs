@@ -13,7 +13,7 @@ use crate::key::KeyId;
 use crate::permission::Permissions;
 use crate::prelude::*;
 use crate::redact::{Initial, Len, Redacted, UrlOrigin, redact_opt};
-use crate::wire::{not_blank, null_as_default};
+use crate::wire::{filled, not_blank, readable, readable_or_default};
 
 /// The most a registration logo may have: 200 KB (the spec).
 pub const MAX_REGISTRATION_LOGO_BYTES: usize = 200 * 1024;
@@ -213,6 +213,10 @@ fn empty_key_id<'de, D: Deserializer<'de>>(
 /// The company as the bank keeps it (`SettingsResponse`), from
 /// [`Client::settings`](crate::LinkClient::settings).
 ///
+/// Only the id, the name and the public key are certain to be there:
+/// another field that the answer leaves out, or that cannot be read, is `None` (an empty
+/// text for the logo).
+///
 /// `Debug` hides the name, description, phone, e-mail and the webhook's path, and shows
 /// the first letter of the contact person's name and the logo's size.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,52 +230,98 @@ pub struct Settings {
     pub id: KeyId,
     /// The company's name (`name`).
     pub name: String,
-    /// The permissions the bank lets the company ask clients for (`permission`).
-    pub permission: Permissions,
+    /// The permissions the bank lets the company ask clients for (`permission`); `None` if
+    /// the answer does not say, which is not an empty set.
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub permission: Option<Permissions>,
     /// The public key, hex of the uncompressed point (`pubkey`, 65 bytes).
     pub pubkey: String,
     /// The logo, base64 (`logo`).
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "readable_or_default")]
     pub logo: String,
     /// Where the bank sends the events of all clients (`webhook`); `None` if not set.
     /// The only way to read it.
     #[serde(
         default,
-        deserialize_with = "empty_as_none",
+        deserialize_with = "filled",
         skip_serializing_if = "Option::is_none"
     )]
     pub webhook: Option<String>,
     /// The application's state (`status`; `Approved` for a working key); `None` when
     /// the key is not tied to an application.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub status: Option<RegistrationStatus>,
     /// What the API is for (`description`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub description: Option<String>,
     /// The contact person (`contactPerson`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub contact_person: Option<String>,
     /// The contact phone (`phone`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub phone: Option<String>,
     /// The contact e-mail (`email`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub email: Option<String>,
     /// Whether a rename can be asked for now (`canRename`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub can_rename: Option<bool>,
     /// Permissions asked of the bank's operator, not decided yet
     /// (`permissionsPending`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub permissions_pending: Option<Permissions>,
     /// Permissions the company can get without a review (`permissionsWhitelist`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub permissions_whitelist: Option<Permissions>,
     /// The last request to change the permissions (`permissionRequest`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub permission_request: Option<PermissionRequest>,
     /// The last request to change the name (`renameRequest`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rename_request: Option<RenameRequest>,
 }
 
@@ -303,7 +353,9 @@ impl fmt::Debug for Settings {
 
 /// The company after a change (`ProviderInfo`): the answer of
 /// [`Client::update`](crate::LinkClient::update), [`Client::rename`](crate::LinkClient::rename)
-/// and [`Client::cancel_rename`](crate::LinkClient::cancel_rename).
+/// and [`Client::cancel_rename`](crate::LinkClient::cancel_rename), which say what each needs.
+/// The spec requires no field: one that the answer leaves out, or that cannot be read, is
+/// `None`.
 ///
 /// `Debug` hides the description, contact person, phone and e-mail.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -312,34 +364,74 @@ impl fmt::Debug for Settings {
 #[doc(alias = "ProviderInfo")]
 pub struct CompanyInfo {
     /// The application's state (`status`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub status: Option<RegistrationStatus>,
     /// What the API is for (`description`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub description: Option<String>,
     /// The contact person (`contactPerson`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub contact_person: Option<String>,
     /// The contact phone (`phone`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub phone: Option<String>,
     /// The contact e-mail (`email`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub email: Option<String>,
     /// Whether a rename can be asked for now (`canRename`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub can_rename: Option<bool>,
     /// Permissions waiting for the operator (`permissionsPending`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub permissions_pending: Option<Permissions>,
     /// Permissions available without a review (`permissionsWhitelist`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub permissions_whitelist: Option<Permissions>,
     /// The last request to change the permissions (`permissionRequest`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub permission_request: Option<PermissionRequest>,
     /// The last request to change the name (`renameRequest`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rename_request: Option<RenameRequest>,
 }
 
@@ -386,26 +478,51 @@ monobank_core::string_enum! {
 #[non_exhaustive]
 #[doc(alias = "PermRequestView")]
 pub struct PermissionRequest {
-    /// The request's id (`id`).
-    #[serde(default)]
+    /// The request's id (`id`); empty if the answer has none.
+    #[serde(default, deserialize_with = "readable_or_default")]
     pub id: String,
     /// Its state (`status`); the spec does not promise it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub status: Option<PermissionRequestStatus>,
-    /// What was asked for (`requested`).
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub requested: Permissions,
-    /// What was given (`granted`).
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub granted: Permissions,
+    /// What was asked for (`requested`); `None` if the answer does not say.
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub requested: Option<Permissions>,
+    /// What was given (`granted`); `None` if the answer does not say, which is not the same
+    /// as nothing.
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub granted: Option<Permissions>,
     /// The operator's comment (`cause`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cause: Option<String>,
     /// When it was made (`created`), as sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub created: Option<String>,
     /// When it was decided (`resolvedAt`), as sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub resolved_at: Option<String>,
 }
 
@@ -455,29 +572,55 @@ monobank_core::string_enum! {
 #[non_exhaustive]
 #[doc(alias = "RenameRequestView")]
 pub struct RenameRequest {
-    /// The request's id (`id`).
-    #[serde(default)]
+    /// The request's id (`id`); empty if the answer has none.
+    #[serde(default, deserialize_with = "readable_or_default")]
     pub id: String,
-    /// Its state (`status`); the spec does not promise it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Its state (`status`); the spec does not promise it, but the answers of
+    /// [`Client::rename`](crate::LinkClient::rename) and
+    /// [`Client::cancel_rename`](crate::LinkClient::cancel_rename) always have it.
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub status: Option<RenameStatus>,
-    /// The new name (`name`).
-    #[serde(default, deserialize_with = "null_as_default")]
+    /// The new name (`name`); empty if the answer has none.
+    #[serde(default, deserialize_with = "readable_or_default")]
     pub name: String,
     /// The name before (`oldName`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub old_name: Option<String>,
     /// The operator's comment, or a code for `failed` (`cause`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cause: Option<String>,
     /// When it was made (`created`), as sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub created: Option<String>,
     /// When it last changed (`modified`), as sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub modified: Option<String>,
     /// When it was decided (`resolvedAt`), as sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub resolved_at: Option<String>,
 }
 
@@ -636,19 +779,16 @@ pub(crate) struct UpdateBody<'a> {
 #[non_exhaustive]
 #[doc(alias = "GrantRevokeResponse")]
 pub struct GrantRevoked {
-    /// The access that was revoked (`requestId`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_id: Option<RequestId>,
+    /// The access that was revoked (`requestId`): the one asked for.
+    #[serde(deserialize_with = "not_blank")]
+    pub request_id: RequestId,
     /// When it ends (`expiresAt`), as sent: the spec gives no format.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub expires_at: Option<String>,
-}
-
-/// A string that may come empty or `null` (`webhook`).
-fn empty_as_none<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> core::result::Result<Option<String>, D::Error> {
-    Ok(Option::<String>::deserialize(deserializer)?.filter(|text| !text.is_empty()))
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use crate::server_key::ServerKey;
 /// Checks that `x_sign` is the bank's signature of `body` with `key`.
 ///
 /// What the bank does, as observed on 2026-12-16 (issue #7; the personal spec
-/// `v250818` documents no signature on webhook events): every event is a POST whose
+/// `v261218` documents no signature on webhook events): every event is a POST whose
 /// `X-Sign` header is base64 of a raw 64-byte `r||s` ECDSA signature (secp256k1) over
 /// SHA-256 of the body, made with the key of `GET /bank/sync`
 /// ([`PublicClient::server_key`](crate::PublicClient::server_key)), whose id the event

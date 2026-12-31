@@ -376,6 +376,20 @@ pub fn __leniently<R>(read: impl FnOnce() -> R) -> R {
     probe::leniently(read)
 }
 
+/// [`__leniently`], reporting what does not fit as [`__note_misfit`] does. Not part of the
+/// API.
+#[doc(hidden)]
+pub fn __leniently_noted<R>(read: impl FnOnce() -> R) -> R {
+    probe::leniently_noted(read)
+}
+
+/// A value of another form than its field's, which the model reads as missing: reported
+/// with its JSON type and nothing else. Not part of the API.
+#[doc(hidden)]
+pub fn __note_misfit(value: &serde_json::Value) {
+    probe::note_misfit(json_type(value));
+}
+
 /// As [`__note_unknown`], for an enum whose values a report leaves out. Not part of the
 /// API.
 #[doc(hidden)]

@@ -11,7 +11,7 @@ use crate::calls::TransactionsPager;
 use crate::certificate::{CertificateRequest, CertificateStatus, Csr};
 use crate::consent::{AccountAccess, AccountReference, CreateConsentRequest, Recurrence};
 use crate::payment::{CreatePaymentRequest, Creditor, CreditorIdType, Payment};
-use crate::{AccountId, ConsentId, Iban, PageId, Psu};
+use crate::{AccountId, AuthorisationId, ConsentId, Iban, PageId, Psu};
 
 /// Fake personal data: an IBAN, a phone, a name, an e-mail, a tax number, an ЄДРПОУ code.
 const IBAN: &str = "UA213223130000026007233566001";
@@ -181,4 +181,18 @@ fn page_cursors_and_one_letter_names_stay_out() {
     .unwrap();
     let creditor = "creditor: Some(Party { name: Some(***) })";
     check(&page, &[], &[creditor, "name: Some(Я***)"]);
+}
+
+#[test]
+fn an_authorisations_id_shows_its_end_only() {
+    check(
+        &AuthorisationId::new("2409105jHHToBoHe3Lqw"),
+        &["2409105", "HHToBoHe"],
+        &["AuthorisationId(***3Lqw)"],
+    );
+    check(
+        &AuthorisationId::new("12345678"),
+        &["1234", "5678"],
+        &["***"],
+    );
 }

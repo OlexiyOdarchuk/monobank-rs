@@ -59,14 +59,19 @@ does it.
 <Example example="monobank/installment_order#confirm" />
 
 The buyer accepts the offer in the monobank app. Then the order waits for the store:
-`is_waiting_for_store_confirm()` is true (`IN_PROCESS/WAITING_FOR_STORE_CONFIRM`). Call
-`confirm_order`, and **hand over the goods only when the confirmation comes back as
-`SUCCESS`**. If you cannot sell after all, `reject_order` cancels the order.
+`is_waiting_for_store_confirm()` is true (`IN_PROCESS/WAITING_FOR_STORE_CONFIRM`). **In this
+state the goods may be handed over**: the bank's docs say to hand them over and then call
+`confirm_order`, which makes the order `SUCCESS/ACTIVE`. The example confirms first and hands over
+when `is_paid()` is true. Do not wait for `SUCCESS` without confirming: it does not come.
+
+If the answer to `confirm_order` is lost, read `order_state`: `is_paid()` means the order was
+confirmed, `is_waiting_for_store_confirm()` means it was not, so confirm again. If you cannot sell
+after all, `reject_order` cancels the order.
 
 ## Callbacks are a hint
 
 With `.result_callback(url)` on the request, the bank posts the order's new state to your
-URL, signed like the requests. `Client::receive_callback` checks the signature and returns
+URL (`https`, or `http` for `localhost`), signed like the requests. `Client::receive_callback` checks the signature and returns
 the state, and the error's `status()` is what to answer.
 
 The signature covers only the body, so a captured callback can be posted again later. Take

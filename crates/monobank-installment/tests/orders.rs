@@ -540,3 +540,25 @@ async fn an_amount_past_the_kopecks_is_a_decode_error() {
         Err(Error::Decode(_))
     ));
 }
+
+#[tokio::test]
+async fn check_paid_distinguishes_an_unpaid_order_from_an_incomplete_answer() {
+    let route = "/api/order/check/paid";
+    let (server, client) = setup().await;
+    mount(&server, route, 200, r#"{"fully_paid":false}"#).await;
+    let paid = client.check_paid(&order_id()).await.unwrap();
+    assert!(!paid.fully_paid);
+    assert_eq!(paid.bank_can_return_money_to_card, None);
+
+    for answer in [
+        r#"{"bank_can_return_money_to_card":true}"#,
+        r#"{"fully_paid":null}"#,
+    ] {
+        let (server, client) = setup().await;
+        mount(&server, route, 200, answer).await;
+        assert!(matches!(
+            client.check_paid(&order_id()).await,
+            Err(Error::Decode(_))
+        ));
+    }
+}

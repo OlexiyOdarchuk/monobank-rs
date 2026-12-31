@@ -5,7 +5,7 @@ use core::fmt;
 use core::time::Duration;
 
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, InvalidRequest, Result, id_type};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
@@ -901,11 +901,11 @@ monobank_core::endpoints! {
     pub fn subscription_status(&self, subscription: &SubscriptionId) -> Subscription {
         require_id(subscription.as_str(), "the subscription id is empty")?;
         let api = ApiRequest::get(STATUS).query("subscriptionId", subscription.as_str());
-        answer::about(
-            answer::json(api),
-            "subscriptionId",
+        Call::json_about(
+            api,
             subscription.as_str(),
-            |answer: &Subscription| Some(answer.subscription_id.as_str()),
+            |answer: &Subscription| answer.subscription_id.as_str(),
+            "the state of another subscription",
         )
     }
 

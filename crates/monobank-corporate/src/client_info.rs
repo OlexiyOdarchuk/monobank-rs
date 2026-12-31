@@ -7,12 +7,14 @@ use monobank_personal::{
     AccountId, AccountType, CashbackType, ClientId, Iban, Jar, MaskedPan, SendId, Tin,
 };
 use monobank_types::{Currency, Money};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::permission::Permissions;
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted, redact_opt};
-use crate::wire::{null_as_default, tin_from_string_or_number, without_nulls};
+use crate::wire::{
+    filled, null_as_default, optional_tin, readable, readable_items, readable_or_default,
+};
 
 monobank_core::string_enum! {
     #[no_report_value]
@@ -54,48 +56,96 @@ pub struct MonoIdInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<ClientId>,
     /// Place of birth (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub address_of_birth: Option<String>,
     /// Registered address (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub address_of_registration: Option<String>,
     /// Birth date as DD.MM.YYYY (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub birth_day: Option<String>,
     /// Kind of identity document (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub document_type: Option<IdentityDocumentType>,
     /// Email address (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub email: Option<String>,
     /// First name (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub f_name: Option<String>,
     /// Last name (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub l_name: Option<String>,
     /// Patronymic (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub m_name: Option<String>,
     /// Gender (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub gender: Option<Gender>,
     /// Tax identification number (monoID only). The spec types it as a string; a number
     /// is read too.
     #[serde(
         default,
-        deserialize_with = "tin_from_string_or_number",
+        deserialize_with = "optional_tin",
         skip_serializing_if = "Option::is_none"
     )]
     pub inn: Option<Tin>,
     /// Document number (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub passport_number: Option<String>,
     /// Document series (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub passport_series: Option<String>,
     /// Phone number (monoID only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub phone_number: Option<String>,
 }
 
@@ -158,19 +208,27 @@ pub struct ClientInfo {
     /// a shortened name without it. Personal data.
     ///
     /// [`Permission::Name`]: crate::Permission::Name
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "readable_or_default")]
     pub name: String,
     /// The permissions the client gave (`permissions`). `None` when the answer does not
     /// say, which is not the same as giving none; the rest of the answer is read all
     /// the same. The spec does not describe the answer to an access with permission
     /// `c` ([`Permission::Checkbox`](crate::Permission::Checkbox)): it has another
     /// format, so do not count on any field of this type there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub permissions: Option<Permissions>,
     /// Whether the client is 18 or older (`isAdult`): only with
     /// [`Permission::IsAdult`](crate::Permission::IsAdult). `None` says nothing about
     /// the age; `Some(false)` means under 18 or the birth date is unknown.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub is_adult: Option<bool>,
     /// The client's accounts (`accounts`; with `s`, `f`, `S` or `F`). Only open ones.
     #[serde(default, deserialize_with = "null_as_default")]
@@ -215,8 +273,10 @@ impl fmt::Debug for ClientInfo {
 /// [`balance`](Self::balance) and [`credit_limit`](Self::credit_limit) come only with
 /// [`Permission::PersonalAccounts`](crate::Permission::PersonalAccounts) or
 /// [`Permission::SoleProprietorAccounts`](crate::Permission::SoleProprietorAccounts);
-/// with the list permissions (`S`, `F`) they are `None`, not 0. `Debug` masks the id,
-/// the IBAN and the card numbers and hides the credit limit and cashback type.
+/// with the list permissions (`S`, `F`) they are `None`, not 0. Only the id and the currency
+/// are certain to be there: another field that the answer leaves out, or that cannot be read,
+/// is `None`. `Debug` masks the id, the IBAN and the card numbers and hides the credit limit
+/// and cashback type.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -227,34 +287,55 @@ pub struct Account {
     /// not available.
     #[serde(
         default,
-        deserialize_with = "empty_as_none",
+        deserialize_with = "filled",
         skip_serializing_if = "Option::is_none"
     )]
     pub send_id: Option<SendId>,
     /// The balance in minor units (`balance`), if the access shows it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub balance: Option<i64>,
     /// The credit limit in minor units (`creditLimit`), if the access shows it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub credit_limit: Option<i64>,
     /// The kind of account (`type`).
-    #[serde(rename = "type")]
-    pub account_type: AccountType,
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account_type: Option<AccountType>,
     /// The currency of the account (`currencyCode`).
     pub currency_code: Currency,
     /// What cashback is paid in (`cashbackType`; personal accounts with `s`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cashback_type: Option<CashbackType>,
     /// The masked numbers of the account's cards (`maskedPan`; empty for sole
     /// proprietor accounts).
     #[serde(
         default,
-        deserialize_with = "without_nulls",
+        deserialize_with = "readable_items",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub masked_pan: Vec<MaskedPan>,
     /// The account's IBAN (`iban`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub iban: Option<Iban>,
 }
 
@@ -304,12 +385,12 @@ pub struct ManagedClient {
     /// a number is read too, as the personal API's spec example has one.
     #[serde(
         default,
-        deserialize_with = "tin_from_string_or_number",
+        deserialize_with = "optional_tin",
         skip_serializing_if = "Option::is_none"
     )]
     pub tin: Option<Tin>,
     /// The client's name (`name`).
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "readable_or_default")]
     pub name: String,
     /// Their sole proprietor accounts (`accounts`).
     #[serde(default, deserialize_with = "null_as_default")]
@@ -325,13 +406,6 @@ impl fmt::Debug for ManagedClient {
             .field("accounts", &self.accounts.len())
             .finish()
     }
-}
-
-/// An id that may come empty (`sendId` when topping up is not available).
-fn empty_as_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<SendId>, D::Error> {
-    Ok(Option::<String>::deserialize(deserializer)?
-        .filter(|id| !id.is_empty())
-        .map(SendId::new))
 }
 
 #[cfg(test)]
@@ -467,7 +541,7 @@ mod tests {
         );
         assert_eq!(read(r#"{"clientId":"c","tin":null}"#), None);
         assert_eq!(read(r#"{"clientId":"c"}"#), None);
-        assert!(serde_json::from_str::<ManagedClient>(r#"{"clientId":"c","tin":-1}"#).is_err());
+        assert_eq!(read(r#"{"clientId":"c","tin":-1}"#), None);
     }
 
     /// The spec's `Account.type` enum (`v261113`) has eleven values; the four newest
@@ -491,7 +565,7 @@ mod tests {
             let json =
                 SPEC_EXAMPLE.replacen(r#""type": "black""#, &format!(r#""type": "{wire}""#), 1);
             let info: ClientInfo = serde_json::from_str(&json).unwrap();
-            let kind = &info.accounts[0].account_type;
+            let kind = info.accounts[0].account_type.as_ref().unwrap();
             assert_eq!(kind.as_str(), wire);
             assert!(!matches!(kind, AccountType::Unknown(_)), "{wire}");
         }

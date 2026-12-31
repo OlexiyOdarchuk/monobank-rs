@@ -82,9 +82,7 @@ async fn pay(body: &str) -> monobank_personal::Result<()> {
         .unwrap();
     let request = PaymentRequest::new(
         ExternalId::new("order-1"),
-        Payee::Phone {
-            phone: Secret::new("380501234567"),
-        },
+        Payee::phone(Secret::new("380501234567")),
         Money::new(100, Currency::UAH),
         "Оплата",
     );

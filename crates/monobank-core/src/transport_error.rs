@@ -551,6 +551,8 @@ fn system_tls_failed(debug: &str) -> bool {
         | -9832..=-9831
         | -9837..=-9836
         | -9843
+        // What it says of an answer in plain HTTP: errSSLPeerRecordOverflow.
+        | -9847
         // The verdict on the certificate (`SecBase.h`): host name, expired, not yet valid,
         // revoked, not trusted.
         | -67602
@@ -828,6 +830,7 @@ mod tests {
             -9807,          // errSSLXCertChainInvalid
             -9824,          // errSSLPeerHandshakeFail
             -9843,          // errSSLHostNameMismatch
+            -9847,          // errSSLPeerRecordOverflow
             -67_843,        // errSecNotTrusted
             -2_146_893_048, // SEC_E_INVALID_TOKEN
             -2_146_893_019, // SEC_E_UNTRUSTED_ROOT

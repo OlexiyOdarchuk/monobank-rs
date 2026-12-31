@@ -356,8 +356,12 @@ impl Client {
     ///
     /// An error is the stream's last item; the rows before it are correct.
     ///
-    /// - [`Error::InvalidRequest`]: `to` is before `from`, or `from` is after the end of
-    ///   the walk (`to`, now with `to = None`, at most an hour after now).
+    /// - [`Error::InvalidRequest`]: `from` is at or before 1970-01-01T00:00:00Z, `to` is
+    ///   before `from`, or `from` is after the end of the walk (`to`, now with `to = None`,
+    ///   at most an hour after now).
+    /// - [`Error::Api`] with 400 `Value field 'to' out of bounds` after the rows: the walk
+    ///   reached the time before the account was opened, so all its rows were given. To
+    ///   avoid it, start `from` no earlier than the opening.
     /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
     ///   that second may be missing.
     /// - The errors of [`statement`](Self::statement), from any of its calls.

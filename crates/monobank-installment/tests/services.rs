@@ -359,7 +359,7 @@ async fn daily_report_decodes_the_orders() {
         &server,
         "/api/store/report",
         200,
-        r#"{"orders":[{"order_id":"a","operation_timestamp":"2024-01-15T14:30:00Z","order_date":""},{"order_id":"b","operation_timestamp":"2024-01-15T14:30:00"}]}"#,
+        r#"{"orders":[{"order_id":"a","total_sum":1,"operation_timestamp":"2024-01-15T14:30:00Z","order_date":""},{"order_id":"b","total_sum":1,"operation_timestamp":"2024-01-15T14:30:00"}]}"#,
     )
     .await;
     let rows = client.daily_report(date(2024, 1, 15)).await.unwrap();
@@ -385,7 +385,7 @@ async fn daily_report_decodes_the_orders() {
 /// A report of one row in 9 MiB (JSON allows the whitespace).
 fn big_report() -> String {
     format!(
-        r#"{{"orders":[{{"order_id":"a"}}]{}}}"#,
+        r#"{{"orders":[{{"order_id":"a","total_sum":1}}]{}}}"#,
         " ".repeat(9 << 20)
     )
 }

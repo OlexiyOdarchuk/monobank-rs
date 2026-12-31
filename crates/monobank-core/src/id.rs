@@ -156,21 +156,25 @@ fn hex_digit(nibble: u8) -> char {
     char::from_digit(u32::from(nibble), 16).unwrap_or('0')
 }
 
-/// Whether two ids name the same thing. UUIDs may differ in the case of their letters (iOS
-/// writes them in capitals, and a bank may store them parsed); any other id is compared
-/// exactly.
+/// Whether `text` has the form of a UUID (`format: uuid`, RFC 9562): 8-4-4-4-12
+/// hexadecimal digits, in either case; no braces, no `urn:uuid:` prefix.
 #[doc(hidden)]
 #[must_use]
-pub fn same_id(a: &str, b: &str) -> bool {
-    a == b || is_uuid(a) && is_uuid(b) && a.eq_ignore_ascii_case(b)
+pub fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
 }
 
-fn is_uuid(s: &str) -> bool {
-    s.len() == 36
-        && s.char_indices().all(|(i, c)| match i {
-            8 | 13 | 18 | 23 => c == '-',
-            _ => c.is_ascii_hexdigit(),
-        })
+/// Whether an answer about `answered` is about the `asked` id. Two UUIDs are compared
+/// without letter case, which RFC 9562 gives no meaning; any other id as it is written.
+#[doc(hidden)]
+#[must_use]
+pub fn is_same_id(asked: &str, answered: &str) -> bool {
+    asked == answered
+        || (is_uuid(asked) && is_uuid(answered) && asked.eq_ignore_ascii_case(answered))
 }
 
 #[cfg(test)]
@@ -178,27 +182,6 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-
-    #[test]
-    fn only_uuids_are_the_same_in_another_letter_case() {
-        const UUID: &str = "9f6a2c1e-0b3d-4e5f-8a7b-c0d1e2f3a4b5";
-        assert!(same_id(UUID, UUID));
-        assert!(same_id(UUID, &UUID.to_uppercase()));
-        assert!(same_id("order-7", "order-7"));
-        for (a, b) in [
-            ("order-7", "ORDER-7"),
-            (UUID, "9f6a2c1e-0b3d-4e5f-8a7b-c0d1e2f3a4b6"),
-            (UUID, "9F6A2C1E0B3D4E5F8A7BC0D1E2F3A4B5"),
-            // As long as a UUID, but not one.
-            (
-                "9f6a2c1e-0b3d-4e5f-8a7b-c0d1e2f3a4bx",
-                "9F6A2C1E-0B3D-4E5F-8A7B-C0D1E2F3A4BX",
-            ),
-            (UUID, ""),
-        ] {
-            assert!(!same_id(a, b) && !same_id(b, a), "{a} {b}");
-        }
-    }
 
     #[test]
     fn version_and_variant_bits() {
@@ -224,6 +207,30 @@ mod tests {
         assert_eq!(s, s.to_ascii_lowercase());
         assert_eq!(s.as_bytes()[14], b'4');
         assert!(matches!(s.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+    }
+
+    #[test]
+    fn letter_case_matters_only_outside_a_uuid() {
+        let uuid = "fa4a8249-336e-4e6d-9b85-79bc8be62377";
+        let capitals = uuid.to_ascii_uppercase();
+        assert!(is_same_id(uuid, uuid) && is_same_id("Order-1", "Order-1"));
+        assert!(is_same_id(uuid, &capitals) && is_same_id(&capitals, uuid));
+        for (asked, answered) in [
+            ("Order-1", "order-1"),
+            (uuid, "fa4a8249-336e-4e6d-9b85-79bc8be62378"),
+            (uuid, ""),
+            // 36 characters, no hyphens where a UUID has them.
+            (
+                "a000000000000000000000000000000000-1",
+                "A000000000000000000000000000000000-1",
+            ),
+            (
+                "a00000000000000000000000000000000001",
+                "A00000000000000000000000000000000001",
+            ),
+        ] {
+            assert!(!is_same_id(asked, answered), "{asked} {answered}");
+        }
     }
 
     #[test]

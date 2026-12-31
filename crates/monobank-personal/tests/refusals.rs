@@ -12,9 +12,7 @@ fn every_call_tells_a_refusal_from_an_answer() {
     let at = |second| Timestamp::from_second(second).unwrap();
     let payment = PaymentRequest::new(
         ExternalId::new("order-1"),
-        Payee::Card {
-            card: Secret::new("4441111111111112"),
-        },
+        Payee::card(Secret::new("4441111111111112")),
         Money::new(15_000, Currency::UAH),
         "Оплата",
     );

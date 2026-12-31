@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use monobank_core::ApiRequest;
+use monobank_core::{ApiRequest, Call};
 use serde::{Deserialize, Serialize};
 
 use crate::answer;
@@ -177,8 +177,11 @@ monobank_core::endpoints! {
     pub fn split_receiver(&self, receiver: &SplitReceiverId) -> SplitReceiverDetails {
         require_id(receiver.as_str(), "the split receiver id is empty")?;
         let api = ApiRequest::get(BY_ID).query("splitReceiverId", receiver.as_str());
-        answer::about(answer::json(api), "id", receiver.as_str(), |answer: &SplitReceiverDetails| {
-            Some(answer.id.as_str())
-        })
+        Call::json_about(
+            api,
+            receiver.as_str(),
+            |answer: &SplitReceiverDetails| answer.id.as_str(),
+            "another split receiver",
+        )
     }
 }
