@@ -822,6 +822,16 @@ impl Route<'_> {
         }
     }
 
+    /// Whether the answer depends on the request's body; any other body is not read.
+    fn reads_body(self, method: &Method) -> bool {
+        match self {
+            Self::Webhook => true,
+            Self::Targets | Self::Keys => *method == Method::POST,
+            Self::Target(_) | Self::Key(_) => *method == Method::PATCH,
+            Self::Info | Self::Whoami | Self::ClientInfo | Self::Events => false,
+        }
+    }
+
     fn takes(self, method: &Method) -> bool {
         self.allow().split(", ").any(|m| m == method.as_str())
     }
@@ -926,14 +936,16 @@ fn whoami(credential: &Credential) -> Answer {
 }
 
 impl Api {
-    /// Answers one request to a path that is not `/bank/*`.
-    async fn answer(
+    /// Answers one request to a path that is not `/bank/*`. `read_body` is called only
+    /// once the route, the method and the credential are accepted, and only when the
+    /// answer needs the body; its `None` is a body that did not arrive whole.
+    async fn answer<B: AsRef<[u8]>, Fut: Future<Output = Option<B>>>(
         &self,
         method: &Method,
         path: &str,
         query: Option<&str>,
         headers: &HeaderMap,
-        body: &[u8],
+        read_body: impl FnOnce() -> Fut,
         peer: Option<IpAddr>,
     ) -> Answer {
         let Some(route) = Route::read(path) else {
@@ -964,7 +976,21 @@ impl Api {
             return Answer::Refused(Refusal::not_allowed());
         }
         // The body is read only now: its error texts, which may quote a field's name,
-        // go only to a credential that is accepted.
+        // go only to a credential that is accepted. A key revoked while it arrives is
+        // refused by the change itself, which looks at the key again.
+        let body = if route.reads_body(method) {
+            let Some(body) = read_body().await else {
+                return Answer::Refused(Refusal::new(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "BAD_REQUEST",
+                    "the body did not arrive whole",
+                ));
+            };
+            Some(body)
+        } else {
+            None
+        };
+        let body = body.as_ref().map(AsRef::as_ref).unwrap_or_default();
         let done = match (route, method) {
             (Route::Whoami | Route::Info, _) => return whoami(&credential),
             (Route::Webhook, _) => return self.set_webhook(&credential, body).await,
@@ -1128,14 +1154,15 @@ fn unauthorized() -> Refusal {
     )
 }
 
-/// Answers a request to the API: what [`Relay::serve`] does.
-async fn serve(
+/// Answers a request to the API: what [`Relay::serve`] does. For `read_body` see
+/// [`Api::answer`].
+async fn serve<B: AsRef<[u8]>, Fut: Future<Output = Option<B>>>(
     api: Option<&Api>,
     stopping: bool,
     method: &Method,
     path_and_query: &str,
     headers: &HeaderMap,
-    body: &[u8],
+    read_body: impl FnOnce() -> Fut,
     peer: Option<IpAddr>,
 ) -> Answer {
     let Some(path) = decode_path(path_and_query) else {
@@ -1156,20 +1183,33 @@ async fn serve(
         ));
     }
     let query = path_and_query.split_once('?').map(|(_, query)| query);
-    api.answer(method, &path, query, headers, body, peer).await
+    api.answer(method, &path, query, headers, read_body, peer)
+        .await
 }
 
 impl Relay {
-    /// The API's answer to a request whose body did not arrive whole (too slow, or the
-    /// stream broke): the ready routes send it, since [`serve`](Self::serve) takes a
-    /// whole body.
+    /// [`serve`](Self::serve) for the ready routes, whose body has not arrived yet:
+    /// `read_body` reads it, once the route and the credential are accepted (see
+    /// [`Api::answer`]). `None`, a body that is too slow or breaks, is answered 408.
     #[cfg(any(feature = "axum", feature = "actix-web"))]
-    pub(crate) fn incomplete_body() -> Response<Bytes> {
-        Answer::Refused(Refusal::new(
-            StatusCode::REQUEST_TIMEOUT,
-            "BAD_REQUEST",
-            "the body did not arrive whole",
-        ))
+    pub(crate) async fn serve_reading<B: AsRef<[u8]>, Fut: Future<Output = Option<B>>>(
+        &self,
+        method: &Method,
+        path_and_query: &str,
+        headers: &HeaderMap,
+        read_body: impl FnOnce() -> Fut,
+        client_addr: Option<IpAddr>,
+    ) -> Response<Bytes> {
+        serve(
+            self.api.as_ref(),
+            self.is_shutting_down(),
+            method,
+            path_and_query,
+            headers,
+            read_body,
+            client_addr,
+        )
+        .await
         .into_response()
     }
 
@@ -1226,7 +1266,7 @@ impl Relay {
             &method,
             path_and_query,
             headers,
-            body,
+            || std::future::ready(Some(body)),
             client_addr,
         )
         .await

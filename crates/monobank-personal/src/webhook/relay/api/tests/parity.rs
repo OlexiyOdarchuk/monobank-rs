@@ -156,7 +156,7 @@ async fn the_expiry_of_a_state_file_is_bounded() {
         assert_eq!(saved["expiresAt"], LATEST, "{later}");
     }
     for negative in ["-1", "-253402207200", "-9223372036854775808"] {
-        let error = load(negative).err().expect(negative).to_string();
+        let error = load(negative).expect_err(negative).to_string();
         assert!(error.contains("key 0"), "{error}");
         assert!(!error.contains(negative), "{error}");
     }

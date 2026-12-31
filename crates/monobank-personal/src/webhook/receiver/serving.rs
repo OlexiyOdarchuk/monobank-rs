@@ -49,7 +49,7 @@ where
 
 impl Receiver {
     /// The relay API's body, or `None` when it did not arrive whole: that is logged and
-    /// given to `on_rejected` here, and the route answers `Relay::incomplete_body`.
+    /// given to `on_rejected` here, and the API answers 408.
     pub(super) async fn read_relay_body<S, E>(&self, stream: S) -> Option<Vec<u8>>
     where
         S: Stream<Item = Result<Bytes, E>>,

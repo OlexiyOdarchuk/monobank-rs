@@ -2,6 +2,7 @@
 //! and the contract agreed with go-monobank-sdk (#231, its "HTTP API" docs), whose tests
 //! these follow case by case.
 
+mod interop;
 mod parity;
 
 use std::net::IpAddr;
@@ -811,7 +812,7 @@ async fn call_with(
         &method,
         path,
         &headers,
-        body.as_bytes(),
+        || std::future::ready(Some(body)),
         peer.map(|p| p.parse().unwrap()),
     )
     .await
@@ -937,7 +938,7 @@ async fn without_the_api_every_path_is_404_and_stopping_is_503() {
             &Method::GET,
             path,
             &HeaderMap::new(),
-            b"",
+            || std::future::ready(Some(b"")),
             None,
         )
         .await
@@ -951,9 +952,17 @@ async fn without_the_api_every_path_is_404_and_stopping_is_503() {
         ("/relay/v1/info", Method::POST, 503, "SHUTTING_DOWN"),
         ("/bank/sync", Method::GET, 404, "NOT_FOUND"),
     ] {
-        let response = serve(Some(&api), true, &method, path, &token(ADMIN), b"", None)
-            .await
-            .into_response();
+        let response = serve(
+            Some(&api),
+            true,
+            &method,
+            path,
+            &token(ADMIN),
+            || std::future::ready(Some(b"")),
+            None,
+        )
+        .await
+        .into_response();
         assert_eq!(response.status(), status, "{path}");
         let body: Value = serde_json::from_slice(response.body()).unwrap();
         assert_eq!(body["errCode"], want);

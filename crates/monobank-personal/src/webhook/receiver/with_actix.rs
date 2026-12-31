@@ -11,7 +11,6 @@ use monobank_core::webhook::__actix::{
 use super::Receiver;
 use super::serving::deliver;
 use crate::webhook::WebhookEvent;
-use crate::webhook::relay::Relay;
 
 impl Receiver {
     /// A ready [`actix_web::Resource`] for the webhook URL at `path`: GET (and HEAD)
@@ -121,7 +120,8 @@ impl Receiver {
     ///
     /// Give it to [`App::default_service`](actix_web::App::default_service), so it
     /// answers every path the app does not route elsewhere, and add the webhook's
-    /// resource as a service if the ingress is on the same host. Bodies are read up to
+    /// resource as a service if the ingress is on the same host. The route and the
+    /// credential are checked first, then the body is read, up to
     /// the API's limit of 64 KiB and one byte more, so a larger body gets the API's own
     /// `400 BAD_REQUEST`.
     /// The receiver's [`body_timeout`](super::ReceiverBuilder::body_timeout)
@@ -177,12 +177,10 @@ impl Receiver {
                     .uri()
                     .path_and_query()
                     .map_or_else(|| request.path().to_owned(), |pq| pq.as_str().to_owned());
-                let Some(body) = receiver.read_relay_body(payload).await else {
-                    return response(Relay::incomplete_body());
-                };
+                let read_body = || receiver.read_relay_body(payload);
                 let answer = receiver
                     .relay()
-                    .serve(method, &target, &headers, &body, peer)
+                    .serve_reading(&method, &target, &headers, read_body, peer)
                     .await;
                 response(answer)
             }

@@ -702,11 +702,11 @@ mod tests {
 
     use super::*;
 
-    fn bad(result: Result<(), UrlRefusal>) -> bool {
+    fn bad(result: &Result<(), UrlRefusal>) -> bool {
         matches!(result, Err(UrlRefusal::Bad(_)))
     }
 
-    fn forbidden(result: Result<(), UrlRefusal>) -> bool {
+    fn forbidden(result: &Result<(), UrlRefusal>) -> bool {
         matches!(result, Err(UrlRefusal::Forbidden(_)))
     }
 
@@ -892,7 +892,7 @@ mod tests {
         for addr in FORBIDDEN_IPV6 {
             let addr: Ipv6Addr = addr.parse().unwrap();
             let raw = format!("https://[{addr}]/hook");
-            assert!(forbidden(check_target_url(&raw, "", false)), "{raw}");
+            assert!(forbidden(&check_target_url(&raw, "", false)), "{raw}");
             assert_eq!(
                 check_target_url(&raw, "", true),
                 Ok(()),
@@ -985,8 +985,8 @@ mod tests {
             let got = check_target_url(url, INGRESS, allow_private);
             match expected {
                 None => assert_eq!(got, Ok(()), "{url}"),
-                Some(true) => assert!(bad(got.clone()), "{url}: {got:?}"),
-                Some(false) => assert!(forbidden(got.clone()), "{url}: {got:?}"),
+                Some(true) => assert!(bad(&got), "{url}: {got:?}"),
+                Some(false) => assert!(forbidden(&got), "{url}: {got:?}"),
             }
             let text = match got {
                 Ok(()) => continue,
@@ -1047,7 +1047,7 @@ mod tests {
             "https://example.com/hook?a=\\",
         ] {
             let got = check_target_url(raw, "", true);
-            assert!(bad(got.clone()), "{raw}: {got:?}");
+            assert!(bad(&got), "{raw}: {got:?}");
         }
         for raw in [
             "https://example.com/hook?a=../b",
@@ -1058,7 +1058,7 @@ mod tests {
             assert_eq!(check_target_url(raw, "", false), Ok(()), "{raw}");
         }
         // The ingress has one answer however it is spelled.
-        assert!(forbidden(check_target_url(
+        assert!(forbidden(&check_target_url(
             "https://relay.example/x/../hook",
             "https://relay.example/hook",
             false
@@ -1083,9 +1083,9 @@ mod tests {
             "https://relay.example/mono/x/../hook",
             "https://relay.example/mono/x/%2e%2E/hook",
         ] {
-            assert!(forbidden(check_target_url(raw, INGRESS, false)), "{raw}");
+            assert!(forbidden(&check_target_url(raw, INGRESS, false)), "{raw}");
             assert!(
-                forbidden(check_target_url(INGRESS, raw, false)),
+                forbidden(&check_target_url(INGRESS, raw, false)),
                 "ingress {raw}"
             );
         }
@@ -1099,17 +1099,17 @@ mod tests {
             assert_eq!(check_target_url(raw, INGRESS, false), Ok(()), "{raw}");
         }
         // An international name is the same in its `xn--` form.
-        assert!(forbidden(check_target_url(
+        assert!(forbidden(&check_target_url(
             "https://XN--bcher-kva.example/hook",
             "https://b\u{fc}cher.example/hook",
             false
         )));
-        assert!(forbidden(check_target_url(
+        assert!(forbidden(&check_target_url(
             "https://relay.example",
             "https://relay.example/",
             false
         )));
-        assert!(forbidden(check_target_url(
+        assert!(forbidden(&check_target_url(
             INGRESS,
             "http://relay.example:80/mono/hook",
             false

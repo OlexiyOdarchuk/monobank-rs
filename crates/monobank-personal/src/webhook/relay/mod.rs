@@ -208,7 +208,9 @@
 //! Targets registered over HTTP must be `https` on port 443 or above 1024, with no user
 //! info, not the relay's ingress, and every address of the host must be globally
 //! reachable, checked on every connection: the IPv4 ranges of protocol `relay/1`; for
-//! IPv6, the rule Go uses (an allow-list).
+//! IPv6, the rule Go uses (an allow-list). The host is ASCII (an international name in its
+//! `xn--` form), and nothing in the URL may be read otherwise than it is written: a space,
+//! a backslash or a `..` segment is `400 BAD_REQUEST`.
 //! [`allow_private_targets`](RelayApi::allow_private_targets) lifts the address rule
 //! for the account and the admin. A target failing longer than
 //! [`failure_ttl`](RelayApi::failure_ttl) (24 h) is removed; the relay holds at most
@@ -226,7 +228,8 @@
 //! - a relay key, `mrk_` + 10 characters of `[a-z2-7]` + `_` + 43 of `[A-Za-z0-9_-]`
 //!   (only its SHA-256 is kept, in memory or in
 //!   [`state_file`](RelayApi::state_file));
-//! - the admin secret, if set (at least 32 characters, not in the key form);
+//! - the admin secret, if set (at least 32 characters, visible ASCII without whitespace at
+//!   either end, not in the key form);
 //! - the account's own monobank token, if
 //!   [`account_token_check`](RelayApi::account_token_check) is on: the relay asks the
 //!   bank's `GET /personal/client-info` and compares the `clientId` (the owner's, read
@@ -242,7 +245,7 @@
 //!
 //! | Status | `errCode` | When |
 //! |---|---|---|
-//! | 400 | `BAD_REQUEST` | Not one JSON object, a repeated or unknown field, a wrong type, a name over 256 bytes, `expiresAt` past, `maxTargets` out of 1..=2147483647, a body over 64 KiB |
+//! | 400 | `BAD_REQUEST` | Not one JSON object, a repeated or unknown field, a wrong type, a name over 256 bytes, `expiresAt` past or above 253402207200, `maxTargets` out of 1..=2147483647 or below the targets the key has, a body over 64 KiB |
 //! | 400 | `BAD_FILTER` | `scope` or `filter` is not a valid [`Filter`] |
 //! | 401 | `UNAUTHORIZED` | No `X-Token`, or an empty one |
 //! | 403 | `FORBIDDEN` | The credential is not accepted, or may not do this |
