@@ -69,8 +69,8 @@ in it) leave the outcome unknown, not failed; a 429 is a refusal, nothing was do
   is sent again. Only a lost `create_invoice` without `qr_id` may simply be made anew, never
   `wallet_payment`, `payment_direct` or `sync_payment`: they charge at once.
 - `finalize_invoice`: read the invoice before trying again.
-- A decode error of these calls names what was made, if the answer had its id:
-  `DecodeError::id()`.
+- An error of these calls names what was made, if the answer had its id:
+  `DecodeError::id()`, and `ApiError::id()` when the bank wrote an `errCode` beside it.
 - `cancel_subscription` with a refund: read `subscription_status`; no field shows the
   refund, so never resend the amount blindly.
 - `wallet_payment`, `payment_direct`, `sync_payment` give no invoice id when the answer is

@@ -1298,6 +1298,8 @@ endpoints! {
     ///   them [`SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED`](crate::error_code::SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED);
     ///   403, 404, 406, 429 as the spec lists them. A 5xx: the bank may have the
     ///   registry, see above.
+    ///   A 200 with an `errCode` is this error too: the registry may exist, and
+    ///   [`ApiError::id`](crate::ApiError::id) names it if the bank sent its id.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode) (an answer without the registry's id
     ///   or with a blank one, an empty body included),
@@ -1374,7 +1376,7 @@ endpoints! {
         let request = ApiRequest::post(REGISTRIES)
             .json(registry)?
             .idempotency_key(key.clone());
-        Call::json(request).with_decode_id("id")
+        Call::json(request).with_answer_id("id")
     }
 
     /// The types of salary registry the company may create.
@@ -1461,6 +1463,8 @@ endpoints! {
     ///   [`SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED`](crate::error_code::SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED)
     ///   (the batch is not kept); 403, 404, 406, 429 as the spec lists them. A 5xx:
     ///   the bank may have the batch, see above.
+    ///   A 200 with an `errCode` is this error too: the registry may exist, and
+    ///   [`ApiError::id`](crate::ApiError::id) names it if the bank sent its id.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): see above.
@@ -1504,7 +1508,7 @@ endpoints! {
         let request = ApiRequest::post(BATCH)
             .json(batch)?
             .idempotency_key(key.clone());
-        Call::json(request).with_decode_id("id")
+        Call::json(request).with_answer_id("id")
     }
 
     /// Finalizes a registry uploaded in batches. If every batch is processed, it
