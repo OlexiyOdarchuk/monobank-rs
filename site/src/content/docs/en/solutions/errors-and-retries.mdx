@@ -74,8 +74,14 @@ that changes something: the bank has handled it.
 If a complete JSON answer came before the break, a call that changes something succeeds:
 only the end of the transfer is missing.
 
-An error status is `Error::Api` even when its body broke off, and a call that returns
-nothing succeeds without the body.
+An error status is `Error::Api` even when its body broke off. A call that returns nothing
+succeeds with an empty body, but not when the body broke off before a complete JSON answer:
+what is lost may be a refusal, so the error is `Transport` with `is_body()`.
+
+The bank can also refuse with a success status and an `errCode`. That is `Error::Api` with
+that status when the answer has no data of its own, when the call cannot read it, and always
+for a call that returns nothing. In an answer with data the `errCode` is a part of it: a
+failed invoice says so why it failed.
 
 Timeouts and the proxy are settings of the client builder: `timeout` (one attempt, 60 s by
 default), `connect_timeout` (10 s), `proxy("http://host:port")` (without it the
@@ -131,8 +137,10 @@ does, and the retries then wait for it too.
 
 For a payment or another call that changes something at the bank:
 
-- If a mutating call returns `Transport` or a `5xx`, **the bank may have done the work.**
-  Look the object up (the invoice, the payment) before you send it again.
+- If a mutating call returns `Transport`, a 408 or a `5xx`, **the bank may have done the
+  work.** Look the object up (the invoice, the payment) before you send it again. A 429 is
+  a refusal, as any other `4xx`: the bank did not carry the request out. If an earlier
+  attempt of the same call may have reached the bank, the error's text says so.
 - Calls that take an `IdempotencyKey` make a repeat safe: the bank remembers the key with
   the result, and a second request with the same key returns the first result. Make one key
   per operation, **store it with the operation**, and send the same key when you repeat

@@ -559,15 +559,28 @@ size, and the limit also counts what a user's HTTP client decompresses.
   before that nothing was). If what came of a write's answer is one complete JSON value
   that the model reads, the call succeeds: the data is whole and only the end of the
   transfer is missing (agreed with go-monobank-sdk, 2026-12-30). A bare number, `true` or
-  `null` does not count, as it does not show its end. If that value is a refusal (`errCode`
-  with `errText`, or alone), it is an `ApiError`. The same holds for a
-  write that reads no answer (`Call::empty`): a complete value is a success, or an `ApiError`
-  if it is an object with an `errCode` (any: no model has one here). `ApiError::is_refusal`
-  judges both kinds, and `Call::empty` asks it about a whole body too. Without a complete
+  `null` does not count, as it does not show its end. The same holds for a
+  write that reads no answer (`Call::empty`). Without a complete
   value, also when nothing of an announced body came, it is the error: what is lost could
   have been an `errCode`. A body that is really empty (`Content-Length: 0`, a finished chunked
   one, 204) is a success. An answer past the size limit is not asked again; to a write its
   error says that the operation may have been done.
+- A refusal the bank sends with a success status (`ApiError::is_refusal`; one rule for reads
+  and writes, whole bodies and ones that broke off after it, #453, 2026-12-31): an object
+  with an `errCode` that is not empty is an `ApiError` with that status if no other key holds
+  something. `errText`, a trace id, `null`, an empty text, list or object hold nothing; a
+  number or a bool does. If another key holds something, the model reads the answer (an
+  acquiring invoice has an `errCode` of its own: why its payment failed); if it cannot, it is
+  the `ApiError` too, not a decode error. A call that reads no answer has no model, so there
+  any `errCode` is a refusal. It is never repeated. The front-ends and `Call::finish` ask the
+  same function, and all of core reads the bank's JSON through `read_json`, which puts U+FFFD
+  for a broken character, so one cannot hide a refusal. The jars of `send.monobank.ua` keep a
+  stricter rule of their own.
+- Only a closed connection ends a body that has no length. ureq takes a reset or aborted one,
+  and TLS closed without `close_notify`, for that end; the blocking client's connector
+  (`blocking::ConnectErrors`) wraps the connection so that they are errors, as in reqwest. The
+  one difference left: ureq takes a chunked body that ends after `0\r\n`, without the last
+  empty line, as whole, and reqwest does not. The data is complete there.
 - A success to a write whose body is lost must not look like an ordinary failure to a retry
   loop around the SDK: its text names the status and says that the operation may have been
   done, and `is_timeout()` is false for it even when the time ran out. A timeout before the status stays
@@ -590,10 +603,14 @@ size, and the limit also counts what a user's HTTP client decompresses.
   cancelled") and the caller sees an error for something that worked (go-monobank-sdk
   repeats every DELETE and shows it). An endpoint that answers success for an object
   already gone may opt in, and so may one whose crate says what a repeated 404 means
-  (`gone_if_repeated`, one object; `unknown_if_repeated`, a list).
+  (`gone_if_repeated`, one object; `unknown_if_repeated`, a list). Repeated today: corp-api's
+  four deletes and Open Banking's consent revoke and payment cancel. Sent once, as in
+  go-monobank-sdk: acquiring's `delete_card` and corporate's `cancel_signature`, where a
+  repeat's answer cannot be told from the one to a wrong id.
 - A 4xx on a repeat of a call with an `Idempotency-Key`, after an attempt that may have
   reached the bank (as below), says that attempt may have been carried out and to repeat
-  only with the same key: read as a clean refusal it could be paid again with a new one.
+  only with the same key: read as a clean refusal it could be paid again with a new one. A
+  4xx (429 too) on a repeat of any other change says so in the call's own words.
 - What a repeat of such a DELETE is told. An earlier attempt counts if it may have reached
   the bank: a lost or broken answer, a timeout after sending, 408 or 5xx; a refused
   connection and a 429 do not (the SDK does not repeat a 408 itself). After one:
@@ -2236,8 +2253,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 |---|---|
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
-| A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (`errCode`). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
-| A 2xx whose body is a refusal (`errCode`), to a call that returns nothing (`Call::empty`) | `Error::Api` with that status, whether the body came whole or broke off after it. Any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
+| A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (next row). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
+| A 2xx whose body is a refusal: an `errCode` beside no data, or one in an answer the call's model cannot read | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any `errCode` is one, and any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
+| The connection is reset, or TLS closed without `close_notify`, in a body | As a body that breaks off, in both clients, also when the body has no length. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |
 | 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. A refusal: the bank did not carry the request out, so a write's error does not say that it may have been done, unless an earlier attempt may have reached the bank. |
@@ -2247,7 +2265,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
 | Success body past the limit (`max_response_size`, 8 MiB by default, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
-| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries (corp-api's deletes are, and Open Banking's consent revoke and payment cancel; a 404 on the repeat means done only where the path names one object). |
+| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries (corp-api's deletes are, and Open Banking's consent revoke and payment cancel; acquiring's `delete_card` and corporate's `cancel_signature` are not; a 404 on the repeat means done only where the path names one object). |
 | Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |
 | Forged webhook flood | Verification fails (401); key refresh throttled to one per 30 s, and forged requests naming unknown key ids inside the throttle get 503. |
 | Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |
