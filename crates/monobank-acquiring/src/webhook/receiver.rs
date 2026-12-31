@@ -520,7 +520,8 @@ impl Receiver {
     ) -> std::result::Result<Delivery<Pending<WebhookEvent>, Invoice>, WebhookError> {
         let origin = self.inner.deliveries.direct();
         let result: std::result::Result<_, WebhookError> = async {
-            let event = match self.verified_event(headers, body).await? {
+            let event = self.verified_event(headers, body).await?;
+            let event = match event {
                 WebhookEvent::Invoice(invoice) if self.is_stale(&invoice) => {
                     return Ok(Delivery::Stale(invoice));
                 }
