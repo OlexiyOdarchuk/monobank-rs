@@ -237,7 +237,8 @@ key of its own.
 All credentials come in `X-Token`, as with the bank:
 
 - **a relay key** (`mrk_…`) for one program, limited by its scope. The relay keeps only
-  its SHA-256, in memory or in `state_file` (mode `0600`, written atomically). `expiresAt`
+  its SHA-256, in memory or in `state_file` (mode `0600`, written atomically,
+  [one process per file](#one-process-per-state-file)). `expiresAt`
   is at most `253402207200` (the end of the year 9999), and `maxTargets` cannot be made less
   than the number of targets the key has: delete some first;
 - **the admin secret**, for you: at least 32 visible ASCII characters, with no space or
@@ -262,6 +263,39 @@ When the bank's edge refuses a check with its own page instead of an API answer
 (it is blocking the relay's address), every check that would call the bank answers `503`
 for up to 5 minutes. A token accepted in the last 10 minutes keeps working from the kept
 answer; any other works again when the pause ends.
+
+### One process per state file
+
+Each process saves its own copy of the state file, so with two at once the changes made in
+one are lost. The relay therefore locks a file next to it, `<state file>.lock`, until
+`shutdown` returns, the receiver is dropped or the process ends, and a second relay on the same file does not start
+meanwhile:
+
+- `Receiver::builder()…build_async().await` waits up to 30 seconds for the other to stop,
+  then returns `Error::StateFileInUse`. Use it when a restart may start the new process
+  before the old one has stopped;
+- `build()` does not wait: it returns that error at once.
+
+When you deploy:
+
+- Stop the old process first, then start the new one. An update that waits for the new
+  process to be ready before it stops the old one cannot work with a state file; in
+  Kubernetes, set the `Recreate` strategy.
+- Give the old process less than 30 seconds to stop, `shutdown`'s `timeout` included, or
+  the new one gives up before it.
+- `shutdown` releases the state file before the old process frees its port, so on the same
+  machine a new process that waited may fail to bind the port at first: try again until the
+  old one has ended, usually within a few seconds.
+- Call `shutdown`: a relay that is only dropped keeps the lock until its waiting retries are
+  over, which can take longer than those 30 seconds.
+- Give every process the same path: a symlink or a hard link to the state file is another
+  file for the lock.
+- Keep the state file on a local disk: locks on network file systems differ, and some have
+  none. Without them, or when the `.lock` file may not be created (a read-only directory),
+  the relay writes a `warn` and starts without the lock. The directory must exist, or the
+  relay does not start.
+- Leave the `.lock` file where it is. One left by a stopped or killed process blocks
+  nobody.
 
 ### Devices that pull their events
 

@@ -416,8 +416,11 @@ async fn the_credential_and_the_route_are_checked_before_the_body(framework: Fra
     };
     for (method, path, credential, body, status) in refused {
         // These requests have no client address, so on one relay they would share one
-        // counter of failed credentials: each gets a relay of its own, with the same key.
-        let r = build(config().state_file(&file));
+        // counter of failed credentials: each gets a relay of its own, with the same key,
+        // from a copy of the state file, which only one relay at a time may use.
+        let copy = dir.0.join("copy.json");
+        std::fs::copy(&file, &copy).unwrap();
+        let r = build(config().state_file(&copy));
         let before = state(&r);
         let (got, _, polled) =
             ask_counting(framework, &r, (method.clone(), path), &credential, body).await;

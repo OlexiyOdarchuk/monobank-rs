@@ -6,6 +6,7 @@ mod addresses;
 mod codes;
 mod failing;
 mod interop;
+mod lock;
 mod parity;
 
 use std::net::IpAddr;
@@ -3811,6 +3812,7 @@ async fn targets_survive_a_restart_and_a_failed_write_changes_nothing() {
         "the file keeps the full URL"
     );
 
+    drop(api);
     let mut api = api_with(config(), None, &clock);
     let targets = api.registrations(true);
     assert_eq!(targets.len(), 1);
@@ -3826,6 +3828,7 @@ async fn targets_survive_a_restart_and_a_failed_write_changes_nothing() {
         assert_eq!(kept[0].target.id(), &id);
     }
 
+    drop(api);
     let api = api_with(config(), None, &clock);
     api.keys
         .revoke(KeyId::parse(&key[4..14]).unwrap())
@@ -3835,6 +3838,7 @@ async fn targets_survive_a_restart_and_a_failed_write_changes_nothing() {
         api.registrations(false).is_empty(),
         "a revoked key's targets go with it"
     );
+    drop(api);
     assert!(
         api_with(config(), None, &clock)
             .registrations(false)
@@ -3867,6 +3871,7 @@ async fn a_stored_target_the_options_no_longer_allow_is_held_back() {
         200
     );
     let key = issue_for_target(&api, 1).await;
+    drop(api);
     // Without the admin secret, the admin's target is held back, and listed paused.
     let api = api_with(RelayApi::new(INGRESS).state_file(&path), None, &clock);
     let targets = api.registrations(true);
@@ -3908,6 +3913,7 @@ async fn a_held_back_target_cannot_be_unpaused_while_not_allowed() {
             .status,
         200
     );
+    drop(api);
     // The ingress moved to the target's URL: the target is the relay's own now.
     let api = api_with(
         RelayApi::new("https://tickets.example/hook")
@@ -6256,6 +6262,10 @@ async fn no_lock_is_held_while_a_warning_is_logged() {
 
 /// The events logged from now on, on this thread only.
 fn log_lines() -> (Lines, tracing::subscriber::DefaultGuard) {
+    // While there is only one subscriber, an event first logged by a thread without it is
+    // turned off for every thread. A second one, never used, prevents that.
+    static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    SECOND.get_or_init(|| tracing::Dispatch::new(Lines::default()));
     let lines = Lines::default();
     let guard = tracing::subscriber::set_default(lines.clone());
     (lines, guard)
