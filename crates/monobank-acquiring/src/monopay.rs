@@ -189,7 +189,9 @@ monobank_core::endpoints! {
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
     /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the key may have been imported: read the list ([`monopay_keys`](Client::monopay_keys))
-    /// before you repeat the call.
+    /// before you repeat the call. An id in the error
+    /// ([`DecodeError::id`](crate::DecodeError::id), [`ApiError::id`](crate::ApiError::id))
+    /// names the key.
     ///
     /// # Errors
     ///
@@ -206,9 +208,8 @@ monobank_core::endpoints! {
         let api = ApiRequest::post(IMPORT).json(key)?.changes_state(
             "the key may have been imported: read the list of keys before you repeat the call",
         );
-        // The id of an imported key is not to be lost beside an `errCode`.
         answer::json(api)
-            .with_code_in_data()
+            .with_answer_id("result.keyId")
             .map(|body: ResultBody<Object<ImportResult>>| body.result.0.key_id)
     }
 

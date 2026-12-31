@@ -126,6 +126,17 @@ fn registration_calls() {
     )
     .unwrap_err();
     assert_eq!(error.api_error().unwrap().status().as_u16(), 200);
+    // The bank's code comes with it, and nothing was saved. Another status leaves that open.
+    for (body, open) in [
+        (r#"{"errCode":"X","status":"FAILED"}"#, false),
+        (r#"{"errCode":"X","status":"Draft"}"#, true),
+        (r#"{"errCode":"X"}"#, true),
+    ] {
+        let call = calls::register(&registration, &key).unwrap();
+        let error = finish_with(call, 200, body).unwrap_err();
+        assert_eq!(error.api_error().unwrap().code(), Some("X"), "{body}");
+        assert_eq!(error.to_string().contains(" may "), open, "{error}");
+    }
     let bad = Registration::new("Компанія", "", "Роман", "+380671234567", "e@x.ua", PNG);
     assert!(invalid(&calls::register(&bad, &key)));
 

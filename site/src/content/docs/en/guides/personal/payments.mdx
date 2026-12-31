@@ -43,8 +43,9 @@ MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-mone
   For a sole proprietor account the bank requires `Payee::Card` with the owner's black,
   white, platinum or iron card and a purpose of at least 6 characters.
 - Payee: `Payee::Iban`, `Payee::Card` or `Payee::Phone`.
-- The call is **never repeated by itself**. After a timeout, a 5xx or an answer without a
-  readable `paymentId`, the payment may exist. Repeating with the same `externalId` is safe: the bank refuses
+- The call is **never repeated by itself**. After a timeout, a 408, a 5xx, a 200 with an
+  `errCode` or an answer without a readable `paymentId`, the payment may exist. If the bank sent
+  the `paymentId` beside the `errCode`, `ApiError::id()` has it: ask `payment_status`. Repeating with the same `externalId` is safe: the bank refuses
   it again for 24 hours (a 400 for the duplicate). But the first payment's `paymentId` is then
   unknown and the API cannot look up by `externalId`, so you cannot call `payment_status`.
   The outcome comes with the final status, which carries your `externalId`, at `callback_url`
