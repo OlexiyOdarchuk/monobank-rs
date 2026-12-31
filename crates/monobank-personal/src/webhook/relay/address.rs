@@ -28,23 +28,33 @@ pub(crate) fn forbidden_addr(addr: IpAddr) -> bool {
     match addr {
         IpAddr::V4(v4) => forbidden_v4(v4),
         IpAddr::V6(v6) => {
+            if let Some(v4) = embedded_v4(v6) {
+                return forbidden_v4(v4);
+            }
             let bits = u128::from(v6);
-            if in_net(bits, NAT64, 96) {
-                // The low 32 bits are the IPv4 address; the cast keeps exactly them.
-                #[allow(clippy::cast_possible_truncation)]
-                return forbidden_v4(Ipv4Addr::from(bits as u32));
-            }
-            if in_net(bits, SIX_TO_FOUR, 16) {
-                // Bits 16..48 from the top are the IPv4 address.
-                #[allow(clippy::cast_possible_truncation)]
-                return forbidden_v4(Ipv4Addr::from((bits >> 80) as u32));
-            }
             !in_net(bits, GLOBAL_UNICAST, 3)
                 || FORBIDDEN_IN_GLOBAL
                     .iter()
                     .any(|&(net, len)| in_net(bits, net, len))
         }
     }
+}
+
+/// The IPv4 address in a NAT64 or 6to4 one.
+fn embedded_v4(addr: Ipv6Addr) -> Option<Ipv4Addr> {
+    let bits = u128::from(addr);
+    let v4 = if in_net(bits, NAT64, 96) {
+        // The low 32 bits.
+        bits
+    } else if in_net(bits, SIX_TO_FOUR, 16) {
+        // Bits 16..48 from the top.
+        bits >> 80
+    } else {
+        return None;
+    };
+    // The cast keeps exactly the 32 bits of the address.
+    #[allow(clippy::cast_possible_truncation)]
+    Some(Ipv4Addr::from(v4 as u32))
 }
 
 /// `relay/1`'s IPv4 ranges: the IANA special-purpose registry's "Globally Reachable =
@@ -366,12 +376,20 @@ impl<'a> GoUrl<'a> {
     /// more than one spelling of a path for the same. The scheme and the query do not
     /// count, nor a trailing dot of the host, nor how the path is escaped, or slashes
     /// and dots in it that change nothing. The host and the port have one spelling:
-    /// [`check_ingress_url`] and [`check_target_url`] refuse the others.
+    /// [`check_ingress_url`] and [`check_target_url`] refuse the others. An IPv6 address
+    /// with an IPv4 one in it (NAT64, 6to4, IPv4-mapped) is compared as that one.
     fn location(&self) -> Vec<u8> {
         let (name, port) = split_host_port(&self.host);
         let mut name = name.to_ascii_lowercase();
         if name.ends_with(b".") {
             name.pop();
+        }
+        let v4 = std::str::from_utf8(&name)
+            .ok()
+            .and_then(|name| name.parse::<Ipv6Addr>().ok())
+            .and_then(|v6| v6.to_ipv4_mapped().or_else(|| embedded_v4(v6)));
+        if let Some(v4) = v4 {
+            name = v4.to_string().into_bytes();
         }
         let port = if port == b"443" || port == b"80" {
             &[][..]
@@ -1126,6 +1144,45 @@ mod tests {
             "http://relay.example:80/mono/hook",
             false
         )));
+    }
+
+    /// NAT64, 6to4 and IPv4-mapped: the same address in another form.
+    #[test]
+    fn the_ingress_is_refused_in_another_form_of_its_address() {
+        const V4: &str = "https://93.184.216.34/hook";
+        for (v6, public) in [
+            ("https://[64:ff9b::5db8:d822]/hook", true),
+            ("https://[2002:5db8:d822::]/hook", true),
+            ("https://[2002:5db8:d822::1]/hook", true),
+            // A target only where private ones are allowed.
+            ("https://[::ffff:93.184.216.34]/hook", false),
+        ] {
+            assert_eq!(check_target_url(v6, "", false).is_ok(), public, "{v6}");
+            for private in [false, true] {
+                let own = |target, ingress| {
+                    let got = check_target_url(target, ingress, private);
+                    got == Err(UrlRefusal::Forbidden("it is the relay's own ingress"))
+                };
+                assert!(own(V4, v6), "{v6} is the ingress, {private}");
+                if public || private {
+                    assert_eq!(check_target_url(v6, "", private), Ok(()), "{v6}");
+                    assert!(own(v6, V4), "{v6} is the target, {private}");
+                }
+            }
+        }
+        for (target, ingress) in [
+            // An ordinary address with the same bits at its end.
+            ("https://[2606:4700::5db8:d822]/hook", V4),
+            (V4, "https://[2606:4700::5db8:d822]/hook"),
+            // Another address, port or path.
+            ("https://[64:ff9b::5db8:d823]/hook", V4),
+            ("https://[2002:5db8:d823::]/hook", V4),
+            ("https://[64:ff9b::5db8:d822]:8443/hook", V4),
+            ("https://[64:ff9b::5db8:d822]/hook2", V4),
+        ] {
+            let got = check_target_url(target, ingress, false);
+            assert_eq!(got, Ok(()), "{target} {ingress}");
+        }
     }
 
     #[test]

@@ -632,6 +632,8 @@ For targets registered over HTTP and adopted targets, and for their validation `
   in canonical form, a name in ASCII or its `xn--` form, a port without leading zeros;
   otherwise the relay is not built, with an error that names the rule (agreed with
   go-monobank-sdk on 2026-12-31). A local address, any port and `http` are allowed in it.
+  An IPv6 address with an IPv4 one in it (NAT64, 6to4, IPv4-mapped) is the same address in
+  another form: it is compared with the ingress as that IPv4 address.
 - The host is resolved on **every** connection (not only at registration) and every
   address must be globally reachable. Refused (IANA special-purpose registries,
   "Globally Reachable = False"): `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`,
