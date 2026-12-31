@@ -397,7 +397,8 @@ pub(crate) fn needed_link<'de, D: Deserializer<'de>>(
 }
 
 /// A link the SDK builds itself or that another call answers: one that cannot be read is
-/// `None`, so it does not cost the caller the id of what was just created.
+/// `None`, so it does not cost the caller the id of what was just created. A repeated `href`
+/// is a decode error.
 pub(crate) fn lenient_link<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> core::result::Result<Option<Href>, D::Error> {
@@ -422,11 +423,11 @@ where
     if is_probing() {
         return Option::<T>::deserialize(deserializer);
     }
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    // A derived struct is read from an array too: `[]` would be an empty one.
-    Ok(value
-        .filter(serde_json::Value::is_object)
-        .and_then(|value| T::deserialize(value).ok()))
+    match Option::<monobank_core::__private::AnyJson>::deserialize(deserializer)? {
+        // A derived struct is read from an array too: `[]` would be an empty one.
+        Some(value) if value.is_object() => value.loosely(),
+        _ => Ok(None),
+    }
 }
 
 /// A link of the API's `_links` (`{"href": "..."}`).

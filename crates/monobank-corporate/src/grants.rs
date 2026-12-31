@@ -2,6 +2,7 @@
 use alloc::collections::BTreeSet;
 use core::fmt;
 
+use monobank_core::__private::AnyJson;
 use monobank_core::{Call, DecodeError, Error, Method, Result, StatusCode};
 use serde::{Deserialize, Deserializer};
 use sha2::{Digest as _, Sha256};
@@ -58,7 +59,7 @@ pub struct GrantsPage {
 #[serde(rename_all = "camelCase")]
 pub struct GrantsAnswer {
     #[serde(deserialize_with = "null_as_default")]
-    grants: Vec<serde_json::Value>,
+    grants: Vec<AnyJson>,
     #[serde(default, deserialize_with = "blank_as_none")]
     next_cursor: Option<GrantCursor>,
 }
@@ -85,17 +86,35 @@ pub(crate) struct GrantsShape {
     next_cursor: Option<GrantCursor>,
 }
 
-/// The rows of a page, each on its own: `Err` with the number of one that is not a
-/// grant, counting from 1.
-fn rows(
-    values: Vec<serde_json::Value>,
-) -> impl Iterator<Item = core::result::Result<GrantInfo, usize>> {
+/// A row of a page that is not a grant.
+pub(crate) struct BadRow {
+    /// Counting from 1.
+    pub(crate) number: usize,
+    /// The error of a repeated field, if that is why. It names the field only.
+    repeated: Option<serde_json::Error>,
+}
+
+impl BadRow {
+    /// Why it is not one, without a value from it.
+    pub(crate) fn why(self) -> serde_json::Error {
+        self.repeated
+            .unwrap_or_else(|| serde::de::Error::custom("a row is not a grant"))
+    }
+}
+
+/// The rows of a page, each on its own.
+fn rows(values: Vec<AnyJson>) -> impl Iterator<Item = core::result::Result<GrantInfo, BadRow>> {
     values.into_iter().enumerate().map(|(index, value)| {
+        let bad = |repeated| BadRow {
+            number: index + 1,
+            repeated,
+        };
         // A struct also reads from a list, field by field.
         if !value.is_object() {
-            return Err(index + 1);
+            return Err(bad(None));
         }
-        GrantInfo::deserialize(value).map_err(|_| index + 1)
+        let row = value.loosely().map_err(|error| bad(Some(error)))?;
+        row.ok_or_else(|| bad(None))
     })
 }
 
@@ -103,15 +122,16 @@ impl TryFrom<GrantsAnswer> for GrantsPage {
     type Error = String;
 
     fn try_from(answer: GrantsAnswer) -> core::result::Result<Self, String> {
-        answer
-            .into_page()
-            .map_err(|number| format!("grant {number} of the page cannot be read"))
+        answer.into_page().map_err(|row| match row.repeated {
+            Some(error) => error.to_string(),
+            None => format!("grant {} of the page cannot be read", row.number),
+        })
     }
 }
 
 impl GrantsAnswer {
-    /// The page, if every row is a grant; the number of the first that is not.
-    pub(crate) fn into_page(self) -> core::result::Result<GrantsPage, usize> {
+    /// The page, if every row is a grant; the first that is not.
+    pub(crate) fn into_page(self) -> core::result::Result<GrantsPage, BadRow> {
         Ok(GrantsPage {
             grants: rows(self.grants).collect::<core::result::Result<_, _>>()?,
             next_cursor: self.next_cursor,
@@ -293,10 +313,9 @@ impl GrantsPager {
         }
         rows(page.grants)
             .map(|row| {
-                row.map_err(|number| {
-                    decode_error("a row is not a grant")
-                        .with_item(number)
-                        .into()
+                row.map_err(|row| {
+                    let number = row.number;
+                    decode_error(row.why()).with_item(number).into()
                 })
             })
             .collect()
@@ -305,15 +324,17 @@ impl GrantsPager {
 
 /// An answer, or a row of one, that the walk cannot use.
 fn walk_error(why: &'static str) -> Error {
-    decode_error(why).with_note(why).into()
+    decode_error(serde::de::Error::custom(why))
+        .with_note(why)
+        .into()
 }
 
-fn decode_error(why: &'static str) -> DecodeError {
+fn decode_error(why: serde_json::Error) -> DecodeError {
     DecodeError::new(
         Method::GET,
         "/personal/corp/grants",
         StatusCode::OK,
-        serde::de::Error::custom(why),
+        why,
         b"",
     )
 }

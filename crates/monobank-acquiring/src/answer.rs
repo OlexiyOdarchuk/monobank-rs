@@ -10,7 +10,8 @@ use core::fmt;
 
 use jiff::Timestamp;
 use monobank_core::__private::{
-    is_probing, leniently, note_missing, note_not_integer, note_not_string, note_unknown_unshown,
+    AnyJson, is_probing, leniently, note_missing, note_not_integer, note_not_string,
+    note_unknown_unshown,
 };
 use monobank_core::{ApiRequest, Call, DecodeError, Method, StatusCode};
 use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Unexpected, Visitor};
@@ -304,10 +305,9 @@ where
     if is_probing() {
         return Option::<T>::deserialize(deserializer);
     }
-    match Option::<Value>::deserialize(deserializer)? {
-        None => Ok(None),
-        Some(Value::String(text)) if monobank_core::is_blank(&text) => Ok(None),
-        Some(value) => T::deserialize(value).map(Some).map_err(D::Error::custom),
+    match Option::<AnyJson>::deserialize(deserializer)? {
+        Some(value) if !value.is_blank() => value.strictly().map(Some),
+        _ => Ok(None),
     }
 }
 
@@ -374,7 +374,8 @@ fn probed_currency<'de, D: Deserializer<'de>>(
 }
 
 /// A field of the type `T`, or `None` for a missing, `null`, blank or unreadable one. Not for
-/// what decides about money: there an unreadable value fails the answer.
+/// what decides about money: there an unreadable value fails the answer. A repeated field in
+/// it does too.
 pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -386,10 +387,10 @@ where
             .ok()
             .flatten());
     }
-    let value = Option::<Value>::deserialize(deserializer)?;
-    Ok(value
-        .filter(|value| !value.as_str().is_some_and(monobank_core::is_blank))
-        .and_then(|value| T::deserialize(value).ok()))
+    match Option::<AnyJson>::deserialize(deserializer)? {
+        Some(value) if !value.is_blank() => value.loosely(),
+        _ => Ok(None),
+    }
 }
 
 /// [`lenient`] for a model inside another (`paymentInfo`): `[]`, which PHP writes for an

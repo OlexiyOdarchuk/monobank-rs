@@ -90,6 +90,13 @@ else it has. Only acquiring's `invoice_status`,
 `sync_payment`, `payment_direct` and `wallet_payment` read an `errCode` beside their data,
 into `err_code`: a failed payment says so why it failed.
 
+If a field that the SDK reads comes twice in one object, also with equal values, the call
+returns `Error::Decode` whose text names the field: it can't be known which value is right.
+`DecodeError::id()` does not return an id that came twice. Fields that the SDK does not read
+and keys in `metadata` may repeat. A repeated `errCode`, `errorCode` or `errorDescription` at
+the top level is a refusal if any of its values is not empty. The exception: a repeated
+`errCode` in the four calls named above is `Error::Decode`.
+
 Such a refusal of a call that creates something does not prove that nothing was made. If the
 bank sent an id beside the code (of an invoice, a payment, a salary registry, an installment
 order), `ApiError::id()` has it: read the state by it before you repeat the call. The SDK

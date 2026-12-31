@@ -9,6 +9,8 @@ use core::fmt;
 use serde::Deserializer as _;
 use serde::de::Visitor;
 
+use crate::any_json::repeated_field;
+
 /// The key that tells deliveries of one webhook from those of another.
 ///
 /// The webhook events of the API crates implement it (personal: `account|id` of the
@@ -46,8 +48,8 @@ pub trait DedupKey {
 
 /// A signed webhook body the SDK cannot read: not JSON, or JSON of another shape.
 ///
-/// `Display` and `Debug` say what kind of mismatch it was and where, never a value
-/// from the body: `serde_json`'s own message quotes the offending value, which may be
+/// `Display` and `Debug` say what kind of mismatch it was and where, or that a key came
+/// twice, never a value from the body: `serde_json`'s own message quotes the offending value, which may be
 /// a name or an IBAN. That message is behind [`serde_error`](Self::serde_error) only,
 /// and not in the error chain.
 pub struct InvalidBody(Reason);
@@ -86,6 +88,9 @@ impl fmt::Display for InvalidBody {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use serde_json::error::Category;
         match &self.0 {
+            Reason::Json(e) if repeated_field(e).is_some() => {
+                write!(f, "the webhook body is not valid: {REPEATED_KEY}")
+            }
             Reason::Json(e) => {
                 let what = match e.classify() {
                     Category::Data => "has another shape than expected",
@@ -228,6 +233,21 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    /// The same reason whether the model reads the key or not.
+    #[test]
+    fn a_key_twice_has_one_reason() {
+        #[derive(Debug, serde::Deserialize)]
+        struct Model {
+            #[serde(rename = "id")]
+            _id: String,
+        }
+        let read = serde_json::from_str::<Model>(r#"{"id":"SECRET","id":"SECRET"}"#);
+        let error = InvalidBody::json(read.unwrap_err());
+        let expected = "the webhook body is not valid: the body has a key twice";
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(InvalidBody::new(REPEATED_KEY).to_string(), expected);
+    }
 
     #[test]
     fn a_repeated_key_is_found_at_any_depth_and_in_any_writing() {

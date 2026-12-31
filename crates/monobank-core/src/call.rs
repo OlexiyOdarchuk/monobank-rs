@@ -11,7 +11,8 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-use crate::error::{ApiError, DecodeError, Error, Result};
+use crate::any_json::{AnyJson, repeated_field};
+use crate::error::{DecodeError, Error, Result, Said};
 use crate::id::is_same_id;
 use crate::request::ApiRequest;
 use crate::wire::{Headers, Method, StatusCode};
@@ -533,9 +534,12 @@ impl Call<Vec<u8>> {
 }
 
 /// Reads the answer to `request` with `parse`, a call's step, unless the body is the bank's
-/// refusal sent with a success status ([`ApiError::is_refusal`]). A model that cannot read a
+/// refusal sent with a success status ([`Said::refuses`]). A model that cannot read a
 /// body with an `errCode` says less than the refusal does, so that is the error then too,
 /// unless the decode error names what the call made ([`DecodeError::id`]).
+///
+/// A field that refuses a success is a decode error if it came twice and says nothing, also
+/// for a model that does not read it.
 pub(crate) fn read_answer<T>(
     request: &ApiRequest,
     data_beside_code: bool,
@@ -545,15 +549,29 @@ pub(crate) fn read_answer<T>(
 ) -> Result<T> {
     let refusal = || Err(Error::Api(request.error(answer, now)));
     // A repeated delete's 404 is read as a success: it says so in the words of an error.
-    if request.expects(answer.status())
-        && ApiError::is_refusal(answer.status(), answer.body(), data_beside_code)
-    {
+    let said = Said::of(answer.status(), answer.body());
+    let expected = request.expects(answer.status());
+    if expected && said.refuses(data_beside_code) {
         return refusal();
+    }
+    if let Some(field) = said.repeated.filter(|_| expected) {
+        let error = DecodeError::new(
+            *request.method(),
+            request.route(),
+            answer.status(),
+            serde::de::Error::duplicate_field(field),
+            answer.body(),
+        );
+        return request.noted(Err(Error::Decode(match request.answer_id {
+            Some(id) => error.with_id_from(id, answer.body()),
+            None => error,
+        })));
     }
     match request.noted(parse(answer, now)) {
         Err(Error::Decode(error))
             if error.id().is_none()
-                && ApiError::is_refusal(answer.status(), answer.body(), false) =>
+                && repeated_field(error.serde_error()).is_none()
+                && said.refuses(false) =>
         {
             refusal()
         }
@@ -604,7 +622,7 @@ pub fn read_json<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result<T> {
 /// object deep, as if the answer had ended there. A text, a list or an object counts once it
 /// is closed; a number, `true`, `false` or `null` only with a comma after it, as more of it may
 /// have been lost. A body that is whole is read as it is; `None` if nothing can be read.
-pub(crate) fn read_start(body: &[u8]) -> Option<serde_json::Value> {
+pub(crate) fn read_start(body: &[u8]) -> Option<AnyJson> {
     if let Ok(value) = read_json(body) {
         return Some(value);
     }
@@ -1241,7 +1259,7 @@ mod tests {
             // Whole already.
             (r#" {"id":12} "#, r#"{"id":12}"#),
         ] {
-            let start: serde_json::Value = serde_json::from_str(start).unwrap();
+            let start: AnyJson = serde_json::from_str(start).unwrap();
             assert_eq!(read_start(body.as_bytes()), Some(start), "{body}");
         }
         for nothing in [

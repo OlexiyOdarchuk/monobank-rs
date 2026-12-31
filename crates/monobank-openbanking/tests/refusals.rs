@@ -64,7 +64,7 @@ fn every_call_tells_a_refusal_from_an_answer() {
         revoke_consent(&consent),
         create_payment(PRODUCT, &order),
         payment_status(PRODUCT, &payment),
-        payment(PRODUCT, &payment),
+        payment(PRODUCT, &payment) => r#"{"paymentId":"pay-1"}"#,
         cancel_payment(PRODUCT, &payment),
         start_payment_authorisation(PRODUCT, &payment, None),
         payment_authorisations(PRODUCT, &payment),

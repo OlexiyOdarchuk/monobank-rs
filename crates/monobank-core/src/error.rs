@@ -6,6 +6,7 @@ use alloc::string::{String, ToString};
 use core::fmt;
 use core::time::Duration;
 
+use crate::any_json::{AnyJson, repeated_field};
 use crate::call::{Answer, read_json, read_start};
 use crate::retry::retry_after;
 use crate::transport_error::TransportError;
@@ -305,11 +306,13 @@ impl From<SignatureError> for Error {
 
 /// The bank's id of what a call made or changed: `field` of `answer`'s top level, or of an
 /// object there (`result.keyId`), if it is there and looks like an id (ASCII letters,
-/// digits, `-`, `_` and `.`, at most 70; a whole number is taken as its digits). It goes into
+/// digits, `-`, `_` and `.`, at most 70; a whole number is taken as its digits). `None` for one
+/// that came twice, as it can't be known which is right. It goes into
 /// the texts of errors, so only for the bank's own ids, never for a credential or personal
 /// data.
-pub(crate) fn bank_id(field: &str, answer: &serde_json::Value) -> Option<String> {
-    let id = match field.split('.').try_fold(answer, |at, key| at.get(key))? {
+pub(crate) fn bank_id(field: &str, answer: &AnyJson) -> Option<String> {
+    let id = field.split('.').try_fold(answer, |at, key| at.once(key))?;
+    let id = match id.plain()? {
         serde_json::Value::String(id) => id.clone(),
         serde_json::Value::Number(id) if id.is_i64() || id.is_u64() => id.to_string(),
         _ => return None,
@@ -335,10 +338,14 @@ impl fmt::Debug for Omitted {
 /// Usually the bank changed its format: log the error and report it as a bug of the
 /// SDK. The call itself went through, so do not repeat a payment.
 ///
+/// A field that the SDK reads and that came twice in one object is such an answer too, also
+/// with equal values: it can't be known which value is right.
+///
 /// `Display` and `Debug` give the call (method and path template), the status, what
-/// kind of mismatch it was and where in the body, never a value from the body but the
-/// bank's own id of what was made ([`id`](Self::id)): `serde_json`'s own message quotes
-/// the offending value, which may be an IBAN or a name. That message is only behind [`serde_error`](Self::serde_error), and the body
+/// kind of mismatch it was (of a repeated field its name) and where in the body, never a
+/// value from the body but the bank's own id of what was made ([`id`](Self::id)):
+/// `serde_json`'s own message quotes the offending value, which may be an IBAN or a name.
+/// That message is only behind [`serde_error`](Self::serde_error), and the body
 /// behind [`body`](Self::body); neither is part of the error chain
 /// (`std::error::Error::source` returns `None`).
 pub struct DecodeError(Box<DecodeErrorInner>);
@@ -499,9 +506,13 @@ impl fmt::Display for DecodeError {
         };
         write!(
             f,
-            "the answer of monobank to {} {} (HTTP {}) {what}",
+            "the answer of monobank to {} {} (HTTP {}) ",
             e.method, e.route, e.status
         )?;
+        match repeated_field(&e.source) {
+            Some(field) => write!(f, "has a repeated field `{}`", Escaped(&field))?,
+            None => f.write_str(what)?,
+        }
         // A refusal by the SDK's own rules has no place in the body.
         if self.line() > 0 {
             write!(f, ", at line {}, column {}", self.line(), self.column())?;
@@ -539,6 +550,7 @@ impl fmt::Debug for DecodeError {
             .field("route", &e.route)
             .field("status", &e.status)
             .field("category", &self.category())
+            .field("repeated_field", &repeated_field(&e.source))
             .field("line", &self.line())
             .field("column", &self.column())
             .field("item", &e.item)
@@ -724,35 +736,15 @@ impl ApiError {
     /// status a call expects only that counts: what else it says is for the call's step to
     /// read.
     ///
+    /// Of a field that came twice any value counts. But where an `errCode` is data, one that
+    /// came twice is a repeated field and no refusal.
+    ///
     /// The one rule for every call: [`Call`](crate::Call) asks it about a body that came
     /// whole, a front-end about one that broke off.
     #[doc(hidden)]
     #[must_use]
     pub fn is_refusal(status: StatusCode, body: &[u8], data_beside_code: bool) -> bool {
-        // What the three names start with.
-        const FIELD: &[u8] = b"\"err";
-        // Nearly every answer ends here: a good one is not parsed twice.
-        if !body.trim_ascii_start().starts_with(b"{")
-            || !body.windows(FIELD.len()).any(|part| part == FIELD)
-        {
-            return false;
-        }
-        read_json::<serde_json::Map<String, serde_json::Value>>(body).is_ok_and(|map| {
-            let told = |key: &str| map.get(key).is_some_and(is_told);
-            let holds_data = |describes: fn(&str) -> bool| {
-                map.iter()
-                    .any(|(key, value)| !describes(key) && holds_data(value))
-            };
-            // The two are empty here, so whatever they hold is no data.
-            let or_empty = |key: &str| REFUSING.contains(&key) || describes_error(key);
-            if status.is_success() {
-                told("errorCode")
-                    || told("errorDescription")
-                    || (told("errCode") && !(data_beside_code && holds_data(or_empty)))
-            } else {
-                told("errCode") && !holds_data(describes_error)
-            }
-        })
+        Said::of(status, body).refuses(data_beside_code)
     }
 
     /// Reads an error answer to `method route`; `path` is the route filled in, without
@@ -1130,6 +1122,63 @@ impl fmt::Debug for ApiError {
 
 impl core::error::Error for ApiError {}
 
+/// What the fields that refuse a success ([`REFUSING`]) say in a body.
+#[derive(Default)]
+pub(crate) struct Said {
+    is_success: bool,
+    /// The `errCode` says something.
+    code: bool,
+    /// The `errorCode` or the `errorDescription` does.
+    other: bool,
+    /// Nothing beside them holds something.
+    alone: bool,
+    /// The `errCode` came twice.
+    code_twice: bool,
+    /// The first of the fields of a success that came twice. Without a refusal it is a
+    /// decode error.
+    pub(crate) repeated: Option<&'static str>,
+}
+
+impl Said {
+    pub(crate) fn of(status: StatusCode, body: &[u8]) -> Self {
+        // What the three names start with.
+        const FIELD: &[u8] = b"\"err";
+        // Nearly every answer ends here: a good one is not parsed twice.
+        if !body.trim_ascii_start().starts_with(b"{")
+            || !body.windows(FIELD.len()).any(|part| part == FIELD)
+        {
+            return Self::default();
+        }
+        let Ok(answer) = read_json::<AnyJson>(body) else {
+            return Self::default();
+        };
+        let is_success = status.is_success();
+        let told = |key: &str| answer.all(key).any(is_told);
+        let twice = |key: &str| answer.all(key).nth(1).is_some();
+        // In a success the two others are empty here, so whatever they hold is no data.
+        let describes = |key: &str| describes_error(key) || (is_success && REFUSING.contains(&key));
+        Self {
+            is_success,
+            code: told("errCode"),
+            other: told("errorCode") || told("errorDescription"),
+            alone: !answer
+                .fields()
+                .iter()
+                .any(|(key, value)| !describes(key) && holds_data(value)),
+            code_twice: twice("errCode"),
+            repeated: REFUSING.into_iter().find(|key| is_success && twice(key)),
+        }
+    }
+
+    /// Whether it is a refusal ([`ApiError::is_refusal`]).
+    pub(crate) fn refuses(&self, data_beside_code: bool) -> bool {
+        if !self.is_success {
+            return self.code && self.alone;
+        }
+        self.other || (self.code && (!data_beside_code || (self.alone && !self.code_twice)))
+    }
+}
+
 /// The fields of the banks' error bodies, whichever format was used.
 #[derive(Default)]
 struct ParsedBody {
@@ -1150,28 +1199,27 @@ impl ParsedBody {
         if body.len() >= MAX_ERROR_READ {
             return Self::default();
         }
-        let Ok(serde_json::Value::Object(map)) = read_json(body) else {
+        let Ok(answer) = read_json::<AnyJson>(body) else {
             return Self::default();
         };
-        let text = |key: &str| map.get(key).and_then(non_empty_str);
-        let odd_field = REFUSING.into_iter().find(|key| {
-            map.get(*key)
-                .is_some_and(|value| is_told(value) && code_text(value).is_none())
-        });
-        let numbered = |key: &str| map.get(key).filter(|v| v.is_number()).and_then(code_text);
-        let first_code = ["errorCode", "errCode"]
+        let text = |key: &str| last(&answer, key).and_then(non_empty_str);
+        let told = |key: &str| last(&answer, key).filter(|value| is_told(value));
+        let odd_field = REFUSING
             .into_iter()
-            .find_map(|key| map.get(key).filter(|value| is_told(value)));
+            .find(|key| told(key).is_some_and(|value| code_text(value).is_none()));
+        let numbered = |key: &str| {
+            last(&answer, key)
+                .filter(|value| value.plain().is_some_and(serde_json::Value::is_number))
+                .and_then(code_text)
+        };
+        let first_code = ["errorCode", "errCode"].into_iter().find_map(told);
         // The first entry that is an object, of the first list that has one: an entry
         // that is not an object carries no message. monobank-openbanking's
         // `client_messages` keeps the same rule, so its first message is this one.
-        let first_message = ["apiClientMessages", "tppMessages"].iter().find_map(|key| {
-            map.get(*key)?
-                .as_array()?
-                .iter()
-                .find_map(serde_json::Value::as_object)
-        });
-        let message_field = |key: &str| first_message.and_then(|m| m.get(key));
+        let first_message = ["apiClientMessages", "tppMessages"]
+            .iter()
+            .find_map(|key| last(&answer, key)?.items().iter().find(|m| m.is_object()));
+        let message_field = |key: &str| first_message.and_then(|m| last(m, key));
         Self {
             description: text("errorDescription")
                 .or_else(|| text("errText"))
@@ -1200,43 +1248,56 @@ fn describes_error(key: &str) -> bool {
     matches!(key, "errCode" | "errText") || trace_id()
 }
 
+/// The value of a field of an error body. If it came more than once, the last that says
+/// something, else the last.
+fn last<'a>(object: &'a AnyJson, key: &str) -> Option<&'a AnyJson> {
+    let told = object.all(key).rfind(|value| is_told(value));
+    told.or_else(|| object.all(key).next_back())
+}
+
 /// Whether `value` holds something: not `null`, an empty text, or a list or an object with
 /// nothing but these in it. A number and a bool say something whatever they are.
-fn holds_data(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Null => false,
-        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => true,
-        serde_json::Value::String(text) => !text.trim().is_empty(),
-        serde_json::Value::Array(items) => items.iter().any(holds_data),
-        serde_json::Value::Object(map) => map.values().any(holds_data),
+fn holds_data(value: &AnyJson) -> bool {
+    match value.plain() {
+        Some(serde_json::Value::Bool(_)) => true,
+        Some(value) => is_filled(value),
+        None => parts(value).any(holds_data),
     }
 }
 
 /// Whether a field that refuses says so: anything but `null`, a blank text, `false`, or a
 /// list or an object with nothing but these in it. A number does whatever it is, 0 too.
-fn is_told(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Null => false,
-        serde_json::Value::Bool(told) => *told,
-        serde_json::Value::Number(_) => true,
-        serde_json::Value::String(text) => !text.trim().is_empty(),
-        serde_json::Value::Array(items) => items.iter().any(is_told),
-        serde_json::Value::Object(map) => map.values().any(is_told),
+fn is_told(value: &AnyJson) -> bool {
+    match value.plain() {
+        Some(serde_json::Value::Bool(told)) => *told,
+        Some(value) => is_filled(value),
+        None => parts(value).any(is_told),
     }
+}
+
+/// Whether it is a number, or a text that is not blank.
+fn is_filled(value: &serde_json::Value) -> bool {
+    value.is_number() || value.as_str().is_some_and(|text| !text.trim().is_empty())
+}
+
+/// What a list or an object has in it.
+fn parts(value: &AnyJson) -> impl Iterator<Item = &AnyJson> {
+    let fields = value.fields().iter().map(|(_, value)| value);
+    value.items().iter().chain(fields)
 }
 
 /// The code of an answer that was not read as a refusal, with its field: the first of the two
 /// that is not empty, if it is a text or a number.
-pub(crate) fn told_code(answer: &serde_json::Value) -> Option<(&'static str, String)> {
+pub(crate) fn told_code(answer: &AnyJson) -> Option<(&'static str, String)> {
     let (field, code) = ["errorCode", "errCode"]
         .into_iter()
-        .find_map(|key| Some((key, answer.get(key).filter(|value| is_told(value))?)))?;
+        .find_map(|key| Some((key, last(answer, key).filter(|value| is_told(value))?)))?;
     Some((field, code_text(code)?))
 }
 
 /// The string, whole: [`ParsedBody::parse`] cuts the description and the code each its
 /// own way, before copying them.
-fn non_empty_str(value: &serde_json::Value) -> Option<&str> {
+fn non_empty_str(value: &AnyJson) -> Option<&str> {
     value.as_str().filter(|s| !s.trim().is_empty())
 }
 
@@ -1263,10 +1324,10 @@ fn cut_chars(s: &str, max: usize) -> &str {
 
 /// A string, or a number written as text: acquiring documents codes such as `1001`
 /// and does not promise they come quoted.
-fn code_text(value: &serde_json::Value) -> Option<String> {
-    let text: Cow<'_, str> = match value {
+fn code_text(value: &AnyJson) -> Option<String> {
+    let text: Cow<'_, str> = match value.plain()? {
         serde_json::Value::Number(n) => n.to_string().into(),
-        other => non_empty_str(other)?.into(),
+        _ => non_empty_str(value)?.into(),
     };
     Some(cut_code(&text))
 }
@@ -2289,6 +2350,47 @@ mod tests {
         }
         let e = api_error(200, &[], r#"{"errorDescription":5}"#);
         assert_eq!(e.description(), Some("5"));
+    }
+
+    /// Of a code that came twice the last that says something, whatever the order.
+    #[test]
+    fn a_repeated_code_is_its_last_that_is_not_blank() {
+        for (body, code) in [
+            (r#"{"errCode":"","errCode":"B"}"#, "B"),
+            (r#"{"errCode":"B","errCode":""}"#, "B"),
+            (r#"{"errCode":"B","errCode":null}"#, "B"),
+            (r#"{"errCode":"A","errCode":"B"}"#, "B"),
+            (r#"{"errCode":"B","errCode":"B","errorCode":" "}"#, "B"),
+            (r#"{"errCode":"A","errorCode":"B","errorCode":""}"#, "B"),
+        ] {
+            assert_eq!(api_error(200, &[], body).code(), Some(code), "{body}");
+            assert!(
+                ApiError::is_refusal(StatusCode::OK, body.as_bytes(), false),
+                "{body}"
+            );
+        }
+        for blank in [
+            r#""errCode":"","errCode":null"#,
+            r#""errorCode":" ","errorCode":"""#,
+        ] {
+            let body = format!("{{{blank}}}");
+            assert!(!ApiError::is_refusal(
+                StatusCode::OK,
+                body.as_bytes(),
+                false
+            ));
+            assert!(Said::of(StatusCode::OK, body.as_bytes()).repeated.is_some());
+        }
+    }
+
+    #[test]
+    fn an_id_that_came_twice_is_not_given() {
+        let id = |field: &str, body: &str| bank_id(field, &serde_json::from_str(body).unwrap());
+        assert_eq!(id("id", r#"{"id":"a","x":1,"x":1}"#).as_deref(), Some("a"));
+        assert_eq!(id("id", r#"{"id":"a","id":"a"}"#), None);
+        assert_eq!(id("r.id", r#"{"r":{"id":"a"}}"#).as_deref(), Some("a"));
+        assert_eq!(id("r.id", r#"{"r":{"id":"a","id":"b"}}"#), None);
+        assert_eq!(id("r.id", r#"{"r":{"id":"a"},"r":{}}"#), None);
     }
 
     #[test]

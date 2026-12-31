@@ -209,23 +209,36 @@ fn public_calls(text: &str) -> Vec<String> {
 }
 
 /// Checks each pure call of a crate against a refusal sent with a success status
-/// ([`__takes_a_refusal_for`](crate::report::__takes_a_refusal_for)), and that the table
-/// has every call the crate's source has. The first argument is the crate's `calls` module.
+/// ([`__takes_a_refusal_for`](crate::report::__takes_a_refusal_for)) and against answers with
+/// a repeated field ([`__repeats_missed`](crate::report::__repeats_missed)), and that the
+/// table has every call the crate's source has. The first argument is the crate's `calls`
+/// module. After `=>` stand the values the call needs in its answer, as a JSON object.
 ///
 /// ```ignore
 /// monobank_core::__every_call_refuses!(calls;
 ///     settings(),
 ///     client_info(&RequestId::new("r")),
+///     order_state(&OrderId::new("o")) => r#"{"order_id":"o"}"#,
 /// );
 /// ```
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __every_call_refuses {
-    ($calls:ident; $($name:ident($($arg:expr),* $(,)?)),* $(,)?) => {{
+    ($calls:ident; $($name:ident($($arg:expr),* $(,)?) $(=> $own:literal)?),* $(,)?) => {{
         let table = [$((
             ::core::stringify!($name),
             $crate::report::__takes_a_refusal_for($calls::$name($($arg),*)),
         )),*];
+        let repeats: ::std::vec::Vec<(&str, ::std::vec::Vec<::std::string::String>)> = [$((
+            ::core::stringify!($name),
+            $crate::report::__repeats_missed(
+                || $calls::$name($($arg),*),
+                [$($own,)? "{}"].first().copied().unwrap_or("{}"),
+            ),
+        )),*]
+        .into_iter()
+        .filter(|(_, missed)| !missed.is_empty())
+        .collect();
         let src = ::std::path::Path::new(::core::env!("CARGO_MANIFEST_DIR")).join("src");
         let calls = $crate::report::__calls_in(&src);
         ::std::assert!(!calls.is_empty(), "no calls found in {}", src.display());
@@ -242,6 +255,7 @@ macro_rules! __every_call_refuses {
             misread.is_empty(),
             "a refusal was not taken for one (is `Call::with_code_in_data` right there?): {misread:#?}"
         );
+        ::std::assert!(repeats.is_empty(), "repeated fields: {repeats:#?}");
     }};
 }
 
@@ -390,6 +404,116 @@ fn walk<T: DeserializeOwned>() -> (
     })
 }
 
+/// An answer made for a model, with every field it reads.
+pub(crate) struct Sample {
+    pub(crate) answer: super::tree::Node,
+    /// The fields the model reads at each place of it.
+    pub(crate) schema: HashMap<String, super::probe::Schema>,
+    /// The fields for which no value was found (`Owner.field`).
+    pub(crate) gaps: Vec<String>,
+}
+
+thread_local! {
+    /// The JSON text of what the explorer has offered in this pass.
+    static OFFERED: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The place it is at, and what the model reads at each place it has been to. Not from
+    /// a report's probe: that one ends at a value a model refuses.
+    static PLACES: RefCell<(String, HashMap<String, super::probe::Schema>)> =
+        RefCell::default();
+}
+
+fn offer(json: &str) {
+    OFFERED.with(|text| text.borrow_mut().push_str(json));
+}
+
+fn offer_text(value: &str) {
+    offer(&serde_json::Value::from(value).to_string());
+}
+
+/// Runs `f` one `step` deeper.
+fn inside<R>(step: core::fmt::Arguments<'_>, f: impl FnOnce() -> R) -> R {
+    let outside = PLACES.with(|places| {
+        let place = &mut places.borrow_mut().0;
+        let len = place.len();
+        place.push_str(&step.to_string());
+        len
+    });
+    let out = f();
+    PLACES.with(|places| places.borrow_mut().0.truncate(outside));
+    out
+}
+
+fn learn(schema: super::probe::Schema) {
+    PLACES.with(|places| {
+        let (place, learned) = &mut *places.borrow_mut();
+        learned.insert(place.clone(), schema);
+    });
+}
+
+/// A comma, unless the list or the object has just begun.
+fn offer_next() {
+    OFFERED.with(|text| {
+        let mut text = text.borrow_mut();
+        if !text.ends_with(['[', '{']) {
+            text.push(',');
+        }
+    });
+}
+
+/// An answer that `T` reads, made of the values the explorer offers it. The model is read as
+/// a report's probe reads it, so that lenient decoders show what is inside their fields.
+pub(crate) fn sample<T: DeserializeOwned>() -> Option<Sample> {
+    with(|walk| *walk = Walk::default());
+    let candidates = STRINGS.len().max(INTEGERS.len());
+    let mut made = None;
+    for pass in 0..MAX_PASSES {
+        with(|walk| {
+            walk.pass = pass;
+            walk.failed_at = None;
+        });
+        OFFERED.with(|text| text.borrow_mut().clear());
+        PLACES.take();
+        let read = super::probe::while_probing(|| T::deserialize(Explorer::default())).is_ok();
+        let refused = with(|walk| {
+            let failed = walk.failed_at.take()?;
+            let tried = walk.tries.entry(failed).or_default();
+            *tried += 1;
+            if *tried >= candidates {
+                walk.skip.insert(failed);
+            }
+            Some(())
+        });
+        if refused.is_none() {
+            made = read.then(|| OFFERED.with(|text| text.borrow().clone()));
+            break;
+        }
+    }
+    let skipped = with(std::mem::take).skip;
+    let (_, schema) = PLACES.take();
+    let Some(made) = made else {
+        // A model that needs a value the explorer has not (a public key): every value is
+        // for the test to give.
+        let super::probe::Schema::Struct(fields) = schema.get("")? else {
+            return None;
+        };
+        let nothing = |field: &&str| ((*field).to_owned(), super::tree::Node::Null);
+        return Some(Sample {
+            answer: super::tree::Node::Object(fields.iter().map(nothing).collect()),
+            schema,
+            gaps: Vec::new(),
+        });
+    };
+    let answer = super::tree::Node::read(made.as_bytes())?;
+    Some(Sample {
+        answer,
+        schema,
+        gaps: skipped
+            .into_iter()
+            .map(|(owner, field)| format!("{owner}.{field}"))
+            .collect(),
+    })
+}
+
 #[derive(Debug)]
 enum Error {
     /// A leaf refused the value it was offered: the next pass offers another.
@@ -444,26 +568,33 @@ impl<'de> de::Deserializer<'de> for Explorer {
     type Error = Error;
 
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        visitor.visit_bool(self.attempt % 2 == 1)
+        let value = self.attempt % 2 == 1;
+        offer(if value { "true" } else { "false" });
+        visitor.visit_bool(value)
     }
 
     fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        offer(&self.integer().to_string());
         visitor.visit_i64(i64::try_from(self.integer()).unwrap_or(0))
     }
 
     fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        offer(&self.integer().to_string());
         visitor.visit_u64(self.integer())
     }
 
     fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        offer(&self.integer().to_string());
         visitor.visit_u64(self.integer())
     }
 
     fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        offer_text(self.string());
         visitor.visit_str(self.string())
     }
 
     fn deserialize_bytes<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        offer_text(self.string());
         visitor.visit_bytes(self.string().as_bytes())
     }
 
@@ -471,10 +602,19 @@ impl<'de> de::Deserializer<'de> for Explorer {
         // A model that takes any JSON (an untagged enum, a raw value): another JSON type,
         // then the other strings, each time it refuses.
         match self.attempt {
-            1 => visitor.visit_u64(0),
-            2 => visitor.visit_bool(false),
-            3 => visitor.visit_unit(),
-            _ => visitor.visit_str(self.string()),
+            1 => {
+                offer("0");
+                visitor.visit_u64(0)
+            }
+            2 => {
+                offer("false");
+                visitor.visit_bool(false)
+            }
+            3 => {
+                offer("null");
+                visitor.visit_unit()
+            }
+            _ => self.deserialize_str(visitor),
         }
     }
 
@@ -529,11 +669,13 @@ impl<'de> de::Deserializer<'de> for Explorer {
     }
 
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        offer("null");
         visitor.visit_unit()
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         if self.depth >= MAX_DEPTH {
+            offer("null");
             visitor.visit_none()
         } else {
             visitor.visit_some(self)
@@ -541,6 +683,7 @@ impl<'de> de::Deserializer<'de> for Explorer {
     }
 
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        offer("null");
         visitor.visit_unit()
     }
 
@@ -549,7 +692,7 @@ impl<'de> de::Deserializer<'de> for Explorer {
         _: &'static str,
         visitor: V,
     ) -> Result<V::Value, Error> {
-        visitor.visit_unit()
+        self.deserialize_unit(visitor)
     }
 
     fn deserialize_newtype_struct<V: Visitor<'de>>(
@@ -559,6 +702,7 @@ impl<'de> de::Deserializer<'de> for Explorer {
     ) -> Result<V::Value, Error> {
         if name == RAW_VALUE {
             let text = RAW_TEXTS.get(self.attempt).copied().unwrap_or("0");
+            offer(text);
             return visitor.visit_map(de::value::MapDeserializer::new(std::iter::once((
                 RAW_VALUE, text,
             ))));
@@ -567,17 +711,23 @@ impl<'de> de::Deserializer<'de> for Explorer {
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        visitor.visit_seq(Items {
+        offer("[");
+        let read = visitor.visit_seq(Items {
             left: usize::from(self.depth < MAX_DEPTH),
             item: self.deeper(),
-        })
+        });
+        offer("]");
+        read
     }
 
     fn deserialize_tuple<V: Visitor<'de>>(self, len: usize, visitor: V) -> Result<V::Value, Error> {
-        visitor.visit_seq(Items {
+        offer("[");
+        let read = visitor.visit_seq(Items {
             left: len,
             item: self.deeper(),
-        })
+        });
+        offer("]");
+        read
     }
 
     fn deserialize_tuple_struct<V: Visitor<'de>>(
@@ -591,13 +741,17 @@ impl<'de> de::Deserializer<'de> for Explorer {
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         // A map's keys are data: one entry, its value walked.
-        visitor.visit_map(Fields {
+        learn(super::probe::Schema::Map);
+        offer("{");
+        let read = visitor.visit_map(Fields {
             owner: "",
             fields: &[],
             at: usize::from(self.depth >= MAX_DEPTH),
             map_entry: true,
             value: self.deeper(),
-        })
+        });
+        offer("}");
+        read
     }
 
     fn deserialize_struct<V: Visitor<'de>>(
@@ -610,13 +764,17 @@ impl<'de> de::Deserializer<'de> for Explorer {
             return Err(Error::Stop);
         }
         with(|walk| walk.names.extend(fields.iter().copied()));
-        visitor.visit_map(Fields {
+        learn(super::probe::Schema::Struct(fields));
+        offer("{");
+        let read = visitor.visit_map(Fields {
             owner: name,
             fields,
             at: 0,
             map_entry: false,
             value: self.deeper(),
-        })
+        });
+        offer("}");
+        read
     }
 
     fn deserialize_enum<V: Visitor<'de>>(
@@ -631,6 +789,8 @@ impl<'de> de::Deserializer<'de> for Explorer {
             .get(pass % variants.len().max(1))
             .copied()
             .ok_or(Error::Stop)?;
+        // The models have only enums of plain names.
+        offer_text(variant);
         visitor.visit_enum(Variant {
             name: variant,
             value: self.deeper(),
@@ -654,7 +814,8 @@ impl<'de> de::SeqAccess<'de> for Items {
             return Ok(None);
         }
         self.left -= 1;
-        seed.deserialize(self.item).map(Some)
+        offer_next();
+        inside(format_args!("[]"), || seed.deserialize(self.item).map(Some))
     }
 }
 
@@ -678,7 +839,9 @@ impl<'de> de::MapAccess<'de> for Fields {
                 return Ok(None);
             }
             self.at = 1;
-            return seed.deserialize(Explorer::default()).map(Some);
+            let key = seed.deserialize(Explorer::default()).map(Some);
+            offer(":");
+            return key;
         }
         loop {
             let Some(field) = self.fields.get(self.at).copied() else {
@@ -687,6 +850,9 @@ impl<'de> de::MapAccess<'de> for Fields {
             self.at += 1;
             let skipped = with(|walk| walk.skip.contains(&(self.owner, field)));
             if !skipped {
+                offer_next();
+                offer_text(field);
+                offer(":");
                 return seed.deserialize(field.into_deserializer()).map(Some);
             }
         }
@@ -694,7 +860,7 @@ impl<'de> de::MapAccess<'de> for Fields {
 
     fn next_value_seed<S: DeserializeSeed<'de>>(&mut self, seed: S) -> Result<S::Value, Error> {
         if self.map_entry {
-            return seed.deserialize(self.value);
+            return inside(format_args!("{{}}"), || seed.deserialize(self.value));
         }
         let at = self
             .at
@@ -704,9 +870,12 @@ impl<'de> de::MapAccess<'de> for Fields {
         let attempt = at.map_or(0, |at| {
             with(|walk| walk.tries.get(&at).copied().unwrap_or(0))
         });
-        let value = seed.deserialize(Explorer {
-            attempt,
-            ..self.value
+        let field = at.map_or("", |(_, field)| field);
+        let value = inside(format_args!(".{field}"), || {
+            seed.deserialize(Explorer {
+                attempt,
+                ..self.value
+            })
         });
         if let (Err(Error::Refused), Some(at)) = (&value, at) {
             // The innermost refusal is set first; the ones it causes outside keep it.

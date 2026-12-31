@@ -713,12 +713,13 @@ fn read_grants_answer(answer: &Answer<'_>) -> Result<GrantsAnswer> {
 /// The answer of `GET /personal/corp/grants` as one page: a row that is not a grant
 /// fails it, and the error names the row.
 fn read_grants_page(answer: &Answer<'_>) -> Result<GrantsPage> {
-    read_grants_answer(answer)?.into_page().map_err(|number| {
+    read_grants_answer(answer)?.into_page().map_err(|row| {
+        let number = row.number;
         DecodeError::new(
             Method::GET,
             GRANTS,
             answer.status(),
-            serde::de::Error::custom("a row is not a grant"),
+            row.why(),
             answer.body(),
         )
         .with_item(number)
