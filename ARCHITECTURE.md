@@ -706,7 +706,8 @@ with `totalPages: 0` does, whatever its `currentPage`, and a 0 beside rows count
 `currentPage` must be the page asked for, counted from 1, or from 0 if the first page says
 one less. One exception: when `totalPages` is less than the page asked for (the list got
 shorter, or the walk started beyond it) and the answer is the last page, its new rows are
-given and the walk ends. The walk ends with `Error::Decode` after rows without any known
+given and the walk ends; rows on any other page past the end are an error, as the pages after
+them would be lost silently, and an empty page there is the end. The walk ends with `Error::Decode` after rows without any known
 `totalPages`, another `currentPage`, and, while more pages are promised, three empty pages in
 a row, three times the same page without a `currentPage` (with one, equal charges are other
 charges), or ten pages in a row without a row not given before, which the caller could not

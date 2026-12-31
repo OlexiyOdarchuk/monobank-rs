@@ -125,9 +125,9 @@ impl<R: PageRow> PageWalk<R> {
         self.total = reported.filter(|&total| total > 0).or(self.total);
         let current = pagination.and_then(|p| p.current_page);
         if let Some(current) = current
-            && !self.is_answer_to(page, current)
+            && !self.is_answer_to(page, current, rows.is_empty())
         {
-            return Err(self.unexpected("another page than the one asked for"));
+            return Err(self.unexpected("currentPage and totalPages do not fit the page asked for"));
         }
         let Some(total) = self.total else {
             if rows.is_empty() {
@@ -175,15 +175,22 @@ impl<R: PageRow> PageWalk<R> {
                     "pages in a row without a new row while totalPages says there are more",
                 ));
             }
-            self.next = page.checked_add(1);
+            let next = page.checked_add(1);
+            if next.is_none() {
+                return Err(
+                    self.unexpected("no page number is left while totalPages says there are more")
+                );
+            }
+            self.next = next;
         }
         Ok(new)
     }
 
     /// Whether `current`, the number the bank gives its answer, is the page `asked` for, or
     /// the last page of a list that ends before it (it got shorter, or the walk started
-    /// beyond it).
-    fn is_answer_to(&mut self, asked: u32, current: u64) -> bool {
+    /// beyond it). Rows on any other page past the end contradict `totalPages`: pages after
+    /// them would be lost silently.
+    fn is_answer_to(&mut self, asked: u32, current: u64, empty: bool) -> bool {
         let asked = u64::from(asked);
         let is_last = |total: u64, offset: u64| current.checked_add(offset) == Some(total);
         if let Some(total) = self.total.filter(|&total| total < asked) {
@@ -192,8 +199,8 @@ impl<R: PageRow> PageWalk<R> {
                 // How the bank counts is not known yet.
                 None => is_last(total, 0) || is_last(total, 1),
             };
-            if last {
-                return true;
+            if last || !empty {
+                return last;
             }
         }
         // Pages are asked for from 1; an answer that counts them from 0 says one less.
@@ -492,6 +499,47 @@ mod tests {
         // The page asked for is on the list: another one is an error.
         let other = vec![numbered(&["a"], Some(1), 3)];
         assert_eq!(walk(3, other), (vec![], true, vec![3]));
+    }
+
+    /// The page asked for is past the end by `totalPages`, and its rows say it is not: what
+    /// comes after it is not known.
+    #[test]
+    fn rows_past_the_last_page_are_an_error() {
+        for base in [1, 0] {
+            let after_first = |second| walk(1, vec![numbered(&["a"], Some(base), 5), second]);
+            let rows = numbered(&["b"], Some(base + 1), 1);
+            assert_eq!(after_first(rows), (ids(&["a"]), true, vec![1, 2]), "{base}");
+            // An empty one is past the end.
+            let empty = numbered(&[], Some(base + 1), 1);
+            assert_eq!(
+                after_first(empty),
+                (ids(&["a"]), false, vec![1, 2]),
+                "{base}"
+            );
+        }
+        // The first answer, too.
+        let rows = vec![numbered(&["a"], Some(5), 2)];
+        assert_eq!(walk(5, rows), (vec![], true, vec![5]));
+        let empty = vec![numbered(&[], Some(5), 2)];
+        assert_eq!(walk(5, empty), (vec![], false, vec![5]));
+    }
+
+    #[test]
+    fn no_page_number_is_left_after_the_largest() {
+        let first = u32::MAX;
+        let more = vec![page(&["a"], Some(u64::from(first) + 1))];
+        assert_eq!(walk(first, more), (vec![], true, vec![first]));
+        let last = vec![page(&["a"], Some(u64::from(first)))];
+        assert_eq!(walk(first, last), (ids(&["a"]), false, vec![first]));
+    }
+
+    #[test]
+    fn the_same_page_counts_past_an_empty_one_and_not_at_the_end() {
+        let last = (0..3).map(|_| page(&["a"], Some(3))).collect();
+        assert_eq!(walk(1, last), (ids(&["a"]), false, vec![1, 2, 3]));
+        let a = || page(&["a"], Some(100));
+        let pages = vec![a(), a(), page(&[], Some(100)), a()];
+        assert_eq!(walk(1, pages), (ids(&["a"]), true, vec![1, 2, 3, 4]));
     }
 
     #[test]
