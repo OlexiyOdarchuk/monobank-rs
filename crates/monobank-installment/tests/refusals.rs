@@ -11,8 +11,23 @@ use monobank_installment::order::{
 };
 use monobank_installment::qr::QrCartRequest;
 use monobank_installment::{
-    Currency, Money, OrderId, Phone, QrId, StoreOrderId, StoreReturnId, calls,
+    Currency, Money, OrderId, Phone, QrId, Result, StoreOrderId, StoreReturnId,
 };
+
+/// The calls; the one that gives rows fails here with its first row that can't be read.
+mod calls {
+    use monobank_core::Call;
+    use monobank_installment::report::ReportOrder;
+
+    pub(super) use monobank_installment::calls::*;
+
+    pub(super) fn daily_report_rows(
+        day: jiff::civil::Date,
+    ) -> super::Result<Call<Vec<ReportOrder>>> {
+        let call = monobank_installment::calls::daily_report_rows(day)?;
+        Ok(call.and_then(|rows| rows.into_iter().collect()))
+    }
+}
 
 #[test]
 fn every_call_tells_a_refusal_from_an_answer() {

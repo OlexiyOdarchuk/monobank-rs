@@ -533,7 +533,7 @@ quotes the offending value (an IBAN, a name), so it is only behind
 that failed a list (`RowError`, below), if one did.
 
 `RowError` says which row of a list cannot be read and why, and nothing of what is in it: the
-row's number (from 1), the list (a dotted path, `None` when the whole answer is the list), the
+row's number (from 1), the list (its field, `None` when the whole answer is the list), the
 route, `kind()` (`NotAnObject`, `MissingField`, `RepeatedField`, `Unreadable`), the field (a
 dotted path, only of names that the model has) and, in acquiring, the bank's id of the row
 (`invoiceId`, `rrn` or `subscriptionId`, by the rules of `DecodeError::id`). For the walks it

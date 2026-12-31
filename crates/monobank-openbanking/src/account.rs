@@ -819,7 +819,7 @@ impl TransactionsPager {
         } = page.transactions.unwrap_or_default();
         let (lost_pending, lost_booked): (Vec<_>, Vec<_>) = lost
             .into_iter()
-            .partition(|row| row.list() == Some(PENDING));
+            .partition(|row| row.list() == Some("pending"));
         in_place(booked, lost_booked)
             .chain(in_place(pending, lost_pending))
             .map(|row| row.map_err(Error::from))
@@ -970,7 +970,7 @@ mod tests {
             r#"{"transactionId":"x","transactionAmount":{"amount":"1.00","amount":"2.00","currency":"UAH"}}"#,
         ] {
             let body = format!(
-                r#"{{"account":{{}},"transactions":{{"pending":[{bad},{}],"booked":[{},{bad},{},{bad}],
+                r#"{{"account":{{}},"transactions":{{"pending":[{},{bad}],"booked":[{bad},{},{},{bad}],
                 "_links":{{"next":{{"href":"/x?pageId=p2"}}}}}}}}"#,
                 good("p"),
                 good("a"),
@@ -981,12 +981,12 @@ mod tests {
             let mut pager = pager(None);
             let page = pager.next_call().unwrap().unwrap().finish(&answer, None);
             let rows = pager.take(page.unwrap());
-            assert_eq!(row_ids(&rows), ["a", "!2", "b", "!4", "!1", "p"], "{bad}");
+            assert_eq!(row_ids(&rows), ["!1", "a", "b", "!4", "p", "!2"], "{bad}");
             let list = |at: usize| match &rows[at] {
                 Err(Error::Row(row)) => row.list(),
                 _ => None,
             };
-            assert_eq!((list(1), list(4)), (Some(BOOKED), Some(PENDING)));
+            assert_eq!((list(0), list(5)), (Some("booked"), Some("pending")));
             // The bank gives the same page and cursor again: the end, with the reason.
             let page = pager.next_call().unwrap().unwrap().finish(&answer, None);
             assert_eq!(pager.take(page.unwrap()).len(), 6);
@@ -1002,7 +1002,7 @@ mod tests {
             let Err(Error::Decode(error)) = page.unwrap().finish(&answer, None) else {
                 panic!("{bad}");
             };
-            assert_eq!(error.row().map(|row| row.number()), Some(2));
+            assert_eq!(error.row().map(|row| row.number()), Some(1));
         }
     }
 
