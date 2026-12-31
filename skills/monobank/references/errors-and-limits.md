@@ -15,6 +15,7 @@ arm. Printing it is safe (no token, body, query string or personal data).
 | `RateLimiter`, `Deduper` | Your own limiter or deduper failed | See its error |
 | `PageOverflow` | 500+ statement rows in one second | See `personal.md` |
 | `MissingData` | A readable answer without the call's data (`mono_id` for an access without permission `d`) | Use the call that fits the access |
+| `StateFileInUse` | Another process or receiver uses the relay's `RelayApi::state_file` | Stop it first; `ReceiverBuilder::build_async` waits up to 30 s |
 
 `ApiError`: branch on `status()` and `code()`, not on `description()` (the bank's text, often
 Ukrainian). Helpers: `is_unauthorized`, `is_forbidden`, `is_not_found`, `is_rate_limited` (429 or

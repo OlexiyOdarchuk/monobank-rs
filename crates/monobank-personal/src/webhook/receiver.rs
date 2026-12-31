@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::panic::AssertUnwindSafe;
+use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,8 +27,8 @@ use monobank_core::{Error, InvalidRequest, Result, SignatureError};
 use super::event::{StatementEvent, WebhookEvent, parse};
 use super::payment::is_payment;
 use super::relay::{
-    Accounts, DEFAULT_MAX_EVENT_AGE, Filter, OwnerAccounts, RawEvent, Relay, RelayApi, Rule,
-    Sender, Source, SourceClient, Target, TargetUrl, event_time,
+    Accounts, CheckedApi, DEFAULT_MAX_EVENT_AGE, Filter, OwnerAccounts, Patience, RawEvent, Relay,
+    RelayApi, Rule, Sender, Source, SourceClient, StateLock, Target, TargetUrl, event_time,
 };
 use super::unparsed::UnparsedEvent;
 use super::verify::XSign;
@@ -1496,7 +1497,8 @@ impl ReceiverBuilder {
     }
 
     /// Makes the receiver. Does no network I/O: the key is fetched by the first
-    /// delivery. With a [`RelayApi::state_file`], reads that file.
+    /// delivery. With a [`RelayApi::state_file`], takes that file's lock and reads it; if
+    /// another relay has it, fails at once ([`build_async`](Self::build_async) waits).
     ///
     /// # Errors
     ///
@@ -1524,13 +1526,72 @@ impl ReceiverBuilder {
     ///   an absolute URL, an admin secret under 32 characters or in the form of a relay
     ///   key, an account-token check with no way to know the account's `clientId`, a
     ///   trusted proxy that is not an address or network, `max_keys` of 0, or a state
-    ///   file that cannot be read (the message says why, never the path).
+    ///   file that cannot be read, or its lock file opened (the message says why, never
+    ///   the path).
     ///
+    /// [`Error::StateFileInUse`](monobank_core::Error::StateFileInUse) while another relay,
+    /// in another process or in this one, uses the state file,
     /// [`Error::InsecureUrl`](monobank_core::Error::InsecureUrl) for a target or relay
     /// source with plain `http` to another machine, and
     /// [`Error::Transport`](monobank_core::Error::Transport) if the HTTP client of the
     /// relay could not be built (the TLS library did not start).
-    pub fn build(mut self) -> Result<Receiver> {
+    pub fn build(self) -> Result<Receiver> {
+        let prepared = self.prepare()?;
+        let lock = match &prepared.api {
+            Some(api) => api.take_state_file()?,
+            None => None,
+        };
+        prepared.finish(lock)
+    }
+
+    /// As [`build`](Self::build), but while another relay uses the
+    /// [state file](RelayApi::state_file), waits for it to stop, up to 30 seconds: for a
+    /// restart where the new process starts before the old one has stopped. Without a
+    /// state file, or with a free one, it does not wait.
+    ///
+    /// The options are checked before the wait, and the file is read after it, so
+    /// everything the other relay saved is there. A `warn` event says that the wait began
+    /// and an `info` event that it ended. Dropping the future leaves the file free. The
+    /// wait needs a tokio runtime with time enabled; outside a runtime this is `build`.
+    ///
+    /// ```
+    /// use monobank_personal::webhook::Receiver;
+    /// use monobank_personal::webhook::relay::RelayApi;
+    ///
+    /// # async fn run() -> monobank_personal::Result<()> {
+    /// let receiver = Receiver::builder()
+    ///     .relay_any_account()
+    ///     .relay_api(
+    ///         RelayApi::new("https://relay.example/mono/hook")
+    ///             .state_file("/var/lib/relay/state.json"),
+    ///     )
+    ///     .build_async()
+    ///     .await?;
+    /// # let _ = receiver;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Those of [`build`](Self::build);
+    /// [`Error::StateFileInUse`](monobank_core::Error::StateFileInUse) only after the wait.
+    pub async fn build_async(self) -> Result<Receiver> {
+        self.build_within(Patience::DEFAULT).await
+    }
+
+    pub(crate) async fn build_within(self, patience: Patience) -> Result<Receiver> {
+        let prepared = self.prepare()?;
+        let file = prepared.api.as_ref().and_then(CheckedApi::state_file);
+        let lock = match file.map(Path::to_owned) {
+            Some(file) => Some(CheckedApi::wait_for(&file, patience).await?),
+            None => None,
+        };
+        prepared.finish(lock)
+    }
+
+    /// All of `build` that does not touch the state file.
+    fn prepare(mut self) -> Result<Prepared> {
         check_lease(self.lease)?;
         if let Some(accounts) = &self.accounts {
             if accounts.is_empty() {
@@ -1600,15 +1661,43 @@ impl ReceiverBuilder {
         let api = self
             .relay_api
             .take()
-            .map(|api| api.build(owner, relay.statics()))
+            .map(|api| api.check(owner, relay.statics().len()))
             .transpose()?;
-        let relay = relay.with_accounts(accounts).with_api(api);
+        let relay = relay.with_accounts(accounts);
         let source = self
             .source
             .take()
             .map(Source::into_registration)
             .transpose()?;
-        Ok(Receiver::from_builder(self, relay, source))
+        Ok(Prepared {
+            builder: self,
+            relay,
+            api,
+            source,
+        })
+    }
+}
+
+/// A builder whose options are right; the relay's state file is not read yet.
+struct Prepared {
+    builder: ReceiverBuilder,
+    relay: Relay,
+    api: Option<CheckedApi>,
+    source: Option<SourceClient>,
+}
+
+impl Prepared {
+    /// `lock`: that of the state file, if there is one.
+    fn finish(self, lock: Option<StateLock>) -> Result<Receiver> {
+        let api = self
+            .api
+            .map(|api| api.finish(self.relay.statics(), lock))
+            .transpose()?;
+        Ok(Receiver::from_builder(
+            self.builder,
+            self.relay.with_api(api),
+            self.source,
+        ))
     }
 }
 

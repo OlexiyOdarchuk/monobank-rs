@@ -37,6 +37,7 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `RateLimiter`, `Deduper` | Your own limiter or webhook deduper failed (its store is down). | See its error. A request refused by the limiter was not sent. |
 | `PageOverflow` | A statement stream met 500 or more rows in one second. | See [Statements for a period](/rust/en/guides/personal/statements/). |
 | `MissingData` | The answer is fine, but the data the call is for is not in it: `mono_id` for an access without the monoID permission. | Use the call that fits the access. Repeating does not help. |
+| `StateFileInUse` | Another process, or another receiver of this one, uses the relay's state file. | Stop it first; `build_async` waits up to 30 s. See the [relay](/rust/en/guides/personal/webhook-relay/#one-process-per-state-file). |
 
 ## Reading an `ApiError`
 

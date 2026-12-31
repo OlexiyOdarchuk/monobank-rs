@@ -6,6 +6,7 @@ mod body;
 mod checklimit;
 mod credentials;
 mod keys;
+mod lock;
 mod pull;
 mod state;
 mod targets;
@@ -15,7 +16,7 @@ mod tests;
 use std::borrow::Cow;
 use std::fmt;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,6 +45,8 @@ use self::credentials::{
     client_key,
 };
 use self::keys::{Clock, Digest, KeyStore, digests_equal, parse_key, sha256, system_clock};
+use self::lock::LockError;
+pub(crate) use self::lock::{Patience, StateLock};
 use self::targets::{PATH_CLIENT_INFO, PATH_TARGETS, PATH_WEBHOOK, TargetRules};
 use super::accounts::OwnerAccounts;
 use super::filter::Filter;
@@ -229,8 +232,31 @@ impl RelayApi {
     /// The receiver's `build` reads it, makes it 0600 if others may read or write it,
     /// removes the temporary files an interrupted write left next to it, and drops the
     /// keys that have expired by the system clock. Each write replaces the file by
-    /// rename, so a symlink at this path becomes a regular file. One process per file:
-    /// two relays sharing it overwrite each other.
+    /// rename, so a symlink at this path becomes a regular file.
+    ///
+    /// **One process per file.** Each process saves its own copy, so with two at once the
+    /// changes made in one are lost. The relay therefore holds the system's lock on a file
+    /// next to it, `<state file>.lock`, from before it reads the state file until
+    /// [`Relay::shutdown`](super::Relay::shutdown) returns, or, without `shutdown`, until
+    /// the receiver's clones are dropped and what it had queued is done. Another relay on
+    /// the same path, in another process or in this one, cannot start meanwhile:
+    ///
+    /// - [`build_async`](crate::webhook::ReceiverBuilder::build_async) waits for it up to
+    ///   30 seconds, then returns
+    ///   [`Error::StateFileInUse`](monobank_core::Error::StateFileInUse). Use it when a
+    ///   restart may start the new process while the old one is still stopping, and give
+    ///   the old one less than these 30 seconds to stop, `shutdown`'s `timeout` included;
+    /// - [`build`](crate::webhook::ReceiverBuilder::build) returns that error at once.
+    ///
+    /// An update that stops the old process only once the new one is ready cannot work
+    /// with a state file: stop the old one first (in Kubernetes, the `Recreate` strategy).
+    ///
+    /// The lock ends with the process, even a killed one, so a `.lock` file left behind
+    /// blocks nobody; it is made 0600 and never deleted: do not delete it while a relay
+    /// runs. Keep the state file on a local disk: network file systems may have no locks,
+    /// or slow ones. Where there are none, or the lock file cannot be created (a read-only
+    /// directory), the relay logs one `warn` and starts without the lock. A lock file that
+    /// is there and cannot be opened is an error.
     #[must_use]
     pub fn state_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.state_file = Some(path.into());
@@ -318,27 +344,31 @@ impl RelayApi {
         self.max_pull_bytes
     }
 
-    /// Checks the options and reads the state file; `statics` are the static targets,
-    /// which the API lists, and may pause or remove until the process ends.
-    pub(crate) fn build(
-        self,
-        owner: Option<Arc<OwnerAccounts>>,
-        statics: &[Registration],
-    ) -> Result<Api> {
-        self.build_full(owner, statics, system_clock())
-    }
-
     #[cfg(test)]
     fn build_with(self, owner: Option<Arc<OwnerAccounts>>, clock: Clock) -> Result<Api> {
         self.build_full(owner, &[], clock)
     }
 
+    #[cfg(test)]
     fn build_full(
         self,
         owner: Option<Arc<OwnerAccounts>>,
         statics: &[Registration],
         clock: Clock,
     ) -> Result<Api> {
+        let mut checked = self.check(owner, statics.len())?;
+        checked.clock = clock;
+        let lock = checked.take_state_file()?;
+        checked.finish(statics, lock)
+    }
+
+    /// Checks the options, `statics` the number of static targets. Touches no file: the
+    /// state file is another relay's until its lock is held.
+    pub(crate) fn check(
+        self,
+        owner: Option<Arc<OwnerAccounts>>,
+        statics: usize,
+    ) -> Result<CheckedApi> {
         check_ingress_url(&self.ingress_url)
             .map_err(|rule| invalid(format!("relay_api: the ingress URL: {rule}")))?;
         ensure_url_as_written(&self.ingress_url, "relay_api: the ingress URL")?;
@@ -350,7 +380,7 @@ impl RelayApi {
         if self.max_targets == 0 {
             return Err(invalid("relay_api: max_targets must be at least 1"));
         }
-        if statics.len() > self.max_targets {
+        if statics > self.max_targets {
             return Err(invalid(
                 "relay_api: max_targets is less than the static relay targets",
             ));
@@ -417,11 +447,6 @@ impl RelayApi {
                     .map_err(|why| invalid(format!("relay_api: trusted proxy {n} {why}")))?,
             );
         }
-        let (keys, stored) = match &self.state_file {
-            Some(path) => state::load(path, clock())
-                .map_err(|why| invalid(format!("relay_api: the state file: {}", why.0)))?,
-            None => (std::collections::HashMap::new(), Vec::new()),
-        };
         let rules = TargetRules {
             ingress: self.ingress_url,
             allow_private: self.allow_private_targets,
@@ -431,22 +456,73 @@ impl RelayApi {
             has_admin: admin.is_some(),
             has_check: check.is_some(),
         };
-        let store = Arc::new(KeyStore::new(
-            keys,
-            self.state_file,
-            self.max_keys,
-            clock,
-            rules,
-        ));
-        let api = Api {
+        Ok(CheckedApi {
             admin,
             check,
             proxies,
+            strict: Sender::checked(false)?,
+            privileged: Sender::checked(self.allow_private_targets)?,
+            state_file: self.state_file,
+            max_keys: self.max_keys,
+            clock: system_clock(),
+            rules,
+        })
+    }
+}
+
+/// A [`RelayApi`] whose options are right: what is left is its state file.
+pub(crate) struct CheckedApi {
+    admin: Option<Digest>,
+    check: Option<Arc<AccountCheck>>,
+    proxies: Vec<IpNet>,
+    strict: Sender,
+    privileged: Sender,
+    state_file: Option<PathBuf>,
+    max_keys: usize,
+    clock: Clock,
+    rules: TargetRules,
+}
+
+impl CheckedApi {
+    pub(crate) fn state_file(&self) -> Option<&Path> {
+        self.state_file.as_deref()
+    }
+
+    /// Takes the state file's lock if it is free; `None` without a state file.
+    pub(crate) fn take_state_file(&self) -> Result<Option<StateLock>> {
+        Ok(self.state_file().map(lock::take).transpose()?)
+    }
+
+    /// Takes the lock of the state file at `path`, waiting for the relay that has it.
+    pub(crate) async fn wait_for(path: &Path, patience: Patience) -> Result<StateLock> {
+        Ok(lock::wait(path, patience).await?)
+    }
+
+    /// Reads the state file, whose lock is `lock`; `statics` are the static targets,
+    /// which the API lists, and may pause or remove until the process ends.
+    pub(crate) fn finish(self, statics: &[Registration], lock: Option<StateLock>) -> Result<Api> {
+        let (keys, stored) = match &self.state_file {
+            Some(path) => state::load(path, (self.clock)())
+                .map_err(|why| invalid(format!("relay_api: the state file: {}", why.0)))?,
+            None => (std::collections::HashMap::new(), Vec::new()),
+        };
+        let store = Arc::new(KeyStore::new(
+            keys,
+            self.state_file,
+            lock,
+            self.max_keys,
+            self.clock,
+            self.rules,
+        ));
+        let api = Api {
+            admin: self.admin,
+            check: self.check,
+            proxies: self.proxies,
             failures: Arc::new(Mutex::new(FailureLimiter::default())),
             keys: store,
             no_address_reported: AtomicBool::new(false),
-            strict: Sender::checked(false)?,
-            privileged: Sender::checked(self.allow_private_targets)?,
+            strict: self.strict,
+            privileged: self.privileged,
             checks: Arc::new(Mutex::new(CheckLimiter::default())),
             adopting: tokio::sync::Mutex::new(()),
         };
@@ -454,6 +530,17 @@ impl RelayApi {
             .restore(statics, stored, |owner| api.sender_for(owner))
             .map_err(|why| invalid(format!("relay_api: the state file: {why}")))?;
         Ok(api)
+    }
+}
+
+impl From<LockError> for Error {
+    fn from(error: LockError) -> Self {
+        match error {
+            LockError::InUse => Self::StateFileInUse,
+            LockError::Failed(why) => {
+                invalid(format!("relay_api: the state file's lock file: {}", why.0))
+            }
+        }
     }
 }
 
