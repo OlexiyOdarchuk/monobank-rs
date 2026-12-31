@@ -1817,11 +1817,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `ultimateDebit.name` 3–240; #193). An empty or
   `{}` 200 answer to a call that returns an id is a decode error, and so is a blank id,
   payment state or registry status; for a call that changes something the error's text
-<<<<<<< Updated upstream
   says it may have been done (core does it for every call that is not a read). Ids that the spec
-=======
-  says it may have been done (`ApiRequest::changes_state` in core). Ids that the spec
->>>>>>> Stashed changes
   types as UUIDs are checked, so a value like `search` cannot turn
   `/salary-contacts/{id}` into another endpoint. A statement row needs only `id`,
   `time` and `amount`; an unknown or missing `currencyCode` or `status` is `None`, so
