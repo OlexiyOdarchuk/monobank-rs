@@ -13,7 +13,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::error::{ApiError, DecodeError, Error, Result};
 use crate::id::is_same_id;
-use crate::request::ApiRequest;
+use crate::request::{ApiRequest, Repeat404, RetryClass};
 use crate::wire::{Headers, Method, StatusCode};
 
 /// The answer to a [`Call`] as a front-end received it: the status, the headers and the
@@ -75,10 +75,11 @@ type Parse<T> = Box<dyn FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T
 ///
 /// The `calls` module of each API crate makes them (`calls::client_info()`), and every
 /// front-end runs them the same way: the async client, the blocking one, a device. A
-/// front-end sends [`request`](Self::request) (with the credentials of an
-/// [`Authorizer`](crate::Authorizer)), repeats it as the
-/// [`RetryPolicy`](crate::RetryPolicy) decides, and hands the last answer to
-/// [`finish`](Self::finish).
+/// front-end sends [`request`](Self::request) (with the credentials that the crate's
+/// `calls` module names), repeats it as the [`RetryPolicy`](crate::RetryPolicy) decides,
+/// and hands the last answer to [`finish`](Self::finish), or to
+/// [`finish_repeated`](Self::finish_repeated) if an earlier attempt may have reached the
+/// bank.
 ///
 /// ```
 /// use monobank_core::{Answer, ApiRequest, Call, Headers, StatusCode};
@@ -366,6 +367,52 @@ impl<T> Call<T> {
         self.parse_at(answer, now)
     }
 
+    /// As [`finish`](Self::finish), for the answer to a **repeat** of the request after an
+    /// attempt that may have reached the bank. The clients read such an answer in the same
+    /// way.
+    ///
+    /// Call it once an earlier attempt of this call ended in a lost or broken answer, a
+    /// timeout after sending, or any status but a 4xx other than 408 (a 5xx, then). If each
+    /// of them was a 429 or a connection that was never made, call `finish`. The difference:
+    ///
+    /// - A `DELETE` of one object that the SDK repeats (a consent, a payment, a payslip
+    ///   import): a 404 with no body or a JSON object means that the earlier attempt deleted
+    ///   it, so it is a success. `finish` says 404.
+    /// - Any other refusal of a call that changes something, and a 404 for a list, stays
+    ///   the error with that status, and its text says that the earlier attempt may have
+    ///   been carried out ([`Error::may_have_been_done`] is true).
+    /// - The rest reads as in `finish`.
+    ///
+    /// ```
+    /// use monobank_core::{Answer, ApiRequest, Call, Headers, IdempotencyKey, StatusCode};
+    ///
+    /// # fn main() {
+    /// let key = IdempotencyKey::from_random_bytes([7; 16]);
+    /// let call = Call::empty(ApiRequest::post("/pay").idempotency_key(key));
+    /// // The first attempt timed out; this is the answer to the second.
+    /// let headers = Headers::new();
+    /// let answer = Answer::new(StatusCode::BAD_REQUEST, &headers, b"");
+    /// let error = call.finish_repeated(&answer, None).unwrap_err();
+    /// assert!(error.may_have_been_done());
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`finish`](Self::finish), but for that 404.
+    pub fn finish_repeated(self, answer: &Answer<'_>, now: Option<jiff::Timestamp>) -> Result<T> {
+        if self.request.expects(answer.status()) {
+            return self.parse_at(answer, now);
+        }
+        let error = || self.request.error(answer, now);
+        let whole = answer.body().len() <= self.request.read_limit(answer.status());
+        match after_repeat(&self.request, answer.status(), answer.body(), whole) {
+            Some(Repeated::Gone) => self.parse_at(answer, now),
+            Some(Repeated::LeftOpen(note)) => Err(Error::Api(error().left_open(note))),
+            None => Err(Error::Api(error())),
+        }
+    }
+
     /// Runs the parse step on `answer` without looking at its status: for a front-end
     /// that has already checked it with [`ApiRequest::expects`].
     ///
@@ -532,6 +579,70 @@ impl Call<Vec<u8>> {
     }
 }
 
+/// What an answer to a repeat says when an earlier attempt may have reached the bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Repeated {
+    /// The earlier attempt did what was asked: success.
+    Gone,
+    /// The answer stays the error it is, and says this of the earlier attempt.
+    LeftOpen(&'static str),
+}
+
+/// The meaning of an answer with `status` to a repeat of `request`, given that an earlier
+/// attempt may have reached the bank; `None` if that changes nothing. For a request whose crate
+/// said what that means ([`ApiRequest::gone_if_repeated`],
+/// [`ApiRequest::unknown_if_repeated`]): a 404 with an empty body or a JSON object says the
+/// object of a single delete is gone; any other 404 may come from a gateway, and any other 4xx
+/// may only mean that the earlier attempt worked, so the error says so. A 4xx to a call with an
+/// idempotency key says so too: a caller who reads it as a clean refusal could pay again with a
+/// new key. So does a 4xx to any other change, in the call's words, and any other status that
+/// is neither a success nor a 5xx (a 3xx). `whole` is `false` for a body cut or lost.
+pub(crate) fn after_repeat(
+    request: &ApiRequest,
+    status: StatusCode,
+    body: &[u8],
+    whole: bool,
+) -> Option<Repeated> {
+    // Neither a redirect, which is not followed, nor a status that HTTP does not have as a
+    // last answer (101, 600) says anything of the earlier attempt either.
+    let refused = !status.is_success() && !status.is_server_error();
+    let note = if status == StatusCode::NOT_FOUND
+        && let Some(meaning) = request.repeat_404
+    {
+        // A gateway may answer `null` or `"Not Found"`, so only an object is the bank's.
+        let text = without_bom(body).trim_ascii();
+        let object = text.starts_with(b"{") && is_complete_json(body);
+        let banks = whole && (text.is_empty() || object);
+        match meaning {
+            Repeat404::Gone if banks => return Some(Repeated::Gone),
+            Repeat404::Gone => {
+                "an earlier attempt may have been carried out, so the outcome is unknown: \
+                 read the state before you try again"
+            }
+            Repeat404::Unknown(note) => note,
+        }
+    } else if refused && matches!(request.retry, RetryClass::Idempotent(_)) {
+        "an earlier attempt may have been carried out: repeat it only with the same \
+         idempotency key"
+    } else if refused && request.repeat_404.is_some() {
+        "an earlier attempt may have been carried out: read the state before you try again"
+    } else if refused {
+        request.unknown_note()?
+    } else {
+        return None;
+    };
+    Some(Repeated::LeftOpen(note))
+}
+
+/// Whether `body` is one JSON value that shows its own end. A number does not (`12` may be
+/// the start of `123`), so only an object, an array or a string counts.
+pub(crate) fn is_complete_json(body: &[u8]) -> bool {
+    matches!(
+        without_bom(body).trim_ascii_start().first(),
+        Some(b'{' | b'[' | b'"')
+    ) && read_json::<serde::de::IgnoredAny>(body).is_ok()
+}
+
 /// Reads the answer to `request` with `parse`, a call's step, unless the body is the bank's
 /// refusal sent with a success status ([`ApiError::is_refusal`]). A model that cannot read a
 /// body with an `errCode` says less than the refusal does, so that is the error then too,
@@ -569,13 +680,13 @@ pub fn decode_json<T: DeserializeOwned>(
     route: &'static str,
     answer: &Answer<'_>,
 ) -> Result<T> {
-    let raw = answer.body().trim_ascii();
+    let raw = without_bom(answer.body()).trim_ascii();
     let json = if raw.is_empty() {
         b"null".as_slice()
     } else {
         raw
     };
-    read_json(json).map_err(|source| {
+    parse_json(json).map_err(|source| {
         Error::Decode(DecodeError::new(
             method,
             route,
@@ -589,9 +700,19 @@ pub fn decode_json<T: DeserializeOwned>(
 /// Reads one JSON value of an answer, with U+FFFD for each broken character of a text.
 /// Everything that reads the bank's JSON goes through here, the checks that only look at
 /// it too (a refusal, an error's message): else one broken character would hide from a
-/// check what the call then reads.
+/// check what the call then reads. One byte order mark at the start is skipped. Not for a
+/// webhook's body: that is signed as it came, and a mark there means that it is no JSON.
 #[doc(hidden)]
 pub fn read_json<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result<T> {
+    parse_json(without_bom(json))
+}
+
+/// The body of an answer without the UTF-8 byte order mark it may start with (one).
+pub(crate) fn without_bom(body: &[u8]) -> &[u8] {
+    body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body)
+}
+
+fn parse_json<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result<T> {
     serde_json::from_slice(json).or_else(|source| {
         // Only once it failed, so a good answer is read once.
         repaired_text(json)
@@ -605,7 +726,8 @@ pub fn read_json<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result<T> {
 /// is closed; a number, `true`, `false` or `null` only with a comma after it, as more of it may
 /// have been lost. A body that is whole is read as it is; `None` if nothing can be read.
 pub(crate) fn read_start(body: &[u8]) -> Option<serde_json::Value> {
-    if let Ok(value) = read_json(body) {
+    let body = without_bom(body);
+    if let Ok(value) = parse_json(body) {
         return Some(value);
     }
     // The end of the last whole value, and what closes the containers it is in.
@@ -659,7 +781,7 @@ pub(crate) fn read_start(body: &[u8]) -> Option<serde_json::Value> {
     let (end, open) = end?;
     let mut start = body.get(..end)?.to_vec();
     start.extend(open.iter().rev());
-    read_json(&start).ok()
+    parse_json(&start).ok()
 }
 
 /// `json` with U+FFFD for each byte sequence that is not UTF-8 and each escaped surrogate

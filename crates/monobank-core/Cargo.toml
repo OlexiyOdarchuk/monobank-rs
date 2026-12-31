@@ -98,6 +98,11 @@ proptest = { workspace = true }
 # The proxy rules of the environment that reqwest uses, for comparing the blocking
 # client's port of them (src/proxy_env.rs). Already in the tree through reqwest.
 hyper-util = { version = "0.1.22", default-features = false, features = ["client-proxy"] }
+# Certificates made in the test and a local TLS server (tests/connect_cause.rs).
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { workspace = true }
+# What the HTTP libraries log (tests/logs.rs). Already in the tree through them.
+log = "0.4"
 
 [package.metadata.docs.rs]
 all-features = true

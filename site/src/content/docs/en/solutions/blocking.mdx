@@ -29,6 +29,10 @@ Two connection settings differ ([HTTP client and TLS](/rust/en/solutions/http-an
 - `root_certificate` replaces the system's root certificates with yours instead of adding
   to them.
 
+At trace level the crates `ureq` and `ureq_proto` write requests and answers, the token
+included, to the `log` crate. The SDK keeps them out of `tracing`; with `env_logger` or
+another logger of `log`, turn both off: `RUST_LOG=trace,ureq=off,ureq_proto=off`.
+
 ## Fetch exchange rates
 
 <Example example="monobank/blocking#client" />

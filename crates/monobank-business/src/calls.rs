@@ -5,7 +5,9 @@
 //! HTTP client, a device) can run them too. It sends [`Call::request`] to
 //! `https://corp-api.monobank.ua` with the company's token as `X-Token`, repeats it as
 //! [`RetryPolicy`](crate::RetryPolicy) decides, and hands the last answer to
-//! [`Call::finish`].
+//! [`Call::finish`]. After an attempt that may have reached the bank (a timeout, a broken
+//! answer, a 5xx), the answer to a repeat goes to [`Call::finish_repeated`] instead: an import
+//! or a contact that the earlier attempt deleted then answers 404, which is a success.
 //!
 //! ```
 //! use monobank_business::calls;

@@ -42,10 +42,27 @@ set) none of them is read. `build` checks the URLs and the certificates and refu
 on this machine (`localhost`, `127.0.0.0/8`, `::1`) is called directly, past the
 environment's proxies.
 
-The blocking client cannot use a SOCKS proxy. If the environment names one for the bank's
-address, `build` returns `Error::InvalidRequest`, and a client made with `new` returns it
+The async client also works with a SOCKS proxy of the environment: `socks5h://` and
+`socks4a://` leave the lookup of the host name to the proxy, `socks5://` and `socks4://` do
+it on this machine.
+
+The blocking client cannot use a SOCKS proxy, or one whose user name or password is not
+UTF-8 once decoded. If the environment names one for the bank's address, `build` returns `Error::InvalidRequest`, and a client made with `new` returns it
 from every call. Set another proxy with `proxy`, add the host to `NO_PROXY` to connect
 directly, or use the async client.
+
+`timeout` does not cover the rate limiter or the pauses between attempts. If a limiter of
+your own asks a shared store, limit the time of that request in the limiter.
+
+The headers of an answer have a limit too: the async client takes up to 100 headers and
+about 400 KiB (HTTP/1.1), the blocking one up to 128 and 64 KiB. A larger answer gives
+`Error::Transport`. The bank's answers are far smaller.
+
+### One client per Tokio runtime
+
+A connection is served by the runtime that opened it. A call of a shared client from
+another runtime can wait on such a connection until it times out. Make a client for each
+runtime. Every `#[tokio::test]` has its own.
 
 ## Connection failures
 

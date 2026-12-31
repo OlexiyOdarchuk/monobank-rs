@@ -39,7 +39,7 @@ pub(crate) fn reads() -> usize {
 
 /// Whether `body` ends in the middle of a JSON value.
 pub(crate) fn broke_off(body: &[u8]) -> bool {
-    let body = body.trim_ascii();
+    let body = crate::call::without_bom(body).trim_ascii();
     !body.is_empty() && serde_json::from_slice::<de::IgnoredAny>(body).is_err_and(|e| e.is_eof())
 }
 
@@ -65,8 +65,7 @@ impl Node {
     pub(crate) fn read(body: &[u8]) -> Option<Self> {
         #[cfg(test)]
         READS.with(|reads| reads.set(reads.get() + 1));
-        let body = body.trim_ascii();
-        if body.is_empty() {
+        if crate::call::without_bom(body).trim_ascii().is_empty() {
             return Some(Self::Null);
         }
         crate::call::read_json(body).ok()

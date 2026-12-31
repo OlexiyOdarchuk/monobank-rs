@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(feature = "blocking")]
+use monobank_core::blocking;
 use monobank_core::webhook::{InvalidBody, WebhookError};
 use monobank_core::{
     ApiRequest, BoxFuture, Error, NoAuth, RateLimitContext, RateLimiter, RetryPolicy, Secret,
@@ -279,5 +281,111 @@ async fn nothing_private_in_logs() {
             !all.contains(secret),
             "{secret} leaked into the logs:\n{all}"
         );
+    }
+}
+
+/// Passes the records of `log` on to `tracing`, as `tracing-subscriber` does by default.
+struct ToTracing;
+
+impl log::Log for ToTracing {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        tracing::trace!(from = record.target(), "{}", record.args());
+    }
+
+    fn flush(&self) {}
+}
+
+/// The text of the rows a hex dump prints, 16 bytes a row, joined.
+fn dumped(lines: &[String]) -> String {
+    lines
+        .iter()
+        .filter_map(|line| line.rsplit("  ").next())
+        .collect()
+}
+
+/// Answers every request on one port over HTTP/2 without TLS.
+async fn http2_server() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut connection = h2::server::handshake(tcp).await.unwrap();
+                while let Some(Ok((_, mut respond))) = connection.accept().await {
+                    let mut stream = respond
+                        .send_response(http::Response::new(()), false)
+                        .unwrap();
+                    let body = bytes::Bytes::from_static(br#"{"a":"RESPONSE-BODY-SECRET"}"#);
+                    stream.send_data(body, true).unwrap();
+                }
+            });
+        }
+    });
+    url
+}
+
+/// At `trace`, with the records of the HTTP libraries in `tracing` too.
+#[tokio::test]
+async fn the_http_libraries_put_no_token_into_tracing() {
+    let _ = log::set_logger(&ToTracing);
+    log::set_max_level(log::LevelFilter::Trace);
+    let request = || {
+        ApiRequest::post("/ok")
+            .json(&serde_json::json!({ "note": "REQUEST-BODY-SECRET" }))
+            .unwrap()
+    };
+    let http1 = MockServer::start().await;
+    Mock::given(path("/ok"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"a":"RESPONSE-BODY-SECRET"}"#))
+        .mount(&http1)
+        .await;
+    let check = |capture: &Capture, client: &str| {
+        let lines = capture.lines.lock().unwrap();
+        assert!(!lines.is_empty(), "{client}");
+        let all = format!("{}\n{}", lines.join("\n"), dumped(&lines));
+        for secret in SECRETS {
+            assert!(!all.contains(secret), "{client}: {secret} in\n{all}");
+        }
+    };
+
+    for url in [http1.uri(), http2_server().await] {
+        let capture = Capture::default();
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        let mut builder = Transport::builder("https://api.monobank.ua").base_url(&url);
+        if url != http1.uri() {
+            builder = builder.configure_reqwest_0_13(|client| client.http2_prior_knowledge());
+        }
+        let auth = TokenAuth::new(Secret::from("TOKEN-SECRET"));
+        builder
+            .build()
+            .unwrap()
+            .execute::<serde_json::Value>(request(), &auth)
+            .await
+            .unwrap();
+        check(&capture, &url);
+    }
+
+    #[cfg(feature = "blocking")]
+    {
+        let capture = Capture::default();
+        let seen = capture.clone();
+        let url = http1.uri();
+        let call = monobank_core::Call::<serde_json::Value>::json(request());
+        tokio::task::spawn_blocking(move || {
+            let _guard = tracing::subscriber::set_default(seen);
+            blocking::Transport::builder("https://api.monobank.ua")
+                .base_url(url)
+                .build()
+                .unwrap()
+                .execute_call(call, &TokenAuth::new(Secret::from("TOKEN-SECRET")))
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        check(&capture, "blocking");
     }
 }

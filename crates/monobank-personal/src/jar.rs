@@ -592,6 +592,10 @@ mod with_tokio {
     /// fails and does no I/O; `builder` changes the defaults (see [`JarClientBuilder`]).
     /// Cheap to clone: clones share the connection pools and the rate limiter.
     ///
+    /// A client belongs to one tokio runtime, the one that serves its open connections: a call
+    /// from another runtime can wait on them until it times out. Make a client for each
+    /// runtime, also in tests (each `#[tokio::test]` has its own).
+    ///
     /// ```no_run
     /// use monobank_personal::jar::{JarClient, LongJarId};
     ///

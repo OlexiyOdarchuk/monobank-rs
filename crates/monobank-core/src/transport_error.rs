@@ -27,11 +27,9 @@ type Source = Box<dyn core::error::Error + Send + Sync + 'static>;
 /// `Display` and `Debug` never show the URL or its query string: a URL can hold ids
 /// and filters, and the library's error has its URL removed before it is kept.
 ///
-/// What counts as connecting depends on the HTTP library: in the blocking client over
-/// rustls, a failed TLS handshake comes as an I/O error of the connection
-/// (`InvalidData`), which it cannot tell from a TLS error in the middle of an answer, so
-/// it is [`is_request`](Self::is_request), not [`is_connect`](Self::is_connect), and a
-/// request that is not safe to repeat is not repeated after it.
+/// The TLS handshake is part of connecting. One refusal comes later: with TLS 1.3 a host
+/// that wants a client certificate says so only after the handshake, so it is
+/// [`is_request`](Self::is_request), not [`is_connect`](Self::is_connect).
 ///
 /// # Before you repeat a payment
 ///
@@ -316,7 +314,7 @@ impl TransportError {
             E::Rustls(_) => (Self::connect_kind(), true),
             #[cfg(feature = "native-tls")]
             E::NativeTls(_) => (Self::connect_kind(), true),
-            E::ConnectProxyFailed(_) => (Self::connect_kind(), false),
+            E::ConnectProxyFailed(_) => (Self::connect_kind(), true),
             // Not `InvalidData`: rustls reports a failed handshake so, but also a TLS
             // error in the middle of an answer, after which a POST must not be repeated.
             E::Io(e) if not_sent(e) => (Self::connect_kind(), true),
@@ -357,7 +355,18 @@ impl TransportError {
                 true,
             ),
         };
-        let source = keep.then(|| bounded(Box::new(error)));
+        // `source()` of ureq's error is always empty: the I/O error inside it is the one that
+        // leads to the cause (a certificate, the system's reason).
+        let error: Source = match error {
+            E::Io(inner) => Box::new(inner),
+            // Its text may quote the proxy; what failed is enough.
+            E::ConnectProxyFailed(_) => Box::new(Cause {
+                text: "the proxy refused to connect to the host".to_string(),
+                tls_failed: false,
+            }),
+            other => Box::new(other),
+        };
+        let source = keep.then(|| bounded(error));
         Self {
             kind,
             status: None,

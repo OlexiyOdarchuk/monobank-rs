@@ -2132,7 +2132,12 @@ fn socks_child() {
     let built = builder().build();
     // `Client::new` cannot fail: there the first call says it, and sends nothing.
     let first_call = blocking::Transport::new("https://api.monobank.ua");
-    if expected == "refused" {
+    if expected != "built" {
+        let what = if expected == "refused" {
+            "SOCKS"
+        } else {
+            "UTF-8"
+        };
         let call = json_call(ApiRequest::get("/bank/currency"));
         let on_call = first_call.execute_call(call, &NoAuth).map(|_| ());
         for refused in [built.map(|_| ()), on_call] {
@@ -2140,7 +2145,7 @@ fn socks_child() {
                 panic!("{refused:?}");
             };
             // What is wrong and the ways out, never the URL.
-            for part in ["SOCKS", "NO_PROXY", "proxy("] {
+            for part in [what, "NO_PROXY", "proxy("] {
                 assert!(e.message().contains(part), "{part}: {e}");
             }
             assert!(!format!("{e:?}").contains("s3cret"), "{e}");
@@ -2158,6 +2163,15 @@ fn socks_child() {
         "https://[::1]:9",
     ] {
         builder().base_url(local).build().unwrap();
+    }
+}
+
+// ureq refuses a login that is not UTF-8 once decoded; the async client sends it as it is.
+#[test]
+fn an_unusable_proxy_in_the_environment_fails_the_build() {
+    for name in ["ALL_PROXY", "https_proxy"] {
+        let proxy = (name, "http://user:s3cret%FF@127.0.0.1:9");
+        run_child_with_proxy("socks_child", &[proxy, (EXPECTED, "unusable")]);
     }
 }
 

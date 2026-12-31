@@ -6,6 +6,11 @@
 //! answer to [`Call::finish`](monobank_core::Call::finish). The async client
 //! (`tokio` feature) and the blocking one (`blocking`) run these same calls.
 //!
+//! After an attempt that may have reached the bank (a timeout, a broken answer, a 5xx), the
+//! answer to a repeat goes to
+//! [`Call::finish_repeated`](monobank_core::Call::finish_repeated) instead: a consent
+//! revoked or a payment cancelled by that attempt then answers 404, which is a success.
+//!
 //! A function refuses the arguments its `# Errors` names, with one exception: an id that
 //! goes into the path (an account, a consent, a payment, an authorisation) is checked
 //! when the path is built. [`ApiRequest::path`](monobank_core::ApiRequest::path) and

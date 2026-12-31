@@ -27,6 +27,10 @@ use crate::identity::{Fingerprint, PemIdentity, fingerprint};
 /// Cheap to clone: clones share the connection pool and the rate limiter. `Debug`
 /// shows the base URL and the certificate's SHA-256 fingerprint, never the key.
 ///
+/// A client belongs to one tokio runtime, the one that serves its open connections: a call from
+/// another runtime can wait on them until it times out. Make a client for each runtime, also in
+/// tests (each `#[tokio::test]` has its own).
+///
 /// ```no_run
 /// use monobank_openbanking::{Client, ConsentId, Environment};
 ///

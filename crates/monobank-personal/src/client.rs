@@ -537,6 +537,10 @@ mod with_tokio {
     /// `builder` changes the defaults (see [`ClientBuilder`]). Cheap to clone: clones share
     /// the connection pool and the rate limiter. `Debug` does not show the token.
     ///
+    /// A client belongs to one tokio runtime, the one that serves its open connections: a call
+    /// from another runtime can wait on them until it times out. Make a client for each
+    /// runtime, also in tests (each `#[tokio::test]` has its own).
+    ///
     /// The bank allows each of [`client_info`](Self::client_info) and
     /// [`statement`](Self::statement) once per 60 s and answers more with HTTP 429. Keep
     /// the [`ClientInfo`] instead of asking again, and give the client a

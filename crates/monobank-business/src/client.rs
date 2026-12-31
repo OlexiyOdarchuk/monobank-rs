@@ -22,6 +22,10 @@ pub(crate) const API_BASE_URL: &str = "https://corp-api.monobank.ua";
 /// [`ClientBuilder`]). Cheap to clone: clones share the connection pool and the rate
 /// limiter. `Debug` does not show the token. The [crate docs](crate) list the calls.
 ///
+/// A client belongs to one tokio runtime, the one that serves its open connections: a call from
+/// another runtime can wait on them until it times out. Make a client for each runtime, also in
+/// tests (each `#[tokio::test]` has its own).
+///
 /// ```no_run
 /// use monobank_business::Client;
 ///

@@ -141,13 +141,15 @@ async fn the_handler_gets_the_state_the_bank_sent() {
 }
 
 /// Signed bodies that are no order state: blank ids and states, and garbage.
-const UNREADABLE: [&str; 7] = [
+const UNREADABLE: [&str; 8] = [
     r#"{"order_id":"","state":"IN_PROCESS"}"#,
     r#"{"order_id":"  ","state":"IN_PROCESS"}"#,
     r#"{"order_id":"a","state":""}"#,
     r#"{"order_id":"a","state":" "}"#,
     r#"{"hello":"world"}"#,
     "not json",
+    // Signed byte for byte: a byte order mark is not skipped here, as in an answer.
+    "\u{feff}{\"order_id\":\"a\",\"state\":\"IN_PROCESS\"}",
     "",
 ];
 

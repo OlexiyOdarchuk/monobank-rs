@@ -37,7 +37,10 @@
 //!    match becomes [`Error::Decode`].
 //!
 //! Nothing runs in the background: dropping the future of a call cancels it. Calls need
-//! a tokio runtime with time and I/O enabled (what `#[tokio::main]` gives).
+//! a tokio runtime with time and I/O enabled (what `#[tokio::main]` gives), and a client
+//! belongs to one runtime: the runtime that opened a connection serves it, so a call from
+//! another one can wait on a kept connection until it times out. Each `#[tokio::test]` is a
+//! runtime of its own.
 //!
 //! # Logs
 //!
@@ -49,10 +52,12 @@
 //! Retries add a `debug` event with the pause before the
 //! retry (`wait_ms`, without the rate limiter's wait after it). The SDK logs no tokens,
 //! ids, query strings, bodies or personal data, and `Display`/`Debug` of [`Error`] and
-//! [`Secret`] leave them out too. The HTTP libraries have logs of their own: ureq (the
-//! blocking client) logs the request line, with the path and query, and `Location` at
-//! `log`'s trace level, which `tracing-subscriber` passes on by default; keep `ureq`
-//! below trace.
+//! [`Secret`] leave them out too. The HTTP libraries have logs of their own. In the
+//! blocking client the crates `ureq` and `ureq_proto` write whole requests and answers,
+//! credentials and personal data included, to the `log` crate at trace level. The SDK keeps
+//! what they log during a call out of `tracing`, so `tracing-subscriber` does not show it;
+//! with a logger of `log` itself (`env_logger`), keep both off:
+//! `RUST_LOG=trace,ureq=off,ureq_proto=off`.
 //!
 //! # Features
 //!

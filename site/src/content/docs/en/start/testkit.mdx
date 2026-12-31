@@ -21,9 +21,18 @@ cargo test -p monobank --features personal,acquiring,installment,business,corpor
 | Personal and corporate webhooks | `PersonalWebhookSigner`, its key at `/bank/sync` (`mount_server_key`) | `mount_client_info`, `mount_rates`, `mount_statements` |
 | Acquiring webhooks | `AcquiringWebhookSigner`, its key at `/api/merchant/pubkey` (`mount_pubkey`) | `mount_invoice_status` |
 | Installment callbacks | `InstallmentSigner` with the store's secret | none needed |
-| corp-api | none yet | `mount_json` for any call |
+| corp-api | none yet | `mount_json`, `mount_status` |
 
-`mount_json(method, path, body)` answers any call with fixed JSON. The `fixtures` module
+`mount_json(method, path, body)` answers a call with fixed JSON and status 200.
+`mount_status(method, path, status, body)` does so with another status: the 201 or 204 a
+call expects, or a 429 or 500 to test how you handle errors. The body can be `None`. Give the
+path without a query: the server answers whatever the query is, and both methods refuse a
+path with `?`.
+
+Make the client in each test. Every `#[tokio::test]` has its own runtime, and a client shared
+between runtimes can wait on another one's connection until it times out.
+
+The `fixtures` module
 has minimal bodies (`client_info`, `statement_item`, `statement_event`, `invoice`,
 `callback`); change their fields with `serde_json::Value` before you mount or sign them.
 

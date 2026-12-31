@@ -300,7 +300,9 @@ pub mod webhook;
 ///
 /// For a front-end of your own (a device, another HTTP client): send
 /// [`Call::request`](monobank_core::Call::request), then give the answer to
-/// [`Call::finish`](monobank_core::Call::finish). The clients run the same functions,
+/// [`Call::finish`](monobank_core::Call::finish), or to
+/// [`Call::finish_repeated`](monobank_core::Call::finish_repeated) if it answers a repeat
+/// and an earlier attempt may have reached the bank. The clients run the same functions,
 /// so a call made here is the call they make. What the clients add is theirs alone: the
 /// `X-Token` header (put the merchant's token there), the CMS headers
 /// (`ClientBuilder::cms`) and the test-mode refusals ([`Mode`]).

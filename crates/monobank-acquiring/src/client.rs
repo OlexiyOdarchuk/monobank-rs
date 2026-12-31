@@ -33,6 +33,10 @@ pub(crate) const API_BASE_URL: &str = "https://api.monobank.ua";
 /// receivers, terminals in a smartphone (T2P) and POS refunds; the [crate docs](crate)
 /// list them.
 ///
+/// A client belongs to one tokio runtime, the one that serves its open connections: a call from
+/// another runtime can wait on them until it times out. Make a client for each runtime, also in
+/// tests (each `#[tokio::test]` has its own).
+///
 /// ```no_run
 /// use monobank_acquiring::Client;
 ///
