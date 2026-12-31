@@ -57,7 +57,7 @@ change with their content, so not a year; the rest of the hub is revalidated on 
 
 | Name | Default | Meaning |
 |---|---|---|
-| `GO_SITE_LIVE` | `"false"` | `"true"` proxies `/go/`; anything else redirects it to the Go README. |
+| `GO_SITE_LIVE` | `"true"` | `"true"` proxies `/go/`; anything else redirects it to the Go README. |
 | `RUST_UPSTREAM` | `https://olexiyodarchuk.github.io/monobank-rs/` | Where `/rust/` comes from. |
 | `GO_UPSTREAM` | `https://olexiyodarchuk.github.io/go-monobank-sdk/` | Where `/go/` comes from. |
 
