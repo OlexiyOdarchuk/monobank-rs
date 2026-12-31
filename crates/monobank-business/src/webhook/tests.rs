@@ -1743,7 +1743,7 @@ fn go_fixtures_bodies_that_are_read() {
         ),
         replace(
             "\"new\":42",
-            r#""new":[[{"id":1}]],"new":"\ud800","Reverse":"x","ID":1"#,
+            r#""new":[[{"id":1}]],"more":"\ud800","Reverse":"x","ID":1"#,
         ),
         replace("\"id\":\"pay\"", r#""\u0069d":"pay""#),
         format!(" \r\n\t{BODY}\n"),
