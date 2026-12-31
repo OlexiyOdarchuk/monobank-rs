@@ -77,6 +77,10 @@ impl Shape {
     }
 
     /// Whether every hidden field, at every depth, shows as a string and nothing more.
+    #[cfg_attr(
+        not(feature = "autoreport"),
+        allow(dead_code, reason = "for the sender's check")
+    )]
     pub(crate) fn hidden_as_strings(&self) -> bool {
         self.fields.iter().all(|f| {
             if describes_a_person(f.name) {
