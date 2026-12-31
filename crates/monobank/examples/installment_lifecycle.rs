@@ -252,8 +252,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = match command {
         Command::Callback => return serve_callbacks(client).await,
         Command::State(order) => client.order_state(&order).await?,
-        // Confirm only an order that waits for you, and hand over the goods only when
-        // the answer is `SUCCESS`.
+        // Confirm only an order that waits for you: the goods may be handed over before
+        // or right after. After a lost answer read the state.
         Command::Confirm(order) => client.confirm_order(&order).await?,
         Command::Reject(order) => client.reject_order(&order).await?,
         // Sent once. After an error that says the return may have been accepted, read

@@ -7,7 +7,13 @@ Installment orders for stores: 3 to 25 monthly parts, the store gets the whole p
 ## Rules
 
 - A callback is a hint, never proof: ask `order_state` or `confirm_order`.
-- Hand over goods only on `SUCCESS`. A QR cart confirms itself: `SUCCESS/ACTIVE`.
+- Goods of an ordinary order: the bank's docs hand them over at
+  `is_waiting_for_store_confirm()`, then call `confirm_order`. Confirming first and handing over
+  when the answer `is_paid()` works too. Never wait for `SUCCESS` without confirming. After a lost
+  answer to confirm read `order_state`: paid means confirmed, still waiting means confirm again.
+- A QR cart confirms itself: goods after `is_paid()` (`SUCCESS/ACTIVE`).
+- `is_paid()` is `SUCCESS` with `ACTIVE` or `DONE`; `state.is_success()` is also true for a
+  returned order. Hand over once per order.
 - `create_order` is safe to send again with the same `store_order_id`. Nothing else that
   changes an order is repeated: read the state (or `order_data`) first. The same after
   `Error::Decode`, 408, 5xx or an unexpected 2xx (`Error::Api`) of create, confirm, reject,
@@ -54,15 +60,16 @@ let created = client.create_order(&order).await?;
 
 <!-- example: monobank/installment_order#confirm -->
 ```rust
-// A callback would wake you up; here the state is asked a few times. Hand over the
-// goods only when the confirmation comes back as SUCCESS.
+// A callback would wake you up; here the state is asked a few times.
 for _ in 0..10 {
     let state = client.order_state(&created.order_id).await?;
     println!("{}", state.state);
     if state.is_waiting_for_store_confirm() {
+        // The bank's docs have the goods handed over now and the order confirmed after;
+        // here it is confirmed first. If the answer is lost, read the state again.
         let confirmed = client.confirm_order(&created.order_id).await?;
         println!("confirmed: {}", confirmed.state);
-        if confirmed.state.is_success() {
+        if confirmed.is_paid() {
             println!("Hand over the goods.");
         }
         return Ok(());

@@ -49,7 +49,8 @@ limit.
 
 Both calls are sent once. After `Error::Transport`, `Error::Decode` (an answer without an id
 or a state, or about another order) or `Error::Api` with 408, 5xx or an unexpected 2xx the action may have been done: read
-`order_state`. Hand over the goods only on `SUCCESS`. The same holds after creating an order
+`order_state`. `is_paid()` is true for a confirmed order (`SUCCESS` with `ACTIVE` or `DONE`), and
+false for a returned one. The same holds after creating an order
 (send the same request again, then read the state) and after a return (read `reverse_list` of
 `order_data`). Any other 4xx, a 429 too, is a refusal: nothing changed.
 

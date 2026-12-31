@@ -28,7 +28,7 @@
 
 use core::fmt;
 
-use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode, is_uuid};
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "blocking")]
@@ -125,7 +125,9 @@ impl QrCartRequest {
     fn check(&self) -> Result<()> {
         require_id(self.qr_id.as_str(), "the QR id is empty")?;
         require_id(self.store_order_id.as_str(), "the store order id is empty")?;
-        if !is_uuid(self.store_order_id.as_str()) {
+        // The nil UUID (all zeros) is no order's id.
+        let id = self.store_order_id.as_str();
+        if !is_uuid(id) || id.bytes().all(|b| matches!(b, b'0' | b'-')) {
             return Err(InvalidRequest::new(
                 "the store order id of a QR cart is not a UUID (8-4-4-4-12 hexadecimal digits, not nil)",
             )
@@ -138,18 +140,6 @@ impl QrCartRequest {
         }
         self.products.iter().try_for_each(Product::check)
     }
-}
-
-/// The textual form of a UUID, as the spec's `format: uuid` and RFC 9562 mean it:
-/// 8-4-4-4-12 hexadecimal digits, in either case; no braces, no `urn:uuid:` prefix,
-/// hyphens required. The nil UUID (all zeros) is refused too: it is no order's id.
-fn is_uuid(text: &str) -> bool {
-    text.len() == 36
-        && text.bytes().any(|b| b != b'0' && b != b'-')
-        && text.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
 }
 
 /// A new QR cart, as [`Client::create_qr_cart`] returns it.

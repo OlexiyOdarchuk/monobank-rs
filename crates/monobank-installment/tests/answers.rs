@@ -565,12 +565,11 @@ fn a_return_with_another_status_than_ok_is_an_error() {
 }
 
 #[test]
-fn confirm_and_reject_refuse_an_answer_about_another_order() {
+fn confirm_reject_and_state_refuse_an_answer_about_another_order() {
     for id in [
         "00000000-0000-4000-8000-000000000001",
-        // Compared exactly.
-        "FA4A8249-336E-4E6D-9B85-79BC8BE62377",
         "fa4a8249-336e-4e6d-9b85-79bc8be62377 ",
+        "fa4a8249336e4e6d9b8579bc8be62377",
     ] {
         let body = format!(r#"{{"order_id":"{id}","state":"SUCCESS"}}"#);
         for (call, done) in [
@@ -586,9 +585,15 @@ fn confirm_and_reject_refuse_an_answer_about_another_order() {
             assert!(text.contains("order_state"), "{text}");
             assert_eq!(error.body(), body);
         }
+        // A read: nothing may have been done.
+        let call = calls::order_state(&order_id()).unwrap();
+        let text = refused(finish(call, 200, body.as_bytes()));
+        assert!(!text.contains("may have"), "{text}");
+        assert!(!text.contains(id.trim()), "{text}");
     }
     let body = format!(r#"{{"order_id":"{ORDER}","state":"SUCCESS"}}"#);
     for call in [
+        calls::order_state(&order_id()),
         calls::confirm_order(&order_id()),
         calls::reject_order(&order_id()),
     ] {
@@ -705,6 +710,12 @@ fn a_callback_url_is_checked_before_sending() {
         "https://shop.example/%zz/s3cret",
         "https://shop.example/a/../s3cret",
         "https://shop.example:99999/s3cret",
+        "https://shop.example:+443/s3cret",
+        "https://shop.example]/s3cret",
+        "https://[zzz]/s3cret",
+        "http://::1]/s3cret",
+        "http://[::1/s3cret",
+        "https://shop|example/s3cret",
     ] {
         for result in sent(bad) {
             let error = result.unwrap_err();
@@ -883,5 +894,118 @@ fn an_allowed_insecure_callback_is_still_checked() {
         for result in sent(bad) {
             assert!(matches!(result, Err(Error::InvalidRequest(_))), "{bad}");
         }
+    }
+}
+
+/// RFC 9562: a UUID is written in small letters and read in either case, so a server that
+/// writes it another way means the same order. Any other id is compared as it is.
+#[test]
+fn the_letter_case_of_an_order_id_matters_only_outside_a_uuid() {
+    let states = |asked: &str, answered: &str| {
+        let body = format!(r#"{{"order_id":"{answered}","state":"SUCCESS"}}"#);
+        let asked = OrderId::new(asked);
+        [
+            calls::order_state(&asked),
+            calls::confirm_order(&asked),
+            calls::reject_order(&asked),
+        ]
+        .map(|call| finish(call.unwrap(), 200, body.as_bytes()))
+    };
+    let capitals = ORDER.to_ascii_uppercase();
+    for (asked, answered) in [
+        (ORDER, capitals.as_str()),
+        (capitals.as_str(), ORDER),
+        ("Order-1", "Order-1"),
+    ] {
+        for result in states(asked, answered) {
+            assert_eq!(result.unwrap().order_id.as_str(), answered);
+        }
+    }
+    for (asked, answered) in [
+        ("Order-1", "order-1"),
+        (
+            "fa4a8249336e4e6d9b8579bc8be62377",
+            "FA4A8249336E4E6D9B8579BC8BE62377",
+        ),
+        (ORDER, "order-1"),
+    ] {
+        for result in states(asked, answered) {
+            refused(result);
+        }
+    }
+}
+
+/// The spec's answers are objects; an array is no accepted return and no state.
+#[test]
+fn an_array_is_no_answer() {
+    let call = calls::return_order(&refund()).unwrap();
+    let text = refused(finish(call, 200, br#"["OK"]"#));
+    assert!(text.contains("may have been accepted"), "{text}");
+    let body = format!(r#"["{ORDER}","SUCCESS","ACTIVE",null]"#);
+    for call in [
+        calls::order_state(&order_id()),
+        calls::confirm_order(&order_id()),
+    ] {
+        refused(finish(call.unwrap(), 200, body.as_bytes()));
+    }
+}
+
+/// A date without a time is kept as text: no time is made up for it.
+#[test]
+fn a_time_is_not_made_up_for_a_date() {
+    for text in ["2024-01-16", "2024-01-16T16", "2024-01-16T", "20240116"] {
+        let body = format!(r#"{{"create_timestamp":"{text}"}}"#);
+        let call = calls::order_data(&order_id()).unwrap();
+        let read = finish(call, 200, body.as_bytes()).unwrap();
+        let time = read.create_timestamp.unwrap();
+        assert_eq!((time.get(), time.unread()), (None, Some(text)));
+    }
+}
+
+/// The docs' table of states: the goods of a paid order, `ACTIVE` or `DONE`, may be handed
+/// over; a returned order is a `SUCCESS` too.
+#[test]
+fn an_order_is_paid_when_active_or_done() {
+    let state = |state: &str, sub: &str| {
+        let body = format!(r#"{{"order_id":"{ORDER}","state":"{state}"{sub}}}"#);
+        finish(
+            calls::order_state(&order_id()).unwrap(),
+            200,
+            body.as_bytes(),
+        )
+        .unwrap()
+    };
+    for sub in ["ACTIVE", "DONE"] {
+        let sub = format!(r#","order_sub_state":"{sub}""#);
+        assert!(state("SUCCESS", &sub).is_paid(), "{sub}");
+        // The sub-state alone is not enough.
+        for other in ["IN_PROCESS", "FAIL", "NEW", "success"] {
+            assert!(!state(other, &sub).is_paid(), "{other}{sub}");
+        }
+    }
+    for (of, sub) in [
+        ("SUCCESS", "RETURNED"),
+        ("IN_PROCESS", "WAITING_FOR_CLIENT"),
+        ("IN_PROCESS", "WAITING_FOR_STORE_CONFIRM"),
+        ("FAIL", "CLIENT_NOT_FOUND"),
+        ("FAIL", "EXCEEDED_SUM_LIMIT"),
+        ("FAIL", "EXISTS_OTHER_OPEN_ORDER"),
+        ("FAIL", "NOT_ENOUGH_MONEY_FOR_INIT_DEBIT"),
+        ("FAIL", "REJECTED_BY_CLIENT"),
+        ("FAIL", "PAY_PARTS_ARE_NOT_ACCEPTABLE"),
+        ("FAIL", "FRAUD_REJECTED"),
+        ("FAIL", "RESTRICTED_BY_RISKS"),
+        ("FAIL", "CLIENT_PUSH_TIMEOUT"),
+        ("FAIL", "REJECTED_BY_STORE"),
+        ("FAIL", "FAIL"),
+        ("FAIL", "CONFIRM_TIME_EXPIRED"),
+        ("SUCCESS", "NEW"),
+        ("SUCCESS", "active"),
+    ] {
+        let read = state(of, &format!(r#","order_sub_state":"{sub}""#));
+        assert!(!read.is_paid(), "{of}/{sub}");
+    }
+    for missing in ["", r#","order_sub_state":null"#, r#","order_sub_state":5"#] {
+        assert!(!state("SUCCESS", missing).is_paid(), "{missing}");
     }
 }

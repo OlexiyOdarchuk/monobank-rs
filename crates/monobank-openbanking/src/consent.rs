@@ -35,7 +35,8 @@ use crate::LinkClient as Client;
 use crate::blocking;
 use crate::common::{
     AuthorisationId, ConsentId, CurrencyCode, Href, Iban, Psu, ScaApproach, ScaStatus, UrlOrigin,
-    blank_as_none, header_text, lenient_link, lenient_links, not_blank, null_as_default, require,
+    blank_as_none, header_text, lenient_link, lenient_links, needed_link, not_blank,
+    null_as_default, require,
 };
 use crate::prelude::*;
 
@@ -753,6 +754,7 @@ pub struct AuthorisationLinks {
     #[serde(
         rename = "scaRedirect",
         default,
+        deserialize_with = "needed_link",
         skip_serializing_if = "Option::is_none"
     )]
     pub sca_redirect: Option<Href>,
@@ -938,8 +940,9 @@ monobank_core::endpoints! {
     ///   off or timed out; read the consent's status before trying again.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): started, but the
-    ///   answer cannot be read (an `scaRedirect` that is no link too). If it had the
-    ///   authorisation's id, [`DecodeError::id`](crate::DecodeError::id) names it.
+    ///   answer cannot be read (an `scaRedirect` that is no link or has no address
+    ///   too). An authorisation's id is taken for payments only; here
+    ///   read [`DecodeError::body`](crate::DecodeError::body).
     #[doc(alias = "/v2/consents/account-access/{consentId}/authorisations")]
     #[doc(alias = "startConsentAuthorisation")]
     pub fn start_consent_authorisation(&self, consent: &ConsentId) -> Authorisation {
@@ -1032,15 +1035,14 @@ monobank_core::endpoints! {
     }
 }
 
-/// The call of a new authorisation: its body, and the data of its headers.
+/// The call of a new authorisation: its body, and the data of its headers. The caller takes
+/// the id for the errors, for a payment's authorisation only.
 pub(crate) fn authorisation(request: ApiRequest) -> Call<Authorisation> {
-    Call::<Authorisation>::json(request)
-        .map_with_headers(|mut started, headers| {
-            started.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
-            started.location = header_text(headers, "location").map(|href| Href { href });
-            started
-        })
-        .with_answer_id("authorisationId")
+    Call::<Authorisation>::json(request).map_with_headers(|mut started, headers| {
+        started.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
+        started.location = header_text(headers, "location").map(|href| Href { href });
+        started
+    })
 }
 
 #[cfg(test)]

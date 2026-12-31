@@ -122,41 +122,28 @@ pub(crate) fn require_id(value: &str, what: &'static str) -> Result<()> {
 /// nothing a parser would read another way than it is written, as the bank gets the text.
 /// `allow_insecure` lifts the rule about `https` only. The errors do not hold the URL.
 ///
-/// Without `std` there is no URL parser (url does not build for every chip): only a plain
-/// ASCII host and a possible port pass, and the bank checks the rest.
+/// Without `std` there is no URL parser (url does not build for every chip): the text is
+/// checked, more strictly.
 pub(crate) fn check_callback_url(url: &str, allow_insecure: bool) -> Result<()> {
     const WHAT: &str = "the result callback URL (result_callback)";
     #[cfg(feature = "std")]
-    use monobank_core::ensure_url_as_written as ensure;
-    #[cfg(not(feature = "std"))]
-    use monobank_core::ensure_url_text_as_written as ensure;
-
-    ensure(url, WHAT)?;
-    let invalid = || InvalidRequest::new(format!("{WHAT} is not a valid absolute URL"));
-    // After `ensure` the parser reads the scheme and the host as the text has them.
+    let parsed = {
+        monobank_core::ensure_url_as_written(url, WHAT)?;
+        Url::parse(url)
+            .map_err(|_| InvalidRequest::new(format!("{WHAT} is not a valid absolute URL")))?
+    };
     #[cfg(feature = "std")]
-    Url::parse(url).map_err(|_| invalid())?;
-    let (scheme, rest) = url.split_once("://").ok_or_else(invalid)?;
-    let authority = rest.split(['/', '?']).next().unwrap_or_default();
-    let (host, port) = match authority.split_once(']') {
-        Some((v6, port)) => (v6.trim_start_matches('['), port),
-        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
+    let (plain, host) = match (parsed.scheme(), parsed.host_str()) {
+        ("https", Some(host)) => (false, host),
+        ("http", Some(host)) => (true, host),
+        _ => return Err(InvalidRequest::new(format!("{WHAT} must be https, with a host")).into()),
     };
-    // The parser refuses such a port too; without `std` this is the only check of it.
-    let odd_port = match port.strip_prefix(':') {
-        Some(digits) => !digits.is_empty() && digits.parse::<u16>().is_err(),
-        None => !port.is_empty(),
+    #[cfg(not(feature = "std"))]
+    let (plain, host) = {
+        let url = monobank_core::web_url_of_text(url, WHAT)?;
+        (url.plain, url.host)
     };
-    if host.is_empty() || odd_port || (cfg!(not(feature = "std")) && !authority.is_ascii()) {
-        return Err(invalid().into());
-    }
-    if scheme.eq_ignore_ascii_case("https") {
-        return Ok(());
-    }
-    if !scheme.eq_ignore_ascii_case("http") {
-        return Err(InvalidRequest::new(format!("{WHAT} must be https")).into());
-    }
-    if allow_insecure || monobank_core::is_this_machine(host) {
+    if !plain || allow_insecure || monobank_core::is_this_machine(host) {
         return Ok(());
     }
     Err(InvalidRequest::new(format!(
@@ -376,7 +363,7 @@ where
 }
 
 /// A bank time without an offset (`2024-01-16T16:49:51`, Kyiv time). A value with an
-/// offset or `Z` (`...Z`, `...+02:00`) is kept as text rather than being read as Kyiv
+/// offset or `Z` (`...Z`, `...+02:00`), or without a time, is kept as text rather than being read as Kyiv
 /// time with the offset dropped: offsets are never interpreted.
 pub(crate) fn lenient_civil_time<'de, D>(
     deserializer: D,
@@ -385,11 +372,12 @@ where
     D: Deserializer<'de>,
 {
     lenient(deserializer, |text| {
-        // jiff ignores a numeric offset when it parses a civil time; refuse it here.
-        let has_offset = text
-            .split_once(['T', 't', ' '])
-            .is_some_and(|(_, time)| time.contains(['Z', 'z', '+', '-', '[']));
-        (!has_offset).then(|| text.parse().ok()).flatten()
+        // jiff ignores a numeric offset when it parses a civil time, and takes a date, or
+        // an hour alone, for a whole time; refuse all of them here.
+        let is_time = text.split_once(['T', 't', ' ']).is_some_and(|(_, time)| {
+            time.contains(':') && !time.contains(['Z', 'z', '+', '-', '['])
+        });
+        is_time.then(|| text.parse().ok()).flatten()
     })
 }
 

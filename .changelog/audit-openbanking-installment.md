@@ -7,8 +7,15 @@
   URL that a parser reads as written (plain `http` only to this machine); otherwise nothing is
   sent. `allow_insecure_result_callback(true)` on the request allows plain `http` for
   development.
-- `confirm_order` and `reject_order` answered with the state of another order are
-  `Error::Decode`, whose text says that the action may have been done.
+- `order_state`, `confirm_order` and `reject_order` answered with the state of another order are
+  `Error::Decode`; after the last two its text says that the action may have been done. So is a
+  `payment` of Open Banking about another payment. UUIDs are compared without letter case.
+- `OrderStateInfo::is_paid`: `SUCCESS` with `ACTIVE` or `DONE`. `OrderState::is_success` is also
+  true for a returned order.
+- `Debug` of Open Banking's `AuthorisationId` shows its last 4 characters only.
+- A return answered with an array (`["OK"]`) is `Error::Decode`, and an `scaRedirect` without an
+  address too.
+- A date without a time in a field that is a time is `BankTime::Unread`; it was read as midnight.
 - **Breaking:** `monobank_installment::BankTime` is `#[non_exhaustive]`.
 - `daily_report` refuses a row without any of its sums, and `guarantee_letter` an answer
   without any field of a letter: `Error::Decode`. So does `CertificateDesk::certificate_status`
@@ -22,7 +29,7 @@
 
 - Open Banking: `startAuthorisation` and an authorisation's `scaStatus` link in an unexpected
   form no longer fail `create_payment`, `create_consent` and the start of an authorisation.
-  When the answer to `create_payment` or to the start of an authorisation still cannot be read,
+  When the answer to `create_payment` or to the start of a payment's authorisation still cannot be read,
   `DecodeError::id` names the id it had.
 - A signed installment callback whose `message` or `order_sub_state` is no text is read, with
   that field `None`; it was refused with 400.

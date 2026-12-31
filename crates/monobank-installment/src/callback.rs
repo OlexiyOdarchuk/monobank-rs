@@ -129,11 +129,16 @@ impl Client {
     /// }
     ///
     /// async fn confirm_and_hand_over(client: &Client, order: &OrderId) -> monobank_installment::Result<()> {
-    ///     // The bank, not the callback, says whether the order still waits.
-    ///     if client.order_state(order).await?.is_waiting_for_store_confirm()
-    ///         && client.confirm_order(order).await?.state.is_success()
-    ///     {
-    ///         // Hand over the goods.
+    ///     // The bank, not the callback, says where the order is.
+    ///     let mut state = client.order_state(order).await?;
+    ///     if state.is_waiting_for_store_confirm() {
+    ///         // The docs have the goods handed over now and the order confirmed after;
+    ///         // here it is confirmed first.
+    ///         state = client.confirm_order(order).await?;
+    ///     }
+    ///     // Also true when an earlier confirmation went through and its answer was lost.
+    ///     if state.is_paid() {
+    ///         // Hand over the goods, once per order.
     ///     }
     ///     Ok(())
     /// }

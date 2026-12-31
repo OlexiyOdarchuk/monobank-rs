@@ -2484,12 +2484,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   or 200 (a repeat of a `store_order_id`). What an answer must have, or it is a decode
   error (#446): order ids, states and a return's status, not blank (also in a callback:
   400); `orders` in the daily report (up to 32 MiB) and an id in each row; at least one
-  field of an order in `data` and `info`; in the answers of confirm and reject the id of the
-  order asked about. In the report sums and ids are strict, and a row needs at least one
+  field of an order in `data` and `info`; in the answers of `order_state`, confirm and reject the id of the
+  order asked about (two UUIDs without letter case, any other id exactly; core's `is_same_id`,
+  agreed with the Go SDK, 2026-12-31). In the report sums and ids are strict, and a row needs at least one
   of its three sums; the decode error names the number of the row (so does one of
   `reverse_list`). Any other field that cannot be
   read is `None`, a number in a string or the reverse is read. An `order_sub_state` or a
-  `message` that is no text is `None`, so it does not refuse a callback. A guarantee letter
+  `message` that is no text is `None`, so it does not refuse a callback. `OrderStateInfo::is_paid`
+  (`SUCCESS` with `ACTIVE` or `DONE`, as Go's `IsPaid`) is false for a sub-state that is missing or
+  not known. A guarantee letter
   without any field of one is a decode error, and a document whose signed fields are all
   blank is passed over in `signed_string`. A return whose status is not
   exactly `OK` is an `ApiError` with status 200 and that status as its `code` (unless the
@@ -2542,10 +2545,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   cancel is marked with core's `changes_state` and a note of its own, so an error that
   leaves the outcome open says what to check; so is the desk's application. Its `approved` without a certificate is a decode error. A link the SDK
   does not need (`startAuthorisation`, an authorisation's `scaStatus`) is `None` when it
-  cannot be read, so it does not fail a create; `scaRedirect` stays strict, as without it the
-  customer cannot confirm. A decode error of `create_payment` and of a started authorisation
+  cannot be read, so it does not fail a create; `scaRedirect` stays strict (also about a blank
+  `href`), as without it the customer cannot confirm; an absent one is allowed. A decode error of `create_payment` and of a started authorisation
   names its id (`DecodeError::id`), and so does their `ApiError::id` for an `errCode` in a
-  success; a consent's id is in the body only. Account calls give the
+  success; a consent's id is in the body only. An authorisation's id is taken for payments
+  only, and `Debug` masks it. A payment read by its id must have that id. Account calls give the
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
   An amount is a string in the spec; a JSON number is read through `serde_json::Value`, so
   also with `arbitrary_precision` on: a whole one of up to 64 bits exactly, another only

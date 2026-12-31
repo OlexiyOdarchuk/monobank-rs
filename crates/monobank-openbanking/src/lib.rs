@@ -108,8 +108,9 @@
 //! there can still be [`is_timeout`](TransportError::is_timeout): a general retry of
 //! timeouts must not send a create again. A lost answer to a new consent
 //! or payment leaves no id to look it up by. An unreadable one, such as a `201` with a
-//! blank status, may still have it: [`DecodeError::id`] names a payment or an
-//! authorisation, a consent's id is only in [`DecodeError::body`]. The API lists
+//! blank status, may still have it: [`DecodeError::id`] names a payment or its
+//! authorisation (an authorisation's id is taken for payments only); a consent's id is only
+//! in [`DecodeError::body`]. The API lists
 //! neither consents nor payments: for a payment what is left is the payer's statement, if you hold a consent
 //! of theirs.
 //!

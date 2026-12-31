@@ -8,10 +8,13 @@
 //!    `IN_PROCESS/WAITING_FOR_STORE_CONFIRM`: the bank posts a callback to
 //!    `result_callback` ([`Client::receive_callback`]), or you poll
 //!    [`Client::order_state`].
-//! 3. You call [`Client::confirm_order`]; when it answers `SUCCESS/ACTIVE`, hand over
-//!    the goods (the order of the docs' sequence diagram; the prose says "hand over and
-//!    call confirm"). If you cannot sell, [`Client::reject_order`]:
-//!    `FAIL/REJECTED_BY_STORE`.
+//! 3. In that state the goods may be handed over: the docs say to hand them over and call
+//!    [`Client::confirm_order`], which makes the order `SUCCESS/ACTIVE`. Their sequence
+//!    diagram and the examples here confirm first and hand over right after
+//!    ([`OrderStateInfo::is_paid`]). Do not wait for `SUCCESS` without confirming: it does
+//!    not come. When the answer to confirm is lost, read [`Client::order_state`]: paid, it
+//!    was confirmed; still waiting, confirm again. If you cannot sell,
+//!    [`Client::reject_order`]: `FAIL/REJECTED_BY_STORE`.
 //! 4. Later: [`Client::return_order`] for goods brought back,
 //!    [`Client::order_data`] for the details, [`Client::check_paid`] to see whether the
 //!    buyer has paid everything.
@@ -38,7 +41,7 @@ use core::fmt;
 
 use jiff::civil::{Date, DateTime};
 use monobank_core::{
-    Answer, ApiRequest, Call, DecodeError, Error, InvalidRequest, Result, RetryClass, StatusCode,
+    Answer, ApiRequest, Call, Error, InvalidRequest, Object, Result, RetryClass, StatusCode,
     decode_json,
 };
 use monobank_types::{Currency, Money};
@@ -102,7 +105,9 @@ impl OrderState {
         matches!(self, Self::Success | Self::Fail)
     }
 
-    /// Whether it is `SUCCESS`.
+    /// Whether it is `SUCCESS`, whatever the sub-state: a returned order
+    /// (`SUCCESS/RETURNED`) passes too. To hand over goods, ask
+    /// [`OrderStateInfo::is_paid`].
     #[must_use]
     pub fn is_success(&self) -> bool {
         matches!(self, Self::Success)
@@ -122,8 +127,8 @@ monobank_core::string_enum! {
         Returned = "RETURNED",
         /// `IN_PROCESS`: waiting for the buyer to accept in the app.
         WaitingForClient = "WAITING_FOR_CLIENT",
-        /// `IN_PROCESS`: the buyer accepted; call [`Client::confirm_order`], and hand
-        /// over the goods when it answers `SUCCESS`.
+        /// `IN_PROCESS`: the buyer accepted; the goods may be handed over;
+        /// call [`Client::confirm_order`].
         WaitingForStoreConfirm = "WAITING_FOR_STORE_CONFIRM",
         /// `FAIL`: no monobank client with this phone; check its form.
         ClientNotFound = "CLIENT_NOT_FOUND",
@@ -187,6 +192,27 @@ impl OrderStateInfo {
     pub fn is_waiting_for_store_confirm(&self) -> bool {
         self.state == OrderState::InProcess
             && self.order_sub_state == Some(OrderSubState::WaitingForStoreConfirm)
+    }
+
+    /// Whether the sale took place and stands: `SUCCESS/ACTIVE` (the installments run) or
+    /// `SUCCESS/DONE` (the buyer has paid everything, for a store that looks late). The goods
+    /// may be handed over, once per order.
+    ///
+    /// No for `SUCCESS/RETURNED`, and for a `SUCCESS` whose sub-state is missing, cannot be
+    /// read or is not known to this version. No too for
+    /// [`is_waiting_for_store_confirm`](Self::is_waiting_for_store_confirm), the state in
+    /// which the docs have the goods of an ordinary order handed over: such an order is paid
+    /// once you confirm it.
+    ///
+    /// Not whether the buyer has paid every part: that is
+    /// [`PaidStatus::fully_paid`].
+    #[must_use]
+    pub fn is_paid(&self) -> bool {
+        self.state == OrderState::Success
+            && matches!(
+                self.order_sub_state,
+                Some(OrderSubState::Active | OrderSubState::Done)
+            )
     }
 }
 
@@ -889,17 +915,17 @@ pub(crate) fn acting<T: DeserializeOwned + 'static>(
 /// [`acting`] on `order`, whose new state the answer has: one about another order is
 /// refused, as it says nothing of this one.
 fn acting_on(request: ApiRequest, order: &OrderId, note: &'static str) -> Call<OrderStateInfo> {
-    let (method, route, order) = (*request.method(), request.route(), order.clone());
-    Call::new(request.changes_state(note), move |answer: &Answer<'_>| {
-        let info: OrderStateInfo = decode_json(method, route, answer)?;
-        if info.order_id == order {
-            return Ok(info);
-        }
-        let source = serde::de::Error::custom("the state of another order");
-        let error = DecodeError::new(method, route, answer.status(), source, answer.body());
-        Err(Error::Decode(error))
-    })
-    .with_model_on::<OrderStateInfo>(StatusCode::OK)
+    state_of(request.changes_state(note), order)
+}
+
+/// A call that answers with the state of `order`.
+fn state_of(request: ApiRequest, order: &OrderId) -> Call<OrderStateInfo> {
+    Call::json_about(
+        request,
+        order.as_str(),
+        |info: &OrderStateInfo| info.order_id.as_str(),
+        "the state of another order",
+    )
 }
 
 /// The call of a return. The spec knows one status, `OK`; any other is the bank's error,
@@ -911,7 +937,8 @@ fn returning(request: ApiRequest) -> Call<ReturnResult> {
     );
     let sent = request.clone();
     Call::new_at(request, move |answer: &Answer<'_>, now| {
-        let result: ReturnResult = decode_json(*sent.method(), sent.route(), answer)?;
+        let Object(result) =
+            decode_json::<Object<ReturnResult>>(*sent.method(), sent.route(), answer)?;
         if result.status == ReturnStatus::Ok {
             return Ok(result);
         }
@@ -1062,12 +1089,12 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::Decode`](crate::Error::Decode) (also an answer about another order),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/order/state")]
     #[doc(alias = "getOrderState")]
     pub fn order_state(&self, order: &OrderId) -> OrderStateInfo {
-        read_only(by_order(STATE, order)?)
+        state_of(read_only(by_order(STATE, order)?), order)
     }
 
     /// Confirms the sale: the installments start (`SUCCESS/ACTIVE`).
@@ -1076,11 +1103,16 @@ monobank_core::endpoints! {
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--confirm).
     ///
     /// Call it only in `IN_PROCESS/WAITING_FOR_STORE_CONFIRM`
-    /// ([`OrderStateInfo::is_waiting_for_store_confirm`]); hand over the goods when
-    /// the answer's state is `SUCCESS`, not on a callback alone (a captured callback
-    /// can be posted again). Not needed for a QR cart. Sent once: after
-    /// [`Error::Transport`](crate::Error::Transport), read
-    /// [`order_state`](crate::LinkClient::order_state) before sending it again.
+    /// ([`OrderStateInfo::is_waiting_for_store_confirm`]), as
+    /// [`order_state`](crate::LinkClient::order_state) says it, not a callback alone (a
+    /// captured callback can be posted again). The docs say to hand over the goods in that
+    /// state and then confirm; you can also confirm first and hand over when the answer is
+    /// [`is_paid`](OrderStateInfo::is_paid), so that no goods leave without the bank's word.
+    /// Not needed for a QR cart.
+    ///
+    /// Sent once. After [`Error::Transport`](crate::Error::Transport) read
+    /// [`order_state`](crate::LinkClient::order_state): paid means it was confirmed; still
+    /// waiting means it was not, and it can be sent again.
     ///
     /// # Errors
     ///

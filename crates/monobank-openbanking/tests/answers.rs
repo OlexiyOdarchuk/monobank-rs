@@ -665,25 +665,68 @@ fn an_answer_that_cannot_be_used_still_names_what_was_made() {
         );
         assert_eq!(id, "pay-1", "{body}");
     }
-    // Without its link the customer cannot be sent to confirm.
-    for rest in [
-        r#""_links":{}"#,
-        r#""scaStatus":"started","_links":{"scaRedirect":"https://b.example/1"}"#,
-        r#""scaStatus":"started","_links":{"scaRedirect":{"href":5}}"#,
-        r#""scaStatus":"started","_links":"https://b.example/1""#,
-    ] {
+    for rest in ODD_REDIRECTS {
         let body = format!(r#"{{"authorisationId":"a-1",{rest}}}"#);
-        for call in [
-            calls::start_consent_authorisation(&consent()),
-            calls::start_payment_authorisation(PRODUCT, &payment(), None),
-        ] {
-            let id = named(
-                created(call, &body),
-                "authorisationId",
-                "may have been started",
-            );
-            assert_eq!(id, "a-1", "{rest}");
-        }
+        let id = named(
+            created(
+                calls::start_payment_authorisation(PRODUCT, &payment(), None),
+                &body,
+            ),
+            "authorisationId",
+            "may have been started",
+        );
+        assert_eq!(id, "a-1", "{rest}");
+    }
+}
+
+/// Without its link the customer cannot be sent to confirm.
+const ODD_REDIRECTS: [&str; 8] = [
+    r#""_links":{}"#,
+    r#""scaStatus":"started","_links":{"scaRedirect":"https://b.example/1"}"#,
+    r#""scaStatus":"started","_links":{"scaRedirect":{"href":5}}"#,
+    r#""scaStatus":"started","_links":"https://b.example/1""#,
+    r#""scaStatus":"started","_links":{"scaRedirect":{}}"#,
+    r#""scaStatus":"started","_links":{"scaRedirect":{"href":null}}"#,
+    r#""scaStatus":"started","_links":{"scaRedirect":{"href":" "}}"#,
+    r#""scaStatus":"started","_links":{"scaRedirect":[]}"#,
+];
+
+/// An authorisation's id is taken for payments only.
+#[test]
+fn the_id_of_an_authorisation_is_taken_for_payments_only() {
+    for rest in ODD_REDIRECTS {
+        let body = format!(r#"{{"authorisationId":"authorisation-1",{rest}}}"#);
+        let result = created(calls::start_consent_authorisation(&consent()), &body);
+        let Err(Error::Decode(error)) = result else {
+            panic!("expected a decode error for {rest}");
+        };
+        assert_eq!(error.id(), None);
+        assert_eq!(error.body(), body);
+        let text = format!("{error} {error:?}");
+        assert!(text.contains("may have been started"), "{text}");
+        assert!(!text.contains("authorisation-1"), "{text}");
+    }
+    let body = r#"{"errCode":"X","authorisationId":"authorisation-1"}"#;
+    let result = created(calls::start_consent_authorisation(&consent()), body);
+    let Err(Error::Api(error)) = result else {
+        panic!("expected an API error");
+    };
+    assert_eq!(error.id(), None);
+    assert!(!format!("{error} {error:?}").contains("authorisation-1"));
+}
+
+#[test]
+fn a_payment_answer_about_another_payment_is_refused() {
+    let answered = |asked: &str, id: &str| {
+        let body = format!(r#"{{"transactionStatus":"ACSC","paymentId":"{id}"}}"#);
+        ok(calls::payment(PRODUCT, &PaymentId::new(asked)), &body)
+    };
+    let uuid = "0b6f4e3a-5c2d-4f8e-9a1b-3c4d5e6f7a8b";
+    answered("pay-1", "pay-1").unwrap();
+    answered(uuid, &uuid.to_ascii_uppercase()).unwrap();
+    for (asked, id) in [("pay-1", "pay-2"), ("pay-1", "PAY-1"), (uuid, "pay-1")] {
+        let error = answered(asked, id).unwrap_err();
+        assert!(matches!(error, Error::Decode(_)), "{error:?}");
     }
 }
 

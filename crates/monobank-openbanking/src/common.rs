@@ -60,12 +60,21 @@ id_type! {
 
 impl fmt::Debug for ConsentId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let count = self.as_str().chars().count();
+        write!(f, "ConsentId({})", Tail(self.as_str()))
+    }
+}
+
+/// An id in `Debug`: its last 4 characters, or none of a short one.
+struct Tail<'a>(&'a str);
+
+impl fmt::Display for Tail<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.0.chars().count();
         if count <= 8 {
-            return f.write_str("ConsentId(***)");
+            return f.write_str("***");
         }
-        let tail: String = self.as_str().chars().skip(count - 4).collect();
-        write!(f, "ConsentId(***{tail})")
+        let tail: String = self.0.chars().skip(count - 4).collect();
+        write!(f, "***{tail}")
     }
 }
 
@@ -96,10 +105,17 @@ id_type! {
 }
 
 id_type! {
+    #[no_debug]
     /// The id of one authorisation (SCA) process of a consent or a payment
-    /// (`authorisationId`).
+    /// (`authorisationId`). `Debug` shows only its last 4 characters.
     #[doc(alias = "authorisationId")]
     pub struct AuthorisationId;
+}
+
+impl fmt::Debug for AuthorisationId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AuthorisationId({})", Tail(self.as_str()))
+    }
 }
 
 id_type! {
@@ -372,6 +388,22 @@ where
     Ok(Option::<String>::deserialize(deserializer)?
         .filter(|text| !text.trim().is_empty())
         .map(T::from))
+}
+
+/// A link that is needed when it is there: `null` or missing is none, one without an
+/// address is a decode error.
+pub(crate) fn needed_link<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> core::result::Result<Option<Href>, D::Error> {
+    let link = Option::<Href>::deserialize(deserializer)?;
+    if link
+        .as_ref()
+        .is_some_and(|link| link.href.trim().is_empty())
+    {
+        monobank_core::__private::note_missing();
+        return Err(D::Error::custom("a link without an address"));
+    }
+    Ok(link)
 }
 
 /// A link the SDK builds itself or that another call answers: one that cannot be read is

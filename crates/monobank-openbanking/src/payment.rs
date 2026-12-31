@@ -665,12 +665,17 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
     ///   nothing sent (the pure form refuses it when the path is built).
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::Decode`](crate::Error::Decode) (also an answer about another payment),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}")]
     #[doc(alias = "getPaymentInformation")]
     pub fn payment(&self, product: PaymentProduct, payment: &PaymentId) -> Payment {
-        by_payment(PAYMENT, product, payment)
+        Call::json_about(
+            by_payment(PAYMENT, product, payment),
+            payment.as_str(),
+            |read: &Payment| read.payment_id.as_str(),
+            "another payment",
+        )
     }
 
     /// Cancels a payment, if the bank still can ([`TransactionStatus::Cancelled`]).
@@ -734,7 +739,8 @@ monobank_core::endpoints! {
     ///   another.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): started, but the
-    ///   answer cannot be read (an `scaRedirect` that is no link too). If it had the
+    ///   answer cannot be read (an `scaRedirect` that is no link or has no address
+    ///   too). If it had the
     ///   authorisation's id, [`DecodeError::id`](crate::DecodeError::id) names it.
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/authorisations")]
     #[doc(alias = "startPaymentAuthorisation")]
@@ -765,7 +771,7 @@ monobank_core::endpoints! {
             }
             None => call,
         };
-        authorisation(call)
+        authorisation(call).with_answer_id("authorisationId")
     }
 
     /// The ids of the authorisations started for a payment.
