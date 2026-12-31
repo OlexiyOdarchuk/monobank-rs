@@ -92,8 +92,10 @@ async fn split_payment() -> Result {
     let receiver = acquiring::webhook::Receiver::new(client.clone());
     receiver
         .handle(&post.headers, &post.body, |event| async move {
-            let invoice = event.as_invoice().expect("an invoice");
-            assert_eq!(invoice.invoice_id.as_str(), "sale");
+            let id = event
+                .as_invoice()
+                .map(|invoice| invoice.invoice_id.as_str());
+            assert_eq!(id, Some("sale"));
             Ok::<_, Infallible>(())
         })
         .await?;

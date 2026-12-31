@@ -152,9 +152,12 @@ fn forgeries<S: Subject + ?Sized>(body: &str) -> [(HeaderMap, String); 3] {
     ]
 }
 
+/// Sends a request and gives the status and the `Allow` header.
+type Call = Box<dyn Fn(http::Method, HeaderMap, String) -> LocalFuture<(u16, Option<String>)>>;
+
 /// A ready route in process.
 pub(crate) struct Route {
-    call: Box<dyn Fn(http::Method, HeaderMap, String) -> LocalFuture<(u16, Option<String>)>>,
+    call: Call,
     wait: Box<dyn Fn(Duration) -> LocalFuture<usize>>,
     // Whatever the receiver needs alive: a mock bank.
     _keep: Box<dyn std::any::Any>,
@@ -232,7 +235,7 @@ impl Route {
             .disable_signals()
             .bind(("127.0.0.1", 0))
             .unwrap();
-        let address = server.addrs()[0];
+        let address = *server.addrs().first().unwrap();
         let running = tokio::spawn(server.run());
         Self {
             call: Box::new(move |method, headers, body| {
@@ -255,6 +258,7 @@ async fn over_the_socket(
     headers: &HeaderMap,
     body: &str,
 ) -> (u16, Option<String>) {
+    use std::fmt::Write as _;
     use std::io::{Read as _, Write as _};
 
     let mut request = format!(
@@ -262,7 +266,7 @@ async fn over_the_socket(
         body.len()
     );
     for (name, value) in headers {
-        request.push_str(&format!("{name}: {}\r\n", value.to_str().unwrap()));
+        write!(request, "{name}: {}\r\n", value.to_str().unwrap()).unwrap();
     }
     let request = format!("{request}\r\n{body}");
     let exchange = move || {

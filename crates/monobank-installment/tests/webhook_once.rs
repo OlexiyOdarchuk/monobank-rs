@@ -90,11 +90,11 @@ impl Subject for Installment {
         vec![
             "not json".to_owned(),
             "{}".to_owned(),
-            but(r#""order_id":"order-1","#, r#""#),
+            but(r#""order_id":"order-1","#, ""),
             but(r#""order-1""#, r#"" ""#),
-            but(r#""order-1""#, r#"null"#),
+            but(r#""order-1""#, "null"),
             but(r#""IN_PROCESS""#, r#""""#),
-            but(r#""IN_PROCESS""#, r#"7"#),
+            but(r#""IN_PROCESS""#, "7"),
             but(
                 r#""order_id":"order-1""#,
                 r#""order_id":"order-1","order_id":"order-2""#,

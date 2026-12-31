@@ -135,7 +135,6 @@
 //! # }
 //! ```
 
-#[cfg(any(feature = "axum", feature = "actix-web"))]
 #[doc(hidden)]
 #[path = "body.rs"]
 pub mod __body;

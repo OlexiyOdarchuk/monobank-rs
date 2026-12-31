@@ -227,6 +227,10 @@ struct Inner {
     on_other_account: Option<OtherAccountHook>,
     on_rejected: Option<RejectedHook>,
     /// Whether this is the providers' webhook: GET is not answered, keys say so.
+    #[cfg_attr(
+        not(any(feature = "axum", feature = "actix-web")),
+        allow(dead_code, reason = "only the ready routes answer by method")
+    )]
     corporate: bool,
 }
 
