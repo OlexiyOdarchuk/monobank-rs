@@ -40,7 +40,7 @@
 //! MONOBANK_OPENBANKING_CERT_FILE=storage/monobank/qwac.pem
 //! MONOBANK_OPENBANKING_KEY_FILE=storage/monobank/qwac.key
 //! MONOBANK_OPENBANKING_ENVIRONMENT=production   # or stage; optional
-//! MONOBANK_OPENBANKING_ROOT_CERT_FILE=...       # a private CA of a test host; optional
+//! MONOBANK_OPENBANKING_ROOT_CERT_FILE=...       # a test host's CA, instead of the system's; optional
 //! # Your app's name in the User-Agent of every client; the bank sees it; optional
 //! MONOBANK_USER_AGENT=shop/2.0
 //! ```
