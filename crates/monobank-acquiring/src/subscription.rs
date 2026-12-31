@@ -994,15 +994,18 @@ impl Client {
     /// from the query's page (the first, if it has none) to the last one by
     /// `pagination.totalPages`; an empty page before it is passed over. A subscription
     /// that comes twice, because the list moved under the pages, is given once; one may
-    /// also be missed that way. Nothing is fetched until the stream is polled; dropping
+    /// also be missed that way. A list that got shorter ends the stream at its last page.
+    /// Nothing is fetched until the stream is polled; dropping
     /// it stops it.
     ///
     /// # Errors
     ///
     /// An error is the stream's last item: those of
     /// [`subscriptions`](Self::subscriptions), and [`Error::Decode`](crate::Error::Decode)
-    /// when the end cannot be told: rows without a `totalPages`, three empty pages in a
-    /// row with more promised, or three times the same page.
+    /// when the pages cannot be followed: rows without a `totalPages`, a `currentPage` that
+    /// is not the page asked for, or, while more pages are promised, three empty pages in a
+    /// row, three times the same page without a `currentPage`, or ten pages in a row
+    /// without a row not given before.
     ///
     /// # Examples
     ///
@@ -1073,9 +1076,10 @@ impl blocking::Client {
     /// # Errors
     ///
     /// An error is the last item: those of [`subscriptions`](Self::subscriptions), and
-    /// [`Error::Decode`](crate::Error::Decode) when the end cannot be told: rows without
-    /// a `totalPages`, three empty pages in a row with more promised, or three times the
-    /// same page.
+    /// [`Error::Decode`](crate::Error::Decode) when the pages cannot be followed: rows
+    /// without a `totalPages`, a `currentPage` that is not the page asked for, or, while more
+    /// pages are promised, three empty pages in a row, three times the same page without a
+    /// `currentPage`, or ten pages in a row without a row not given before.
     #[doc(alias = "/api/merchant/subscription/list")]
     pub fn subscriptions_stream(
         &self,
