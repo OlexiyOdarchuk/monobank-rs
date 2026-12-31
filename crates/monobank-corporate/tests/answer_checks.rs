@@ -138,6 +138,11 @@ fn a_refused_rename_is_an_error_that_says_so() {
         ("Failed", "failed"),
     ] {
         let result = finish(calls::rename("n").unwrap(), &with_rename(status));
+        // The bank says that the name stays: nothing is left open.
+        assert!(
+            !result.as_ref().unwrap_err().may_have_been_done(),
+            "{status}"
+        );
         let text = decode_error(result, status);
         assert!(
             text.contains("rename request") && text.contains(word),

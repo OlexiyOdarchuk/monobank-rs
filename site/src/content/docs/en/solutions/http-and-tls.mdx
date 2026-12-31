@@ -118,6 +118,8 @@ bytes.
 ## Logs
 
 Each call is one `tracing` span, `monobank.request`, with the fields `method`, `path`
-(the path template, no ids), `status` and `attempt`. Retries add a `debug` event. Install
+(the path template, no ids), `status`, `attempt`, `outcome` (`ok`, or the kind of the error:
+`api`, `transport`, `decode`...) and, for OpenTelemetry, `otel.status_code` (`OK` or `ERROR`).
+`status` is that of the last attempt: 0 if it got no answer after an earlier one did. Retries add a `debug` event. Install
 any `tracing` subscriber to see how long a call takes and how often it was repeated. What
 the SDK never logs is in [Security and privacy](/rust/en/solutions/security/).

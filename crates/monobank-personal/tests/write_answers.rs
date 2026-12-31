@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use monobank_core::write_answers::{Bank, Repeat::Never, Reply, Table, names_what_was_made};
+use monobank_core::write_answers::{Bank, Repeat::Never, Table};
 use monobank_personal::payment::{ExternalId, Payee, PaymentId, PaymentRequest};
 use monobank_personal::{Client, Currency, Money, blocking};
 
@@ -41,11 +41,8 @@ async fn every_write_says_whether_it_may_have_been_done() {
         &["payment_status", "by_short_id"],
     );
 
-    // The bank refuses, but sends the id of what it made.
-    let made = [Reply::new(200, r#"{"errCode":"X","paymentId":"made-1"}"#)];
-    for (_, result, _) in
-        monobank_core::__with_both!(bank, &made, client, blocking; create_payment(&payment))
-    {
-        names_what_was_made(&result, "paymentId");
-    }
+    // The answer has no result, but the id of what was made.
+    monobank_core::__names_what_was_made!(bank, client, blocking, 200;
+        create_payment(&payment) => "paymentId";
+    );
 }

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use url::Url;
 
-use crate::call::{Answer, read_json};
-use crate::error::{ApiError, Error, Result};
+use crate::call::{Answer, read_json, read_start};
+use crate::error::{ApiError, Error, Result, bank_id, told_code};
 use crate::request::{ApiRequest, Repeat404, RetryClass};
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
@@ -124,7 +124,37 @@ pub(crate) fn request_span(request: &ApiRequest) -> tracing::Span {
         path = request.route(),
         status = tracing::field::Empty,
         attempt = tracing::field::Empty,
+        outcome = tracing::field::Empty,
+        otel.status_code = tracing::field::Empty,
     )
+}
+
+/// Records that attempt number `attempt` begins. The status of the one before is taken away
+/// (`tracing` cannot empty a field, so 0 stands for none): if this attempt gets no answer, the
+/// span must not show a status it did not have.
+pub(crate) fn record_attempt(span: &tracing::Span, attempt: u32) {
+    span.record("attempt", attempt);
+    if attempt > 1 {
+        span.record("status", 0_u16);
+    }
+}
+
+/// Records how the call ended: `ok`, or the kind of its error.
+pub(crate) fn record_outcome<T>(span: &tracing::Span, result: &Result<T>) {
+    let outcome = match result {
+        Ok(_) => "ok",
+        Err(Error::Api(_)) => "api",
+        Err(Error::Transport(_)) => "transport",
+        Err(Error::Decode(_)) => "decode",
+        Err(Error::ResponseTooLarge(_)) => "response_too_large",
+        Err(Error::InvalidRequest(_)) => "invalid_request",
+        Err(Error::InsecureUrl(_)) => "insecure_url",
+        Err(Error::RateLimiter(_)) => "rate_limiter",
+        Err(_) => "other",
+    };
+    span.record("outcome", outcome);
+    let code = if result.is_ok() { "OK" } else { "ERROR" };
+    span.record("otel.status_code", code);
 }
 
 /// Whether the length the host announces for an answer already puts its body past the
@@ -194,7 +224,8 @@ fn is_keyed(request: &ApiRequest) -> bool {
 /// from a gateway, and any other 4xx may only mean that the earlier attempt worked, so
 /// the error says so. A 4xx to a call with an idempotency key says so too: a caller who
 /// reads it as a clean refusal could pay again with a new key. So does a 4xx to any other
-/// change, in the call's words, and a 3xx as a 4xx. `whole` is `false` for a
+/// change, in the call's words, and any other status that is neither a success nor a 5xx (a
+/// 3xx). `whole` is `false` for a
 /// body cut or lost.
 pub(crate) fn after_repeat(
     request: &ApiRequest,
@@ -203,8 +234,9 @@ pub(crate) fn after_repeat(
     whole: bool,
     verdict: Verdict,
 ) -> Verdict {
-    // A redirect is not followed, so it is no answer to the earlier attempt either.
-    let refused = status.is_client_error() || status.is_redirection();
+    // Neither a redirect, which is not followed, nor a status that HTTP does not have as a
+    // last answer (101, 600) says anything of the earlier attempt either.
+    let refused = !status.is_success() && !status.is_server_error();
     let note = if status == StatusCode::NOT_FOUND
         && let Some(meaning) = request.repeat_404
     {
@@ -231,7 +263,7 @@ pub(crate) fn after_repeat(
     };
     match verdict {
         Verdict::Failed { error, whole } => Verdict::Failed {
-            error: error.with_note(note),
+            error: error.left_open(note),
             whole,
         },
         Verdict::Retry {
@@ -239,7 +271,7 @@ pub(crate) fn after_repeat(
             status,
             hint,
         } => Verdict::Retry {
-            error: Error::Api(error.with_note(note)),
+            error: Error::Api(error.left_open(note)),
             status,
             hint,
         },
@@ -277,11 +309,16 @@ pub(crate) fn judge(
                 }
                 let mut error = error.after_status(status);
                 if let Some(note) = request.note_for(status) {
-                    error = error.with_note(note);
+                    let start = read_start(body).unwrap_or_default();
+                    let id = request
+                        .answer_id
+                        .and_then(|field| Some((field, bank_id(field, &start)?)));
+                    error = error.left_open(note).with_found(told_code(&start), id);
                 }
                 let error = Error::Transport(error);
-                let repeat =
-                    !request.is_write() && [Method::GET, Method::HEAD].contains(request.method());
+                let repeat = !request.is_write()
+                    && request.is_replay_safe()
+                    && [Method::GET, Method::HEAD].contains(request.method());
                 if !repeat && is_complete_json(body) {
                     Verdict::Expected(Some(error))
                 } else {
@@ -361,7 +398,7 @@ pub(crate) fn transport_failure<T>(
 ) -> Attempt<T> {
     let retryable = error.is_retryable(request.is_replay_safe());
     if went_out && let Some(note) = request.unknown_note() {
-        error = error.with_note(note);
+        error = error.left_open(note);
     }
     let error = Error::Transport(error);
     if retryable {
@@ -895,7 +932,7 @@ mod tests {
 
     // The rules, from RetryPolicy's docs and ARCHITECTURE.md ("Retries and rate
     // limits"): an expected status is read by the call; past the limit it is
-    // `ResponseTooLarge` and not repeated; 429/500/502/503/504 of a request that may be
+    // `ResponseTooLarge` and not repeated; 429 and a 5xx but 501 and 505 of a request that may be
     // repeated are temporary (with the bank's `Retry-After` as the hint); any other
     // unexpected status, or one of a request that may not be repeated, is the answer.
     #[test]
@@ -957,7 +994,7 @@ mod tests {
     #[test]
     fn temporary_statuses_of_a_repeatable_request_are_retried() {
         let get = ApiRequest::get("/bank/currency");
-        for status in [429u16, 500, 502, 503, 504] {
+        for status in [429u16, 500, 502, 503, 504, 520, 599] {
             let status = StatusCode::from_u16(status).unwrap();
             match judge(
                 &get,
