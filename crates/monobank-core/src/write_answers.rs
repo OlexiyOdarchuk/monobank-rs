@@ -275,6 +275,45 @@ impl Write {
                 let empty = serde_json::json!([false, {"a": " "}]);
                 case(name, &with(field, empty), (Done, PLAIN, 1));
             }
+            // The answer with `fields` before its own; a field in both is there twice.
+            let before = |fields: &str| {
+                let answer = self.answer.unwrap_or("{}");
+                let rest = answer.trim_start().strip_prefix('{').unwrap();
+                let comma = if rest.trim() == "}" { "" } else { "," };
+                [success(&format!("{{{fields}{comma}{rest}"))]
+            };
+            let unread = (Unread, NOTED, 1);
+            let answer: serde_json::Value =
+                serde_json::from_str(self.answer.unwrap_or("{}")).unwrap();
+            for (field, value) in answer.as_object().unwrap() {
+                let twice = before(&format!(r#""{field}":{value}"#));
+                case("a field twice", &twice, unread);
+            }
+            let twice = [success(r#"{"errCode":"Y","errCode":"X"}"#)];
+            case("only an errCode, twice", &twice, refused);
+            let twice = before(r#""zzUnread":1,"zzUnread":2"#);
+            case("a field nobody reads, twice", &twice, (Done, PLAIN, 1));
+            for (name, field) in [
+                ("errCode twice", "errCode"),
+                ("errorCode twice", "errorCode"),
+                ("errorDescription twice", "errorDescription"),
+            ] {
+                let told = if self.code_is_data && field == "errCode" {
+                    unread
+                } else {
+                    refused
+                };
+                for (first, second, expected) in [
+                    (r#""X""#, r#""X""#, told),
+                    (r#""""#, r#""X""#, told),
+                    (r#""X""#, r#""""#, told),
+                    (r#""X""#, "true", told),
+                    ("null", r#"" ""#, unread),
+                ] {
+                    let twice = before(&format!(r#""{field}":{first},"{field}":{second}"#));
+                    case(name, &twice, expected);
+                }
+            }
             case("a page", &[success("<html>")], (Unread, NOTED, 1));
             case("plain text", &[success("deleted")], (Unread, NOTED, 1));
             let cut = [success(r#"{"a":"#).cut()];
@@ -535,7 +574,62 @@ pub fn made(status: u16, field: &str) -> Vec<(Reply, bool)> {
         (reply(format!(r#"{{"errCode":"X",{id}"#)).cut(), true),
         // Broken in the middle, but the length is right.
         (reply(format!("{{{id},")), false),
+        // Another field twice.
+        (
+            reply(format!(r#"{{"errCode":"","errCode":null,{id}{end}}}"#)),
+            false,
+        ),
+        (
+            reply(format!(r#"{{"errCode":"","errCode":"X",{id}{end}}}"#)),
+            true,
+        ),
+        (
+            reply(format!(r#"{{"errorCode":"X","errorCode":"",{id}{end}}}"#)),
+            true,
+        ),
     ]
+}
+
+/// Answers without a readable result that have the id of what was made twice, with equal
+/// values and with two.
+#[must_use]
+pub fn made_twice(status: u16, field: &str) -> Vec<Reply> {
+    let mut replies = Vec::new();
+    for other in ["made-1", "made-2"] {
+        let ids = match field.split_once('.') {
+            Some((outer, inner)) => vec![
+                format!(r#""{outer}":{{"{inner}":"made-1","{inner}":"{other}"}}"#),
+                format!(r#""{outer}":{{"{inner}":"made-1"}},"{outer}":{{"{inner}":"{other}"}}"#),
+            ],
+            None => vec![format!(r#""{field}":"made-1","{field}":"{other}""#)],
+        };
+        for ids in ids {
+            replies.extend([
+                Reply::new(status, format!("{{{ids}}}")),
+                Reply::new(status, format!(r#"{{"errCode":"X",{ids}}}"#)),
+                Reply::new(202, format!("{{{ids}}}")),
+                Reply::new(status, format!(r#"{{{ids},"a":"b"#)).cut(),
+            ]);
+        }
+    }
+    replies
+}
+
+/// Fails unless `result` is an error that says that the write may have been done and gives
+/// none of the ids.
+pub fn names_no_repeated_id(result: &Result<(), Error>, field: &str) {
+    let error = result.as_ref().unwrap_err();
+    let id = match error {
+        Error::Api(e) => e.id(),
+        Error::Decode(e) => e.id(),
+        Error::Transport(e) => e.id(),
+        _ => Some("another error"),
+    };
+    let shown = format!("{error} {error:?}");
+    assert!(
+        id.is_none() && error.may_have_been_done() && !shown.contains("made-"),
+        "{field}: {result:?}: {shown}"
+    );
 }
 
 /// Fails unless `result` is an error that has the id `made-1` of `field`, the code `X` if
@@ -598,7 +692,7 @@ pub fn hides_what_was_made(result: &Result<(), Error>) {
 }
 
 /// Checks that each call names the bank's id of what it made whenever the answer has it but
-/// no result: its field, after the status of a success.
+/// no result, and never an id that came twice: its field, after the status of a success.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __names_what_was_made {
@@ -613,6 +707,14 @@ macro_rules! __names_what_was_made {
             ) {
                 ::core::assert_eq!(requests.len(), 1, "{}", ::core::stringify!($name));
                 $crate::write_answers::names_what_was_made(&result, $field, code);
+            }
+        }
+        for reply in $crate::write_answers::made_twice($status, $field) {
+            let replies = ::core::slice::from_ref(&reply);
+            for (_, result, _) in $crate::__with_both!(
+                $bank, replies, $client, $blocking; $name($($arg),*)
+            ) {
+                $crate::write_answers::names_no_repeated_id(&result, $field);
             }
         }
     )*};

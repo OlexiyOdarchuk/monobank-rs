@@ -3,6 +3,7 @@
 //! them. The calls that need the company's key (registration) or a clock (a statement
 //! to now) and the statement walk are written by hand below the list.
 
+use monobank_core::__private::AnyJson;
 use monobank_core::{
     Answer, ApiError, ApiRequest, Call, DecodeError, Error, Method, Result, RetryClass, StatusCode,
     decode_json, read_json,
@@ -713,12 +714,13 @@ fn read_grants_answer(answer: &Answer<'_>) -> Result<GrantsAnswer> {
 /// The answer of `GET /personal/corp/grants` as one page: a row that is not a grant
 /// fails it, and the error names the row.
 fn read_grants_page(answer: &Answer<'_>) -> Result<GrantsPage> {
-    read_grants_answer(answer)?.into_page().map_err(|number| {
+    read_grants_answer(answer)?.into_page().map_err(|row| {
+        let number = row.number;
         DecodeError::new(
             Method::GET,
             GRANTS,
             answer.status(),
-            serde::de::Error::custom("a row is not a grant"),
+            row.why(),
             answer.body(),
         )
         .with_item(number)
@@ -800,14 +802,20 @@ fn read_client_info(answer: &Answer<'_>) -> Result<ClientInfo> {
         && info.accounts.is_empty()
         && info.jars.is_empty()
         && info.managed_clients.is_empty();
-    let identity_only = empty
-        && read_json::<serde_json::Map<String, serde_json::Value>>(answer.body()).is_ok_and(
-            |fields| {
-                let has = |name| fields.get(name).is_some_and(|value| !value.is_null());
-                !has("permissions") && IDENTITY.into_iter().any(has)
-            },
-        );
-    if identity_only {
+    if !empty {
+        return Ok(info);
+    }
+    let fields = read_json::<AnyJson>(answer.body()).unwrap_or_default();
+    if let Some(name) = fields.repeated(&IDENTITY) {
+        let error = serde::de::Error::duplicate_field(name);
+        let (status, body) = (answer.status(), answer.body());
+        return Err(DecodeError::new(Method::GET, CLIENT_INFO, status, error, body).into());
+    }
+    let has = |name| {
+        let value = fields.once(name);
+        value.is_some_and(|value| value.plain() != Some(&serde_json::Value::Null))
+    };
+    if !has("permissions") && IDENTITY.into_iter().any(has) {
         return Err(Error::MissingData(
             "a monoID answer (permission `d`) has no client data: read it with mono_id",
         ));

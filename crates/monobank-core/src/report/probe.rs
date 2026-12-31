@@ -226,6 +226,16 @@ impl Drop for Watch {
     }
 }
 
+/// Runs `f` as [`probe`] runs a model: its lenient decoders then ask for the plain type of
+/// what is inside their fields.
+#[cfg(any(test, feature = "__report-names"))]
+pub(crate) fn while_probing<R>(f: impl FnOnce() -> R) -> R {
+    let before = PROBE.with(|probe| probe.replace(Some(State::default())));
+    let out = f();
+    PROBE.with(|probe| probe.replace(before));
+    out
+}
+
 /// Probes `T` against `root`. The decoded value is dropped: only the findings matter.
 /// A key of the body itself that is in `known` is not a new field, though `T` does not
 /// read it.
@@ -459,6 +469,11 @@ fn repeated(field: &'static str) {
         let mut path = state.path.clone();
         path.push(Seg::Name(field));
         state.found.repeated = Some(render(&path).0);
+        // It fails the body, also in a field that may be of any form.
+        if state.lenient > 0 {
+            let object = JsonType::OBJECT;
+            state.found.mismatch = Some(mismatch(&state.path, object, object, false));
+        }
     });
 }
 

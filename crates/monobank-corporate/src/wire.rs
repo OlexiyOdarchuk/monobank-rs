@@ -1,6 +1,6 @@
 //! How the models read what the bank may send in another form than the spec's.
 
-use monobank_core::__private;
+use monobank_core::__private::{self, AnyJson};
 use monobank_personal::Tin;
 use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer};
@@ -53,7 +53,7 @@ pub(crate) fn optional_tin<'de, D: Deserializer<'de>>(
 
 /// An optional field: a value of another form than the spec's reads as missing, so that it
 /// does not fail the answer, and is reported as undocumented behaviour: the field's name
-/// and the value's JSON type, nothing else of it.
+/// and the value's JSON type, nothing else of it. A repeated field in it fails the answer.
 pub(crate) fn readable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -64,12 +64,14 @@ where
         let value = __private::leniently_noted(|| Option::<T>::deserialize(deserializer));
         return Ok(value.ok().flatten());
     }
-    let value = Option::<Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|value| {
-        T::deserialize(&value)
-            .inspect_err(|_| __private::note_misfit(&value))
-            .ok()
-    }))
+    let Some(value) = Option::<AnyJson>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let read = value.loosely()?;
+    if read.is_none() {
+        __private::note_misfit(&value.to_value());
+    }
+    Ok(read)
 }
 
 /// A list of which each item is [`readable`] by itself: one that is not is left out. Only

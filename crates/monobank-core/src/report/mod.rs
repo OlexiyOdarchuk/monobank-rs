@@ -36,6 +36,8 @@ mod flow_tests;
 mod names;
 mod payload;
 mod probe;
+#[cfg(any(test, feature = "__report-names"))]
+mod repeats;
 #[cfg(feature = "autoreport")]
 mod send;
 mod shape;
@@ -57,6 +59,9 @@ pub use names::{
 pub use payload::Via;
 use payload::{Behaviour, Env, What};
 pub(crate) use payload::{Place, Seen};
+#[cfg(feature = "__report-names")]
+#[doc(hidden)]
+pub use repeats::__repeats_missed;
 pub(crate) use shape::Shape as BodyShape;
 #[doc(hidden)]
 pub use sighting::Sighting;
@@ -652,6 +657,9 @@ pub(crate) struct ModelCheck {
     only: Option<u16>,
     /// Top-level keys the endpoint documents and the model does not read.
     known: &'static [&'static str],
+    /// An answer made for the model, for the tests of the API crates.
+    #[cfg(any(test, feature = "__report-names"))]
+    pub(crate) sample: fn() -> Option<names::Sample>,
 }
 
 impl ModelCheck {
@@ -661,6 +669,8 @@ impl ModelCheck {
             check: check_body::<T>,
             only: None,
             known: &[],
+            #[cfg(any(test, feature = "__report-names"))]
+            sample: names::sample::<T>,
         }
     }
 
@@ -671,6 +681,8 @@ impl ModelCheck {
             check: check_body::<T>,
             only: Some(status),
             known: &[],
+            #[cfg(any(test, feature = "__report-names"))]
+            sample: names::sample::<T>,
         }
     }
 

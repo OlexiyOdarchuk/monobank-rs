@@ -1,6 +1,6 @@
 //! How the models read values that are not as the spec draws them.
 
-use monobank_core::__private;
+use monobank_core::__private::{self, AnyJson};
 use monobank_core::serde_helpers::{unix_millis_option, unix_seconds_option};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
@@ -20,7 +20,7 @@ where
 }
 
 /// A value of any shape: `None` when it does not read as a `T`, for a field that must not
-/// fail the answer it is in.
+/// fail the answer it is in. A repeated field in it does.
 pub(crate) fn readable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -31,8 +31,8 @@ where
         let value = __private::leniently(|| Option::<T>::deserialize(deserializer));
         return Ok(value.ok().flatten());
     }
-    let value = Option::<Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+    let value = Option::<AnyJson>::deserialize(deserializer)?;
+    value.map_or(Ok(None), |value| value.loosely())
 }
 
 /// A list of which each item is read by itself: one that does not read as a `T` is left

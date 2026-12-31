@@ -267,21 +267,22 @@ where
 ///
 /// # Errors
 ///
-/// Only the deserializer's own.
+/// The deserializer's own, and a field that a `T` reads and that came twice.
 #[doc(hidden)]
 pub fn readable_or_noted<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: de::DeserializeOwned,
 {
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value
-        .filter(|value| !value.as_str().is_some_and(crate::is_blank))
-        .and_then(|value| {
-            T::deserialize(&value)
-                .inspect_err(|_| crate::__private::note_misfit(&value))
-                .ok()
-        }))
+    let value = Option::<crate::any_json::AnyJson>::deserialize(deserializer)?;
+    let Some(value) = value.filter(|value| !value.is_blank()) else {
+        return Ok(None);
+    };
+    let read = value.loosely()?;
+    if read.is_none() {
+        crate::__private::note_misfit(&value.to_value());
+    }
+    Ok(read)
 }
 
 #[cfg(test)]

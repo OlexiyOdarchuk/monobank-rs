@@ -43,10 +43,10 @@ fn every_call_tells_a_refusal_from_an_answer() {
     let letter = GuaranteeLetterRequest::new(id.clone());
     monobank_core::__every_call_refuses!(calls;
         create_order(&order),
-        order_state(&id),
-        confirm_order(&id),
-        reject_order(&id),
-        return_order(&refund),
+        order_state(&id) => r#"{"order_id":"fa4a8249-336e-4e6d-9b85-79bc8be62377"}"#,
+        confirm_order(&id) => r#"{"order_id":"fa4a8249-336e-4e6d-9b85-79bc8be62377"}"#,
+        reject_order(&id) => r#"{"order_id":"fa4a8249-336e-4e6d-9b85-79bc8be62377"}"#,
+        return_order(&refund) => r#"{"status":"OK"}"#,
         order_data(&id),
         order_info(&id),
         check_paid(&id),

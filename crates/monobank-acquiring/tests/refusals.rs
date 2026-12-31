@@ -57,41 +57,41 @@ fn every_call_tells_a_refusal_from_an_answer() {
     let subscription = SubscriptionId::new("sub-1");
     monobank_core::__every_call_refuses!(calls;
         create_invoice(&InvoiceRequest::new(uah(4200))),
-        invoice_status(&invoice),
+        invoice_status(&invoice) => r#"{"invoiceId":"i","ccy":980,"cancelList":{"ccy":980}}"#,
         cancel_invoice(&CancelRequest::partial(invoice.clone(), 2100)),
         finalize_invoice(&FinalizeRequest::new(invoice.clone(), 3000)),
         remove_invoice(&invoice),
-        payment_direct(&direct()),
-        sync_payment(&sync()),
+        payment_direct(&direct()) => r#"{"ccy":980}"#,
+        sync_payment(&sync()) => r#"{"ccy":980,"cancelList":{"ccy":980}}"#,
         receipt(&invoice),
         send_receipt(&invoice, &Email::new("buyer@example.com")),
         fiscal_checks(&invoice),
         merchant_details(),
         pubkey(),
-        statement(&StatementQuery::since(since)),
+        statement(&StatementQuery::since(since)) => r#"{"list":{"ccy":980,"cancelList":{"ccy":980}}}"#,
         submerchants(),
         employees(),
         monopay_import_key(&MonopayKeyImport::new("LS0t").name("shop")),
         monopay_delete_key(&MonopayKeyId::new("key-1")),
         monopay_keys(),
         pos_cancel(&PosCancelRequest::new(Rrn::new("060189181768"), 4200)),
-        pos_cancel_status(&CancelRef::new("1234567890")),
+        pos_cancel_status(&CancelRef::new("1234567890")) => r#"{"cancelRef":"1234567890"}"#,
         qr_list(),
         qr_details(&QrId::new("XJ_DiM4rTd5V")),
         qr_reset_amount(&QrId::new("XJ_DiM4rTd5V")),
         split_receivers(),
-        split_receiver(&SplitReceiverId::new("sr_aB3dC5eF7g")),
+        split_receiver(&SplitReceiverId::new("sr_aB3dC5eF7g")) => r#"{"id":"sr_aB3dC5eF7g"}"#,
         create_subscription(&SubscriptionRequest::new(uah(9900), Interval::months(1))),
-        subscription_status(&subscription),
-        subscription_payments(&SubscriptionPaymentsQuery::new(subscription.clone(), since)),
-        subscriptions(&SubscriptionListQuery::new(since)),
+        subscription_status(&subscription) => r#"{"subscriptionId":"sub-1","ccy":980}"#,
+        subscription_payments(&SubscriptionPaymentsQuery::new(subscription.clone(), since)) => r#"{"payments":{"ccy":980}}"#,
+        subscriptions(&SubscriptionListQuery::new(since)) => r#"{"list":{"ccy":980}}"#,
         remove_subscription(&subscription),
         cancel_subscription(&subscription, Some(100)),
         t2p_terminals(),
-        t2p_payment_status(&ExternalPaymentId::new("ext-42")),
+        t2p_payment_status(&ExternalPaymentId::new("ext-42")) => r#"{"externalPaymentId":"ext-42"}"#,
         wallet(&WalletId::new("w-1")),
         delete_card(&CardToken::new("67XZtXdR4NpKU3")),
-        wallet_payment(&wallet_payment()),
+        wallet_payment(&wallet_payment()) => r#"{"ccy":980}"#,
     );
 }
 
@@ -229,4 +229,125 @@ fn a_refused_write_names_what_was_made() {
     }
     let import = || calls::monopay_import_key(&MonopayKeyImport::new("LS0t").name("shop"));
     check(import, "result.keyId", r#""result":{"keyId":"made-1"}"#);
+}
+
+/// The shop's own data may have a key twice; the row it is in may not.
+#[test]
+fn metadata_may_have_a_key_twice() {
+    let since: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    let read = |field: &str| {
+        let body = format!(
+            r#"{{"list":[{{"invoiceId":"i","status":"success","amount":1,"ccy":980,
+                "date":"2026-01-01T00:00:00Z",{field}}}]}}"#
+        );
+        finish(calls::statement(&StatementQuery::since(since)), &body)
+    };
+    let rows = read(r#""metadata":{"k":"1","k":"2","m":{"n":1,"n":1}}"#).unwrap();
+    assert_eq!(rows[0].metadata["k"], "2");
+    let error = read(r#""metadata":{"k":"1"},"metadata":{"k":"1"}"#).unwrap_err();
+    assert!(
+        error.to_string().contains("a repeated field `metadata`"),
+        "{error}"
+    );
+}
+
+/// The error of an answer that can't be read has the code beside the id only if it came once:
+/// no value of a repeated field is shown.
+#[test]
+fn a_code_that_came_twice_is_not_in_the_errors_text() {
+    fn check<T: std::fmt::Debug>(call: impl Fn() -> Result<Call<T>>) {
+        let told = |body: &str| {
+            let Err(Error::Decode(error)) = finish(call(), body) else {
+                panic!("{body}");
+            };
+            assert_eq!(error.id(), Some("made-1"), "{body}");
+            format!("{error} {error:?}")
+        };
+        let twice = told(
+            r#"{"invoiceId":"made-1","status":"failure","errCode":"59","errCode":"zqSECOND"}"#,
+        );
+        assert!(
+            !twice.contains("59") && !twice.contains("zqSECOND"),
+            "{twice}"
+        );
+        let once = told(r#"{"invoiceId":"made-1","status":7,"status":7,"errCode":"zqONCE"}"#);
+        assert!(once.contains("zqONCE"), "{once}");
+    }
+    check(|| calls::payment_direct(&direct()));
+    check(|| calls::sync_payment(&sync()));
+    check(|| calls::wallet_payment(&wallet_payment()));
+}
+
+/// A value that does not fit does not hide that its field came twice, also beside a code.
+#[test]
+fn a_repeated_field_is_named_whatever_its_values() {
+    let invoice = InvoiceId::new("i");
+    for body in [
+        r#"{"invoiceId":"i","status":"success","ccy":980,"amount":[7],"amount":4200}"#,
+        r#"{"status":"failure","errCode":"59","amount":[7],"amount":4200}"#,
+        r#"{"status":[],"ccy":980,"amount":4200,"amount":4200}"#,
+    ] {
+        for result in [
+            finish(calls::invoice_status(&invoice), body),
+            finish(calls::sync_payment(&sync()), body),
+        ] {
+            let Err(Error::Decode(error)) = result else {
+                panic!("{body}: {result:?}");
+            };
+            assert!(
+                error.to_string().contains("a repeated field `amount`"),
+                "{error}"
+            );
+        }
+    }
+}
+
+/// What may stand beside an `errCode` in the four calls that read it as data: the bank's
+/// words about the error do not make a repeated one data, anything else does. A single code
+/// in an answer that is no invoice is a refusal with all of them.
+#[test]
+fn what_stands_beside_a_code_that_is_data() {
+    let invoice = InvoiceId::new("i");
+    let ask = |body: &str| {
+        [
+            finish(calls::invoice_status(&invoice), body).map(drop),
+            finish(calls::sync_payment(&sync()), body).map(drop),
+            finish(calls::payment_direct(&direct()), body).map(drop),
+            finish(calls::wallet_payment(&wallet_payment()), body).map(drop),
+        ]
+    };
+    let refused = |result: &Result<()>, code: &str| matches!(result, Err(Error::Api(error)) if error.code() == Some(code));
+    for (beside, describes) in [
+        (r#""message":"no""#, true),
+        (r#""errText":"no""#, true),
+        (r#""traceId":"t""#, true),
+        (r#""errText":"no","message":"no","Trace-Id":"t""#, true),
+        (r#""failureReason":"no""#, false),
+        (r#""other":"no""#, false),
+        (r#""message":"no","other":1"#, false),
+    ] {
+        for body in [
+            format!(r#"{{"errCode":"Q7",{beside}}}"#),
+            format!(r#"{{{beside},"errCode":"Q7"}}"#),
+        ] {
+            for result in ask(&body) {
+                assert!(refused(&result, "Q7"), "{body}: {result:?}");
+            }
+        }
+        for body in [
+            format!(r#"{{"errCode":"Q6","errCode":"Q7",{beside}}}"#),
+            format!(r#"{{"errCode":"Q7",{beside},"errCode":null}}"#),
+        ] {
+            for result in ask(&body) {
+                if describes {
+                    assert!(refused(&result, "Q7"), "{body}: {result:?}");
+                } else {
+                    let Err(Error::Decode(error)) = &result else {
+                        panic!("{body}: {result:?}");
+                    };
+                    assert!(error.to_string().contains("a repeated field `errCode`"));
+                }
+            }
+        }
+    }
 }

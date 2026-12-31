@@ -19,12 +19,12 @@ fn every_call_tells_a_refusal_from_an_answer() {
     let id = PaymentId::new("p-1");
     monobank_core::__every_call_refuses!(calls;
         rates(),
-        server_key(),
+        server_key() => r#"{"serverKeyId":"k","serverPubKey":"BNDZP+AGoRC+ER1plDSUCHOw2/aBNIocmD2gS/v34/b0iQ1HBo+oS3/f402e3OXA5uCxakSjuxGMP6X0XP9VIUk="}"#,
         client_info(),
         statement(&AccountId::new("a"), at(5), None, at(10)),
         create_payment(&payment),
-        payment_status(&id),
-        cancel_payment(&id),
+        payment_status(&id) => r#"{"paymentId":"p-1"}"#,
+        cancel_payment(&id) => r#"{"paymentId":"p-1"}"#,
         set_webhook("https://example.com/hook"),
         delete_webhook(),
         by_long_id(&LongJarId::new("long")),
