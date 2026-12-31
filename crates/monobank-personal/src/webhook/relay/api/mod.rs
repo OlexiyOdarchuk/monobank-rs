@@ -147,8 +147,11 @@ impl RelayApi {
     }
 
     /// The operator's credential: everything over `/relay/v1` without the bank token.
-    /// At least 32 characters and not in the form of a relay key; the relay keeps only
-    /// its SHA-256. An empty secret is no secret.
+    /// At least 32 characters and not in the form of a relay key, with only what this
+    /// SDK's client sends as a token: visible ASCII, and no whitespace at either end (a
+    /// line break from a file, say). The receiver's `build` refuses any other, which no
+    /// request could match. The relay keeps only its SHA-256. An empty secret is no
+    /// secret.
     ///
     /// The admin's targets in the state file belong to the admin, not to one value of
     /// the secret: a new value keeps them working, while options without the secret
@@ -325,7 +328,8 @@ impl RelayApi {
         TargetUrl::parse(&self.ingress_url, true).map_err(|_| {
             invalid(
                 "relay_api: the ingress URL must be an absolute URL with a host, without a \
-                 user name, password or fragment",
+                 user name, password or fragment, and with nothing a parser reads otherwise, \
+                 such as spaces or `..`",
             )
         })?;
         if self.max_keys == 0 {
@@ -356,6 +360,19 @@ impl RelayApi {
                 if parse_key(value.as_bytes()).is_some() {
                     return Err(invalid(
                         "relay_api: the admin secret has the form of a relay key",
+                    ));
+                }
+                // What `TokenAuth` refuses to send, so it could never arrive.
+                if value.trim().len() != value.len() {
+                    return Err(invalid(
+                        "relay_api: the admin secret has whitespace at its start or end (a \
+                         line break from a file, say): remove it",
+                    ));
+                }
+                if HeaderValue::from_str(value).is_err() {
+                    return Err(invalid(
+                        "relay_api: the admin secret has characters other than visible \
+                         ASCII, which no client sends as X-Token",
                     ));
                 }
                 Some(sha256(value.as_bytes()))
@@ -1272,7 +1289,8 @@ impl Relay {
     ///
     /// [`KeyError::NoApi`]; [`KeyError::NotFound`] for a key the relay does not hold
     /// (an expired key is gone, as a revoked one is); [`KeyError::Invalid`] or
-    /// [`KeyError::Scope`]; [`KeyError::State`] when the state file could not be
+    /// [`KeyError::Scope`] for a change out of bounds, fewer targets than the key has
+    /// included; [`KeyError::State`] when the state file could not be
     /// written (the key is unchanged).
     #[doc(alias = "relay/v1/keys/{id}")]
     pub async fn update_key(

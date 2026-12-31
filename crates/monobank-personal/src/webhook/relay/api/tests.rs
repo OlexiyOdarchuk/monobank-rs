@@ -2,6 +2,8 @@
 //! and the contract agreed with go-monobank-sdk (#231, its "HTTP API" docs), whose tests
 //! these follow case by case.
 
+mod parity;
+
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -1143,8 +1145,8 @@ async fn name_and_expiry_bounds_in_post_and_patch() {
         (format!(r#"{{"name":"{}"}}"#, "a".repeat(257)), 400),
         (format!(r#"{{"name":"{}"}}"#, "ї".repeat(128)), 200),
         (format!(r#"{{"name":"{}"}}"#, "ї".repeat(129)), 400),
-        (r#"{"expiresAt":253402300799}"#.to_owned(), 200),
-        (r#"{"expiresAt":253402300800}"#.to_owned(), 400),
+        (r#"{"expiresAt":253402207200}"#.to_owned(), 200),
+        (r#"{"expiresAt":253402207201}"#.to_owned(), 400),
         (r#"{"expiresAt":9223372036854775807}"#.to_owned(), 400),
         (r#"{"expiresAt":1800000000}"#.to_owned(), 400),
         (r#"{"expiresAt":1800000001}"#.to_owned(), 200),
@@ -5902,7 +5904,7 @@ async fn no_lock_is_held_while_a_warning_is_logged() {
         "the queue of a target is full",
         "holds 1024 events",
         "the target's filter",
-        "the key's permissions",
+        "the key's scope",
         "was paused",
         "removed, or its key",
         "the key was revoked or expired",
@@ -6129,7 +6131,7 @@ impl Retrying {
             let one = Lines(Arc::new(Mutex::new(vec![line.clone()])));
             let reason = match line {
                 line if line.contains("reason=\"the target's filter\"") => "filter",
-                line if line.contains("reason=\"the key's permissions\"") => "key",
+                line if line.contains("reason=\"the key's scope\"") => "key",
                 _ => "gone",
             };
             (reason, lost(&one))

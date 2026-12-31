@@ -6,14 +6,17 @@
 //! crate would quietly turn `127.1` into `127.0.0.1`, or `%65xample.com` into
 //! `example.com`, where Go refuses both.
 
+use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use monobank_core::{Error, ensure_url_as_written};
 
 /// Why a URL cannot be a target. The text never quotes the URL, whose path is often a
 /// secret.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UrlRefusal {
     /// Not a URL of a form the relay reads: `400 BAD_REQUEST`.
-    Bad(&'static str),
+    Bad(Cow<'static, str>),
     /// A URL the relay may not send to: `422 TARGET_ADDRESS_FORBIDDEN`.
     Forbidden(&'static str),
 }
@@ -100,19 +103,24 @@ pub(crate) fn forbidden_socket(addr: SocketAddr) -> bool {
 /// Checks a target URL sent over HTTP: an absolute `https` URL without user
 /// information or fragment, on port 443 or above 1024, whose host is a DNS name or an
 /// IP address in canonical form, and not the relay's own ingress. An IP literal must be
-/// globally reachable unless `allow_private`.
+/// globally reachable unless `allow_private`. Nothing in the URL may make a parser read
+/// another one than is written, such as `..` in its path: the relay sends to what its
+/// parser reads.
 pub(crate) fn check_target_url(
     raw: &str,
     ingress: &str,
     allow_private: bool,
 ) -> Result<(), UrlRefusal> {
-    const NOT_ABSOLUTE: UrlRefusal = UrlRefusal::Bad("it must be an absolute URL with a host");
+    const NOT_ABSOLUTE: UrlRefusal =
+        UrlRefusal::Bad(Cow::Borrowed("it must be an absolute URL with a host"));
     let url = GoUrl::parse(raw).ok_or(NOT_ABSOLUTE)?;
     if url.scheme.is_empty() || url.opaque || url.host.is_empty() {
         return Err(NOT_ABSOLUTE);
     }
     if raw.contains('#') {
-        return Err(UrlRefusal::Bad("it must not have a fragment"));
+        return Err(UrlRefusal::Bad(Cow::Borrowed(
+            "it must not have a fragment",
+        )));
     }
     if url.scheme != "https" {
         return Err(UrlRefusal::Forbidden("it must be https"));
@@ -128,7 +136,13 @@ pub(crate) fn check_target_url(
     {
         return Err(UrlRefusal::Forbidden("it is the relay's own ingress"));
     }
-    Ok(())
+    // Last, so that the ingress has one answer however it is spelled.
+    ensure_url_as_written(raw, "it").map_err(|error| {
+        UrlRefusal::Bad(match error {
+            Error::InvalidRequest(rule) => Cow::Owned(rule.message().to_owned()),
+            _ => Cow::Borrowed("it must be written as a parser reads it"),
+        })
+    })
 }
 
 fn check_port(host: &[u8]) -> Result<(), UrlRefusal> {
@@ -160,6 +174,13 @@ fn check_host(host: &[u8], allow_private: bool) -> Result<(), UrlRefusal> {
     const NOT_GLOBAL: UrlRefusal = UrlRefusal::Forbidden("the address is not globally reachable");
     if host.contains(&b'%') {
         return Err(UrlRefusal::Forbidden("the host must not be escaped"));
+    }
+    // Before the letter case is changed: some other letters have ASCII ones as their
+    // lower case, such as U+212A.
+    if !host.is_ascii() {
+        return Err(UrlRefusal::Forbidden(
+            "the host must be ASCII, a name in its xn-- form",
+        ));
     }
     let (name, _) = split_host_port(host);
     let name = name.to_ascii_lowercase();
@@ -324,10 +345,18 @@ impl<'a> GoUrl<'a> {
     /// What the relay's ingress is compared by: wider than [`same_url`], as servers take
     /// more than one spelling of a path for the same. The scheme and the query do not
     /// count, nor a trailing dot of the host, nor how the path is escaped, or slashes
-    /// and dots in it that change nothing.
+    /// and dots in it that change nothing. An international host name is compared in its
+    /// `xn--` form, the only one a target may have.
     fn location(&self) -> Vec<u8> {
         let (name, port) = split_host_port(&self.host);
-        let mut name = name.to_ascii_lowercase();
+        let international = std::str::from_utf8(name)
+            .ok()
+            .filter(|name| !name.is_ascii())
+            .and_then(|name| url::Host::parse(name).ok());
+        let mut name = match international {
+            Some(host) => host.to_string().into_bytes(),
+            None => name.to_ascii_lowercase(),
+        };
         if name.ends_with(b".") {
             name.pop();
         }
@@ -956,13 +985,84 @@ mod tests {
             let got = check_target_url(url, INGRESS, allow_private);
             match expected {
                 None => assert_eq!(got, Ok(()), "{url}"),
-                Some(true) => assert!(bad(got), "{url}: {got:?}"),
-                Some(false) => assert!(forbidden(got), "{url}: {got:?}"),
+                Some(true) => assert!(bad(got.clone()), "{url}: {got:?}"),
+                Some(false) => assert!(forbidden(got.clone()), "{url}: {got:?}"),
             }
-            if let Err(UrlRefusal::Bad(text) | UrlRefusal::Forbidden(text)) = got {
-                assert!(!text.contains("hook"), "the error never quotes the URL");
-            }
+            let text = match got {
+                Ok(()) => continue,
+                Err(UrlRefusal::Bad(text)) => text,
+                Err(UrlRefusal::Forbidden(text)) => text.into(),
+            };
+            assert!(!text.contains("hook"), "the error never quotes the URL");
         }
+    }
+
+    /// U+212A lowercases to `k` and U+0130 to `i` with a dot: the host is looked at as it
+    /// was sent, before its letter case is changed.
+    #[test]
+    fn a_host_of_other_letters_is_never_read_as_an_ascii_one() {
+        const TEXT: &str = "the host must be ASCII, a name in its xn-- form";
+        for raw in [
+            "https://\u{212a}yiv.example/hook",
+            "https://example.\u{212a}yiv/hook",
+            "https://\u{130}vano.example/hook",
+            "https://b\u{fc}cher.example/hook",
+            "https://ex\u{ff41}mple.com/hook",
+            "https://1\u{3002}1.1.1/hook",
+        ] {
+            assert!(
+                matches!(
+                    check_target_url(raw, "", true),
+                    Err(UrlRefusal::Forbidden(text)) if text == TEXT
+                ),
+                "{raw}"
+            );
+        }
+        // Nor taken for the same URL, or for the ingress.
+        assert!(!same_url(
+            "https://\u{212a}yiv.example/hook",
+            "https://kyiv.example/hook"
+        ));
+        assert_eq!(
+            check_target_url(
+                "https://kyiv.example/hook",
+                "https://\u{212a}yiv.example/other",
+                false
+            ),
+            Ok(())
+        );
+    }
+
+    /// `ensure_url_as_written`: nothing that a parser reads as another URL.
+    #[test]
+    fn a_target_url_is_sent_to_as_it_is_written() {
+        for raw in [
+            "https://example.com/a/../hook",
+            "https://example.com/./hook",
+            "https://example.com/a/%2e%2E/hook",
+            "https://example.com/a\\hook",
+            "https://example.com/ho\u{a0}ok",
+            "https://example.com/ho ok",
+            "https://example.com/hook?a=%zz",
+            "https://example.com/hook?a=\\",
+        ] {
+            let got = check_target_url(raw, "", true);
+            assert!(bad(got.clone()), "{raw}: {got:?}");
+        }
+        for raw in [
+            "https://example.com/hook?a=../b",
+            "https://example.com/a//hook",
+            "https://example.com/%20%2F?x=%00",
+            "https://example.com/\u{433}\u{430}\u{43a}",
+        ] {
+            assert_eq!(check_target_url(raw, "", false), Ok(()), "{raw}");
+        }
+        // The ingress has one answer however it is spelled.
+        assert!(forbidden(check_target_url(
+            "https://relay.example/x/../hook",
+            "https://relay.example/hook",
+            false
+        )));
     }
 
     #[test]
@@ -998,6 +1098,12 @@ mod tests {
         ] {
             assert_eq!(check_target_url(raw, INGRESS, false), Ok(()), "{raw}");
         }
+        // An international name is the same in its `xn--` form.
+        assert!(forbidden(check_target_url(
+            "https://XN--bcher-kva.example/hook",
+            "https://b\u{fc}cher.example/hook",
+            false
+        )));
         assert!(forbidden(check_target_url(
             "https://relay.example",
             "https://relay.example/",

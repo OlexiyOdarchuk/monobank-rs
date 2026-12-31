@@ -77,7 +77,8 @@ fn members(body: &[u8]) -> Result<(Vec<Member>, Vec<Range<usize>>), BodyError> {
             invalid.push(start..text.len());
         }
     }
-    let members: RawMembers<'_> = serde_json::from_str(&text).map_err(|error| {
+    let mut reader = serde_json::Deserializer::from_str(&text);
+    let members = RawMembers::deserialize(&mut reader).map_err(|error| {
         BodyError::Request(Cow::Borrowed(
             if error.is_data() && error.to_string().starts_with(DUPLICATE) {
                 DUPLICATE
@@ -88,6 +89,11 @@ fn members(body: &[u8]) -> Result<(Vec<Member>, Vec<Range<usize>>), BodyError> {
             },
         ))
     })?;
+    if reader.end().is_err() {
+        return Err(BodyError::Request(Cow::Borrowed(
+            "the body has more than one JSON value",
+        )));
+    }
     let base = text.as_ptr().addr();
     let members = members
         .0

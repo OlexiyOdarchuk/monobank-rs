@@ -38,9 +38,9 @@ const KEY_SECRET_BYTES: usize = 32;
 pub(super) const MAX_KEY_TARGETS: u32 = 2_147_483_647;
 /// The longest key name, in bytes of UTF-8.
 pub(super) const MAX_KEY_NAME: usize = 256;
-/// The last second of the year 9999, in unix seconds: the latest expiry every date
-/// library can read.
-pub(super) const MAX_EXPIRY: i64 = 253_402_300_799;
+/// 9999-12-30T22:00:00Z in unix seconds, the last second [`Timestamp`] holds: the latest
+/// expiry, so every one can be shown as it is kept.
+pub(super) const MAX_EXPIRY: i64 = 253_402_207_200;
 
 /// A SHA-256 digest.
 pub(super) type Digest = [u8; 32];
@@ -171,7 +171,7 @@ impl KeyRequest {
     }
 
     /// When the key stops working, kept in whole seconds: in the future and no later
-    /// than the end of the year 9999. An expired key is gone, as a revoked one is.
+    /// than [`Timestamp::MAX`] (9999-12-30T22:00:00Z). An expired key is gone, as a revoked one is.
     #[must_use]
     pub fn expires_at(mut self, expires_at: Timestamp) -> Self {
         self.expires_at = Some(expires_at);
@@ -223,7 +223,8 @@ impl KeyUpdate {
         self
     }
 
-    /// A new number of targets, with the bounds of [`KeyRequest::max_targets`].
+    /// A new number of targets, with the bounds of [`KeyRequest::max_targets`], and not
+    /// less than the targets the key has now: remove some first.
     #[must_use]
     pub fn max_targets(mut self, max_targets: u32) -> Self {
         self.max_targets = Some(max_targets);
@@ -428,7 +429,11 @@ impl StoredKey {
 /// A time the relay keeps, as a `Timestamp`. Times are checked to be in its range when
 /// they are set or loaded.
 fn timestamp(seconds: i64) -> Timestamp {
-    Timestamp::from_second(seconds).unwrap_or(Timestamp::UNIX_EPOCH)
+    Timestamp::from_second(seconds).unwrap_or(if seconds > 0 {
+        Timestamp::MAX
+    } else {
+        Timestamp::UNIX_EPOCH
+    })
 }
 
 /// The fields of a key request, read from code or from a body: `None` is not sent.
@@ -502,7 +507,7 @@ impl KeyFields {
             }
             if at > MAX_EXPIRY {
                 return Err(KeyError::Invalid(Cow::Borrowed(
-                    "expiresAt must be at most 253402300799",
+                    "expiresAt must be at most 253402207200",
                 )));
             }
         }
@@ -855,7 +860,21 @@ impl KeyStore {
         let mut map = self.write();
         map.drop_expired(self.now());
         let mut changed = map.keys.get(id).ok_or(KeyError::NotFound)?.copy();
+        // The targets change only with the change lock, which is held.
+        let used = map
+            .targets
+            .iter()
+            .filter(|target| target.slot && target.owner.key() == Some(id))
+            .count();
         drop(map);
+        if fields
+            .max_targets
+            .is_some_and(|max| usize::try_from(max).is_ok_and(|max| max < used))
+        {
+            return Err(KeyError::Invalid(Cow::Borrowed(
+                "maxTargets is less than the targets the key has; remove some first",
+            )));
+        }
         fields.apply(&mut changed.meta);
         self.save(Some((id, &changed)), None, warnings)?;
         let mut map = self.write();

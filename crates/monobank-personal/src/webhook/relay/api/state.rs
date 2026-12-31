@@ -192,9 +192,11 @@ impl StateKey {
         if !(1..=MAX_KEY_TARGETS).contains(&self.max_targets) {
             return Err("maxTargets is out of range");
         }
+        // Older versions took an expiry up to the end of the year 9999.
+        let expires_at = self.expires_at.map(|at| at.min(MAX_EXPIRY));
         let in_range = |s: i64| (0..=MAX_EXPIRY).contains(&s);
         if !in_range(self.created_at)
-            || !self.expires_at.is_none_or(in_range)
+            || !expires_at.is_none_or(in_range)
             || !self.last_used_at.is_none_or(|s| in_range(s) && s != 0)
         {
             return Err("a time is out of range");
@@ -209,7 +211,7 @@ impl StateKey {
                     name: self.name,
                     scope: self.scope,
                     max_targets: self.max_targets,
-                    expires_at: self.expires_at,
+                    expires_at,
                 },
                 last_used: self.last_used_at.unwrap_or(0).into(),
             },
