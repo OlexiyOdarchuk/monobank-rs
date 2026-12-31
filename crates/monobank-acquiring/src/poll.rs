@@ -732,6 +732,26 @@ mod tests {
         waits_out(408, "");
     }
 
+    /// `TMR` is the bank's "too many requests", whatever its status and whatever stands
+    /// beside it: never the state of the invoice.
+    #[test]
+    fn a_tmr_is_waited_out_whatever_stands_beside_it() {
+        for body in [
+            r#"{"errCode":"TMR"}"#,
+            r#"{"errCode":"TMR","errText":"too many requests"}"#,
+            r#"{"errCode":"TMR","message":"too many requests"}"#,
+            r#"{"errCode":"TMR","status":"failure"}"#,
+            r#"{"errCode":"TMR","status":429}"#,
+            r#"{"errCode":"TMR","failureReason":"too many requests"}"#,
+            r#"{"errCode":"TMR","status":"failure","failureReason":"x","message":"y"}"#,
+            "\u{feff}{\"errCode\":\"TMR\",\"status\":\"failure\"}",
+        ] {
+            for status in [429, 200] {
+                waits_out(status, body);
+            }
+        }
+    }
+
     fn waits_out(status: u16, body: &str) {
         let mut poll = InvoicePoll::new(ten_seconds());
         let limited = |after: Option<&'static str>| {

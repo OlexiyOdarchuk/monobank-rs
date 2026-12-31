@@ -21,7 +21,8 @@
 
 - The blocking client says why a connection failed: `source()` of its `TransportError` leads to
   the certificate's problem or the system's error, as in the async client.
-- One UTF-8 byte order mark at the start of a JSON answer is skipped, in successes and errors.
+- One UTF-8 byte order mark at the start of a JSON answer is skipped, in successes and errors,
+  also when the relay checks an account token with the bank.
 - What the HTTP library of the blocking client logs during a call does not reach `tracing`. The
   docs say what to turn off for other loggers.
 - A personal client whose base URL is a webhook relay no longer reports the relay's refusals (`errCode`s

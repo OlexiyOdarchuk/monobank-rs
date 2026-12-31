@@ -862,6 +862,10 @@ mod tests {
             br#"{"errCode":"TMR","errText":"Too many requests"}"#
         ));
         assert!(ErrorProbe::is_error(br#"{"errCode":1001}"#));
+        // One byte order mark before the answer is skipped.
+        assert!(ErrorProbe::is_error(
+            "\u{feff}{\"errCode\":\"TMR\"}".as_bytes()
+        ));
         assert!(!ErrorProbe::is_error(br#"{"errCode":"","name":"x"}"#));
         assert!(!ErrorProbe::is_error(br#"{"errCode":null,"name":"x"}"#));
         assert!(!ErrorProbe::is_error(br#"{"name":"x"}"#));

@@ -57,6 +57,8 @@ async fn an_answer_to_a_repeat_reads_as_in_the_clients() {
         (404, " \r\n"),
         (404, r#"{"errorDescription":"not found"}"#),
         (404, r#"{"errorDescription":"#),
+        (404, "\u{feff}{\"errorDescription\":\"not found\"}"),
+        (404, "\u{feff}"),
         (404, "null"),
         (404, "<html>gateway</html>"),
         (400, r#"{"errorDescription":"bad"}"#),
@@ -124,7 +126,7 @@ async fn answers_then(bank: &MockServer, status: u16, body: &str) {
 #[test]
 fn a_404_after_a_repeat_means_that_the_object_is_gone() {
     let [(_, one), (_, list), (_, keyed), _] = requests();
-    for body in ["", "{}"] {
+    for body in ["", "{}", "\u{feff}{\"errText\":\"not found\"}"] {
         finish_repeated(one.clone(), 404, body).unwrap();
         let error = finish_repeated(list.clone(), 404, body).unwrap_err();
         assert!(error.to_string().ends_with(NOTE), "{error}");

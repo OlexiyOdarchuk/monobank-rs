@@ -2278,6 +2278,39 @@ fn edge_block() -> ResponseTemplate {
     )
 }
 
+/// One byte order mark before the bank's JSON is skipped: client-info still names the
+/// client, and a 403 is still the bank's refusal, not a page of its edge.
+#[tokio::test]
+async fn a_byte_order_mark_does_not_change_what_the_bank_says_of_a_token() {
+    let server = MockServer::start().await;
+    let api = account_api(&server).await;
+    let marked = |status: u16, body: &Value| {
+        ResponseTemplate::new(status).set_body_raw(format!("\u{feff}{body}"), "application/json")
+    };
+    answers(&server, "good", marked(200, &client_info("c1"))).await;
+    answers(&server, "other", marked(200, &client_info("c2"))).await;
+    answers(
+        &server,
+        "refused",
+        marked(403, &json!({"errorDescription": "no"})),
+    )
+    .await;
+    assert_eq!(whoami_as(&api, "good").await.status, 200);
+    let info = call(&api, Method::GET, "/personal/client-info", "good", "").await;
+    assert_eq!((info.status, &info.body["clientId"]), (200, &json!("c1")));
+    for token in ["other", "refused"] {
+        skip(&api, BANK_CHECK_INTERVAL);
+        let answer = whoami_as(&api, token).await;
+        assert_eq!(
+            (answer.status, code(&answer)),
+            (403, "FORBIDDEN"),
+            "{token}"
+        );
+        let check = api.check.as_ref().unwrap();
+        assert_eq!(check.state().paused(check.now_for_tests()), None, "{token}");
+    }
+}
+
 #[tokio::test]
 async fn an_html_403_from_the_bank_is_an_outage_not_a_refusal() {
     let server = MockServer::start().await;

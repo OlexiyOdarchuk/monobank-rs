@@ -965,21 +965,24 @@ impl AccountCheck {
         let answer =
             tokio::time::timeout(self.timeout, self.transport.execute_bytes(request, &auth)).await;
         match answer {
-            Ok(Ok(response)) => match client_id_of(&response.body) {
-                Some(id) if ids_equal(&id, want) => (
-                    Outcome::Accepted,
-                    Duration::ZERO,
-                    Some(Profile::new(response.body.to_vec())),
-                ),
-                Some(_) => (Outcome::Refused, Duration::ZERO, None),
-                None => {
-                    tracing::warn!(
-                        "monobank relay: the bank's client-info answer has no clientId; \
-                         account tokens cannot be checked now"
-                    );
-                    (Outcome::Unavailable, BANK_CHECK_INTERVAL, None)
+            Ok(Ok(response)) => {
+                let body = monobank_core::without_bom(&response.body);
+                match client_id_of(body) {
+                    Some(id) if ids_equal(&id, want) => (
+                        Outcome::Accepted,
+                        Duration::ZERO,
+                        Some(Profile::new(body.to_vec())),
+                    ),
+                    Some(_) => (Outcome::Refused, Duration::ZERO, None),
+                    None => {
+                        tracing::warn!(
+                            "monobank relay: the bank's client-info answer has no clientId; \
+                             account tokens cannot be checked now"
+                        );
+                        (Outcome::Unavailable, BANK_CHECK_INTERVAL, None)
+                    }
                 }
-            },
+            }
             Ok(Err(Error::Api(error))) => {
                 let (outcome, wait) = status_outcome(
                     error.status().into(),

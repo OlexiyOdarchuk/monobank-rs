@@ -708,7 +708,9 @@ pub fn read_json<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result<T> {
 }
 
 /// The body of an answer without the UTF-8 byte order mark it may start with (one).
-pub(crate) fn without_bom(body: &[u8]) -> &[u8] {
+#[doc(hidden)]
+#[must_use]
+pub fn without_bom(body: &[u8]) -> &[u8] {
     body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body)
 }
 

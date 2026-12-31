@@ -220,7 +220,7 @@ pub mod write_answers;
 
 pub use call::{Answer, Call};
 #[doc(hidden)]
-pub use call::{Object, decode_json, read_json};
+pub use call::{Object, decode_json, read_json, without_bom};
 pub use error::{
     ApiError, DecodeError, Error, InvalidRequest, PageOverflow, ResponseTooLarge, Result,
     SignatureError,
