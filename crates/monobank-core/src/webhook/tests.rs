@@ -1538,7 +1538,7 @@ async fn a_report_names_the_answer_of_the_handler() {
 async fn a_handler_that_did_not_finish_leaves_no_report() {
     let d = deliveries(MemoryDeduper::new());
     let (origin, given) = watched(&d);
-    let hangs = |_| std::future::pending::<std::result::Result<(), String>>();
+    let hangs = |_| std::future::pending::<Result<(), String>>();
     let cut = d.handle(Event(Some("cut")), origin, hangs);
     assert!(tokio::time::timeout(LEASE / 2, cut).await.is_err());
     assert_eq!(given(), None);
