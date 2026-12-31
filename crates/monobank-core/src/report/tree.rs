@@ -39,7 +39,7 @@ pub(crate) fn reads() -> usize {
 
 /// Whether `body` ends in the middle of a JSON value.
 pub(crate) fn broke_off(body: &[u8]) -> bool {
-    let body = body.trim_ascii();
+    let body = crate::call::without_bom(body).trim_ascii();
     !body.is_empty() && serde_json::from_slice::<de::IgnoredAny>(body).is_err_and(|e| e.is_eof())
 }
 
@@ -60,13 +60,25 @@ impl Node {
         })
     }
 
+    /// Whether the body is a refusal of a relay that speaks relay/1. The relay gives
+    /// `errCode` once: a repeated one is not its answer.
+    pub(crate) fn is_relay_refusal(&self) -> bool {
+        let Self::Object(entries) = self else {
+            return false;
+        };
+        let mut codes = entries.iter().filter(|(key, _)| key == "errCode");
+        matches!(
+            (codes.next(), codes.next()),
+            (Some((_, Self::Str(code))), None) if super::RELAY_CODES.contains(&code.as_str())
+        )
+    }
+
     /// The tree of `body`, or `None` when it is not JSON. An empty body is `null`, as
     /// the transport decodes it.
     pub(crate) fn read(body: &[u8]) -> Option<Self> {
         #[cfg(test)]
         READS.with(|reads| reads.set(reads.get() + 1));
-        let body = body.trim_ascii();
-        if body.is_empty() {
+        if crate::call::without_bom(body).trim_ascii().is_empty() {
             return Some(Self::Null);
         }
         crate::call::read_json(body).ok()

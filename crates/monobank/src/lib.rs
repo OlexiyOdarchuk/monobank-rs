@@ -145,7 +145,8 @@
 //!    and cannot fail; clones share the connection pool and the limiter. Open Banking has
 //!    no `new`: `Client::builder(environment).identity(..).build()` reads the certificate
 //!    and fails on a bad one, so build it once at start-up and stop there on an error. The SDK starts
-//!    no runtime: use the async clients from tokio.
+//!    no runtime: use the async clients from tokio, one client per runtime (each
+//!    `#[tokio::test]` is one).
 //!
 //! # Dates and times
 //!

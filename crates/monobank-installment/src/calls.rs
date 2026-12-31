@@ -6,7 +6,9 @@
 //! [`Environment`](crate::Environment)'s host, signed as the API wants (the
 //! `store-id` header, and `signature`: base64 of the HMAC-SHA256 of the exact body
 //! bytes with the store's secret), repeats it as [`RetryPolicy`](crate::RetryPolicy)
-//! decides, and hands the last answer to [`Call::finish`].
+//! decides, and hands the last answer to [`Call::finish`]. After an attempt that may have
+//! reached the bank (a timeout, a broken answer, a 5xx), the answer to a repeat goes to
+//! [`Call::finish_repeated`] instead.
 //!
 //! ```
 //! use monobank_installment::{OrderId, calls};

@@ -597,6 +597,10 @@ mod with_tokio {
     /// fails and does no I/O; `builder` changes the defaults (see [`JarClientBuilder`]).
     /// Cheap to clone: clones share the connection pools and the rate limiter.
     ///
+    /// A client belongs to one tokio runtime, the one that serves its open connections: a call
+    /// from another runtime can wait on them until it times out. Make a client for each
+    /// runtime, also in tests (each `#[tokio::test]` has its own).
+    ///
     /// ```no_run
     /// use monobank_personal::jar::{JarClient, LongJarId};
     ///
@@ -858,6 +862,10 @@ mod tests {
             br#"{"errCode":"TMR","errText":"Too many requests"}"#
         ));
         assert!(ErrorProbe::is_error(br#"{"errCode":1001}"#));
+        // One byte order mark before the answer is skipped.
+        assert!(ErrorProbe::is_error(
+            "\u{feff}{\"errCode\":\"TMR\"}".as_bytes()
+        ));
         assert!(!ErrorProbe::is_error(br#"{"errCode":"","name":"x"}"#));
         assert!(!ErrorProbe::is_error(br#"{"errCode":null,"name":"x"}"#));
         assert!(!ErrorProbe::is_error(br#"{"name":"x"}"#));

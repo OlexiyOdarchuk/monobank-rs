@@ -244,8 +244,8 @@ fn check_root_pem(pem: &[u8]) -> Result<()> {
 
 /// The roots of `pem` for the blocking client (ureq), which trusts them instead of the
 /// system's. ureq has no way to try a root first and would skip one it cannot use, so
-/// with rustls each is tried in a root store here, as the async client's `build` does.
-/// With native-tls alone such a root fails the TLS handshake, not `build`.
+/// each is tried here, as the async client's `build` does: in a root store with rustls,
+/// else as a certificate of native-tls.
 #[cfg(all(feature = "blocking", any(feature = "rustls", feature = "native-tls")))]
 pub(crate) fn ureq_roots(pem: &[u8]) -> Result<Vec<ureq::tls::Certificate<'static>>> {
     check_root_pem(pem)?;
@@ -269,6 +269,11 @@ pub(crate) fn ureq_roots(pem: &[u8]) -> Result<Vec<ureq::tls::Certificate<'stati
                 .add(der)
                 .map_err(|_| Error::invalid(UNTRUSTABLE_ROOT))?;
         }
+    }
+    #[cfg(feature = "native-tls")]
+    for root in &roots {
+        native_tls::Certificate::from_der(root.der())
+            .map_err(|_| Error::invalid("the root certificate could not be read"))?;
     }
     Ok(roots)
 }
@@ -567,14 +572,10 @@ mod tests {
         ));
         let garbage = b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
         assert!(matches!(ureq_roots(garbage), Err(Error::InvalidRequest(_))));
-        // Base64 that decodes but is no certificate: rustls refuses it here; native-tls
-        // alone cannot tell, and takes one root for each block.
+        // Base64 that decodes but is no certificate.
         let two = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n\
                     -----BEGIN CERTIFICATE-----\nAAEC\n-----END CERTIFICATE-----\n";
-        #[cfg(feature = "rustls")]
         assert!(matches!(ureq_roots(two), Err(Error::InvalidRequest(_))));
-        #[cfg(not(feature = "rustls"))]
-        assert_eq!(ureq_roots(two).map(|r| r.len()).ok(), Some(2));
     }
 
     #[cfg(all(

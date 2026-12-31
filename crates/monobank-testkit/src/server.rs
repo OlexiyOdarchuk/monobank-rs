@@ -1,5 +1,5 @@
 use crate::{AcquiringWebhookSigner, PersonalWebhookSigner, invalid};
-use http::Method;
+use http::{Method, StatusCode};
 use jiff::Timestamp;
 use monobank_core::Result;
 use percent_encoding::percent_decode_str;
@@ -39,11 +39,89 @@ impl MockMonobank {
         self.0.uri()
     }
 
-    /// Serves a fixed HTTP 200 JSON response for an exact method and path.
-    /// Ignores the query and body. Use a path starting with `/`, without a query.
-    pub async fn mount_json(&self, verb: Method, route: &str, body: &Value) {
+    /// Serves a fixed HTTP 200 JSON response for an exact method and path, whatever the
+    /// query and body of the request. For another status there is
+    /// [`mount_status`](Self::mount_status).
+    ///
+    /// # Errors
+    /// Returns `Error::InvalidRequest` for a `route` that is no path: it must start with `/`
+    /// and have no query (`?`) or fragment.
+    pub async fn mount_json(&self, verb: Method, route: &str, body: &Value) -> Result<()> {
+        self.mount_status(verb, route, StatusCode::OK, body).await
+    }
+
+    /// Serves a fixed response with `status` for an exact method and path, as
+    /// [`mount_json`](Self::mount_json) does with 200: a 201 or a 204 that a call expects,
+    /// or a 429 or a 500 that your code must handle. `body` is `&json!(..)`, or `None` for
+    /// an answer without a body.
+    ///
+    /// The client repeats a read after a 429 or a 5xx, with pauses; with
+    /// `retry(RetryPolicy::none())` a test does not wait for that.
+    ///
+    /// ```
+    /// use http::{Method, StatusCode};
+    /// use monobank_personal::{Client, Error, RetryPolicy};
+    /// use monobank_testkit::MockMonobank;
+    /// use serde_json::json;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let bank = MockMonobank::start().await;
+    /// let body = json!({"errorDescription": "Too many requests"});
+    /// bank.mount_status(
+    ///     Method::GET,
+    ///     "/personal/client-info",
+    ///     StatusCode::TOO_MANY_REQUESTS,
+    ///     &body,
+    /// )
+    /// .await?;
+    /// let client = Client::builder("fake")
+    ///     .base_url(bank.base_url())
+    ///     .retry(RetryPolicy::none())
+    ///     .build()?;
+    /// assert!(matches!(
+    ///     client.client_info().await,
+    ///     Err(Error::Api(error)) if error.is_rate_limited()
+    /// ));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns `Error::InvalidRequest` for a `route` that is no path, as `mount_json` does,
+    /// and for a 1xx `status`, which is never the final answer.
+    pub async fn mount_status(
+        &self,
+        verb: Method,
+        route: &str,
+        status: StatusCode,
+        body: impl Into<Option<&Value>>,
+    ) -> Result<()> {
+        if !route.starts_with('/') || route.contains(['?', '#']) {
+            return Err(invalid(
+                "the route of a mock must be a path that starts with `/`, without a query \
+                 (`?`): a mock answers whatever the query is",
+            ));
+        }
+        if status.is_informational() {
+            return Err(invalid("a 1xx status is not a final answer"));
+        }
+        let mut answer = ResponseTemplate::new(status.as_u16());
+        if let Some(body) = body.into() {
+            answer = answer.set_body_json(body);
+        }
         let route = route.to_owned();
         Mock::given(move |r: &Request| r.method == verb && r.url.path() == route)
+            .respond_with(answer)
+            .mount(&self.0)
+            .await;
+        Ok(())
+    }
+
+    /// Serves a 200 on a path of the SDK's own.
+    async fn mount_ok(&self, route: &'static str, body: &Value) {
+        Mock::given(method("GET"))
+            .and(path(route))
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
             .mount(&self.0)
             .await;
@@ -51,19 +129,17 @@ impl MockMonobank {
 
     /// Serves `GET /personal/client-info`.
     pub async fn mount_client_info(&self, info: &Value) {
-        self.mount_json(Method::GET, "/personal/client-info", info)
-            .await;
+        self.mount_ok("/personal/client-info", info).await;
     }
 
     /// Serves a rate array at `GET /bank/currency`.
     pub async fn mount_rates(&self, rates: &Value) {
-        self.mount_json(Method::GET, "/bank/currency", rates).await;
+        self.mount_ok("/bank/currency", rates).await;
     }
 
     /// Serves the personal signer's public key at `GET /bank/sync`.
     pub async fn mount_server_key(&self, signer: &PersonalWebhookSigner) {
-        self.mount_json(
-            Method::GET,
+        self.mount_ok(
             "/bank/sync",
             &json!({
                 "serverKeyId":signer.id,"serverPubKey":signer.public,
@@ -75,12 +151,8 @@ impl MockMonobank {
 
     /// Serves the merchant signer's public key at `GET /api/merchant/pubkey`.
     pub async fn mount_pubkey(&self, signer: &AcquiringWebhookSigner) {
-        self.mount_json(
-            Method::GET,
-            "/api/merchant/pubkey",
-            &json!({"key":signer.public}),
-        )
-        .await;
+        self.mount_ok("/api/merchant/pubkey", &json!({"key":signer.public}))
+            .await;
     }
 
     /// Serves `GET /api/merchant/invoice/status` for the fixture's `invoiceId`.

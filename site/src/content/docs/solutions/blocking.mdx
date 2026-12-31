@@ -29,6 +29,10 @@ cargo add monobank --no-default-features --features personal,blocking,rustls
 - проксі SOCKS зі змінних середовища блокувальний клієнт не вміє й повертає помилку;
 - `root_certificate` замінює системні кореневі сертифікати заданими, а не додає до них.
 
+На рівні trace крейти `ureq` і `ureq_proto` пишуть у журнал `log` запити й відповіді разом
+із токеном. SDK не пропускає їх у `tracing`, а з `env_logger` та іншими журналами `log`
+вимкніть обидва: `RUST_LOG=trace,ureq=off,ureq_proto=off`.
+
 ## Отримати курси валют
 
 <Example example="monobank/blocking#client" />

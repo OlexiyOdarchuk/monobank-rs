@@ -1308,6 +1308,12 @@ mod tests {
                 "7",
                 "u",
             ),
+            // One byte order mark before the body is skipped.
+            (
+                "\u{feff}{\"tppMessages\":[{\"code\":\"Y\",\"text\":\"u\"}]}",
+                "Y",
+                "u",
+            ),
         ] {
             let error = api_error_with(body);
             let messages = client_messages(&error);

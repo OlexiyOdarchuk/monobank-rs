@@ -537,3 +537,22 @@ fn an_account_whose_currency_is_no_code_has_none() {
         assert_eq!(info.accounts[1].currency_code, Some(Currency::UAH));
     }
 }
+
+/// One byte order mark before an answer is skipped, also where the call reads the body again:
+/// an answer of a monoID access is told from an empty one.
+#[test]
+fn client_info_after_a_byte_order_mark_still_tells_a_mono_id_access() {
+    let read = |body: &str| {
+        let headers = Headers::new();
+        let answer = Answer::new(StatusCode::OK, &headers, body.as_bytes());
+        let id = RequestId::new(ID);
+        calls::client_info(&id).unwrap().finish(&answer, None)
+    };
+    let identity = read("\u{feff}{\"clientId\":\"c\",\"inn\":\"1234567890\"}");
+    assert!(
+        matches!(identity, Err(Error::MissingData(_))),
+        "{identity:?}"
+    );
+    let info = read("\u{feff}{\"clientId\":\"c\",\"name\":\"n\"}").unwrap();
+    assert_eq!(info.name, "n");
+}

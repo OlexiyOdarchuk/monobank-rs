@@ -9,7 +9,7 @@ use serde_json::Value;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::payload::{Behaviour, Sending};
+use super::payload::{Behaviour, Place, Seen, Sending, Via};
 use super::state::NOTICED;
 use crate::{Answer, ApiRequest, Call, Error, NoAuth, StatusCode, Transport};
 
@@ -511,7 +511,7 @@ fn a_signed_webhook_body_that_does_not_decode_is_reported_with_the_answer() {
     let body = client_info("black", r#""987654321""#);
     super::webhook::<ClientInfo>(
         "webhook:acquiring",
-        &super::Via::DIRECT,
+        &Via::DIRECT,
         &headers,
         body.as_bytes(),
         400,
@@ -541,7 +541,7 @@ fn an_unknown_webhook_type_stays_out_of_the_payload_and_may_show_in_the_link() {
     let body = r#"{"type":"PetrenkoTransfer","data":{"account":"UA213223130000026007233566001"}}"#;
     super::webhook_unknown_type(
         "webhook:installment",
-        &super::Via::DIRECT,
+        &Via::DIRECT,
         &headers,
         body.as_bytes(),
         "type",
@@ -614,7 +614,7 @@ async fn an_empty_enum_value_is_not_reported() {
 
     super::webhook_unknown_type(
         "webhook:business",
-        &super::Via::DIRECT,
+        &Via::DIRECT,
         &http::HeaderMap::new(),
         br#"{"type":" "}"#,
         "type",
@@ -622,7 +622,7 @@ async fn an_empty_enum_value_is_not_reported() {
     );
     super::webhook_unknown_type(
         "webhook:business",
-        &super::Via::DIRECT,
+        &Via::DIRECT,
         &http::HeaderMap::new(),
         br#"{"type":""}"#,
         "type",
@@ -746,7 +746,7 @@ fn a_body_in_which_no_field_is_found_is_not_read_for_every_delivery() {
     let call = || {
         super::webhook::<Model>(
             "webhook:installment",
-            &super::Via::DIRECT,
+            &Via::DIRECT,
             &http::HeaderMap::new(),
             br#"{"amount":1}"#,
             400,
@@ -780,7 +780,7 @@ fn only_the_first_unknown_values_of_an_answer_are_looked_at() {
     for _ in 0..80 {
         super::webhook::<Shades>(
             "webhook:acquiring",
-            &super::Via::DIRECT,
+            &Via::DIRECT,
             &http::HeaderMap::new(),
             body.as_bytes(),
             200,
@@ -803,7 +803,7 @@ fn a_body_that_breaks_off_gives_no_report() {
     let call = |body: &[u8]| {
         super::webhook::<Model>(
             "webhook:corporate",
-            &super::Via::DIRECT,
+            &Via::DIRECT,
             &http::HeaderMap::new(),
             body,
             400,
@@ -1162,4 +1162,130 @@ async fn an_err_code_silences_only_a_field_that_did_not_come() {
     let route = "/ext/v1/accounts";
     write(route, r#"{"id":"i","n":"x","errCode":"y"}"#).await;
     assert_eq!(noticed(&format!("GET {route}"), "unparsed").len(), 1);
+}
+
+/// The refusals of a relay that speaks relay/1 (plans/webhook-relay.md, "Errors", and the
+/// text for 405 and 500), which the bank's spec does not list.
+const RELAY_REFUSALS: [(u16, &str); 18] = [
+    (400, "BAD_REQUEST"),
+    (400, "BAD_FILTER"),
+    (401, "UNAUTHORIZED"),
+    (403, "FORBIDDEN"),
+    (403, "OUT_OF_SCOPE"),
+    (404, "NOT_FOUND"),
+    (405, "METHOD_NOT_ALLOWED"),
+    (408, "BAD_REQUEST"),
+    (409, "KEY_FULL"),
+    (409, "TOO_MANY_KEYS"),
+    (409, "TOO_MANY_TARGETS"),
+    (409, "PULL_IN_PROGRESS"),
+    (422, "TARGET_CHECK_FAILED"),
+    (422, "TARGET_ADDRESS_FORBIDDEN"),
+    (429, "RATE_LIMITED"),
+    (500, "INTERNAL_ERROR"),
+    (503, "BANK_UNAVAILABLE"),
+    (503, "SHUTTING_DOWN"),
+];
+
+fn refusal(code: &str) -> String {
+    serde_json::json!({"errCode": code, "errText": "no"}).to_string()
+}
+
+/// A client whose base URL is a relay gets the relay's own refusals: they say nothing of
+/// the bank. A code that is not the relay's is reported as before.
+#[tokio::test]
+async fn a_refusal_of_a_relay_is_not_reported() {
+    let route = "/personal/webhook";
+    let place = "POST /personal/webhook";
+    let answer = async |status: u16, code: &str| {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_raw(refusal(code), "application/json"),
+            )
+            .mount(&server)
+            .await;
+        let request = ApiRequest::post(route)
+            .json(&serde_json::json!({"webHookUrl": "https://example.com"}))
+            .unwrap();
+        let error = Transport::builder("https://api.monobank.ua")
+            .personal_api()
+            .base_url(server.uri())
+            .retry(crate::RetryPolicy::none())
+            .build()
+            .unwrap()
+            .execute::<Value>(request, &NoAuth)
+            .await
+            .unwrap_err();
+        assert_eq!(error.api_error().and_then(|e| e.code()), Some(code));
+    };
+    for (status, code) in RELAY_REFUSALS {
+        answer(status, code).await;
+        assert!(
+            noticed(place, "unexpected-status").is_empty(),
+            "{status} {code}"
+        );
+    }
+    answer(422, "TARGET_ADDRESS").await;
+    assert_eq!(noticed(place, "unexpected-status").len(), 1);
+}
+
+/// Only the personal API's client talks to a relay: a sandbox of Open Banking, whose
+/// address the SDK sets itself, and a corporate client with a test server do not.
+#[tokio::test]
+async fn a_relays_code_to_another_client_is_reported() {
+    for route in ["/v2/accounts", "/personal/client-info"] {
+        let body = refusal("TOO_MANY_KEYS");
+        let server = server(route, 409, &body, "application/json").await;
+        transport(&server)
+            .execute::<Value>(ApiRequest::get(route), &NoAuth)
+            .await
+            .unwrap_err();
+        let reports = noticed(&format!("GET {route}"), "unexpected-status");
+        assert_eq!(reports.len(), 1, "{route}");
+    }
+}
+
+/// From the bank's own address the same codes are news about the bank. A place is noticed
+/// once, so each code has a route of its own, whose spec lists none of these statuses.
+#[test]
+fn a_relays_code_from_the_bank_is_reported() {
+    let headers = http::HeaderMap::new();
+    let mut routes = [
+        "/personal/corp/grants/revoke",
+        "/personal/corp/rename",
+        "/personal/corp/update",
+        "/personal/corp/webhook",
+        "/personal/signature/create",
+        "/personal/auth/request",
+        "/ext/v1/payment/prepare",
+        "/ext/v2/payments/salary/registries/finalize",
+    ]
+    .into_iter();
+    for (status, code) in RELAY_REFUSALS {
+        // The other statuses are listed or never reported.
+        if !matches!(status, 404 | 408 | 409 | 422) {
+            continue;
+        }
+        let route = routes.next().unwrap();
+        let seen = Seen {
+            place: Place::Request {
+                method: "POST",
+                route,
+            },
+            options: &["retry"],
+            attempt: 1,
+            query: &[],
+            request_body: None,
+            status,
+            headers: &headers,
+            answer: 0,
+            via: &Via::of(&["retry"], None, true),
+        };
+        super::check_status(&seen, refusal(code).as_bytes(), true);
+        let reports = noticed(&format!("POST {route}"), "unexpected-status");
+        assert_eq!(reports.len(), 1, "{status} {code}");
+    }
+    assert_eq!(routes.next(), None);
 }

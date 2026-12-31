@@ -250,8 +250,8 @@ Built in #163 (core). What the code showed:
   base URL's scheme, `ALL_PROXY` when that value is not a proxy, the first name set wins
   even when empty, no proxy at all in a CGI script, `NO_PROXY` (`*` only for domain
   names). Not ureq's `Proxy::try_from_env`, which takes the first of `ALL_PROXY`,
-  `HTTPS_PROXY`, `HTTP_PROXY` for any scheme. A SOCKS proxy in the environment means a
-  direct connection: ureq without its `socks-proxy` feature panics on every request
+  `HTTPS_PROXY`, `HTTP_PROXY` for any scheme. A SOCKS proxy in the environment, or one
+  that ureq refuses, fails `build`: ureq without its `socks-proxy` feature panics on every request
   through one. Connect errors whose phase ureq does not tell (refused, host or network
   unreachable) count as connect errors only for a request that is safe to resend. A body-less `POST`, `PUT` or
   `PATCH` goes with `Content-Length: 0`, from both clients and as Go's net/http

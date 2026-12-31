@@ -310,7 +310,9 @@ impl PartialEq<StatusCode> for u16 {
 
 /// The name of a header. Not checked until it is put into [`Headers`], which lowercases
 /// it and refuses one that is not an RFC 9110 `token`.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+///
+/// Names that differ only in the case of their letters are equal, as in HTTP.
+#[derive(Clone, Debug)]
 pub struct HeaderName(Cow<'static, str>);
 
 impl HeaderName {
@@ -324,6 +326,24 @@ impl HeaderName {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl PartialEq for HeaderName {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+}
+
+impl Eq for HeaderName {}
+
+impl core::hash::Hash for HeaderName {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        for byte in self.0.bytes() {
+            state.write_u8(byte.to_ascii_lowercase());
+        }
+        // As `str` does: a name is not the start of a longer one.
+        state.write_u8(0xff);
     }
 }
 

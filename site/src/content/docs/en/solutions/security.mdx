@@ -62,9 +62,14 @@ signatures the same way. `Serialize` writes the data whole: do not log the JSON 
   without it, only to the log with a link.
 
 The HTTP libraries have logs of their own. `connection_verbose` in
-`configure_reqwest_0_13` logs the raw bytes, the token included, at trace level. The
-blocking client (ureq) logs the request line with the path and query at trace level: keep
-`ureq` below trace.
+`configure_reqwest_0_13` logs the raw bytes, the token included, at trace level. In the
+blocking client the crates `ureq` and `ureq_proto` write whole requests and answers, the
+token included, to the `log` crate at trace level. The SDK keeps these records out of
+`tracing`. If your logger takes them from `log` itself (`env_logger`, say), turn both off:
+
+```sh
+RUST_LOG=trace,ureq=off,ureq_proto=off
+```
 
 ## The connection
 

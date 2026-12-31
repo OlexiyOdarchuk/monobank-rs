@@ -780,6 +780,8 @@ async fn a_signed_body_the_sdk_cannot_parse_is_unparsed_and_an_unknown_type_is_k
     let receiver = receiver(&server);
     for body in [
         "not json".to_owned(),
+        // Signed byte for byte: a byte order mark is not skipped here, as in an answer.
+        format!("\u{feff}{BODY}"),
         r#"{"type":"StatementItem","data":{}}"#.to_owned(),
         r#"{"data":{}}"#.to_owned(),
         // A fractional amount, `amount: null`, a needed field of another type.

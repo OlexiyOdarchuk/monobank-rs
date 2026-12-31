@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use url::Url;
 
-use crate::call::{Answer, read_json, read_start};
+use crate::call::{Answer, Repeated, is_complete_json, read_start};
 use crate::error::{ApiError, Error, Result, bank_id, told_code};
-use crate::request::{ApiRequest, Repeat404, RetryClass};
+use crate::request::ApiRequest;
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
 use crate::url_text::{ensure_explicit_host, has_explicit_host, is_this_machine};
@@ -212,21 +212,8 @@ pub(crate) enum Verdict {
     },
 }
 
-/// Whether the bank deduplicates `request` by a key.
-fn is_keyed(request: &ApiRequest) -> bool {
-    matches!(request.retry, RetryClass::Idempotent(_))
-}
-
-/// The verdict on an answer with `status` to an attempt of `request`, given that an
-/// earlier one may have reached the bank. For a request whose crate said what that means
-/// ([`ApiRequest::gone_if_repeated`], [`ApiRequest::unknown_if_repeated`]): a 404 with an
-/// empty body or a JSON object says the object of a single delete is gone; any other 404 may come
-/// from a gateway, and any other 4xx may only mean that the earlier attempt worked, so
-/// the error says so. A 4xx to a call with an idempotency key says so too: a caller who
-/// reads it as a clean refusal could pay again with a new key. So does a 4xx to any other
-/// change, in the call's words, and any other status that is neither a success nor a 5xx (a
-/// 3xx). `whole` is `false` for a
-/// body cut or lost.
+/// `verdict` on an answer with `status` to an attempt of `request`, given that an earlier
+/// one may have reached the bank: what `call::after_repeat` says of it.
 pub(crate) fn after_repeat(
     request: &ApiRequest,
     status: StatusCode,
@@ -234,32 +221,10 @@ pub(crate) fn after_repeat(
     whole: bool,
     verdict: Verdict,
 ) -> Verdict {
-    // Neither a redirect, which is not followed, nor a status that HTTP does not have as a
-    // last answer (101, 600) says anything of the earlier attempt either.
-    let refused = !status.is_success() && !status.is_server_error();
-    let note = if status == StatusCode::NOT_FOUND
-        && let Some(meaning) = request.repeat_404
-    {
-        // A gateway may answer `null` or `"Not Found"`, so only an object is the bank's.
-        let object = body.trim_ascii_start().starts_with(b"{") && is_complete_json(body);
-        let banks = whole && (body.trim_ascii().is_empty() || object);
-        match meaning {
-            Repeat404::Gone if banks => return Verdict::Expected(None),
-            Repeat404::Gone => {
-                "an earlier attempt may have been carried out, so the outcome is unknown: \
-                 read the state before you try again"
-            }
-            Repeat404::Unknown(note) => note,
-        }
-    } else if refused && is_keyed(request) {
-        "an earlier attempt may have been carried out: repeat it only with the same \
-         idempotency key"
-    } else if refused && request.repeat_404.is_some() {
-        "an earlier attempt may have been carried out: read the state before you try again"
-    } else if refused && let Some(note) = request.unknown_note() {
-        note
-    } else {
-        return verdict;
+    let note = match crate::call::after_repeat(request, status, body, whole) {
+        Some(Repeated::Gone) => return Verdict::Expected(None),
+        Some(Repeated::LeftOpen(note)) => note,
+        None => return verdict,
     };
     match verdict {
         Verdict::Failed { error, whole } => Verdict::Failed {
@@ -348,13 +313,6 @@ pub(crate) fn judge(
             whole: matches!(end, BodyEnd::Whole),
         }
     }
-}
-
-/// Whether `body` is one JSON value that shows its own end. A number does not (`12` may be
-/// the start of `123`), so only an object, an array or a string counts.
-fn is_complete_json(body: &[u8]) -> bool {
-    matches!(body.trim_ascii_start().first(), Some(b'{' | b'[' | b'"'))
-        && read_json::<serde::de::IgnoredAny>(body).is_ok()
 }
 
 /// The error of a call whose step returned `error`, `lost` being [`Verdict::Expected`]'s.
@@ -664,6 +622,9 @@ macro_rules! __transport_builder_methods {
         /// a call that is repeated takes longer, up to (attempts − 1) × interval: with 60 s
         /// and the default three attempts, two minutes. `RetryPolicy::none()` turns the
         /// repeats off; do that when the interval is long.
+        ///
+        /// `timeout` does not cover the limiter: a limiter of your own that asks a shared
+        /// store needs a time limit of its own, else a store that hangs holds the call.
         pub fn rate_limiter(mut self, limiter: impl $limiter + 'static) -> Self {
             self.$field = self.$field.rate_limiter(limiter);
             self
@@ -672,7 +633,7 @@ macro_rules! __transport_builder_methods {
         /// The longest one attempt of a request may take, from connecting to the last
         /// byte of the answer (default: 60 s). A repeated request gets the time again.
         /// Past it the attempt fails with `Error::Transport`, whose `is_timeout()` is
-        /// true.
+        /// true. The wait of a `rate_limiter` and the pauses between attempts are not in it.
         pub fn timeout(mut self, timeout: ::std::time::Duration) -> Self {
             self.$field = self.$field.timeout(timeout);
             self
@@ -717,10 +678,14 @@ macro_rules! __transport_builder_methods {
         /// the base URL, `build` fails with `Error::InvalidRequest` (and a client made
         /// with `new` fails its calls so). Set another proxy here, or add the host to
         /// `NO_PROXY` to connect directly. A proxy URL its HTTP library refuses (a user
-        /// name or password that is not UTF-8 once decoded) is left out, with a warning in
-        /// the log. An `@` in a user name or password must
-        /// be written `%40`: left as it is, the blocking client splits the URL at the
-        /// last `@` and the async one at the first. `build` checks the URL and
+        /// name or password that is not UTF-8 once decoded) fails in the same way. The
+        /// async client connects through a SOCKS proxy of the environment: `socks5h` and
+        /// `socks4a` leave the lookup of the host name to the proxy, `socks5` and `socks4`
+        /// do it here.
+        ///
+        /// An `@` in a user name or password must be written `%40`: left as it is, the
+        /// blocking client splits the URL at the last `@` and the async one at the first.
+        /// `build` checks the URL and
         /// refuses one that is not `http` or `https` with `Error::InvalidRequest`,
         /// without quoting it (it may hold a password); `Debug` of the builder does not
         /// show it either.
@@ -749,9 +714,7 @@ macro_rules! __root_certificate_method {
         /// your credentials.
         ///
         /// `build` refuses a certificate that does not parse, and any root when no TLS
-        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`. With
-        /// `native-tls` alone the blocking client cannot try a root first: one that is
-        /// framed as PEM but is no certificate then fails the connections instead.
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
         pub fn root_certificate(mut self, pem: impl ::std::convert::AsRef<[u8]>) -> Self {
             self.$field = self.$field.root_certificate(pem);
             self
@@ -775,9 +738,7 @@ macro_rules! __only_root_certificate_method {
         /// your credentials.
         ///
         /// `build` refuses a certificate that does not parse, and any root when no TLS
-        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`. With
-        /// `native-tls` alone the blocking client cannot try a root first: one that is
-        /// framed as PEM but is no certificate then fails the connections instead.
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
         pub fn trust_only_root_certificate(
             mut self,
             pem: impl ::std::convert::AsRef<[u8]>,

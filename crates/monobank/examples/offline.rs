@@ -66,13 +66,13 @@ async fn split_payment() -> Result {
         "/api/merchant/split-receiver/list",
         &json!({"list":[{"id":"shop","edrpou":"00000000","name":"Test shop"}]}),
     )
-    .await;
+    .await?;
     bank.mount_json(
         Method::POST,
         "/api/merchant/invoice/create",
         &json!({"invoiceId":"sale","pageUrl":"https://example.org/pay"}),
     )
-    .await;
+    .await?;
 
     let shops = client.split_receivers().await?;
     let shop = shops.first().ok_or("missing shop")?;
@@ -107,7 +107,7 @@ async fn split_payment() -> Result {
         "/api/merchant/invoice/receipt",
         &json!({"file":"dGVzdA=="}),
     )
-    .await;
+    .await?;
     let receipt = client.receipt(&created.invoice_id).await?;
     assert_eq!(receipt.file.as_deref(), Some("dGVzdA=="));
     // endregion
@@ -174,7 +174,7 @@ async fn business_offline() -> Result {
         "/ext/v1/accounts",
         &json!([{"iban": "UA000000000000000000000000001", "currency": 980, "balance": 42.0}]),
     )
-    .await;
+    .await?;
     let client = Client::builder("fake").base_url(bank.base_url()).build()?;
     assert_eq!(client.accounts().await?.len(), 1);
 

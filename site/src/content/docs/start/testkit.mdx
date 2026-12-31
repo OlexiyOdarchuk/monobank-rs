@@ -21,9 +21,18 @@ cargo test -p monobank --features personal,acquiring,installment,business,corpor
 | Персональні й корпоративні вебхуки | `PersonalWebhookSigner`, його ключ за `/bank/sync` (`mount_server_key`) | `mount_client_info`, `mount_rates`, `mount_statements` |
 | Вебхуки еквайрингу | `AcquiringWebhookSigner`, його ключ за `/api/merchant/pubkey` (`mount_pubkey`) | `mount_invoice_status` |
 | Колбеки Покупки частинами | `InstallmentSigner` із секретом магазину | Не потрібні |
-| corp-api | Поки немає | `mount_json` для будь-якого виклику |
+| corp-api | Поки немає | `mount_json`, `mount_status` |
 
-`mount_json(method, path, body)` відповідає на будь-який виклик сталим JSON. Модуль
+`mount_json(method, path, body)` відповідає на виклик сталим JSON зі статусом 200.
+`mount_status(method, path, status, body)` робить те саме з іншим статусом: 201 чи 204, якого
+чекає виклик, або 429 чи 500, щоб перевірити обробку помилок. Замість тіла можна передати
+`None`. Шлях указуйте без рядка запиту: сервер відповідає за будь-якого, а шлях із `?`
+обидва методи відхиляють.
+
+Створюйте клієнт у кожному тесті. `#[tokio::test]` має власний рантайм, а клієнт, спільний
+для кількох рантаймів, може чекати на чуже з'єднання до тайм-ауту.
+
+Модуль
 `fixtures` має мінімальні тіла (`client_info`, `statement_item`, `statement_event`,
 `invoice`, `callback`); змінюйте їхні поля через `serde_json::Value`, перш ніж монтувати
 чи підписувати.

@@ -304,3 +304,23 @@ mod against_http {
         assert_eq!(back, map);
     }
 }
+
+#[test]
+fn header_names_are_equal_whatever_their_case() {
+    use std::hash::{BuildHasher as _, RandomState};
+    let hasher = RandomState::new();
+    let hash = |name: &HeaderName| hasher.hash_one(name);
+    let name = HeaderName::from_static("X-Token");
+    for same in ["x-token", "X-TOKEN"] {
+        let same = HeaderName::from(String::from(same));
+        assert_eq!(name, same);
+        assert_eq!(hash(&name), hash(&same));
+    }
+    // Only letters have a case: `@` and a backquote differ by the same bit.
+    for other in ["x-toke", "x-token2", "x_token"] {
+        assert_ne!(name, HeaderName::from_static(other));
+    }
+    assert_ne!(HeaderName::from_static("@"), HeaderName::from_static("`"));
+    // The name stays as it was given.
+    assert_eq!(name.as_str(), "X-Token");
+}

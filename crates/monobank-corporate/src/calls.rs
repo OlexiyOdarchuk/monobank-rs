@@ -5,7 +5,8 @@
 //! device) can run them too. It sends [`Call::request`] to `https://api.monobank.ua`,
 //! signed on every attempt with [`signature_headers`] at that attempt's time, repeats
 //! it as [`RetryPolicy`](crate::RetryPolicy) decides, and hands the last answer to
-//! [`Call::finish`].
+//! [`Call::finish`]. After an attempt that may have reached the bank (a timeout, a broken
+//! answer, a 5xx), the answer to a repeat goes to [`Call::finish_repeated`] instead.
 //!
 //! ```
 //! use monobank_corporate::calls;

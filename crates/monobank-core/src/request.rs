@@ -499,7 +499,7 @@ impl ApiRequest {
     }
 
     /// The headers the API crate set, plus `Idempotency-Key` for a request that has
-    /// one. Credentials are not here: an [`Authorizer`](crate::Authorizer) adds them
+    /// one. Credentials are not here: a front-end adds them
     /// to each attempt.
     #[must_use]
     pub fn headers(&self) -> Cow<'_, Headers> {

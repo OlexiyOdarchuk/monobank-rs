@@ -6,7 +6,7 @@ use alloc::string::{String, ToString};
 use core::fmt;
 use core::time::Duration;
 
-use crate::call::{Answer, read_json, read_start};
+use crate::call::{Answer, read_json, read_start, without_bom};
 use crate::retry::retry_after;
 use crate::transport_error::TransportError;
 use crate::wire::{Headers, Method, StatusCode};
@@ -742,7 +742,7 @@ impl ApiError {
         // What the three names start with.
         const FIELD: &[u8] = b"\"err";
         // Nearly every answer ends here: a good one is not parsed twice.
-        if !body.trim_ascii_start().starts_with(b"{")
+        if !without_bom(body).trim_ascii_start().starts_with(b"{")
             || !body.windows(FIELD.len()).any(|part| part == FIELD)
         {
             return false;
@@ -1292,7 +1292,7 @@ fn is_html(headers: &Headers, body: &[u8]) -> bool {
     let by_type = headers
         .get_str("content-type")
         .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/html"));
-    by_type || body.trim_ascii_start().starts_with(b"<")
+    by_type || without_bom(body).trim_ascii_start().starts_with(b"<")
 }
 
 /// A page rather than an answer of the API: an HTML type, with any parameters, or a
@@ -1303,7 +1303,8 @@ fn is_edge_page(headers: &Headers, body: &[u8]) -> bool {
         .and_then(|v| v.split(';').next())
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/html"));
     html_type
-        || (!body.trim_ascii().is_empty() && read_json::<serde::de::IgnoredAny>(body).is_err())
+        || (!without_bom(body).trim_ascii().is_empty()
+            && read_json::<serde::de::IgnoredAny>(body).is_err())
 }
 
 /// The start of a body as text: at most [`MAX_ERROR_BODY`] bytes, cut at a character

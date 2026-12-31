@@ -209,9 +209,9 @@ impl Transport {
             let sized = request.body_bytes().is_some()
                 || [Method::POST, Method::PUT, Method::PATCH].contains(&method);
             let sent = if sized {
-                builder.body(body).map(|r| inner.agent.run(r))
+                builder.body(body).map(|r| unlogged(|| inner.agent.run(r)))
             } else {
-                builder.body(()).map(|r| inner.agent.run(r))
+                builder.body(()).map(|r| unlogged(|| inner.agent.run(r)))
             };
             let response = match sent {
                 Ok(Ok(response)) => response,
@@ -231,7 +231,8 @@ impl Transport {
                 span.record("status", status.as_u16());
                 return Attempt::Done(Err(request.too_large(status)));
             }
-            let (body, end) = read_capped(response_body.as_reader(), request.read_limit(status));
+            let limit = request.read_limit(status);
+            let (body, end) = unlogged(|| read_capped(response_body.as_reader(), limit));
             span.record("status", status.as_u16());
             let whole = matches!(end, BodyEnd::Whole);
             let mut verdict = judge(
@@ -477,8 +478,9 @@ impl TransportBuilder {
     /// - [`Error::InvalidRequest`] if a root certificate has no PEM block or does not
     ///   parse, or no TLS feature is on to use it; if the proxy URL is not an `http` or
     ///   `https` URL (the message does not quote it: it may hold a password).
-    /// - [`Error::InvalidRequest`] if the environment names a SOCKS proxy for the base URL
-    ///   and no proxy is set here.
+    /// - [`Error::InvalidRequest`] if the environment names a proxy for the base URL that
+    ///   ureq cannot use (SOCKS, or a login that is not UTF-8 once decoded) and no proxy is
+    ///   set here.
     /// - [`Error::InvalidRequest`] for a [`max_response_size`](Self::max_response_size) of 0.
     /// - [`Error::InvalidRequest`] if the application name given to [`user_agent`](Self::user_agent)
     ///   is empty or has anything but visible ASCII and spaces (the message does not
@@ -538,14 +540,11 @@ impl TransportBuilder {
                 }
             };
             // ureq refuses some URLs that hyper-util uses, such as a password that is
-            // not UTF-8 once decoded. Say so once, for this client, without the URL: it
-            // may hold the password.
+            // not UTF-8 once decoded. The error does not quote the URL: it may hold the
+            // password.
             ureq::Proxy::new(&url)
                 .inspect_err(|_| {
-                    tracing::warn!(
-                        "the proxy from the environment cannot be used by the blocking \
-                         client; it connects directly"
-                    );
+                    unusable_proxy = Some(Deferred::Invalid(UNUSABLE_PROXY.into()));
                 })
                 .ok()
         });
@@ -572,6 +571,19 @@ const SOCKS_PROXY: &str = "the environment names a SOCKS proxy (HTTPS_PROXY, HTT
      ALL_PROXY), which the blocking client cannot use: set an http:// or https:// proxy with \
      proxy(..) on the builder, add the host to NO_PROXY to connect directly, or use the async \
      client";
+
+const UNUSABLE_PROXY: &str = "the environment names a proxy (HTTPS_PROXY, HTTP_PROXY or \
+     ALL_PROXY) that the blocking client cannot use, for example with a user name or password \
+     that is not UTF-8 once decoded: set a proxy with proxy(..) on the builder, or add the host \
+     to NO_PROXY to connect directly";
+
+/// Runs `io`, a step of ureq, with nothing of what the HTTP library logs meanwhile reaching
+/// `tracing`: at `trace` ureq writes the bytes of the request and of the answer, the token
+/// included, to `log`, which `tracing-subscriber` passes on. A logger of `log` itself is the
+/// application's: the docs say what to turn off there.
+fn unlogged<T>(io: impl FnOnce() -> T) -> T {
+    tracing::dispatcher::with_default(&tracing::Dispatch::none(), io)
+}
 
 /// ureq's resolver, whose I/O errors say that they come from the lookup: ureq gives them
 /// as it gives those of a connection already in use, after which a payment must not be

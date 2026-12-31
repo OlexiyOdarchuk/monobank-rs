@@ -8,7 +8,8 @@
 //! none for rates, the bank key and jars; [`by_short_id`] goes to
 //! `https://send.monobank.ua`, the rest to `https://api.monobank.ua`), repeats it as
 //! [`RetryPolicy`](crate::RetryPolicy) decides, and hands the last answer to
-//! [`Call::finish`].
+//! [`Call::finish`]. After an attempt that may have reached the bank (a timeout, a broken
+//! answer, a 5xx), the answer to a repeat goes to [`Call::finish_repeated`] instead.
 //!
 //! ```
 //! use monobank_personal::calls;

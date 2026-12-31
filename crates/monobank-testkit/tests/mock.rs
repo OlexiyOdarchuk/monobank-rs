@@ -108,3 +108,72 @@ async fn invoice_status_requires_a_nonempty_string_id() {
         ));
     }
 }
+
+async fn asked(
+    url: &str,
+    request: monobank_core::ApiRequest,
+) -> monobank_core::Result<serde_json::Value> {
+    monobank_core::Transport::builder("https://api.monobank.ua")
+        .base_url(url)
+        .retry(monobank_core::RetryPolicy::none())
+        .build()?
+        .execute_call(monobank_core::Call::json(request), &monobank_core::NoAuth)
+        .await
+}
+
+#[tokio::test]
+async fn any_status_can_be_mounted() -> Result {
+    use http::{Method, StatusCode};
+    use monobank_core::{ApiRequest, Error};
+    let bank = MockMonobank::start().await;
+    let url = bank.base_url();
+    bank.mount_status(
+        Method::POST,
+        "/created",
+        StatusCode::CREATED,
+        &json!({"id": "1"}),
+    )
+    .await?;
+    let request = ApiRequest::post("/created").expect(&[StatusCode::CREATED]);
+    assert_eq!(asked(&url, request).await?, json!({"id": "1"}));
+
+    bank.mount_status(Method::DELETE, "/gone", StatusCode::NO_CONTENT, None)
+        .await?;
+    let request = ApiRequest::delete("/gone").expect(&[StatusCode::NO_CONTENT]);
+    assert_eq!(asked(&url, request).await?, json!(null));
+
+    let refusal = json!({"errorDescription": "Too many requests"});
+    bank.mount_status(
+        Method::GET,
+        "/busy",
+        StatusCode::TOO_MANY_REQUESTS,
+        &refusal,
+    )
+    .await?;
+    let Err(Error::Api(error)) = asked(&url, ApiRequest::get("/busy")).await else {
+        panic!("429 is an error");
+    };
+    assert!(error.is_rate_limited());
+    assert_eq!(error.description(), Some("Too many requests"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_route_that_could_never_match_is_refused() {
+    use http::{Method, StatusCode};
+    let bank = MockMonobank::start().await;
+    for route in ["/bank/currency?x=1", "bank/currency", "", "/x#y"] {
+        for refused in [
+            bank.mount_json(Method::GET, route, &json!([])).await,
+            bank.mount_status(Method::GET, route, StatusCode::OK, None)
+                .await,
+        ] {
+            let error = refused.unwrap_err().to_string();
+            assert!(error.contains("path") && error.contains("query"), "{error}");
+        }
+    }
+    // Not a final answer: the client would wait for the next one.
+    let early = StatusCode::CONTINUE;
+    let refused = bank.mount_status(Method::GET, "/x", early, None).await;
+    assert!(refused.unwrap_err().to_string().contains("1xx"));
+}

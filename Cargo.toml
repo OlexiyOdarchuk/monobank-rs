@@ -40,7 +40,7 @@ monobank = { path = "crates/monobank", version = "0.0", default-features = false
 
 # No TLS backend here: each crate that makes HTTP calls has `rustls` (default) and
 # `native-tls` features, and a backend listed here could not be turned off by them.
-reqwest = { version = "0.13", default-features = false, features = ["json", "http2"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "http2", "socks"] }
 tokio = { version = "1", default-features = false }
 # The blocking front-end (`monobank-core`'s `blocking` feature). No default features, for
 # the same reason as reqwest: the TLS backend is the crate's choice; and no gzip.
