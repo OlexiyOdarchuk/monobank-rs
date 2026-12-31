@@ -837,11 +837,10 @@ fn tokens_that_cannot_be_read_or_are_none_answer_503() {
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
-// 2. A timestamp outside ±300 s is 503. It is checked with the headers, before the body
-// is read (#456), so before the MAC: a delivery with one of the app's tokens and an old
-// time is 503 whoever signed it.
+// 2. A valid MAC with a timestamp outside ±300 s is 503; the MAC comes first, so a bad
+// one stays 401 whatever the time (the maintainer, 2026-12-23).
 #[test]
-fn a_time_outside_the_window_answers_503() {
+fn a_valid_mac_outside_the_window_answers_503() {
     let r = receiver();
     let h = signed(BODY, 1000, EVENT, "payment.incoming");
     for (now, behind) in [(1301, 301), (699, -301), (i64::MAX, i64::MAX - 1000)] {
@@ -856,14 +855,8 @@ fn a_time_outside_the_window_answers_503() {
     }
     let mut forged = h;
     forged.insert("x-bank-signature", "0".repeat(64).parse().unwrap());
-    for (now, expected) in [
-        (699, 503),
-        (700, 401),
-        (1000, 401),
-        (1300, 401),
-        (1301, 503),
-    ] {
-        assert_eq!(status(&r, &forged, BODY, now), expected, "{now}");
+    for now in [i64::MIN, 699, 700, 1000, 1300, 1301, i64::MAX] {
+        assert_eq!(status(&r, &forged, BODY, now), 401, "{now}");
     }
     // A time the signature covers but no `i64` holds is malformed: 401.
     let h = sign(
@@ -2243,7 +2236,7 @@ mod before_the_body {
     }
 
     /// A token that is not the app's, no token, a header missing, malformed or twice, an
-    /// old time, an unknown version: refused unread, in JSON.
+    /// unknown version: refused unread, in JSON.
     #[tokio::test]
     async fn a_delivery_refused_by_its_headers_is_not_read() {
         let good = signed(BODY, now(), EVENT, "payment.incoming");
@@ -2276,11 +2269,6 @@ mod before_the_body {
                 let seen = post(on, receiver(), http::Method::POST, &headers).await;
                 assert_eq!(seen, refused, "{on:?}");
             }
-            let old = signed(BODY, now() - 400, EVENT, "payment.incoming");
-            assert_eq!(
-                post(on, receiver(), http::Method::POST, &old).await,
-                json(503, "timestamp outside the allowed window", false)
-            );
             let version = but("x-bank-signature-version", "2");
             assert_eq!(
                 post(on, receiver(), http::Method::POST, &version).await,
@@ -2299,6 +2287,34 @@ mod before_the_body {
             let accepted = post(on, receiver(), http::Method::POST, &good).await;
             assert_eq!((accepted.status, accepted.read), (200, true));
             assert_eq!(accepted.text, "");
+        }
+    }
+
+    /// The time proves nothing until the MAC has covered it: a wrong MAC is 401 whatever
+    /// the time says. A right one with an old or a future time is 503, and leaves no
+    /// trace: the bank's next attempt at the same event is new.
+    #[tokio::test]
+    async fn the_time_is_checked_after_the_signature() {
+        for on in BOTH {
+            for off in [-400, 400] {
+                let receiver = receiver();
+                let late = signed(BODY, now() + off, EVENT, "payment.incoming");
+                let mut forged = late.clone();
+                forged.insert("x-bank-signature", "0".repeat(64).parse().unwrap());
+                assert_eq!(
+                    post(on, receiver.clone(), http::Method::POST, &forged).await,
+                    json(401, "invalid signature", true),
+                    "{on:?} {off}"
+                );
+                assert_eq!(
+                    post(on, receiver.clone(), http::Method::POST, &late).await,
+                    json(503, "timestamp outside the allowed window", true),
+                    "{on:?} {off}"
+                );
+                let good = signed(BODY, now(), EVENT, "payment.incoming");
+                let next = receiver.receive(&good, BODY.as_bytes()).await.unwrap();
+                assert!(next.into_new().is_some(), "{on:?} {off}");
+            }
         }
     }
 

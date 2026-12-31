@@ -85,9 +85,9 @@ payments lost in between in the statement.
 
 ## Handle a delivery
 
-`Receiver` checks the Bearer token, the required headers and a timestamp within ±5
-minutes, and then the HMAC-SHA256 over the original request bytes. The ready axum and
-actix-web routes do the first three before they read the body. Synchronise the server
+`Receiver` checks the Bearer token and the required headers, then the HMAC-SHA256 over the
+original request bytes, and then that the signed timestamp is within ±5 minutes. The ready
+axum and actix-web routes check the token and the headers before they read the body. Synchronise the server
 clock.
 
 A refusal has the JSON body the spec suggests, `{"error":"…"}`, with a fixed text for each

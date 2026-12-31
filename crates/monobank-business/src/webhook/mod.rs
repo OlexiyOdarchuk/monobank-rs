@@ -427,7 +427,10 @@ pub struct CheckedHead {
     kind: String,
     time: String,
     signature: String,
-    timestamp: Timestamp,
+    /// `time` as a number.
+    seconds: i64,
+    /// This server's clock when the delivery arrived.
+    arrived: i64,
 }
 
 /// Verifies `POST` deliveries and suppresses redeliveries of each event (see
@@ -450,8 +453,8 @@ pub struct CheckedHead {
 /// in the same transaction as any side effects and guard against out-of-order events.
 ///
 /// A delivery is checked in this order, and the first check that fails gives the
-/// answer. The ready routes (`into_router`, `into_actix_resource`) check the token, the
-/// headers and the time before they read the body, so a stranger's body is not read at
+/// answer. The ready routes (`into_router`, `into_actix_resource`) check the token and
+/// the form of the headers before they read the body, so a stranger's body is not read at
 /// all; `handle` and `receive` get a body that was read, and look at its size first.
 /// corp-api delivers again after a 408 or a 5xx and never after another 4xx,
 /// so a 401 or a 413 loses that event for good: keep the clock synced and accept each
@@ -465,10 +468,10 @@ pub struct CheckedHead {
 /// | One `X-Bank-Signature-Version` of letters, digits, `.`, `_` or `-` | [`WebhookError::Signature`] | 401 |
 /// | That version is `1`, the only one this SDK knows | [`WebhookError::UnsupportedVersion`] | 503 |
 /// | The other `X-Bank-*` headers are there once and well formed | [`WebhookError::Signature`] | 401 |
-/// | `X-Bank-Timestamp` is within 300 s of this server's clock | [`WebhookError::OutsideWindow`] | 503 |
 /// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) (first in `handle` and `receive`) | [`WebhookError::TooLarge`] | 413 |
 /// | The body arrived whole (the ready routes, or [`Receiver::refuse_incomplete_body`]) | [`WebhookError::IncompleteBody`] | 408 |
 /// | `X-Bank-Signature` is the HMAC under one of the signing secrets | [`WebhookError::Signature`] | 401 |
+/// | `X-Bank-Timestamp`, which that HMAC covers, is within 300 s of this server's clock at the delivery's arrival | [`WebhookError::OutsideWindow`] | 503 |
 /// | No other process is handling the event, and the request did not end, nor a direct call's 3 s, while it waited for this one ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
@@ -1067,8 +1070,9 @@ impl Receiver {
         self.signed_event(&head, headers, body)
     }
 
-    /// The checks that need no body, in the order of [`Receiver`]'s table. The time is
-    /// that of the delivery's arrival: a body that comes slowly does not make it late.
+    /// The checks that need no body, in the order of [`Receiver`]'s table. The arrival is
+    /// noted here for the check of the time, so a body that comes slowly does not make a
+    /// delivery late.
     async fn head(&self, headers: &HeaderMap) -> Result<CheckedHead, WebhookError> {
         let now = Timestamp::now().as_second();
         let bearer = bearer_of(headers)?;
@@ -1080,7 +1084,7 @@ impl Receiver {
     }
 
     /// The event of a delivery whose headers were checked: the signature first, then the
-    /// body.
+    /// time it covers, then what the body holds.
     fn signed_event(
         &self,
         head: &CheckedHead,
@@ -1094,15 +1098,18 @@ impl Receiver {
             kind,
             time,
             signature,
-            timestamp,
+            seconds,
+            arrived,
         } = head;
-        let timestamp = *timestamp;
         verify_signature(
             &self.inner.signing_secrets,
             [time, event, delivery, kind],
             body,
             signature,
         )?;
+        // Not earlier: an unsigned time proves nothing, and 503 asks for a repeat, which
+        // only makes sense for the bank's own delivery.
+        let timestamp = check_time(*seconds, *arrived)?;
         // Signed by the bank from here on: whatever the body holds, it is delivered.
         // An event type the spec does not list is not read as a payment: what it means
         // for the company is not known. An empty id or status would make a dedup key
@@ -1204,7 +1211,7 @@ impl Receiver {
 
     /// Mount at the registered hook URL: POST runs [`handle`](Self::handle) with
     /// `handler`; other methods get 405 with `Allow: POST`. A refusal has a JSON body,
-    /// `{"error":"..."}`. The token, the headers and the time are checked before the body
+    /// `{"error":"..."}`. The token and the form of the headers are checked before the body
     /// is read. Bodies over [`max_body_bytes`](ReceiverBuilder::max_body_bytes) are
     /// refused with 413 while they are read (by their `Content-Length` before any of it),
     /// and a body that does not arrive whole is answered 408, which the
@@ -1331,21 +1338,26 @@ fn check_head(
     }
     signature_tag(signature)?;
     let seconds = time.parse::<i64>().map_err(|_| SignatureError::Malformed)?;
-    let behind = i128::from(now) - i128::from(seconds);
-    if behind.unsigned_abs() > 300 {
-        let seconds_behind =
-            i64::try_from(behind).unwrap_or(if behind < 0 { i64::MIN } else { i64::MAX });
-        return Err(WebhookError::OutsideWindow { seconds_behind });
-    }
-    let timestamp = Timestamp::from_second(seconds).map_err(|_| SignatureError::Malformed)?;
     Ok(CheckedHead {
         event: event.to_owned(),
         delivery: delivery.to_owned(),
         kind: kind.to_owned(),
         time: time.to_owned(),
         signature: signature.to_owned(),
-        timestamp,
+        seconds,
+        arrived: now,
     })
+}
+
+/// The signed time of a delivery that arrived at `arrived`, if it is within 300 s of it.
+fn check_time(seconds: i64, arrived: i64) -> Result<Timestamp, WebhookError> {
+    let behind = i128::from(arrived) - i128::from(seconds);
+    if behind.unsigned_abs() > 300 {
+        let seconds_behind =
+            i64::try_from(behind).unwrap_or(if behind < 0 { i64::MIN } else { i64::MAX });
+        return Err(WebhookError::OutsideWindow { seconds_behind });
+    }
+    Timestamp::from_second(seconds).map_err(|_| SignatureError::Malformed.into())
 }
 
 /// Whether the request has one `Content-Type` of `application/json`, with any

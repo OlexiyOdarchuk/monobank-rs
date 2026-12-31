@@ -110,7 +110,7 @@ impl Refusal {
         }
     }
 
-    /// The business receiver checks the token, the headers and the time before the body,
+    /// The business receiver checks the token and the form of the headers before the body,
     /// so for it they are right, and the signature has the right form.
     fn headers(self, business: bool) -> Vec<(&'static str, String)> {
         let mut headers: Vec<_> = [

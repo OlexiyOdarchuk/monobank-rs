@@ -323,8 +323,8 @@ actix-web routes.
 | 500 | a listener returned an error or panicked |
 
 A 4xx answer has a fixed text, and nothing from the request goes back to the sender. On the
-corp-api route it is the JSON the spec suggests, `{"error":"…"}`, and the token, the headers and
-the time are checked before the body is read. After a
+corp-api route it is the JSON the spec suggests, `{"error":"…"}`, and the token and the
+form of the headers are checked before the body is read. After a
 500 the event is released: if the bank sends it again, all the listeners run again, including
 the ones that had succeeded, so make each listener safe to repeat. A queued listener counts
 as done once its job is on the queue: a failure later is handled by the queue's retries and

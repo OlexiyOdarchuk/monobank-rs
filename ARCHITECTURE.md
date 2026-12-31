@@ -1944,20 +1944,20 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `X-Token` though the spec lists none for them. Webhook URLs must be `https` (the
   bank calls them; no loopback exception). The separate `webhook::Receiver` checks the Bearer token against
   the unexpired access tokens supplied by the company's token endpoint, the
-  other headers and the time (±5 min), then the HMAC-SHA256 over the four headers and
-  raw body, before parsing JSON. The ready routes and the Laravel route do what needs no
+  form of the other headers, then the HMAC-SHA256 over the four headers and raw body,
+  then the time (±5 min), before parsing JSON. The ready routes and the Laravel route do what needs no
   body before they read it (#456), so a stranger's body is not read at all: the checks are
   `check_head` and, after the body, `signed_event`. `handle` and `receive`, which get a body
   that was read, look at its size first. corp-api retries only timeouts and connection
   errors, 3xx, 408, 429 and 5xx, so the answers follow the maintainer's decisions of
-  2026-12-23 (#177, agreed for both SDKs with go-monobank-sdk, whose handler checks the
-  time after the MAC and reads the body first): `active_tokens` returns `impl ActiveTokens` (`Option<Secret>`,
+  2026-12-23 (#177, agreed for both SDKs with go-monobank-sdk): `active_tokens` returns `impl ActiveTokens` (`Option<Secret>`,
   `Vec<Secret>`, `[Secret; N]` or a `Result` of them), and a failed lookup or no
   token that is not blank is 503 (`WebhookError::TokensUnavailable`), while an
   unknown token with a nonempty list stays 401; tokens are compared as SHA-256
   digests. `Receiver::builder_async` takes an asynchronous lookup (#456); it has 3 s, then
-  503. A known token with a time outside the window is 503 (`OutsideWindow`, with how far
-  the clock is off), before the MAC is looked at; inside the window a bad MAC is 401. The
+  503. The signature comes first: a bad MAC is 401 whatever the time says, for a time no MAC
+  covers proves nothing. A valid MAC with a time more than 300 s off the clock at the
+  delivery's arrival is 503 (`OutsideWindow`, with how far the clock is off). The
   ready routes answer a refusal with the spec's `{"error":"…"}`, a fixed text for each
   variant (`webhook::refusal`). `X-Bank-Signature-Version`
   missing or not made of letters, digits, `.`, `_`, `-` is 401; any version but `1` is

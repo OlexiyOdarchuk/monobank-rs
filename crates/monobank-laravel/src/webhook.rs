@@ -177,8 +177,8 @@
 //! A 4xx answer has a fixed text (`invalid signature`, `invalid body`, `body too
 //! large`, `the body did not arrive whole`): nothing from the request goes back to the
 //! sender. The business route sends it, and a fixed text for a 5xx too, as
-//! `{"error":"..."}`, the body the corp-api spec suggests; it checks the token, the
-//! headers and the time before it reads the body.
+//! `{"error":"..."}`, the body the corp-api spec suggests; it checks the token and the
+//! form of the headers before it reads the body, and the time after the signature.
 //!
 //! # What reaches the Laravel log
 //!
@@ -829,8 +829,8 @@ pub(crate) async fn business_if_configured(
 /// through `Receiver::into_router`, reported through the receiver's
 /// `refuse_incomplete_body`.
 ///
-/// The token, the headers and the time are checked before the body is read. A refusal has
-/// a JSON body, `{"error":"..."}`, whatever the request accepts.
+/// The token and the form of the headers are checked before the body is read, the
+/// signature after it, and then the time. A refusal has a JSON body, `{"error":"..."}`, whatever the request accepts.
 ///
 /// # Errors
 ///
@@ -845,7 +845,7 @@ pub async fn business(
 
     let receiver = Receiver::clone(&receiver);
     let headers = delivery.headers.clone();
-    // The token, the headers and the time, before the body is read; in a task, so a
+    // The token and the form of the headers, before the body is read; in a task, so a
     // panic in the token lookup is reported as one in the receiver is.
     let checked = {
         let (receiver, headers) = (receiver.clone(), headers.clone());

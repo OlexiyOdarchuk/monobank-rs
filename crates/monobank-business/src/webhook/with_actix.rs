@@ -10,8 +10,8 @@ use super::{BoxError, Receiver, SignatureError, WebhookEvent, token};
 impl Receiver {
     /// A ready [`actix_web::Resource`] for the registered hook URL at `path`: POST runs
     /// [`handle`](Self::handle) with `handler`; other methods get 405. It checks and
-    /// answers as `into_router` (feature `axum`) does: the token, the headers and the time
-    /// before the body is read, a refusal with a JSON body, `{"error":"..."}`.
+    /// answers as `into_router` (feature `axum`) does: the token and the form of the
+    /// headers before the body is read, a refusal with a JSON body, `{"error":"..."}`.
     ///
     /// Bodies over [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are
     /// refused with 413 while they are read (by their `Content-Length` before any of

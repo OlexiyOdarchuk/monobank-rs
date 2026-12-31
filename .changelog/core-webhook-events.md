@@ -19,9 +19,8 @@
 - `corporate::webhook::Receiver::builder().corporate()`: `GET` and `HEAD` are answered 405 with
   `Allow: POST`, and the keys begin with `corporate|`. Only the personal receiver answers `GET`
   with 200.
-- Changed: the business receiver checks the token, the headers and the time before its ready
-  routes read the body, so a known token with a time outside the window is 503 whatever the
-  signature. A refusal has a JSON body, `{"error":"..."}`; `webhook::refusal` makes the same
+- Changed: the business receiver checks the token and the form of the headers before its ready
+  routes read the body. The signature still comes before the time. A refusal has a JSON body, `{"error":"..."}`; `webhook::refusal` makes the same
   answer in a handler of your own. In `monobank-laravel`, `webhook::business` returns the whole
   response.
 - `business::webhook::Receiver::builder_async`: the tokens come from an async function, which has
