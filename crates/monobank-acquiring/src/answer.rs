@@ -73,8 +73,13 @@ impl<'de, V: Visitor<'de>> Visitor<'de> for ObjectVisitor<V> {
     }
 }
 
-/// A call whose answer is a JSON object, `T`.
+/// A call whose answer is a JSON object, `T`; an error of the bank in its place is
+/// [`Error::Api`](crate::Error::Api), never a `T` with nothing in it.
 pub(crate) fn json<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<T> {
+    object(request).with_refusals()
+}
+
+fn object<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<T> {
     Call::json(request).map(|Object(answer)| answer)
 }
 
@@ -86,7 +91,9 @@ pub(crate) fn of_write<T: DeserializeOwned + 'static>(
     note: &'static str,
     id: &'static str,
 ) -> Call<T> {
-    json(request.changes_state(note)).with_decode_id(id)
+    object(request.changes_state(note))
+        .with_decode_id(id)
+        .with_refusals()
 }
 
 /// The `{"list": [...]}` wrapper of the bank's list answers; a missing or `null` list

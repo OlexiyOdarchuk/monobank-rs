@@ -245,7 +245,7 @@ monobank_core::endpoints! {
     pub fn cancel_qr_cart(&self, qr: &QrId) -> () {
         require_id(qr.as_str(), "the QR id is empty")?;
         // The spec gives the answer no body, so whatever comes is not read as JSON.
-        Call::bytes(ApiRequest::post(CANCEL).json(&CancelBody { qr_id: qr })?).map(|_| ())
+        Call::empty(ApiRequest::post(CANCEL).json(&CancelBody { qr_id: qr })?)
     }
 }
 

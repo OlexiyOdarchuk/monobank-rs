@@ -1,12 +1,14 @@
 //! A call without I/O: the request to send and how to read the answer.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
 use serde::de::DeserializeOwned;
 
-use crate::error::{DecodeError, Error, Result};
+use crate::error::{ApiError, DecodeError, Error, Result};
 use crate::request::ApiRequest;
 use crate::wire::{Headers, Method, StatusCode};
 
@@ -99,6 +101,11 @@ type Parse<T> = Box<dyn FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T
 pub struct Call<T> {
     request: ApiRequest,
     parse: Parse<T>,
+    /// Whether the call has a model of its answer. Without one ([`empty`](Call::empty)) any
+    /// `errCode` in a success is a refusal
+    /// ([`ApiError::is_refusal`](crate::ApiError::is_refusal)).
+    #[cfg_attr(not(any(feature = "tokio", feature = "blocking")), allow(dead_code))]
+    reads_answer: bool,
     /// The report check of the model the body decodes into (`crate::report`).
     #[cfg(feature = "tokio")]
     pub(crate) model: Option<crate::report::ModelCheck>,
@@ -134,6 +141,7 @@ impl<T> Call<T> {
         Self {
             request,
             parse: Box::new(parse),
+            reads_answer: true,
             #[cfg(feature = "tokio")]
             model: None,
         }
@@ -243,6 +251,7 @@ impl<T> Call<T> {
             parse: Box::new(move |answer: &Answer<'_>, now| {
                 parse(answer, now).map(|value| f(value, answer.headers()))
             }),
+            reads_answer: self.reads_answer,
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -257,6 +266,7 @@ impl<T> Call<T> {
         Call {
             request: self.request,
             parse: Box::new(move |answer: &Answer<'_>, now| parse(answer, now).and_then(f)),
+            reads_answer: self.reads_answer,
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -279,6 +289,7 @@ impl<T> Call<T> {
                     other => other,
                 })
             }),
+            reads_answer: self.reads_answer,
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -301,6 +312,47 @@ impl<T> Call<T> {
                     other => other,
                 })
             }),
+            reads_answer: self.reads_answer,
+            #[cfg(feature = "tokio")]
+            model: self.model,
+        }
+    }
+
+    /// The same call, but a refusal that came whole with a success status
+    /// ([`ApiError::is_refusal`](crate::ApiError::is_refusal)) is [`Error::Api`]: for an API
+    /// whose every answer may be one. For a call with a model of its answer that is a body
+    /// the model cannot read, or one with nothing but `errCode` and `errText` (which a
+    /// model of optional fields would read as empty); an answer that says more keeps its
+    /// data, and a decode error that names what was made ([`DecodeError::id`]) stays.
+    #[doc(hidden)]
+    pub fn with_refusals(self) -> Self
+    where
+        T: 'static,
+    {
+        let (parse, reads_answer) = (self.parse, self.reads_answer);
+        // Only what the error needs: the request may hold a card.
+        let (method, route) = (*self.request.method(), self.request.route());
+        let path = self.request.path().unwrap_or_else(|_| route.into());
+        let note = self.request.note_for(StatusCode::OK);
+        Call {
+            request: self.request,
+            parse: Box::new(move |answer: &Answer<'_>, now| {
+                let read = parse(answer, now);
+                let may_be_one = match &read {
+                    Ok(_) => !reads_answer || is_only_a_refusal(answer.body()),
+                    Err(Error::Decode(error)) => error.id().is_none(),
+                    Err(_) => false,
+                };
+                if may_be_one && ApiError::is_refusal(answer.body(), reads_answer) {
+                    let error = ApiError::from_answer(method, route, &path, answer, now);
+                    return Err(Error::Api(match note {
+                        Some(note) => error.with_note(note),
+                        None => error,
+                    }));
+                }
+                read
+            }),
+            reads_answer,
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -336,11 +388,57 @@ impl<T> Call<T> {
         self.request.noted((self.parse)(answer, now))
     }
 
+    /// Whether the call reads the body of a success.
+    #[cfg(feature = "blocking")]
+    pub(crate) fn request_mut(&mut self) -> &mut ApiRequest {
+        &mut self.request
+    }
+
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn reads_answer(&self) -> bool {
+        self.reads_answer
+    }
+
     /// The request and the parse step apart, for a front-end that needs to keep the
     /// request after it has sent it.
     #[cfg(feature = "tokio")]
     pub(crate) fn into_parts(self) -> (ApiRequest, Parse<T>, Option<crate::report::ModelCheck>) {
         (self.request, self.parse, self.model)
+    }
+}
+
+impl Call<()> {
+    /// A call that needs only the status: for an endpoint whose success has no body, or
+    /// one that says nothing. Whatever body a success has is not looked at.
+    ///
+    /// If the body breaks off before one complete JSON value came, the call fails with
+    /// [`Error::Transport`](crate::Error::Transport)
+    /// ([`is_body`](crate::TransportError::is_body)), although nothing would read it: some
+    /// APIs send a refusal with a success status, and what is lost may be one. An empty
+    /// body is a success.
+    ///
+    /// ```
+    /// use monobank_core::{Answer, ApiRequest, Call, Headers, StatusCode};
+    ///
+    /// # fn main() -> monobank_core::Result<()> {
+    /// let call = Call::empty(ApiRequest::delete("/x/{id}").param("id", "1"));
+    /// let headers = Headers::new();
+    /// call.finish(&Answer::new(StatusCode::OK, &headers, b"<deleted>"), None)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn empty(request: ApiRequest) -> Self {
+        Self::new(request, |_| Ok(())).reads_no_answer()
+    }
+
+    /// The same call for an endpoint whose success has no body, although its step looks at
+    /// what comes, for a refusal
+    /// ([`ApiError::is_refusal`](crate::ApiError::is_refusal)): any `errCode` in a body that
+    /// broke off is then one too, as with [`empty`](Self::empty).
+    #[doc(hidden)]
+    pub fn reads_no_answer(mut self) -> Self {
+        self.reads_answer = false;
+        self
     }
 }
 
@@ -370,7 +468,14 @@ impl Call<Vec<u8>> {
     }
 }
 
-/// Reads one JSON value from an answer to `method route`; an empty body is `null`.
+/// Whether `body` is a JSON object of nothing but `errCode` and `errText`.
+fn is_only_a_refusal(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body)
+        .is_ok_and(|map| map.keys().all(|key| key == "errCode" || key == "errText"))
+}
+
+/// Reads one JSON value from an answer to `method route`; an empty body is `null`. A
+/// broken character of a text is U+FFFD, so it does not lose the whole answer.
 pub(crate) fn decode_json<T: DeserializeOwned>(
     method: Method,
     route: &'static str,
@@ -382,15 +487,57 @@ pub(crate) fn decode_json<T: DeserializeOwned>(
     } else {
         raw
     };
-    serde_json::from_slice(json).map_err(|source| {
-        Error::Decode(DecodeError::new(
-            method,
-            route,
-            answer.status(),
-            source,
-            answer.body(),
-        ))
-    })
+    serde_json::from_slice(json)
+        .or_else(|source| {
+            // Only once it failed, so a good answer is read once.
+            repaired_text(json)
+                .and_then(|json| serde_json::from_slice(&json).ok())
+                .ok_or(source)
+        })
+        .map_err(|source| {
+            Error::Decode(DecodeError::new(
+                method,
+                route,
+                answer.status(),
+                source,
+                answer.body(),
+            ))
+        })
+}
+
+/// `json` with U+FFFD for each byte sequence that is not UTF-8 and each escaped surrogate
+/// without its pair, which `serde_json` refuses; `None` if it has neither.
+fn repaired_text(json: &[u8]) -> Option<Vec<u8>> {
+    const REPLACEMENT: &[u8] = b"\\ufffd";
+    let text = String::from_utf8_lossy(json);
+    let mut repaired = matches!(text, Cow::Owned(_));
+    let mut rest = text.as_bytes();
+    let mut out = Vec::with_capacity(rest.len());
+    while let Some(at) = rest.iter().position(|b| *b == b'\\') {
+        let (before, escape) = rest.split_at(at);
+        out.extend_from_slice(before);
+        let (length, lone) = match (escaped_unit(escape), escape.get(6..).and_then(escaped_unit)) {
+            (Some(0xd800..=0xdbff), Some(0xdc00..=0xdfff)) => (12, false),
+            (Some(0xd800..=0xdfff), _) => (6, true),
+            // Another escape: with the character after the backslash, which may be one.
+            _ => (2, false),
+        };
+        repaired |= lone;
+        let (escape, after) = escape.split_at(length.min(escape.len()));
+        out.extend_from_slice(if lone { REPLACEMENT } else { escape });
+        rest = after;
+    }
+    out.extend_from_slice(rest);
+    repaired.then_some(out)
+}
+
+/// The UTF-16 unit of the `\uXXXX` that `json` starts with.
+fn escaped_unit(json: &[u8]) -> Option<u16> {
+    let digits = json.strip_prefix(b"\\u")?.get(..4)?;
+    if !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u16::from_str_radix(core::str::from_utf8(digits).ok()?, 16).ok()
 }
 
 impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
@@ -719,6 +866,103 @@ mod tests {
             assert!(unit.finish(&answer(200, &h, body), None).is_ok());
             let none: Call<Option<Info>> = Call::json(ApiRequest::post("/x"));
             assert_eq!(none.finish(&answer(200, &h, body), None).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn a_whole_refusal_in_a_success_is_an_api_error() {
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        struct Loose {
+            name: Option<String>,
+        }
+        let h = Headers::new();
+        let post = || ApiRequest::post("/x").changes_state("look for it");
+        let both = r#"{"errCode":"NO","errText":"no"}"#;
+        let more = r#"{"errCode":"NO","errText":"no","name":"A","id":"i1"}"#;
+
+        let empty = |body: &str| {
+            let call = Call::empty(post()).with_refusals();
+            call.finish(&answer(200, &h, body.as_bytes()), None)
+        };
+        for body in [
+            "",
+            "{}",
+            "ok",
+            "[]",
+            r#"{"errText":"no"}"#,
+            r#"{"errCode":null}"#,
+        ] {
+            assert!(empty(body).is_ok(), "{body}");
+        }
+        for body in [both, more, r#"{"errCode":"NO","x":1}"#] {
+            let Err(Error::Api(e)) = empty(body) else {
+                panic!("{body}");
+            };
+            assert_eq!((e.code(), e.status()), (Some("NO"), StatusCode::OK));
+            assert!(e.to_string().ends_with("; look for it"), "{e}");
+        }
+
+        // A model of optional fields would read a refusal as an answer without them.
+        let loose = |body: &str| {
+            let call: Call<Loose> = Call::json(ApiRequest::get("/x")).with_refusals();
+            call.finish(&answer(200, &h, body.as_bytes()), None)
+        };
+        assert!(matches!(loose(both), Err(Error::Api(_))));
+        assert_eq!(loose(more).unwrap().name.as_deref(), Some("A"));
+        assert_eq!(loose("{}").unwrap(), Loose::default());
+
+        // One that needs a field cannot read it; the id of what was made is kept.
+        let strict = |body: &str| {
+            let call: Call<Info> = Call::json(post()).with_decode_id("id").with_refusals();
+            call.finish(&answer(200, &h, body.as_bytes()), None)
+        };
+        assert!(matches!(strict(both), Err(Error::Api(_))));
+        assert_eq!(strict(more).unwrap().name, "A");
+        assert!(matches!(strict("{}"), Err(Error::Decode(_))));
+        let made = r#"{"id":"i1","errCode":"NO","errText":"no"}"#;
+        assert!(matches!(strict(made), Err(Error::Decode(e)) if e.id() == Some("i1")));
+    }
+
+    fn name_in(body: &[u8]) -> Result<String> {
+        let call: Call<Info> = Call::json(ApiRequest::get("/x"));
+        call.finish(&answer(200, &Headers::new(), body), None)
+            .map(|info| info.name)
+    }
+
+    // Issue #453: one broken character of a text (a description cut in the middle, say)
+    // must not lose the whole answer.
+    #[test]
+    fn a_broken_character_becomes_the_replacement_character() {
+        let bodies: [(&[u8], &str); 8] = [
+            (b"{\"name\":\"a\xffb\"}", "a\u{fffd}b"),
+            (b"{\"name\":\"\xd0\"}", "\u{fffd}"),
+            (br#"{"name":"a\ud83db"}"#, "a\u{fffd}b"),
+            (br#"{"name":"\uDE00"}"#, "\u{fffd}"),
+            (br#"{"name":"\ud83d\ud83d\ude00"}"#, "\u{fffd}\u{1f600}"),
+            (br#"{"name":"\ud83d\n"}"#, "\u{fffd}\n"),
+            // An escaped backslash before `ud83d` is no surrogate.
+            (b"{\"name\":\"\\\\ud83d\xff\"}", "\\ud83d\u{fffd}"),
+            // The key of another field.
+            (b"{\"\xff\":1,\"name\":\"a\"}", "a"),
+        ];
+        for (body, name) in bodies {
+            let shown = String::from_utf8_lossy(body);
+            assert_eq!(name_in(body).unwrap(), name, "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_is_broken_otherwise_stays_an_error() {
+        for body in [
+            &b"{\"name\":\"\xff"[..],
+            b"\xff",
+            br#"{"name":"\ud8"}"#,
+            br#"{"name":"\"#,
+        ] {
+            let Err(Error::Decode(e)) = name_in(body) else {
+                panic!("{}", String::from_utf8_lossy(body));
+            };
+            assert_eq!(e.body(), String::from_utf8_lossy(body));
         }
     }
 

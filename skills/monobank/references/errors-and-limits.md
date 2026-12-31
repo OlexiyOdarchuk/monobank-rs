@@ -6,7 +6,7 @@ arm. Printing it is safe (no token, body, query string or personal data).
 | Variant | Meaning | Do |
 |---|---|---|
 | `Api` | The bank answered with an unexpected status | Ask the `ApiError` |
-| `Transport` | No answer | Retry later; for a payment, read its state first |
+| `Transport` | No answer, or (`is_body()`) a success whose body was lost | Retry later; for a payment, read its state first: with `is_body()` it may have been made (`is_timeout()` is then false) |
 | `Decode` | Success status, body of another shape | Report it; do not repeat a payment |
 | `ResponseTooLarge` | Answer past the size limit (a proxy, a wrong URL) | Check the network |
 | `InvalidRequest` | Refused locally, nothing sent | Fix the input |
@@ -64,7 +64,7 @@ such as `REGISTRY_NOT_PROCESSED`, `WEBHOOK_TOKEN_UNREACHABLE`), the first
 named code is `CURRENCY_MISMATCH`). The personal and corporate APIs and installment send
 text only: branch on the status, the helpers above, and for corporate on
 `AccessDenied::of(&error)` (401/404 of client calls) and `KeyRefused::of(&error)` (403).
-Installment's `trace_id()` is for the bank's support. The code lists are open: keep a
+Installment's `trace_id()` is for the bank's support; the error's text has it too. The code lists are open: keep a
 wildcard arm. Branch on status and code in a plain function you can test:
 
 <!-- example: monobank/errors#acquiring_codes -->
@@ -117,9 +117,10 @@ Only a request that cannot do the work twice (`GET`/`HEAD`, a call with an `Idem
 call its crate marks idempotent) and only after a temporary failure (no answer, 429, 500, 502, 503,
 504). A `POST` that creates something is never repeated: a 502 can come after the bank did the work.
 The acquiring crate sends its `POST` calls once, so after `Error::Transport` read the invoice's state
-before trying again. Waits: the bank's `Retry-After` if at most `max_delay`, else exponential backoff
+before trying again. A read whose answer broke off is repeated too, a call that changes something never.
+Waits: the bank's `Retry-After` (at least 50 ms) if at most `max_delay`, else exponential backoff
 with full jitter (base 500 ms, cap 30 s, 3 attempts). A longer wait than the cap is not waited out:
-the error comes back with `retry_after()`. The personal API sends no `Retry-After`, so its 429 is
+the error comes back with `retry_after()` (at most 24 h). The personal API sends no `Retry-After`, so its 429 is
 retried after about 0.5 s and 1 s, which does not outwait its 60 s window: use a limiter, and the
 retries wait for it too.
 

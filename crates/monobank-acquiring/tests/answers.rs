@@ -557,7 +557,10 @@ fn without_an_answer() -> Vec<(Result<Call<()>>, &'static str)> {
             calls::monopay_delete_key(&MonopayKeyId::new("k")),
             "may be deleted",
         ),
-        (calls::qr_reset_amount(&QrId::new("q")), "may be off the desk"),
+        (
+            calls::qr_reset_amount(&QrId::new("q")),
+            "may be off the desk",
+        ),
     ]
 }
 

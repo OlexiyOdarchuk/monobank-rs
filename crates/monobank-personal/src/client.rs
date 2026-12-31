@@ -388,7 +388,7 @@ fn post_webhook_call<F: Serialize>(url: &str, filter: Option<&F>) -> Result<Call
         web_hook_url: url,
         filter,
     })?;
-    Ok(Call::new(request, |_| Ok(())))
+    Ok(Call::empty(request))
 }
 
 fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
@@ -543,8 +543,8 @@ mod with_tokio {
         /// (built on the first call), [`RetryPolicy::default`](crate::RetryPolicy::default),
         /// no rate limiter, [`DEFAULT_STATEMENT_PACING`].
         ///
-        /// An empty token, or one an HTTP header cannot carry, is reported by the first
-        /// call as [`Error::InvalidRequest`].
+        /// A token that is blank, has whitespace at an end or that an HTTP header cannot
+        /// carry is reported by the first call as [`Error::InvalidRequest`].
         #[must_use]
         pub fn new(token: impl Into<Secret>) -> Self {
             Self {
@@ -818,10 +818,12 @@ mod with_tokio {
         /// - [`Error::InvalidRequest`] if the application name given to
         ///   [`user_agent`](Self::user_agent) is empty or has anything but visible ASCII and
         ///   spaces.
+        /// - [`Error::InvalidRequest`] if the token is empty or blank,
+        ///   has whitespace at its start or end, or has characters a header cannot carry.
         pub fn build(self) -> Result<Client> {
             Ok(Client {
                 transport: self.transport.build()?,
-                auth: TokenAuth::new(self.token),
+                auth: TokenAuth::checked(self.token)?,
                 statement_pacing: self.statement_pacing,
             })
         }

@@ -15,13 +15,15 @@ use crate::auth::{Authorizer, SignableRequest};
 use crate::call::{Answer, Call, decode_json};
 use crate::error::{Error, Result};
 use crate::front::{
-    CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat, announced_too_large,
-    check_proxy_url, checked_base_url, judge, may_have_arrived, repeat_says, request_headers,
-    request_span, request_url, transport_failure, url_origin, user_agent_value,
+    BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, after_repeat,
+    announced_too_large, broken_answer, check_max_response_size, check_proxy_url, checked_base_url,
+    is_loopback, judge, may_have_arrived, request_headers, request_span, request_url,
+    transport_failure, unread, url_origin, user_agent_value,
 };
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
 use crate::request::ApiRequest;
+use crate::request::DEFAULT_MAX_BODY;
 use crate::retry::{Attempt, RetryPolicy, run_with_retries};
 use crate::secret::Secret;
 use crate::transport_error::TransportError;
@@ -51,6 +53,7 @@ struct Inner {
     base_url: std::result::Result<Url, Deferred>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn RateLimiter>>,
+    max_response_size: usize,
     /// The builder settings the user changed, by the names a report of undocumented
     /// behaviour gives them (`crate::report`).
     options: Vec<&'static str>,
@@ -72,6 +75,8 @@ struct Http {
 struct ClientSettings {
     connect_timeout: Duration,
     timeout: Duration,
+    /// The base URL is on this machine: the proxy of the environment is not for it.
+    direct: bool,
     /// In order: the API crate's adjustments (Open Banking's identity), then the
     /// proxy and the roots the user gave.
     configure: Vec<ConfigureClient>,
@@ -122,6 +127,7 @@ impl Transport {
                 base_url: inner.base_url.clone(),
                 retry: inner.retry,
                 limiter: None,
+                max_response_size: inner.max_response_size,
                 // The same client to a report: its settings and proxy.
                 options: inner.options.clone(),
                 via: inner.via.clone(),
@@ -171,12 +177,13 @@ impl Transport {
     /// not a `T`.
     pub async fn execute<T: DeserializeOwned>(
         &self,
-        request: ApiRequest,
+        mut request: ApiRequest,
         auth: &dyn Authorizer,
     ) -> Result<ApiResponse<T>> {
+        request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
-        let (response, attempt) = self
-            .send_attempts(&request, auth, &span)
+        let (response, attempt, lost) = self
+            .send_attempts(&request, true, auth, &span)
             .instrument(span.clone())
             .await?;
         let (method, route) = (*request.method(), request.route());
@@ -186,6 +193,7 @@ impl Transport {
             attempt,
             |answer: &Answer<'_>, _| decode_json::<T>(method, route, answer),
             Some(report::ModelCheck::of::<T>()),
+            lost,
         )?;
         Ok(ApiResponse {
             status: response.status,
@@ -203,17 +211,21 @@ impl Transport {
     /// As [`execute_bytes`](Self::execute_bytes), and what the call's step returns for
     /// the body ([`Error::Decode`] for JSON of another shape).
     pub async fn execute_call<T>(&self, call: Call<T>, auth: &dyn Authorizer) -> Result<T> {
-        let (request, parse, model) = call.into_parts();
+        let reads_answer = call.reads_answer();
+        let (mut request, parse, model) = call.into_parts();
+        request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
-        let (response, attempt) = self
-            .send_attempts(&request, auth, &span)
+        let (response, attempt, lost) = self
+            .send_attempts(&request, reads_answer, auth, &span)
             .instrument(span.clone())
             .await?;
-        self.decode(&request, &response, attempt, parse, model)
+        self.decode(&request, &response, attempt, parse, model, lost)
     }
 
     /// Reads an answer with an expected status with `parse`, and reports what the
-    /// model `model` does not read (`crate::report`).
+    /// model `model` does not read (`crate::report`). `lost` is the error of an answer
+    /// whose end was lost ([`Verdict::Expected`]): [`unread`] says when it is
+    /// returned, and nothing is reported.
     fn decode<T>(
         &self,
         request: &ApiRequest,
@@ -221,6 +233,7 @@ impl Transport {
         attempt: u32,
         parse: impl FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T>,
         model: Option<report::ModelCheck>,
+        lost: Option<Error>,
     ) -> Result<T> {
         let headers = Headers::from(&response.headers);
         let answer = Answer::new(StatusCode::from(response.status), &headers, &response.body);
@@ -228,6 +241,9 @@ impl Transport {
         let decoded = request.noted(parse(&answer, Some(jiff::Timestamp::now())));
         let unknown = watch.saw_unknown();
         drop(watch);
+        if let Some(lost) = lost {
+            return decoded.map_err(|error| unread(error, Some(lost)));
+        }
         // A step that returns another error than `Decode` made something else of the body
         // (an error the bank sends with a 200, an answer it documents for another call):
         // the model is not what to compare it with.
@@ -272,10 +288,11 @@ impl Transport {
     /// Makes up to the retry policy's attempts if the request may be repeated, else one.
     /// Before each it waits for the rate limiter and then calls `auth`.
     ///
-    /// The body is read in pieces and only up to a limit: 8 MiB for an expected
-    /// status unless the request sets [`max_body`](ApiRequest::max_body), 64 KiB for
-    /// any other. A body past the limit is not read to its end: the SDK stops and
-    /// discards the rest (HTTP/1.1 closes the connection, HTTP/2 resets the stream).
+    /// The body is read in pieces and only up to a limit: the builder's
+    /// `max_response_size` (8 MiB) for an expected status unless the request sets
+    /// [`max_body`](ApiRequest::max_body), 64 KiB for any other. A body past the limit is
+    /// not read to its end: the SDK stops and discards the rest (HTTP/1.1 closes the
+    /// connection, HTTP/2 resets the stream).
     ///
     /// # Errors
     ///
@@ -284,30 +301,37 @@ impl Transport {
     /// - [`Error::RateLimiter`] if the rate limiter fails before the first attempt;
     ///   nothing is sent. If it fails before a repeat, the error is that of the attempt
     ///   before.
-    /// - [`Error::Transport`] if the last attempt got no answer.
+    /// - [`Error::Transport`] if the last attempt got no answer, or an expected status
+    ///   whose body could not be read to its end.
     /// - [`Error::Api`] if the last answer had a status `request` does not expect. A
     ///   body past 64 KiB is cut there; the status still classifies it.
     /// - [`Error::ResponseTooLarge`] if the body of an expected answer is past the
     ///   limit. Not repeated.
     pub async fn execute_bytes(
         &self,
-        request: ApiRequest,
+        mut request: ApiRequest,
         auth: &dyn Authorizer,
     ) -> Result<ApiResponse<Bytes>> {
+        request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
-        self.send_attempts(&request, auth, &span)
+        self.send_attempts(&request, true, auth, &span)
             .instrument(span.clone())
             .await
-            .map(|(response, _)| response)
+            .and_then(|(response, _, lost)| match lost {
+                // Nothing here reads the body, so nothing can say that it is whole.
+                Some(lost) => Err(lost),
+                None => Ok(response),
+            })
     }
 
     /// Sends the attempts; the answer comes with the number of the attempt it answered.
     async fn send_attempts(
         &self,
         request: &ApiRequest,
+        reads_answer: bool,
         auth: &dyn Authorizer,
         span: &tracing::Span,
-    ) -> Result<(ApiResponse<Bytes>, u32)> {
+    ) -> Result<(ApiResponse<Bytes>, u32, Option<Error>)> {
         let inner = &*self.inner;
         let base_url = inner.base_url.as_ref().map_err(Deferred::to_error)?;
         let url = request_url(base_url, request)?;
@@ -318,7 +342,6 @@ impl Transport {
         let query: Vec<&'static str> = request.query_pairs().map(|(name, _)| name).collect();
         let (query, body_shape, options) = (&query, &request.body_shape, &inner.options);
         let headers = request_headers(request, &inner.user_agent)?;
-        let replay_safe = request.is_replay_safe();
         let limiter = inner.limiter.as_deref();
         let slot = RateLimitContext::new(&method, route, request.limiter_key_str());
         let admit = || async move {
@@ -368,12 +391,13 @@ impl Transport {
                 Ok(response) => response,
                 Err(e) => {
                     let error = TransportError::from_reqwest(e);
-                    went_out.fetch_or(!error.is_connect(), Ordering::Relaxed);
-                    return transport_failure(error, replay_safe);
+                    let arrived = error.may_have_arrived();
+                    let went_out = went_out.fetch_or(arrived, Ordering::Relaxed) || arrived;
+                    return transport_failure(request, error, went_out);
                 }
             };
             if let Err(e) = same_url(url, response.url()) {
-                return Attempt::Done(Err(Error::Transport(e)));
+                return transport_failure(request, e, true);
             }
             let http_status = response.status();
             let status = StatusCode::from(http_status);
@@ -384,47 +408,34 @@ impl Transport {
             }
             // An unexpected status gets the small error limit, so a proxy's page cannot
             // fill memory before the status is looked at.
-            let read = match read_capped(response, request.read_limit(status)).await {
-                Ok(read) => read,
-                // A 404 to a repeated delete says all there is to say without its body.
-                Err(_) if went_out.load(Ordering::Relaxed) && repeat_says(request, status) => {
-                    CappedBody {
-                        body: Bytes::new(),
-                        exceeded: true,
-                    }
-                }
-                // The answer began: the host has the request, so it is not repeated.
-                Err(e) => {
-                    let mut error = TransportError::from_reqwest_body(e);
-                    if let Some(note) = request.note_for(status) {
-                        error = error.with_note(note);
-                    }
-                    return Attempt::Done(Err(Error::Transport(error)));
-                }
-            };
+            let (body, end) = read_capped(response, request.read_limit(status)).await;
             span.record("status", status.as_u16());
             let own_headers = Headers::from(&response_headers);
+            let whole = matches!(end, BodyEnd::Whole);
             let mut verdict = judge(
                 request,
+                reads_answer,
                 status,
                 &own_headers,
-                &read.body,
-                read.exceeded,
+                &body,
+                end,
                 Some(jiff::Timestamp::now()),
             );
             if went_out.fetch_or(may_have_arrived(status), Ordering::Relaxed) {
-                verdict = after_repeat(request, status, &read.body, !read.exceeded, verdict);
+                verdict = after_repeat(request, status, &body, whole, verdict);
             }
             match verdict {
-                Verdict::Expected => Attempt::Done(Ok((
+                Verdict::Expected(lost) => Attempt::Done(Ok((
                     ApiResponse {
                         status: http_status,
                         headers: response_headers,
-                        body: read.body,
+                        body,
                     },
                     attempt,
+                    lost,
                 ))),
                 Verdict::TooLarge(error) => Attempt::Done(Err(error)),
+                Verdict::Broken { error, repeat } => broken_answer(error, repeat),
                 Verdict::Retry {
                     error,
                     status,
@@ -436,7 +447,7 @@ impl Transport {
                 },
                 Verdict::Failed { error, whole } => {
                     // The final answer: a report if the spec does not list it. The body
-                    // of one cut at the limit is not looked at, as for the message.
+                    // of one cut at the limit or broken off is not looked at.
                     if whole {
                         let seen = report::Seen {
                             place: report::Place::Request {
@@ -453,7 +464,7 @@ impl Transport {
                             via: &inner.via,
                         };
                         let known_format = error.description().is_some() || error.code().is_some();
-                        report::check_status(&seen, &read.body, known_format);
+                        report::check_status(&seen, &body, known_format);
                     }
                     Attempt::Done(Err(Error::Api(error)))
                 }
@@ -497,40 +508,29 @@ fn same_url(request: &Url, answered: &Url) -> std::result::Result<(), TransportE
     }
 }
 
-/// What came of reading a body up to a limit.
-struct CappedBody {
-    /// All of the body, or its first `limit` bytes if `exceeded`.
-    body: Bytes,
-    /// The body had more than `limit` bytes; the rest was not read.
-    exceeded: bool,
-}
-
-/// Reads the body piece by piece and stops as soon as it is past `limit`. The response
+/// Reads the body piece by piece and stops as soon as it is past `limit`; returns what
+/// was read (at most `limit` bytes) and how it ended. The response
 /// is dropped on return, which discards the rest: HTTP/1.1 closes a connection whose
 /// body was not read to its end, HTTP/2 resets the stream and keeps the connection.
 ///
 /// The limit is on what the SDK holds, so it also counts a body the HTTP client
 /// decompresses (a client the user passed in may), not only what travels.
-async fn read_capped(
-    mut response: reqwest::Response,
-    limit: usize,
-) -> std::result::Result<CappedBody, reqwest::Error> {
+async fn read_capped(mut response: reqwest::Response, limit: usize) -> (Bytes, BodyEnd) {
     let mut body = BytesMut::new();
-    while let Some(chunk) = response.chunk().await? {
+    let end = loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break BodyEnd::Whole,
+            Err(e) => break BodyEnd::Broken(TransportError::from_reqwest_body(e)),
+        };
         let room = limit.saturating_sub(body.len());
         if chunk.len() > room {
             body.extend_from_slice(chunk.get(..room).unwrap_or_default());
-            return Ok(CappedBody {
-                body: body.freeze(),
-                exceeded: true,
-            });
+            break BodyEnd::Exceeded;
         }
         body.extend_from_slice(&chunk);
-    }
-    Ok(CappedBody {
-        body: body.freeze(),
-        exceeded: false,
-    })
+    };
+    (body.freeze(), end)
 }
 
 /// The settings of a [`Transport`], shared by the `Client::builder` of every API crate
@@ -554,6 +554,7 @@ pub struct TransportBuilder {
     roots: Vec<Vec<u8>>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn RateLimiter>>,
+    max_response_size: usize,
     /// The settings changed, by their report names.
     options: Vec<&'static str>,
     /// The application's part of the `User-Agent`; checked by `build`.
@@ -580,6 +581,7 @@ impl fmt::Debug for TransportBuilder {
             .field("root_certificates", &self.roots.len())
             .field("retry", &self.retry)
             .field("rate_limiter", &self.limiter.is_some())
+            .field("max_response_size", &self.max_response_size)
             // Whether an application name is set; not the name (and not "user": the
             // origin test looks for a leaked URL user name by that word).
             .field("app_name", &self.user_agent.is_some())
@@ -603,6 +605,7 @@ impl TransportBuilder {
             roots: Vec::new(),
             retry: RetryPolicy::default(),
             limiter: None,
+            max_response_size: DEFAULT_MAX_BODY,
             options: Vec::new(),
             user_agent: None,
         }
@@ -703,6 +706,13 @@ impl TransportBuilder {
         self.set("root-certificate")
     }
 
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
+    /// [`build`](Self::build).
+    pub fn max_response_size(mut self, bytes: usize) -> Self {
+        self.max_response_size = bytes;
+        self.set("max-response-size")
+    }
+
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = Some(timeout);
@@ -740,12 +750,10 @@ impl TransportBuilder {
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
-    /// [`build`](Self::build). Not among the options a report names: the vocabulary Go,
-    /// Rust and the Worker share has no word for it, and the Worker refuses a report
-    /// with an unknown one.
+    /// [`build`](Self::build). A report says that it was set, never the value.
     pub fn user_agent(mut self, app: impl Into<String>) -> Self {
         self.user_agent = Some(app.into());
-        self
+        self.set("user-agent")
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
@@ -792,6 +800,7 @@ impl TransportBuilder {
     /// - [`Error::InvalidRequest`] if a root certificate has no PEM block or does not
     ///   parse, or no TLS feature is on to use it; if the proxy URL is not an `http` or
     ///   `https` URL (the message does not quote it: it may hold a password).
+    /// - [`Error::InvalidRequest`] for a [`max_response_size`](Self::max_response_size) of 0.
     /// - [`Error::InvalidRequest`] if the application name given to [`user_agent`](Self::user_agent)
     ///   is empty or has anything but visible ASCII and spaces (the message does not
     ///   quote it).
@@ -799,6 +808,7 @@ impl TransportBuilder {
     ///   built (TLS start-up failed, or the adjustment is invalid).
     pub fn build(mut self) -> Result<Transport> {
         let user_agent = user_agent_value(self.user_agent.as_deref())?;
+        check_max_response_size(self.max_response_size)?;
         let mut report_proxy = None;
         if let Some(proxy) = self.proxy.take() {
             let proxy = parse_proxy(&proxy)?;
@@ -835,6 +845,7 @@ impl TransportBuilder {
             settings: ClientSettings {
                 connect_timeout: self.connect_timeout.unwrap_or(CONNECT_TIMEOUT),
                 timeout: self.timeout.unwrap_or(REQUEST_TIMEOUT),
+                direct: base_url.as_ref().is_ok_and(is_loopback),
                 configure: self.configure,
                 custom: self.custom,
             },
@@ -846,6 +857,7 @@ impl TransportBuilder {
                 base_url,
                 retry: self.retry,
                 limiter: self.limiter,
+                max_response_size: self.max_response_size,
                 via: report::Via::of(&self.options, None),
                 options: self.options,
                 user_agent,
@@ -879,6 +891,12 @@ fn default_http_client(settings: &ClientSettings) -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder()
         .connect_timeout(settings.connect_timeout)
         .timeout(settings.timeout);
+    // First, so a proxy the user set below still counts.
+    let builder = if settings.direct {
+        builder.no_proxy()
+    } else {
+        builder
+    };
     #[cfg(feature = "native-tls")]
     let builder = builder.tls_backend_native();
     // Named, not left to reqwest's default: if another crate of the build turns on

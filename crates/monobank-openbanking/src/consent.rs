@@ -21,7 +21,6 @@ use core::fmt;
 
 use jiff::civil::Date;
 use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 #[allow(
@@ -974,7 +973,7 @@ monobank_core::endpoints! {
         let call = ApiRequest::delete(CONSENT)
             .param("consentId", consent.as_str())
             .expect(NO_CONTENT);
-        Call::<IgnoredAny>::json(call).map(drop)
+        Call::empty(call)
     }
 }
 

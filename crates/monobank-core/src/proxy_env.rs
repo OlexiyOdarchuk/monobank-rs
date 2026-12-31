@@ -15,7 +15,16 @@ use http::Uri;
 use http::uri::Scheme;
 use url::Url;
 
-/// The proxy URL for requests to `base`, or `None` for a direct connection. `is_cgi`
+/// What the environment names for a base URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EnvProxy {
+    /// The scheme and authority of an `http` or `https` proxy.
+    Url(String),
+    /// A SOCKS proxy, which the blocking client cannot use.
+    Socks,
+}
+
+/// The proxy for requests to `base`, or `None` for a direct connection. `is_cgi`
 /// says whether `REQUEST_METHOD` is set (to anything, even empty or not UTF-8); `var`
 /// reads a variable that is set and UTF-8 (`std::env::var` in the client).
 ///
@@ -27,15 +36,14 @@ use url::Url;
 ///   proxy, `ALL_PROXY`. A proxy is `http`, `https`, SOCKS, or a value with no scheme,
 ///   taken as `http`; it needs a host.
 /// - `NO_PROXY` that matches the host means no proxy (see [`no_proxy_contains`]).
-/// - A SOCKS proxy means no proxy: the blocking client cannot speak SOCKS.
 ///
-/// The result is the scheme and authority alone (`http://user:pass@host:port`), so ureq
+/// The URL is the scheme and authority alone (`http://user:pass@host:port`), so ureq
 /// reads it as hyper-util did.
 pub(crate) fn proxy_for(
     base: &Url,
     is_cgi: bool,
     var: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
+) -> Option<EnvProxy> {
     if is_cgi {
         return None;
     }
@@ -50,25 +58,23 @@ pub(crate) fn proxy_for(
     if no_proxy_contains(&first(["NO_PROXY", "no_proxy"]), host) {
         return None;
     }
-    proxy
+    Some(proxy)
 }
 
-/// hyper-util's `parse_env_uri`: `Some(None)` for a SOCKS proxy (it parses, so
-/// `ALL_PROXY` is not read, but the blocking client cannot use it), `None` for a value
-/// that is not a proxy.
-fn parse_proxy(value: &str) -> Option<Option<String>> {
+/// hyper-util's `parse_env_uri`: `None` for a value that is not a proxy.
+fn parse_proxy(value: &str) -> Option<EnvProxy> {
     let uri = value.parse::<Uri>().ok()?;
     let scheme = match uri.scheme() {
         None => Scheme::HTTP,
         Some(s) if *s == Scheme::HTTP || *s == Scheme::HTTPS => s.clone(),
         Some(s) if matches!(s.as_str(), "socks4" | "socks4a" | "socks5" | "socks5h") => {
             uri.authority()?;
-            return Some(None);
+            return Some(EnvProxy::Socks);
         }
         Some(_) => return None,
     };
     let authority = uri.authority()?;
-    Some(Some(format!("{scheme}://{authority}")))
+    Some(EnvProxy::Url(format!("{scheme}://{authority}")))
 }
 
 /// hyper-util's `NoProxy`: the list splits at commas, each entry trimmed. An entry is
@@ -166,6 +172,10 @@ mod tests {
             env.iter()
                 .find(|(n, _)| *n == name)
                 .map(|(_, v)| (*v).to_owned())
+        })
+        .map(|proxy| match proxy {
+            EnvProxy::Url(url) => url,
+            EnvProxy::Socks => "SOCKS".to_owned(),
         })
     }
 
@@ -279,7 +289,7 @@ mod tests {
     // ureq accepts SOCKS and then panics on every request without its `socks-proxy`
     // feature. hyper-util takes a SOCKS value as set, so ALL_PROXY is not read.
     #[test]
-    fn a_socks_proxy_means_a_direct_connection() {
+    fn a_socks_proxy_is_told_apart() {
         for socks in [
             "socks5://127.0.0.1:1080",
             "socks5h://u:p@h:1",
@@ -287,12 +297,18 @@ mod tests {
             "socks4a://h:1",
         ] {
             assert_eq!(
-                proxy("https://x.ua", &[("ALL_PROXY", socks)]),
-                None,
+                proxy("https://x.ua", &[("ALL_PROXY", socks)]).as_deref(),
+                Some("SOCKS"),
                 "{socks}"
             );
+            let bypass = [("ALL_PROXY", socks), ("NO_PROXY", "x.ua")];
+            assert_eq!(proxy("https://x.ua", &bypass), None, "{socks}");
             let env = [("HTTPS_PROXY", socks), ("ALL_PROXY", "http://a:1")];
-            assert_eq!(proxy("https://x.ua", &env), None, "{socks}");
+            assert_eq!(
+                proxy("https://x.ua", &env).as_deref(),
+                Some("SOCKS"),
+                "{socks}"
+            );
         }
         let env = [
             ("HTTPS_PROXY", "socks5://h:1"),
@@ -381,8 +397,7 @@ mod tests {
     }
 
     /// What hyper-util itself chooses for `base`, from the values of the variables
-    /// (its builder takes an unset variable as empty), with a SOCKS proxy taken as
-    /// direct, as the blocking client must.
+    /// (its builder takes an unset variable as empty), with "SOCKS" for a SOCKS proxy.
     fn hyper_util(base: &str, all: &str, http: &str, https: &str, no: &str) -> Option<String> {
         let matcher = Matcher::builder()
             .all(all)
@@ -392,7 +407,7 @@ mod tests {
             .build();
         let uri = matcher.intercept(&base.parse().unwrap())?.uri().clone();
         if uri.scheme_str().is_some_and(|s| s.starts_with("socks")) {
-            return None;
+            return Some("SOCKS".to_owned());
         }
         Some(format!("{}://{}", uri.scheme()?, uri.authority()?))
     }

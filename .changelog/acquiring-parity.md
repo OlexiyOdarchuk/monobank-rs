@@ -18,6 +18,10 @@
 - `create_invoice`, `payment_direct` and `wallet_payment` check a basket given without
   `Basket` as `Basket::build` does, and refuse an address that a URL parser reads another
   way than it is written; so does `create_subscription`.
+- An `errCode` in a 200 answer of acquiring is `Error::Api`, also for the calls without an
+  answer body (`remove_invoice`, `delete_card`, `cancel_subscription` and the like), which
+  took it for a success, and for lists, which came out empty. For the calls without an
+  answer body a 204 is a success too.
 - `poll_invoice` waits through a 408 as through a 429.
 - `MonopaySigningKey::sign_order` refuses a blank request id.
 - The text of every error of an acquiring call that changes something says what to check

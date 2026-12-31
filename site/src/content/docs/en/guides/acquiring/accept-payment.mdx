@@ -95,8 +95,8 @@ invoice again, and go on only if it still says `created` or `failure`, or is clo
 <Example example="monobank/acquiring_axum#again" />
 
 **A lost answer means unknown, not failed.** The answer is lost after `Error::Transport`,
-`Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with 408, 429 or 5xx. Look for
-the attempt's `reference` in the statement, from before the first attempt until now (a
+`Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with 408, 429, 5xx or 200
+(the bank wrote an `errCode` into it). Look for the attempt's `reference` in the statement, from before the first attempt until now (a
 row's date is the time of the payment), with the same submerchant `code` if you sent one:
 
 | Row with the `reference` | What it means |

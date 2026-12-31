@@ -248,7 +248,9 @@ monobank_core::endpoints! {
                  until a person has checked",
             );
         // A 200 with no body is a started refund too: the portal documents no body.
-        Call::json(api).map(|body: Option<Started>| body.map(|Started(result)| result).unwrap_or_default())
+        Call::json(api)
+            .map(|body: Option<Started>| body.map(|Started(result)| result).unwrap_or_default())
+            .with_refusals()
     }
 
     /// A POS refund of this merchant, by its id, over the last days the bank keeps.

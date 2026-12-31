@@ -5,7 +5,7 @@ use core::fmt;
 use core::str::FromStr;
 
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, Call, InvalidRequest, Secret, id_type};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Secret, StatusCode, id_type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::prelude::*;
@@ -491,10 +491,14 @@ pub(crate) fn require_no_verification(
     }
 }
 
-/// A call that changes something and whose answer the spec documents as empty: whatever
-/// body a success has is not read. `note` says what to check when the outcome is unknown.
+/// A call that changes something and whose answer the spec documents as empty: a success
+/// is a 200 or 204 with any body but a refusal (`errCode`). `note` says what to check when
+/// the outcome is unknown.
 pub(crate) fn empty(request: ApiRequest, note: &'static str) -> Call<()> {
-    Call::new(request.changes_state(note), |_| Ok(()))
+    let request = request
+        .expect(&[StatusCode::OK, StatusCode::NO_CONTENT])
+        .changes_state(note);
+    Call::empty(request).with_refusals()
 }
 
 #[cfg(test)]

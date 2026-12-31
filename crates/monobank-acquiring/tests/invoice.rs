@@ -656,7 +656,10 @@ async fn fiscal_checks_decodes_the_example() {
     assert_eq!(check.kind, FiscalCheckType::Sale);
     assert_eq!(check.status, FiscalCheckStatus::Done);
     assert_eq!(check.split_receiver_id, None);
-    assert_eq!(check.fiscalization_source, Some(FiscalizationSource::Monopay));
+    assert_eq!(
+        check.fiscalization_source,
+        Some(FiscalizationSource::Monopay)
+    );
 }
 
 #[tokio::test]

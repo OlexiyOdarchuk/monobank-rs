@@ -13,7 +13,7 @@ use crate::request::{ApiRequest, Repeat404};
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
 use crate::url_text::{ensure_explicit_host, has_explicit_host};
-use crate::wire::{HeaderValue, Headers, StatusCode};
+use crate::wire::{HeaderValue, Headers, Method, StatusCode};
 
 /// The SDK's part of the `User-Agent`: the whole header by default, and its end when the
 /// application adds its own part with a builder's `user_agent`. A request that sets the
@@ -141,12 +141,28 @@ pub(crate) fn announced_too_large(
             .is_some_and(|len| len > u64::try_from(request.read_limit(status)).unwrap_or(u64::MAX))
 }
 
+/// How reading the body of an answer ended.
+#[derive(Debug)]
+pub(crate) enum BodyEnd {
+    /// All of it was read.
+    Whole,
+    /// It went past the limit; the rest was not read.
+    Exceeded,
+    /// The connection broke, or the time ran out, before its end.
+    Broken(TransportError),
+}
+
 /// What an answer means for the call, once its body was read up to
 /// [`ApiRequest::read_limit`].
 #[derive(Debug)]
 pub(crate) enum Verdict {
-    /// An expected status with the whole body: the call's step reads it.
-    Expected,
+    /// An expected status with the whole body: the call's step reads it. With an error, the end of a write's answer was lost after
+    /// one complete JSON value: the error stands if the step cannot read that value.
+    Expected(Option<Error>),
+    /// An expected status whose body broke off. `repeat`
+    /// for a read, which a second request cannot do twice; never for a write, whatever
+    /// its key: the bank handled it.
+    Broken { error: Error, repeat: bool },
     /// An expected status whose body went past the limit: not repeated.
     TooLarge(Error),
     /// A temporary failure: repeated if the policy has attempts left.
@@ -155,8 +171,9 @@ pub(crate) enum Verdict {
         status: StatusCode,
         hint: Option<Duration>,
     },
-    /// The final answer with a status the request does not expect. `whole` is false for
-    /// a body cut at the limit, which is not looked at (for a message or a report).
+    /// The final answer with a status the request does not expect, or a write's refusal
+    /// sent with one it does. `whole` is false for
+    /// a body cut at the limit or broken off, which is not reported.
     Failed {
         error: ApiError,
         // The async front-end's report reads it; the blocking one has no reports.
@@ -169,12 +186,6 @@ pub(crate) enum Verdict {
 /// carried out: 408 or 5xx. A 429 or any other 4xx is a refusal.
 pub(crate) fn may_have_arrived(status: StatusCode) -> bool {
     status == StatusCode::REQUEST_TIMEOUT || status.is_server_error()
-}
-
-/// Whether a `status` on a repeated attempt has a meaning of its own for `request`
-/// ([`after_repeat`]), even when its body is lost.
-pub(crate) fn repeat_says(request: &ApiRequest, status: StatusCode) -> bool {
-    status.is_client_error() && request.repeat_404.is_some()
 }
 
 /// The verdict on an answer with `status` to an attempt of `request`, given that an
@@ -194,11 +205,9 @@ pub(crate) fn after_repeat(
         return verdict;
     };
     let note = if status == StatusCode::NOT_FOUND {
-        let banks = whole
-            && (body.trim_ascii().is_empty()
-                || serde_json::from_slice::<serde::de::IgnoredAny>(body).is_ok());
+        let banks = whole && (body.trim_ascii().is_empty() || is_complete_json(body));
         match meaning {
-            Repeat404::Gone if banks => return Verdict::Expected,
+            Repeat404::Gone if banks => return Verdict::Expected(None),
             Repeat404::Gone => {
                 "an earlier attempt may have been carried out, so the outcome is unknown: \
                  read the state before you try again"
@@ -228,27 +237,56 @@ pub(crate) fn after_repeat(
     }
 }
 
-/// Judges an answer with `status`, `headers` and `body` (at most the read limit;
-/// `exceeded` if there was more). `now` reads a `Retry-After` given as a date.
+/// Judges an answer with `status`, `headers` and what was read of its body: at most the
+/// read limit, `end` says how it ended. `reads_answer` is [`Call`](crate::Call)'s; `now`
+/// reads a `Retry-After` given as a date.
+///
+/// The status decides whatever became of the body: once it is known, the caller learns
+/// it, so a refusal does not look like an unknown outcome.
 pub(crate) fn judge(
     request: &ApiRequest,
+    reads_answer: bool,
     status: StatusCode,
     headers: &Headers,
     body: &[u8],
-    exceeded: bool,
+    end: BodyEnd,
     now: Option<jiff::Timestamp>,
 ) -> Verdict {
     if request.expects(status) {
-        return if exceeded {
-            Verdict::TooLarge(request.too_large(status))
-        } else {
-            Verdict::Expected
+        return match end {
+            BodyEnd::Exceeded => Verdict::TooLarge(request.too_large(status)),
+            BodyEnd::Broken(error) => {
+                let write = request.is_write();
+                // Only a refusal that came whole is one here: a cut one leaves it open.
+                if write && ApiError::is_refusal(body, reads_answer) {
+                    let error = request.error(&answer(status, headers, body), now);
+                    return Verdict::Failed {
+                        error,
+                        whole: false,
+                    };
+                }
+                let mut error = error.after_status(status);
+                if let Some(note) = request.note_for(status) {
+                    error = error.with_note(note);
+                }
+                let error = Error::Transport(error);
+                let repeat = !write && [Method::GET, Method::HEAD].contains(request.method());
+                if !repeat && is_complete_json(body) {
+                    Verdict::Expected(Some(error))
+                } else {
+                    Verdict::Broken { error, repeat }
+                }
+            }
+            BodyEnd::Whole => Verdict::Expected(None),
         };
     }
     // An error body cut at the limit is not parsed for a message (`ApiError` skips any
     // that reaches it: a short object followed by blanks would still parse); the status
     // classifies it, as it does any other.
-    let error = request.error(&answer(status, headers, body), now);
+    let mut error = request.error(&answer(status, headers, body), now);
+    if matches!(end, BodyEnd::Broken(_)) {
+        error.body_broke_off();
+    }
     if request.should_retry(&error) {
         let hint = error.retry_after();
         Verdict::Retry {
@@ -259,14 +297,61 @@ pub(crate) fn judge(
     } else {
         Verdict::Failed {
             error,
-            whole: !exceeded,
+            whole: matches!(end, BodyEnd::Whole),
         }
     }
 }
 
-/// A transport failure: repeated if the failure is temporary and the request allows it.
-pub(crate) fn transport_failure<T>(error: TransportError, replay_safe: bool) -> Attempt<T> {
-    let retryable = error.is_retryable(replay_safe);
+/// Whether `body` is one JSON value that shows its own end. A number does not (`12` may be
+/// the start of `123`), so only an object, an array or a string counts.
+fn is_complete_json(body: &[u8]) -> bool {
+    matches!(body.trim_ascii_start().first(), Some(b'{' | b'[' | b'"'))
+        && serde_json::from_slice::<serde::de::IgnoredAny>(body).is_ok()
+}
+
+/// The error of a call whose step returned `error`, `lost` being [`Verdict::Expected`]'s.
+/// Only an answer the step could not read is unknown: a refusal it read (some APIs send
+/// one with a 200) is what the bank said.
+pub(crate) fn unread(error: Error, lost: Option<Error>) -> Error {
+    match (error, lost) {
+        (Error::Decode(_), Some(lost)) => lost,
+        (error, _) => error,
+    }
+}
+
+/// An expected answer that broke off: a read is repeated by the usual rule.
+pub(crate) fn broken_answer<T>(error: Error, repeat: bool) -> Attempt<T> {
+    if repeat {
+        Attempt::Retry {
+            error,
+            status: None,
+            hint: None,
+        }
+    } else {
+        Attempt::Done(Err(error))
+    }
+}
+
+/// The limit of an answer's size a builder got: 0 would refuse every answer.
+pub(crate) fn check_max_response_size(bytes: usize) -> Result<()> {
+    if bytes == 0 {
+        return Err(Error::invalid("max_response_size must be greater than 0"));
+    }
+    Ok(())
+}
+
+/// A failure without an answer: repeated if it is temporary and the request allows it.
+/// `went_out` if this attempt or an earlier one may have reached the bank: a change may
+/// then have been made, and the error says so.
+pub(crate) fn transport_failure<T>(
+    request: &ApiRequest,
+    mut error: TransportError,
+    went_out: bool,
+) -> Attempt<T> {
+    let retryable = error.is_retryable(request.is_replay_safe());
+    if went_out && let Some(note) = request.unknown_note() {
+        error = error.with_note(note);
+    }
     let error = Error::Transport(error);
     if retryable {
         Attempt::Retry {
@@ -359,7 +444,8 @@ pub fn ensure_secure_url(url: &Url, allow_insecure: bool) -> Result<()> {
     }
 }
 
-fn is_loopback(url: &Url) -> bool {
+/// Whether `url` names this machine.
+pub(crate) fn is_loopback(url: &Url) -> bool {
     match url.host() {
         // The URL parser lowercases domains.
         Some(Host::Domain(domain)) => domain == "localhost",
@@ -378,7 +464,8 @@ pub(crate) fn answer<'a>(status: StatusCode, headers: &'a Headers, body: &'a [u8
 ///
 /// Write it inside `impl ClientBuilder { ... }`, naming the builder's
 /// [`TransportBuilder`] field. It adds `user_agent`, `base_url`, `allow_insecure_base_url`,
-/// `retry`, `rate_limiter`, `timeout`, `connect_timeout`, `proxy` and `root_certificate`, and
+/// `retry`, `rate_limiter`, `timeout`, `connect_timeout`, `max_response_size`, `proxy` and
+/// `root_certificate`, and
 /// with the `reqwest-0_13` feature `configure_reqwest_0_13`, documented for users of
 /// that crate. None of them names a type of the HTTP library.
 ///
@@ -539,6 +626,17 @@ macro_rules! __transport_builder_methods {
             self
         }
 
+        /// The most a successful answer may have, in bytes (default: 8 MiB, far above the
+        /// answers known today). A bigger one fails with `Error::ResponseTooLarge`, the
+        /// rest of it is not read, and it is not asked again. Raise it if you meet that
+        /// error; lower it to hold less in memory. A call that returns a document (a PDF)
+        /// has a limit of its own, which this does not change. Of an answer with an error
+        /// status 64 KiB are read. `build` refuses 0 with `Error::InvalidRequest`.
+        pub fn max_response_size(mut self, bytes: usize) -> Self {
+            self.$field = self.$field.max_response_size(bytes);
+            self
+        }
+
         /// Sends every request through this proxy: `http://host:port` or
         /// `https://host:port`, with `user:password@` if it needs them (sent as basic
         /// authentication). HTTPS to the bank is tunnelled through it, so the proxy does
@@ -551,10 +649,16 @@ macro_rules! __transport_builder_methods {
         /// scheme means `http`), and no proxy for a host that `NO_PROXY` names. Of each
         /// name the upper case one is read first, and if it is set, even empty, the
         /// lower case one is not. In a CGI script (`REQUEST_METHOD` is set) none of them
-        /// is read: a request header can set `HTTP_PROXY` there. The blocking client
-        /// cannot use a SOCKS proxy and connects directly instead; the same for a proxy
-        /// URL its HTTP library refuses (a user name or password that is not UTF-8 once
-        /// decoded), with a warning in the log. An `@` in a user name or password must
+        /// is read: a request header can set `HTTP_PROXY` there. A base URL on this machine
+        /// (`localhost`, `127.0.0.0/8`, `::1`) is called directly, past the environment's
+        /// proxies.
+        ///
+        /// The blocking client cannot use a SOCKS proxy: if the environment names one for
+        /// the base URL, `build` fails with `Error::InvalidRequest` (and a client made
+        /// with `new` fails its calls so). Set another proxy here, or add the host to
+        /// `NO_PROXY` to connect directly. A proxy URL its HTTP library refuses (a user
+        /// name or password that is not UTF-8 once decoded) is left out, with a warning in
+        /// the log. An `@` in a user name or password must
         /// be written `%40`: left as it is, the blocking client splits the URL at the
         /// last `@` and the async one at the first. `build` checks the URL and
         /// refuses one that is not `http` or `https` with `Error::InvalidRequest`,
@@ -738,21 +842,53 @@ mod tests {
         let get = ApiRequest::get("/bank/currency");
         let none = Headers::new();
         assert!(matches!(
-            judge(&get, StatusCode::OK, &none, b"[]", false, now()),
-            Verdict::Expected
+            judge(
+                &get,
+                true,
+                StatusCode::OK,
+                &none,
+                b"[]",
+                BodyEnd::Whole,
+                now()
+            ),
+            Verdict::Expected(None)
         ));
         assert!(matches!(
-            judge(&get, StatusCode::OK, &none, b"[", true, now()),
+            judge(
+                &get,
+                true,
+                StatusCode::OK,
+                &none,
+                b"[",
+                BodyEnd::Exceeded,
+                now()
+            ),
             Verdict::TooLarge(Error::ResponseTooLarge(_))
         ));
         let created = ApiRequest::post("/x").expect(&[StatusCode::CREATED]);
         assert!(matches!(
-            judge(&created, StatusCode::CREATED, &none, b"", false, now()),
-            Verdict::Expected
+            judge(
+                &created,
+                true,
+                StatusCode::CREATED,
+                &none,
+                b"",
+                BodyEnd::Whole,
+                now()
+            ),
+            Verdict::Expected(None)
         ));
         // 200 is not expected by this request: an error, not a success.
         assert!(matches!(
-            judge(&created, StatusCode::OK, &none, b"{}", false, now()),
+            judge(
+                &created,
+                true,
+                StatusCode::OK,
+                &none,
+                b"{}",
+                BodyEnd::Whole,
+                now()
+            ),
             Verdict::Failed { .. }
         ));
     }
@@ -762,7 +898,15 @@ mod tests {
         let get = ApiRequest::get("/bank/currency");
         for status in [429u16, 500, 502, 503, 504] {
             let status = StatusCode::from_u16(status).unwrap();
-            match judge(&get, status, &Headers::new(), ERROR_BODY, false, now()) {
+            match judge(
+                &get,
+                true,
+                status,
+                &Headers::new(),
+                ERROR_BODY,
+                BodyEnd::Whole,
+                now(),
+            ) {
                 Verdict::Retry {
                     error,
                     status: s,
@@ -778,10 +922,11 @@ mod tests {
         let hinted = headers(&[("retry-after", "7")]);
         match judge(
             &get,
+            true,
             StatusCode::TOO_MANY_REQUESTS,
             &hinted,
             b"",
-            false,
+            BodyEnd::Whole,
             now(),
         ) {
             Verdict::Retry { hint, .. } => assert_eq!(hint, Some(Duration::from_secs(7))),
@@ -791,10 +936,11 @@ mod tests {
         let dated = headers(&[("retry-after", "Thu, 01 Jan 2026 00:01:40 GMT")]);
         match judge(
             &get,
+            true,
             StatusCode::SERVICE_UNAVAILABLE,
             &dated,
             b"",
-            false,
+            BodyEnd::Whole,
             now(),
         ) {
             Verdict::Retry { hint, .. } => assert_eq!(hint, Some(Duration::from_secs(100))),
@@ -806,10 +952,11 @@ mod tests {
         assert!(matches!(
             judge(
                 &keyed,
+                true,
                 StatusCode::BAD_GATEWAY,
                 &Headers::new(),
                 b"",
-                false,
+                BodyEnd::Whole,
                 now()
             ),
             Verdict::Retry { .. }
@@ -829,7 +976,15 @@ mod tests {
             (&post, StatusCode::SERVICE_UNAVAILABLE),
             (&post, StatusCode::TOO_MANY_REQUESTS),
         ] {
-            match judge(request, status, &none, ERROR_BODY, false, now()) {
+            match judge(
+                request,
+                true,
+                status,
+                &none,
+                ERROR_BODY,
+                BodyEnd::Whole,
+                now(),
+            ) {
                 Verdict::Failed { error, whole } => {
                     assert_eq!(error.status(), status);
                     assert_eq!(error.code(), Some("X"));
@@ -842,12 +997,49 @@ mod tests {
         // when what was read is JSON followed by blanks.
         let mut cut = ERROR_BODY.to_vec();
         cut.resize(get.read_limit(StatusCode::BAD_REQUEST), b' ');
-        match judge(&get, StatusCode::BAD_REQUEST, &none, &cut, true, now()) {
+        match judge(
+            &get,
+            true,
+            StatusCode::BAD_REQUEST,
+            &none,
+            &cut,
+            BodyEnd::Exceeded,
+            now(),
+        ) {
             Verdict::Failed { error, whole } => {
                 assert_eq!(error.code(), None);
                 assert!(!whole);
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    // Once the status is known it decides (issue #453). A success needs its body whole, also
+    // for a call that does not read it: what is lost may be a refusal (2026-12-30).
+    #[test]
+    fn a_broken_body_does_not_hide_the_status() {
+        let get = ApiRequest::get("/x");
+        let none = Headers::new();
+        let broken = || BodyEnd::Broken(TransportError::timeout_for_tests());
+        let judged =
+            |reads_answer, status| judge(&get, reads_answer, status, &none, b"{", broken(), now());
+        for reads_answer in [true, false] {
+            assert!(matches!(
+                judged(reads_answer, StatusCode::BAD_GATEWAY),
+                Verdict::Retry { .. }
+            ));
+            // Not whole: nothing to report as undocumented.
+            assert!(matches!(
+                judged(reads_answer, StatusCode::BAD_REQUEST),
+                Verdict::Failed { whole: false, .. }
+            ));
+            assert!(matches!(
+                judged(reads_answer, StatusCode::OK),
+                Verdict::Broken {
+                    error: Error::Transport(_),
+                    repeat: true
+                }
+            ));
         }
     }
 
@@ -869,7 +1061,7 @@ mod tests {
     fn a_transport_failure_is_retried_only_when_it_may_be() {
         let timeout = || TransportError::timeout_for_tests();
         assert!(matches!(
-            transport_failure::<()>(timeout(), true),
+            transport_failure::<()>(&ApiRequest::get("/x"), timeout(), true),
             Attempt::Retry {
                 status: None,
                 hint: None,
@@ -877,7 +1069,7 @@ mod tests {
             }
         ));
         assert!(matches!(
-            transport_failure::<()>(timeout(), false),
+            transport_failure::<()>(&ApiRequest::post("/x"), timeout(), true),
             Attempt::Done(Err(Error::Transport(_)))
         ));
     }

@@ -43,7 +43,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 /// | Variant | What happened | What to do |
 /// |---|---|---|
 /// | [`Api`](Error::Api) | The bank answered with a status the call does not expect. | See [`ApiError`]: its helpers say whether to retry, re-authenticate or show the message. |
-/// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection ([`TransportError`] says which). Rarely: the SDK's HTTP client, built on the first request, could not be built (TLS start-up failed). | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, so check its status before sending it again. A failed TLS start-up is a problem of the system (certificates, TLS library), not of the network; each call tries again. |
+/// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection; or a success status whose body did not come whole ([`TransportError`] says which). Rarely: the SDK's HTTP client, built on the first request, could not be built (TLS start-up failed). | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, and with [`is_body`](TransportError::is_body) the bank has answered it with success, so check its status before sending it again. A failed TLS start-up is a problem of the system (certificates, TLS library), not of the network; each call tries again. |
 /// | [`Decode`](Error::Decode) | The bank answered with success, but the body is not what the SDK expects. | Log it and report it as a bug of the SDK: the bank changed its format. Do not repeat a payment: it went through. |
 /// | [`ResponseTooLarge`](Error::ResponseTooLarge) | The answer is bigger than the SDK reads (8 MiB; a call that returns documents has more). The rest was not read: the SDK stopped and discarded it (HTTP/1.1 closes the connection, HTTP/2 resets the stream). | Check the base URL, the proxy and the network: the bank's answers are far smaller. The request was sent, so a payment may have gone through; check its status before sending it again. |
 /// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
@@ -93,8 +93,10 @@ pub enum Error {
     #[error(transparent)]
     Api(ApiError),
 
-    /// The request did not get an answer: DNS, connect, TLS, timeout, or the connection
-    /// broke while the answer was read.
+    /// The request did not get an answer (DNS, connect, TLS, timeout), or the bank
+    /// answered with a success status and the body broke off
+    /// ([`TransportError::is_body`]). An error status is [`Api`](Self::Api) also when its
+    /// body broke off.
     ///
     /// Also returned when the SDK's own HTTP client, built on the first request,
     /// could not be built: TLS start-up failed (certificates, TLS library). Nothing was
@@ -464,15 +466,16 @@ impl core::error::Error for DecodeError {}
 /// The answer to a call is larger than the limit the SDK reads, so it stopped reading
 /// and discarded the rest (HTTP/1.1 closes the connection, HTTP/2 resets the stream).
 ///
-/// The limit is 8 MiB for a successful answer unless the call raises it (the endpoints
-/// that return documents do), and 64 KiB for an error answer, which is then still
+/// The limit is the builder's `max_response_size` (8 MiB) for a successful answer unless
+/// the call has its own (the endpoints that return documents do), and 64 KiB for an error answer, which is then still
 /// classified by its status as an [`ApiError`] and never gets here. The usual cause is
 /// not the bank: a proxy, a captive portal or a wrong base URL answering with a page
 /// that does not end.
 ///
 /// `Display` and `Debug` have the call (method and path template), the status and the
 /// limit, and nothing from the body, which was not kept. Not repeated by the SDK: a
-/// second try would meet the same answer.
+/// second try would meet the same answer. The bank answered with success, so a call that
+/// changes something **may have been done**, which the text says: check before you repeat it.
 pub struct ResponseTooLarge(Box<ResponseTooLargeInner>);
 
 struct ResponseTooLargeInner {
@@ -589,9 +592,9 @@ impl core::error::Error for ResponseTooLarge {}
 ///   user (often in Ukrainian). Programs should branch on [`status`](Self::status) and
 ///   [`code`](Self::code), not on the text.
 /// - **Log?** `Display` and `Debug` are safe to log: status, method, the path
-///   template of the call ([`route`](Self::route), no ids), code and description; no
-///   filled path, query string or body. Add [`trace_id`](Self::trace_id) when
-///   you write to the bank's support. [`body`](Self::body) is for debugging: it may
+///   template of the call ([`route`](Self::route), no ids), code, description and
+///   [`trace_id`](Self::trace_id), which the bank's support asks for; no filled path,
+///   query string or body. [`body`](Self::body) is for debugging: it may
 ///   hold personal data.
 #[derive(Clone)]
 pub struct ApiError(Box<ApiErrorInner>);
@@ -614,7 +617,24 @@ struct ApiErrorInner {
 }
 
 impl ApiError {
-    /// Adds `note` to the error's text.
+    /// Whether the `body` of a success status is a refusal: a JSON object with an `errCode`,
+    /// as `send.monobank.ua` sends. `reads_answer` for a call with a model of its answer,
+    /// which may have an `errCode` of its own (an acquiring invoice: why its payment
+    /// failed); there only one with an `errText`, or alone, is a refusal.
+    ///
+    /// The front-ends ask it about a body that broke off, a crate's own step about a whole
+    /// one, so both are judged alike.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_refusal(body: &[u8], reads_answer: bool) -> bool {
+        serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(body).is_ok_and(
+            |map| {
+                map.get("errCode").and_then(code_text).is_some()
+                    && (!reads_answer || map.len() == 1 || map.contains_key("errText"))
+            },
+        )
+    }
+
     /// Reads an error answer to `method route`; `path` is the route filled in, without
     /// the query string. `now` reads a `Retry-After` given as a date; without it only
     /// one in seconds counts.
@@ -680,6 +700,13 @@ impl ApiError {
         Self::from_answer(method, route, path, &answer, Some(jiff::Timestamp::now()))
     }
 
+    /// The connection broke while the body was read, so a body that is not JSON may be
+    /// the start of one that is: only what says it is a page makes a 403 an edge block.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn body_broke_off(&mut self) {
+        self.0.edge_block &= self.0.html;
+    }
+
     /// The HTTP status of the answer.
     #[must_use]
     pub fn status(&self) -> StatusCode {
@@ -735,21 +762,23 @@ impl ApiError {
 
     /// The `Trace-Id` header of the answer (Покупка частинами sends it): give it to the
     /// bank's support to find the request. Only a value of visible ASCII, spaces and tabs
-    /// is kept. Not part of `Display`; `Debug` shows it with a tab escaped, as `\t`.
+    /// is kept. `Display` ends with it (at most 128 characters), as `Debug` with a tab
+    /// escaped, as `\t`.
     #[must_use]
     pub fn trace_id(&self) -> Option<&str> {
         self.0.trace_id.as_deref()
     }
 
     /// How long the bank asked to wait before the next request, from `Retry-After` or
-    /// corp-api's `X-Rate-Limit-Retry-After-Seconds`.
+    /// corp-api's `X-Rate-Limit-Retry-After-Seconds`. At most 24 hours: a longer wait, and
+    /// a number too big to read, are told as 24 hours.
     #[must_use]
     pub fn retry_after(&self) -> Option<Duration> {
         self.0.retry_after
     }
 
-    /// The body of the answer, cut to 4 KiB (lossy UTF-8). For debugging only: it may
-    /// hold personal data, so it is not part of `Display` or `Debug`.
+    /// The body of the answer, cut to 4 KiB (lossy UTF-8), or what came of it before the
+    /// connection broke. For debugging only: it may hold personal data, so it is not part of `Display` or `Debug`.
     #[must_use]
     pub fn body(&self) -> &str {
         &self.0.body
@@ -836,12 +865,23 @@ impl fmt::Display for ApiError {
             (None, Some(text)) => write!(f, ": {text}"),
             (None, None) => Ok(()),
         }?;
+        match self.trace_id().map(str::trim) {
+            // Visible ASCII, spaces and tabs only, so cut anywhere.
+            Some(id) if !id.is_empty() => {
+                let shown = id.get(..MAX_SHOWN_TRACE_ID).unwrap_or(id);
+                write!(f, " (trace id {})", Escaped(shown))?;
+            }
+            _ => {}
+        }
         if let Some(note) = e.note {
             write!(f, "; {note}")?;
         }
         Ok(())
     }
 }
+
+/// How much of a `Trace-Id` `Display` shows; the bank's have 32 to 36 characters.
+const MAX_SHOWN_TRACE_ID: usize = 128;
 
 /// Text from the network for `Display`: control characters (`\n`, `\r`, escape...),
 /// line and paragraph separators, and every Unicode `Default_Ignorable_Code_Point`
@@ -1392,6 +1432,37 @@ mod tests {
         assert_eq!(e.trace_id(), Some("abc123"));
     }
 
+    // Issue #453: the bank's support asks for it, and a log often keeps only the text.
+    #[test]
+    fn display_shows_the_trace_id() {
+        let shown = |headers: &[(&'static str, &str)], body: &str| {
+            api_error(400, headers, body).to_string()
+        };
+        assert_eq!(
+            shown(&[("trace-id", "abc123")], r#"{"message":"no"}"#),
+            "monobank answered HTTP 400 Bad Request to GET /x: no (trace id abc123)"
+        );
+        assert_eq!(
+            shown(&[("trace-id", "abc123")], ""),
+            "monobank answered HTTP 400 Bad Request to GET /x (trace id abc123)"
+        );
+        // Only the id: no other header, and nothing when there is none.
+        for headers in [
+            &[("x-request-id", "s3cret")][..],
+            &[("trace-id", "")],
+            &[("trace-id", " ")],
+        ] {
+            assert_eq!(
+                shown(headers, ""),
+                "monobank answered HTTP 400 Bad Request to GET /x"
+            );
+        }
+        // Text from the network: escaped and of a bounded length, as the message.
+        assert!(shown(&[("trace-id", "a\tb")], "").ends_with(r"(trace id a\tb)"));
+        let long = "x".repeat(10_000);
+        assert!(shown(&[("trace-id", &long)], "").len() < 700);
+    }
+
     #[test]
     fn installment_text_and_trace_id_are_escaped_where_shown() {
         // A header value can hold no control character but a tab; the body any.
@@ -1403,7 +1474,10 @@ mod tests {
         assert_eq!(e.description(), Some("a\u{1b}b\u{3164}c \"q\""));
         assert_eq!(e.trace_id(), Some("abc\tdef"));
         let shown = e.to_string();
-        assert!(shown.ends_with(r#": a\u{1b}b\u{3164}c "q""#), "{shown}");
+        assert!(
+            shown.ends_with(r#": a\u{1b}b\u{3164}c "q" (trace id abc\tdef)"#),
+            "{shown}"
+        );
         let debug = format!("{e:?}");
         for hidden in ['\u{1b}', '\u{3164}', '\t'] {
             assert!(!debug.contains(hidden), "{hidden:?} in {debug}");
@@ -1777,5 +1851,39 @@ mod tests {
     fn error_stays_small() {
         // Results of every call carry it: keep it two words wide or so.
         assert!(size_of::<Error>() <= 40);
+    }
+
+    // Monobank's `{"errCode","errText"}` with a success status. A model may have an `errCode`
+    // of its own (an acquiring invoice: why its payment failed); no answer at all may not.
+    #[test]
+    fn a_refusal_is_told_from_a_models_own_code() {
+        let cases = [
+            // body, for a call that reads a model, for one that reads nothing
+            (r#"{"errCode":"X","errText":"no"}"#, true, true),
+            (r#"{"errCode":"X"}"#, true, true),
+            (r#"{"errCode":1001}"#, true, true),
+            (r#"{"errCode":"X","errText":"no","id":"1"}"#, true, true),
+            (r#"{"errCode":"59","invoiceId":"i"}"#, false, true),
+            (r#"{"errCode":"","errText":""}"#, false, false),
+            (r#"{"errCode":null}"#, false, false),
+            (r#"{"errText":"no"}"#, false, false),
+            ("{}", false, false),
+            ("", false, false),
+            (r#"[{"errCode":"X"}]"#, false, false),
+            // Cut: not known to be a refusal.
+            (r#"{"errCode":"X""#, false, false),
+        ];
+        for (body, with_model, without) in cases {
+            assert_eq!(
+                ApiError::is_refusal(body.as_bytes(), true),
+                with_model,
+                "{body}"
+            );
+            assert_eq!(
+                ApiError::is_refusal(body.as_bytes(), false),
+                without,
+                "{body}"
+            );
+        }
     }
 }

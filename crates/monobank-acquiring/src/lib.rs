@@ -160,9 +160,10 @@
 //!
 //! For a call that changes something, **these errors mean unknown, not failed**:
 //! [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`], and
-//! [`Error::Api`] with 408, 429 or a 5xx. Do not repeat it: each call's "Unknown outcome"
-//! says what to read first. Give every payment attempt a new `reference` and every refund
-//! attempt a new `ext_ref`, stored before sending, or there is nothing to look for. The
+//! [`Error::Api`] with 408, 429, a 5xx or a success status (the bank wrote an `errCode`
+//! into it). Do not repeat it: each call's "Unknown outcome" says what to read first.
+//! Give every payment attempt a new `reference` and every refund attempt a new `ext_ref`,
+//! stored before sending, or there is nothing to look for. The
 //! guides have the rules in full, for
 //! [payments](https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt)
 //! and [refunds](https://monobank.ishawyha.dev/rust/en/guides/acquiring/refunds/).

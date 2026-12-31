@@ -291,7 +291,10 @@ async fn receipt_and_fiscal_checks_decode_the_spec_examples() {
         Some("https://cabinet.tax.gov.ua/cashregs/check")
     );
     assert_eq!(check.file.as_deref(), Some(FILE));
-    assert_eq!(check.fiscalization_source, Some(FiscalizationSource::Monopay));
+    assert_eq!(
+        check.fiscalization_source,
+        Some(FiscalizationSource::Monopay)
+    );
     assert_eq!(
         check.split_receiver_id,
         Some(SplitReceiverId::new("a1b2c3d4"))
