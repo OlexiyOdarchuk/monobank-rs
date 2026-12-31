@@ -17,6 +17,7 @@ default = ["std", "tokio", "rustls"]
 # walk (`calls::StatementPager`), for devices.
 std = [
     "monobank-core/std",
+    "monobank-core/__url-check",
     "monobank-personal/std",
     "monobank-types/std",
     "serde/std",
