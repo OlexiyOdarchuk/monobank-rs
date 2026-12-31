@@ -1,32 +1,9 @@
 // Tests of the timeline that turns the scenes' moves into CSS keyframes. Expected values
-// are worked out by hand from the definitions (a quadratic Bézier, a cubic ease, percent
-// of the loop), not taken from the code's output.
+// are worked out by hand from the definitions (a parabola, percent of the loop), not taken
+// from the code's output.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { quad, ease, Track, percent } from './timeline.mjs';
-
-test('quad: the ends are the end points, the middle is the average of ends and control', () => {
-  assert.deepEqual(quad([0, 0], [50, 100], [100, 0], 0), [0, 0]);
-  assert.deepEqual(quad([0, 0], [50, 100], [100, 0], 1), [100, 0]);
-  // B(0.5) = 0.25 p0 + 0.5 c + 0.25 p1
-  assert.deepEqual(quad([0, 0], [50, 100], [100, 0], 0.5), [50, 50]);
-  assert.deepEqual(quad([10, 20], [30, 40], [50, 60], 0.5), [30, 40]);
-});
-
-test('ease: fixed ends, symmetric, monotonic', () => {
-  assert.equal(ease(0), 0);
-  assert.equal(ease(1), 1);
-  assert.ok(Math.abs(ease(0.5) - 0.5) < 1e-6);
-  let last = -1;
-  for (let i = 0; i <= 100; i++) {
-    const v = ease(i / 100);
-    assert.ok(v >= last, `not monotonic at ${i}`);
-    assert.ok(Math.abs(v + ease(1 - i / 100) - 1) < 1e-6, `not symmetric at ${i}`);
-    last = v;
-  }
-  // slow at the ends: the first tenth covers less than a tenth of the way
-  assert.ok(ease(0.1) < 0.1);
-});
+import { Track, EASES, percent } from './timeline.mjs';
 
 test('percent: share of the loop, at most two decimals, no trailing zeros', () => {
   assert.equal(percent(0, 10), '0%');
@@ -41,9 +18,9 @@ test('a track holds its rest state when nothing moves', () => {
   const t = new Track('k', 10, { x: 5, y: 6 });
   assert.equal(
     t.keyframes(),
-    '@keyframes k{0%,100%{transform:translate(5px,6px) rotate(0deg) scale(1);opacity:1}}',
+    '@keyframes k{0%,100%{transform:translate(5px,6px)}}',
   );
-  assert.equal(t.restRule(), 'transform:translate(5px,6px) rotate(0deg) scale(1);opacity:1');
+  assert.equal(t.restRule(), 'transform:translate(5px,6px)');
 });
 
 test('to(): holds until the start, tweens to the end, then holds', () => {
@@ -77,33 +54,66 @@ test('the loop must end where it starts, so the still is the first and the last 
   assert.throws(() => t.keyframes(), /does not end at rest/);
 });
 
-test('fly(): samples the curve with the ease, ends exactly on the target', () => {
-  const t = new Track('k', 10, { x: 0, y: 0 });
-  t.fly(1, 2, [0, 0], [50, 100], [100, 0], { samples: 4 });
-  const xs = t.frames.filter((f) => f.t >= 1 && f.t <= 2);
-  assert.equal(xs.length, 5);
-  assert.deepEqual([xs[0].x, xs[0].y], [0, 0]);
-  assert.deepEqual([xs[4].x, xs[4].y], [100, 0]);
-  // the middle sample is at u = ease(0.5) = 0.5, the top of the curve (ease is solved
-  // numerically, so compare to well under the one decimal the CSS keeps)
-  assert.ok(Math.abs(xs[2].x - 50) < 1e-6 && Math.abs(xs[2].y - 50) < 1e-6);
-});
-
-test('keyframes: a tween starts eased, holds and flights are linear; equal frames share a rule', () => {
+test('keyframes: equal frames share a rule; a hold says nothing about its ease', () => {
   const t = new Track('k', 4, { x: 0 });
   t.to(1, 2, { x: 10.04, s: 0.5 }).to(3, 4, { x: 0, s: 1 });
-  const rest = 'transform:translate(0px,0px) rotate(0deg) scale(1);opacity:1';
-  const half = 'transform:translate(10px,0px) rotate(0deg) scale(0.5);opacity:1';
-  const eased = ';animation-timing-function:cubic-bezier(.45,0,.55,1)';
-  assert.equal(
-    t.keyframes(),
-    `@keyframes k{0%,100%{${rest}}25%{${rest}${eased}}50%{${half}}75%{${half}${eased}}}`,
-  );
+  // both moves have the common ease, so the track has it and no frame repeats it
+  assert.equal(t.ease, EASES.io);
+  const rest = 'transform:translate(0px,0px) scale(1)';
+  const half = 'transform:translate(10px,0px) scale(0.5)';
+  assert.equal(t.keyframes(), `@keyframes k{0%,25%,100%{${rest}}50%,75%{${half}}}`);
 });
 
-test('fly() frames are linear, so the eased sampling is the only ease', () => {
+test('to(): the most used ease is the one of the track, the others are on the frames they start from', () => {
+  const t = new Track('k', 10, { x: 0 });
+  t.to(1, 2, { x: 10 }, 'out').to(3, 4, { x: 0 }, 'in').to(5, 6, { x: 10 }, 'out').to(7, 8, { x: 0 }, 'out');
+  assert.equal(t.ease, EASES.out);
+  const css = t.keyframes();
+  assert.ok(css.includes(`30%{transform:translate(10px,0px);animation-timing-function:${EASES.in}}`), css);
+  assert.equal(css.split('animation-timing-function').length, 2, css);
+  assert.throws(() => t.to(8, 9, { x: 1 }, 'bounce'), /no ease/);
+});
+
+test('sx and sy stretch one axis on top of the scale', () => {
+  const t = new Track('k', 10, { s: 0.5, sx: 1.2, sy: 0.8 });
+  // 0.5 x 1.2 = 0.6 and 0.5 x 0.8 = 0.4
+  assert.equal(t.restRule(), 'transform:scale(0.6,0.4)');
+});
+
+test('toss(): a thrown thing: even speed across, a parabola up and down, `height` over the middle', () => {
+  const t = new Track('k', 10, { x: 0, y: 100, r: 0 });
+  t.toss(2, 4, { x: 200, y: 100, r: 40 }, 80, 4);
+  const f = t.frames.filter((k) => k.t >= 2 && k.t <= 4);
+  assert.deepEqual(f.map((k) => k.t), [2, 2.5, 3, 3.5, 4]);
+  assert.deepEqual(f.map((k) => k.x), [0, 50, 100, 150, 200]);
+  assert.equal(t.ease, EASES.lin);
+  // y = 100 - 4 * 80 * u(1 - u): 60 up at a quarter of the way, 80 at the half
+  assert.deepEqual(f.map((k) => k.y), [100, 40, 20, 40, 100]);
+  assert.deepEqual(f.map((k) => k.r), [0, 10, 20, 30, 40]);
+});
+
+test('toss(): ends of different heights: the arc is added to the straight line between them', () => {
   const t = new Track('k', 10, { x: 0, y: 0 });
-  t.fly(1, 2, [0, 0], [50, 100], [100, 0], { samples: 4 }).to(5, 6, { x: 0, y: 0 });
-  assert.ok(t.frames.filter((f) => f.t >= 1 && f.t < 2).every((f) => !f.eased));
-  assert.ok(t.frames.find((f) => f.t === 5).eased);
+  t.toss(0, 1, { x: 10, y: 100 }, 40, 2);
+  assert.equal(t.frames[1].y, 50 - 40);
+  assert.equal(t.frames[2].y, 100);
+});
+
+test('a track writes only what it changes, the same list in every frame', () => {
+  const t = new Track('k', 10, { o: 0 });
+  t.to(0, 5, { o: 1 }, 'lin').to(5, 10, { o: 0 }, 'lin');
+  assert.equal(t.keyframes(), '@keyframes k{0%,100%{opacity:0}50%{opacity:1}}');
+  const turn = new Track('k', 10, {});
+  turn.to(0, 5, { r: 90 }).to(5, 10, { r: 0 });
+  // the frames that are upright still say rotate(0deg): two transforms blend only when they match
+  assert.ok(turn.keyframes().includes('100%{transform:rotate(0deg)}'));
+});
+
+test('a part that is hidden at rest may end anywhere, as long as it is hidden', () => {
+  const t = new Track('k', 10, { x: 0, o: 0 });
+  t.set(1, { o: 1 }).to(2, 3, { x: 50 }).set(4, { o: 0 });
+  assert.doesNotThrow(() => t.keyframes());
+  const seen = new Track('k', 10, { x: 0, o: 0 });
+  seen.set(1, { o: 1 });
+  assert.throws(() => seen.keyframes(), /does not end at rest/);
 });

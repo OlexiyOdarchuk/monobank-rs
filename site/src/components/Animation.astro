@@ -24,7 +24,7 @@ interface Props {
 const { name, alt } = Astro.props;
 const svg = files[`../../../assets/animations/${name}-light.svg`] ?? '';
 const box = svg.match(/viewBox="[\d.-]+ [\d.-]+ ([\d.]+) ([\d.]+)"/);
-const timing = svg.match(/animation:k0 ([\d.]+)s linear (\d+) both/);
+const timing = svg.match(/animation:k0 ([\d.]+)s \S+ (\d+) both/);
 if (!box || !timing) throw new Error(`assets/animations/${name}-light.svg has no viewBox or no timing; run node site/animations/build.mjs`);
 const [, width, height] = box;
 const playFor = Number(timing[1]) * Number(timing[2]);

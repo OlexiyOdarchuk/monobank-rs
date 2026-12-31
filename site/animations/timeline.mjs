@@ -5,42 +5,27 @@
 // Every track ends where it starts: the first frame, the last frame and the still are one
 // picture, so a loop never jumps and the page can show the still before anything moves.
 
-// The one curve of every move: slow at both ends, as a thing that is thrown and caught.
+// The curve of a move that is carried from one place to another: slow at both ends.
 export const EASE_CSS = 'cubic-bezier(.45,0,.55,1)';
-const [X1, Y1, X2, Y2] = [0.45, 0, 0.55, 1];
 
-const bez = (a, b, u) => 3 * a * u * (1 - u) ** 2 + 3 * b * u ** 2 * (1 - u) + u ** 3;
-
-/** The same curve as EASE_CSS, for the moves the scenes sample themselves (flights). */
-export function ease(t) {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  // x(u) is monotonic, so bisection finds the u that gives x = t.
-  let lo = 0;
-  let hi = 1;
-  for (let i = 0; i < 40; i++) {
-    const mid = (lo + hi) / 2;
-    if (bez(X1, X2, mid) < t) lo = mid;
-    else hi = mid;
-  }
-  return bez(Y1, Y2, (lo + hi) / 2);
-}
-
-/** A point of the quadratic Bézier curve from p0 over c to p1. */
-export function quad(p0, c, p1, u) {
-  const a = (1 - u) ** 2;
-  const b = 2 * u * (1 - u);
-  const d = u ** 2;
-  return [a * p0[0] + b * c[0] + d * p1[0], a * p0[1] + b * c[1] + d * p1[1]];
-}
-
+/** The curves of `to()`. A thrown thing uses none of them: see `toss()`. */
+export const EASES = {
+  io: EASE_CSS,
+  // Arrives and settles: fast first, slow at the end.
+  out: 'cubic-bezier(.16,.8,.4,1)',
+  // Gathers speed: falls, or is pulled away.
+  in: 'cubic-bezier(.6,0,.9,.45)',
+  // Goes a little too far and comes back: a sign that pops up, a body after a push.
+  back: 'cubic-bezier(.3,1.6,.6,1)',
+  lin: 'linear',
+};
 /** The offset of second `t` in a loop of `duration` seconds, as a keyframe selector. */
 export function percent(t, duration) {
   if (t < -1e-9 || t > duration + 1e-9) throw new Error(`${t} s is outside the loop of ${duration} s`);
   return `${Math.round((t / duration) * 10000) / 100}%`;
 }
 
-const DEFAULTS = { x: 0, y: 0, r: 0, s: 1, o: 1 };
+const DEFAULTS = { x: 0, y: 0, r: 0, s: 1, sx: 1, sy: 1, o: 1 };
 const KEYS = Object.keys(DEFAULTS);
 const JUMP = 0.01;
 
@@ -50,20 +35,38 @@ const round = (v, places) => {
   return Object.is(n, -0) ? 0 : n;
 };
 
-function css(state) {
-  return (
-    `transform:translate(${round(state.x, 1)}px,${round(state.y, 1)}px) ` +
-    `rotate(${round(state.r, 1)}deg) scale(${round(state.s, 2)});opacity:${round(state.o, 2)}`
-  );
+// What the frames write: only the parts of the state that some frame of the track uses, so
+// a sign that only fades does not repeat its angle and size in every frame. The list is one
+// for the whole track, as a browser blends two transforms only when their functions match.
+const PARTS = [
+  [['x', 'y'], (f) => `translate(${round(f.x, 1)}px,${round(f.y, 1)}px)`],
+  [['r'], (f) => `rotate(${round(f.r, 1)}deg)`],
+  [['s', 'sx', 'sy'], (f) => {
+    const [sx, sy] = [round(f.s * f.sx, 3), round(f.s * f.sy, 3)];
+    return `scale(${sx === sy ? sx : `${sx},${sy}`})`;
+  }],
+];
+const uses = (frames, keys) => frames.some((f) => keys.some((k) => f[k] !== DEFAULTS[k]));
+
+/** Writes a frame of `frames` as CSS declarations. */
+function css(state, frames) {
+  const transform = PARTS.filter(([keys]) => uses(frames, keys)).map(([, write]) => write(state));
+  return [
+    ...(transform.length ? [`transform:${transform.join(' ')}`] : []),
+    ...(uses(frames, ['o']) ? [`opacity:${round(state.o, 2)}`] : []),
+  ].join(';');
 }
 
-const same = (a, b) => KEYS.every((k) => Math.abs(a[k] - b[k]) < 0.05);
+// Two frames that look the same: a hidden part looks the same wherever it is.
+const same = (a, b) => (a.o === 0 && b.o === 0) || KEYS.every((k) => Math.abs(a[k] - b[k]) < 0.05);
+const lerp = (a, b, u) => a + (b - a) * u;
 
 export class Track {
   /**
    * @param {string} name the @keyframes name
    * @param {number} duration the loop, in seconds
-   * @param {Partial<typeof DEFAULTS>} rest the still: translate x, y, rotate r (deg), scale s, opacity o
+   * @param {Partial<typeof DEFAULTS>} rest the still: translate x, y, rotate r (deg),
+   *   scale s, stretch of one axis sx, sy, opacity o
    */
   constructor(name, duration, rest) {
     this.name = name;
@@ -93,11 +96,12 @@ export class Track {
     if (t > this.last.t + 1e-9) this.moves.push({ ...this.last, t, eased: false });
   }
 
-  /** Stays still until `t0`, then moves to `props` by `t1` along the ease. */
-  to(t0, t1, props) {
+  /** Stays still until `t0`, then moves to `props` by `t1` along one of the EASES. */
+  to(t0, t1, props, ease = 'io') {
+    if (!EASES[ease]) throw new Error(`${this.name}: no ease ${ease}`);
     this.#check(t0, t1);
     this.#hold(t0);
-    this.last.eased = true;
+    this.last.eased = ease;
     this.moves.push({ ...this.last, ...props, t: t1, eased: false });
     return this;
   }
@@ -111,43 +115,51 @@ export class Track {
   }
 
   /**
-   * Flies from p0 (where the track is) over the control point c to p1 between `t0` and
-   * `t1`, along the ease, changing rotation, scale or opacity on the way if `props` asks.
+   * Is thrown to `props` between `t0` and `t1`: even speed across and a parabola up and
+   * down, `height` above the straight line at the middle, as gravity makes it. Rotation,
+   * scale and opacity change evenly on the way.
    */
-  fly(t0, t1, p0, c, p1, { samples = 8, ...props } = {}) {
+  toss(t0, t1, props, height, samples = 8) {
     this.#check(t0, t1);
     this.#hold(t0);
     const from = this.last;
-    if (Math.abs(from.x - p0[0]) > 0.5 || Math.abs(from.y - p0[1]) > 0.5) {
-      throw new Error(`${this.name}: the flight at ${t0} s starts at ${p0}, the track is at ${from.x},${from.y}`);
-    }
     const to = { ...from, ...props };
+    from.eased = 'lin';
     for (let i = 1; i <= samples; i++) {
-      const u = ease(i / samples);
-      const [x, y] = quad(p0, c, p1, u);
-      const frame = { t: t0 + ((t1 - t0) * i) / samples, x, y, eased: false };
-      for (const k of ['r', 's', 'o']) frame[k] = from[k] + (to[k] - from[k]) * u;
+      const u = i / samples;
+      const frame = { t: t0 + (t1 - t0) * u, eased: i < samples && 'lin' };
+      for (const k of KEYS) frame[k] = lerp(from[k], to[k], u);
+      frame.y -= 4 * height * u * (1 - u);
       this.moves.push(frame);
     }
     return this;
   }
 
+  /** The curve most of its moves have: the animation has it, and a frame names only another. */
+  get ease() {
+    const count = new Map();
+    for (const { eased } of this.moves) if (eased) count.set(eased, (count.get(eased) ?? 0) + 1);
+    let best = 'lin';
+    for (const [k, n] of count) if (n > (count.get(best) ?? 0)) best = k;
+    return EASES[best];
+  }
+
   /** The CSS of the still. */
   restRule() {
-    return css(this.rest);
+    return css(this.rest, this.frames);
   }
 
   /** The @keyframes rule; fails when the track does not come back to rest. */
   keyframes() {
     const frames = this.frames;
     if (!same(frames[frames.length - 1], this.rest)) {
-      throw new Error(`${this.name} does not end at rest: ${css(frames[frames.length - 1])} instead of ${css(this.rest)}`);
+      throw new Error(`${this.name} does not end at rest: ${css(frames[frames.length - 1], frames)} instead of ${css(this.rest, frames)}`);
     }
     const rules = new Map();
     const seen = new Map();
     for (const f of frames) {
       const at = percent(f.t, this.duration);
-      const body = css(f) + (f.eased ? `;animation-timing-function:${EASE_CSS}` : '');
+      const body = css(f, frames) + (f.eased && EASES[f.eased] !== this.ease ? `;animation-timing-function:${EASES[f.eased]}` : '');
       if (seen.has(at) && seen.get(at) !== body) {
         throw new Error(`${this.name}: two different frames at ${at}; make the moves longer`);
       }

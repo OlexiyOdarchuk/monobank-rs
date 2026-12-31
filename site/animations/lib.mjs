@@ -1,5 +1,16 @@
-// The parts the scenes are drawn with: the brand characters, the card, a few plain
-// pictograms, and the scene that collects them and writes one SVG per theme.
+// The parts the scenes are drawn with: the brand characters on strings (claws, arms and
+// eyes move, the drawings stay as they are), a few pictograms, and the scene that collects
+// them and writes one SVG per theme.
+//
+// The cast is the same everywhere, so what was learned in one scene holds in the next:
+//   the bank      a pediment on columns with a coin; what happens at the bank happens here
+//   Ferris        the SDK at the door: he catches, checks the seal, refuses
+//   the gopher    your side: he asks, carries, does the work
+//   an envelope   a signed event of the bank, solid as the brand card; its wax seal is the
+//                 signature (X-Sign)
+//   a slip        a request or a document, in outline
+//   green, red    done and refused, always with a tick or a cross as well
+// Everything stands on one floor line.
 //
 // Nothing in a frame is text, so one file serves both languages and both sites; the
 // captions and the text alternative are on the page.
@@ -16,193 +27,161 @@ export const CREDITS =
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
+
 // The colours of the brand pictures, the same values as scripts/brand-bare.mjs (build.mjs
 // checks that they still are): a black card and dark lines on the light theme, a white
-// card and white lines on the dark one. `raised` and `faint` are the site's
-// --mono-bg-raised (site/theme/tokens.css), for the pictograms' fill, and a grey for
-// what has not happened yet: on the light theme darker than the site's --mono-text-faint,
-// at least 3:1 against the fill (3.78:1) and the page (4.05:1), as a graphic needs.
+// card and white lines on the dark one. `raised` is the site's --mono-bg-raised
+// (site/theme/tokens.css), the fill of the pictograms; `faint` is a grey for the floor and
+// for what has not happened yet, at least 3:1 against the fill and the page, as a graphic
+// needs; so are `ok` and `no`. `on-sign` is the tick or cross on them.
 export const THEMES = {
   light: {
     'card-bg': '#141619', 'card-fg': '#FFFFFF', 'card-chip': '#E0B95E', 'card-edge': '#3A4048',
     'ink-lines': '#1E2329', shadow: '#000000', 'shadow-opacity': '1',
-    raised: '#F4F1EA', faint: '#767B82',
+    raised: '#F4F1EA', faint: '#767B82', ok: '#1B7F47', no: '#BF2C18', 'on-sign': '#FFFFFF',
   },
   dark: {
     'card-bg': '#F7F5F0', 'card-fg': '#141619', 'card-chip': '#E0B95E', 'card-edge': '#C9C4B8',
     'ink-lines': '#FFFFFF', shadow: '#FFFFFF', 'shadow-opacity': '0.3',
-    raised: '#1B1E22', faint: '#6D737A',
+    raised: '#1B1E22', faint: '#6D737A', ok: '#4CC38A', no: '#FF6B57', 'on-sign': '#141619',
   },
 };
+
+const r1 = (v) => Math.round(v * 10) / 10;
 
 // Coordinates of the brand art have three decimals; one is far below a pixel at the size
 // the characters are drawn here, and saves about a fifth of each file.
 // The editor's `serif:id` attributes go too: they need a namespace the files do not declare.
 const trim = (s) =>
-  s.replace(/ serif:id="[^"]*"/g, '').replace(/-?\d+\.\d{2,}/g, (n) => String(Math.round(Number(n) * 10) / 10));
+  s
+    .replace(/ serif:id="[^"]*"/g, '')
+    .replace(/-?\d+\.\d{2,}/g, (n) => String(r1(Number(n))))
+    .replace(/>\s+</g, '><');
 
-function brandPart(start, what) {
-  const art = readFileSync(join(root, 'assets', 'brand', 'passing-air-bare.svg'), 'utf8');
+const art = readFileSync(join(root, 'assets', 'brand', 'passing-air-bare.svg'), 'utf8');
+const changed = (what) => new Error(`passing-air-bare.svg no longer has ${what}; update site/animations/lib.mjs`);
+const STYLE = 'fill-rule:evenodd;clip-rule:evenodd;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:1.5';
+
+/** The markup of a character in passing-air-bare.svg, without its `<svg>`. */
+function character(start, what) {
   const i = art.indexOf(start);
   const j = art.indexOf('</svg>', i);
-  if (i < 0 || j < 0) throw new Error(`passing-air-bare.svg no longer has ${what} at ${start}; update site/animations/lib.mjs`);
-  return art.slice(i, j);
+  if (i < 0 || j < 0) throw changed(`${what} at ${start}`);
+  return art.slice(art.indexOf('>', i) + 1, j);
 }
 
-/** The brand art of passing-air-bare.svg, cut into the pieces the scenes move. */
-export function brand() {
-  const art = readFileSync(join(root, 'assets', 'brand', 'passing-air-bare.svg'), 'utf8');
-  const ferris = brandPart('<svg x="-40" y="180" width="1000" height="667" viewBox="0 0 1200 800"', 'Ferris');
-  const gopher = brandPart('<svg x="1240" y="120" width="740" height="740" viewBox="0 0 600 600"', 'the gopher');
-  const inner = (s) => s.slice(s.indexOf('>') + 1);
+// Ferris, 1200 x 800: nine shapes, from the back to the front.
+const [UNDER, SHELL, CLAW_R, EYE_R, GLINT_R, EYE_L, GLINT_L, MOUTH, CLAW_L] = (() => {
+  const shapes = character('<svg x="-40" y="180" width="1000" height="667" viewBox="0 0 1200 800"', 'Ferris').match(/<g transform="[^"]*">\s*<path [^>]*\/>\s*<\/g>/g);
+  if (shapes?.length !== 9) throw changed('Ferris in nine shapes');
+  return shapes.map(trim);
+})();
+
+// The gopher, 600 x 600: his arms, pupils and shadow are paths of their own.
+const GOPHER = (() => {
+  let body = character('<svg x="1240" y="120" width="740" height="740" viewBox="0 0 600 600"', 'the gopher');
+  const cut = (re, what) => {
+    const m = body.match(re);
+    if (!m) throw changed(what);
+    body = body.replace(m[0], '');
+    return trim(m[0]);
+  };
+  const path = (start, what) => cut(new RegExp(`<path d="${start}[^>]*/>`), `the gopher's ${what}`);
+  const armL = path('M145\\.834,257', 'left arm');
+  const armR = path('M455\\.557,256', 'right arm');
+  const pupils = path('M238\\.963,178', 'pupil') + path('M228\\.338,169', 'glint') + path('M337\\.634,180', 'pupil') + path('M327\\.485,172', 'glint');
+  const shadow = cut(/<ellipse [^>]*\/>/, "the gopher's shadow");
+  return { armL, armR, pupils, shadow, body: trim(body) };
+})();
+
+/** The card of the pictures, 400 x 252, drawn around its middle, its signal and its flight lines. */
+export const BRAND = (() => {
   const card = art.match(/<g transform="rotate\(-8 1000 190\) translate\(800 64\)"><g>([\s\S]*?)<\/g><\/g>/);
   const arcs = art.match(/(<path d="M1210 52\.8[\s\S]*?)<\/svg>\s*$/);
-  const flights = art.match(/^<svg[^>]*>(<path d="M600 400[^>]*\/><path d="M1180 150[^>]*\/>)/);
+  const flights = art.match(/^<svg[^>]*>(<path d="M600 400[^>]*\/>)(<path d="M1180 150[^>]*\/>)/);
   const word = card?.[1].match(/<text[^>]*>mono<\/text>/);
-  if (!card || !word || !arcs || !flights) throw new Error('passing-air-bare.svg changed its card, signal or flight lines; update site/animations/lib.mjs');
-  const style = 'fill-rule:evenodd;clip-rule:evenodd;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:1.5';
+  if (!card || !word || !arcs || !flights) throw changed('its card, signal or flight lines');
   return {
-    // Ferris: 1200 x 800, the gopher: 600 x 600, as in the original.
-    symbols:
-      `<symbol id="ferris" viewBox="0 0 1200 800" style="${style}">${trim(inner(ferris))}</symbol>` +
-      `<symbol id="gopher" viewBox="0 0 600 600" style="${style}">${trim(inner(gopher))}</symbol>`,
-    // The card of the pictures, 400 x 252; its word is a path, so no font is needed.
-    card: card[1].replace(word[0], `<path d="${MONO_WORD}" style="fill:var(--card-fg,#FFFFFF)"/>`),
+    // The word is a path, so no font is needed.
+    card: trim(`<g transform="translate(-200 -126)">${card[1].replace(word[0], `<path d="${MONO_WORD}" style="fill:var(--card-fg,#FFFFFF)"/>`)}</g>`),
     arcs: trim(arcs[1]),
-    flights: flights[1],
+    flights: [flights[1], flights[2]],
   };
-}
+})();
 
-const r1 = (v) => Math.round(v * 10) / 10;
-/** Ferris standing on (x, y) (the middle of his feet), `w` wide. */
-export const ferris = (x, y, w) =>
-  `<use href="#ferris" x="${r1(x - w / 2)}" y="${r1(y - ((w * 2) / 3) * 0.86)}" width="${r1(w)}" height="${r1((w * 2) / 3)}"/>`;
-/** The gopher standing on (x, y), `w` wide. */
-export const gopher = (x, y, w) => `<use href="#gopher" x="${r1(x - w / 2)}" y="${r1(y - w * 0.9)}" width="${r1(w)}" height="${r1(w)}"/>`;
-
-// ---- Pictograms. Each is drawn around (0, 0); a scene places it. -----------------------
+// ---- Pictograms. Each is drawn around (0, 0), or stands on it; a scene places it. ------
 
 const attrs = (base, over) => Object.entries({ ...base, ...over }).map(([k, v]) => `${k}="${v}"`).join(' ');
-const LINE = { stroke: 'var(--ink-lines)', 'stroke-width': 6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
-/** A filled shape with the ink outline. */
-const ln = (over = {}) => attrs({ fill: 'var(--raised)', ...LINE }, over);
-/** A line in ink. */
-const bare = (over = {}) => attrs({ fill: 'none', ...LINE }, over);
+const LINE = { stroke: 'var(--ink-lines)', 'stroke-width': 5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
+/** The attributes of a filled shape with the ink outline. */
+export const ln = (over = {}) => attrs({ fill: 'var(--raised)', ...LINE }, over);
+/** The attributes of a line in ink. */
+export const bare = (over = {}) => attrs({ fill: 'none', ...LINE }, over);
+/** The attributes of a solid shape. */
+export const solid = (color = 'ink-lines') => `fill="var(--${color})"`;
 
-export const at = (x, y, body, extra = '') => `<g transform="translate(${x} ${y})"${extra}>${body}</g>`;
+export const at = (x, y, body, extra = '') => `<g transform="translate(${r1(x)} ${r1(y)})${extra}">${body}</g>`;
 
-/** A bank: a pediment on columns. The common sign for a bank, not monobank's logo. */
+/** The floor of a scene, from x0 to x1. */
+export const floor = (x0, x1, y) => `<path d="M${x0} ${y}H${x1}" ${bare({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`;
+
+/** A bank on its steps: 156 wide, 142 tall. The common sign for a bank, not monobank's logo. */
 export const bank = () =>
-  `<path d="M-62-18 0-56 62-18Z" ${ln()}/><path d="M-44-6v48M-15-6v48M15-6v48M44-6v48" ${bare()}/><path d="M-66 52h132" ${bare({ 'stroke-width': 8 })}/>`;
+  [-49, -17, 17, 49].map((x) => `<rect x="${x - 9}" y="-86" width="18" height="66" ${ln({ 'stroke-width': 4 })}/>`).join('') +
+  `<path d="M-72-86 0-140 72-86Z" ${ln()}/><circle cy="-106" r="10" ${solid('card-chip')} stroke="var(--ink-lines)" stroke-width="4"/>` +
+  `<path d="M-64-20H64V-10H78V0H-78V-10H-64Z" ${ln()}/>`;
 
-/** A program: a window with a title bar and lines of content (`empty`: none, for cards to land in). */
-export const app = (empty = false) =>
-  `<rect x="-70" y="-50" width="140" height="100" rx="14" ${ln()}/><path d="M-70-24h140" ${bare()}/>` +
-  (empty ? '' : `<path d="M-46 0h60M-46 22h88" ${bare({ stroke: 'var(--faint)' })}/>`);
+/** A signed event of the bank: 88 x 60, with its wax seal. `mark` is its kind, for the filters. */
+export const envelope = (mark = '') =>
+  `<rect x="-44" y="-30" width="88" height="60" rx="7" ${solid('card-bg')} stroke="var(--card-edge)" stroke-width="3"/>` +
+  `<path d="M-40-25-6 4M40-25 6 4" fill="none" stroke="var(--card-fg)" stroke-opacity=".55" stroke-width="4" stroke-linecap="round"/>${mark}${seal()}`;
 
-// What is on the right of a card: the brand's contactless mark, or the kind of event.
-const marks = {
-  wave: '<path d="M18-10q6 10 0 20M28-14q8 14 0 28" fill="none" stroke="var(--card-fg)" stroke-opacity=".6" stroke-width="4" stroke-linecap="round"/>',
-  dot: '<circle cx="26" cy="0" r="11" fill="var(--card-fg)"/>',
-  tri: '<path d="M26-12 38 9H14Z" fill="var(--card-fg)" stroke="var(--card-fg)" stroke-width="3" stroke-linejoin="round"/>',
-  // The bank's signature: a seal with two ribbons.
-  seal: '<path d="M20 6l-5 13 6-3 3 6 4-12M32 6l5 13-6-3-3 6-4-12" fill="var(--card-fg)"/><circle cx="26" cy="-2" r="11" fill="var(--card-bg)" stroke="var(--card-fg)" stroke-width="4"/>',
-};
+/** The bank's signature: wax with a stamped star of notches. */
+export const seal = (x = 0, y = 4, r = 13) =>
+  `<circle cx="${x}" cy="${y}" r="${r}" ${solid('card-chip')}/><circle cx="${x}" cy="${y}" r="${r1(r * 0.5)}" fill="none" stroke="#7A5B17" stroke-width="3"/>`;
 
-/** The card: an event of the bank. 96 x 60, the brand card without its word. */
-export const card = (mark = 'wave') =>
-  `<rect x="-48" y="-30" width="96" height="60" rx="9" fill="var(--card-bg)" stroke="var(--card-edge)" stroke-width="3"/>` +
-  `<rect x="-38" y="-14" width="22" height="17" rx="4" fill="var(--card-chip)"/>${marks[mark]}`;
+/** Done: a tick on green. */
+export const ok = (r = 20) =>
+  `<circle r="${r}" ${solid('ok')}/><path d="M${r1(-r * 0.45)} ${r1(r * 0.05)}l${r1(r * 0.32)} ${r1(r * 0.34)} ${r1(r * 0.6)}-${r1(r * 0.72)}" fill="none" stroke="var(--on-sign)" stroke-width="${r1(r * 0.27)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+/** Refused: a cross on red. */
+export const no = (r = 20) =>
+  `<circle r="${r}" ${solid('no')}/><path d="M${r1(-r * 0.36)} ${r1(-r * 0.36)} ${r1(r * 0.36)} ${r1(r * 0.36)}M${r1(r * 0.36)} ${r1(-r * 0.36)} ${r1(-r * 0.36)} ${r1(r * 0.36)}" fill="none" stroke="var(--on-sign)" stroke-width="${r1(r * 0.27)}" stroke-linecap="round"/>`;
 
-/** The shape a filter lets through, drawn on its gate. */
-export const shape = (kind, size = 1) =>
-  kind === 'dot'
-    ? `<circle r="${12 * size}" fill="var(--ink-lines)"/>`
-    : `<path d="M0 ${-13 * size} ${13 * size} ${10 * size}H${-13 * size}Z" fill="var(--ink-lines)" stroke="var(--ink-lines)" stroke-width="3" stroke-linejoin="round"/>`;
+/** Not known: neither done nor refused. */
+export const unknown = (r = 20) =>
+  `<circle r="${r}" ${solid('card-chip')}/><g transform="scale(${r / 20})"><path d="M-6-4.5a6 6 0 1 1 8.5 5.5q-2.5 1.3-2.5 4.5" fill="none" stroke="#141619" stroke-width="4.5" stroke-linecap="round"/><circle cy="11.5" r="2.8" fill="#141619"/></g>`;
 
-/** A filter: a funnel with the shape it lets through. */
-export const gate = (kind) =>
-  `<path d="M-36-34h72L10 2v30l-20 8V2Z" ${ln()}/>` + at(0, -14, shape(kind, 0.75));
+/** The connection breaks here. */
+export const bolt = () => `<path d="M6-26-14 4H0L-6 26 14-6H0Z" ${ln({ fill: 'var(--card-chip)', 'stroke-width': 4 })}/>`;
 
-/** Yes: a tick in a ring. */
-export const tick = () => `<circle r="22" ${ln({ 'stroke-width': 5 })}/><path d="M-10 1l7 7 13-15" ${bare({ 'stroke-width': 6 })}/>`;
-/** No: a cross in a ring. */
-export const cross = () => `<circle r="22" ${ln({ 'stroke-width': 5 })}/><path d="M-8-8 8 8M8-8-8 8" ${bare({ 'stroke-width': 6 })}/>`;
+/** A program: a window, 156 x 112, its bar solid; what arrives lands under the bar. */
+export const screen = () =>
+  `<rect x="-78" y="-56" width="156" height="112" rx="12" ${ln()}/><path d="M-78-30V-44a12 12 0 0 1 12-12H66a12 12 0 0 1 12 12v14Z" ${solid()} stroke="var(--ink-lines)" stroke-width="5" stroke-linejoin="round"/>`;
 
-/** A phone, the buyer's. */
-export const phone = () =>
-  `<rect x="-36" y="-62" width="72" height="124" rx="14" ${ln()}/><path d="M-10-48h20" ${bare({ 'stroke-width': 5 })}/>`;
+/** The face of a clock; its hand is a part of its own (`hand`). */
+export const dial = (r = 30) =>
+  `<circle r="${r}" ${ln()}/><path d="M0 ${-r + 5}v4M0 ${r - 5}v-4M${-r + 5} 0h4M${r - 5} 0h-4" ${bare({ 'stroke-width': 3 })}/>`;
+export const hand = (r = 30) => `<path d="M0 0V${-r + 12}" ${bare({ 'stroke-width': 5 })}/><circle r="4" ${solid()}/>`;
 
-/** A sheet of paper with lines: the invoice. */
-export const doc = () =>
-  `<path d="M-24-32h32l16 16v48h-48Z" ${ln({ 'stroke-width': 5 })}/><path d="M-12-6h24M-12 8h24M-12 22h14" ${bare({ 'stroke-width': 4 })}/>`;
-
-/** A sheet whose line forks in two: a payment split between receivers. */
-export const split = () =>
-  `<path d="M-24-32h32l16 16v48h-48Z" ${ln({ 'stroke-width': 5 })}/><path d="M0 22V8L-10-4M0 8l10-12" ${bare({ 'stroke-width': 4 })}/>` +
-  `<circle cx="-10" cy="-8" r="5" fill="var(--ink-lines)"/><circle cx="10" cy="-8" r="5" fill="var(--ink-lines)"/>`;
-
-/** A receipt: a slip with a torn edge. */
-export const receipt = () =>
-  `<path d="M-22-32h44v58l-7.3 6-7.3-6-7.3 6-7.4-6-7.3 6-7.4-6Z" ${ln({ 'stroke-width': 5 })}/><path d="M-11-16h22M-11-3h22M-11 10h12" ${bare({ 'stroke-width': 4 })}/>`;
-
-/** The payment page: a small screen with a card field and a button. */
-export const page = () =>
-  `<rect x="-26" y="-32" width="52" height="64" rx="8" ${ln({ 'stroke-width': 5 })}/><rect x="-15" y="-18" width="30" height="18" rx="4" fill="var(--card-chip)"/><path d="M-15 16h30" ${bare({ 'stroke-width': 6 })}/>`;
-
-/** Asking again: a circular arrow (the invoice's status). */
-export const ask = () =>
-  `<circle r="24" ${ln({ 'stroke-width': 5 })}/><path d="M11-7A12 12 0 1 0 12 4" ${bare({ 'stroke-width': 5 })}/><path d="M13-15v9h-9" ${bare({ 'stroke-width': 5 })}/>`;
-
-/** Money going back: an arrow that turns back (the refund). */
-export const refund = () =>
-  `<circle r="24" ${ln({ 'stroke-width': 5 })}/><path d="M-9-6h12a9 9 0 0 1 0 18h-8" ${bare({ 'stroke-width': 5 })}/><path d="M-4-13-11-6-4 1" ${bare({ 'stroke-width': 5 })}/>`;
+/** A slip of paper, 64 x 82, for a request or a document. `inside` is what it is about. */
+export const slip = (inside = '') => `<path d="M-32-41H14L32-23V41H-32Z" ${ln()}/><path d="M14-41v18H32" ${bare({ 'stroke-width': 4 })}/>${inside}`;
+/** Lines of writing, from (x, y) down. */
+export const lines = (x, y, widths, gap = 13) => `<path d="${widths.map((w, i) => `M${x} ${y + i * gap}h${w}`).join('')}" ${bare({ 'stroke-width': 4 })}/>`;
 
 /** A coin. */
-export const coin = () =>
-  `<circle r="22" fill="var(--card-chip)" stroke="var(--ink-lines)" stroke-width="5"/><circle r="11" fill="none" stroke="var(--ink-lines)" stroke-width="3" stroke-opacity=".5"/>`;
+export const coin = (r = 20) =>
+  `<circle r="${r}" ${solid('card-chip')} stroke="var(--ink-lines)" stroke-width="4.5"/><path d="M0 ${r1(-r * 0.45)}V${r1(r * 0.45)}" stroke="#7A5B17" stroke-width="4" stroke-linecap="round"/>`;
 
-/** A flask: test mode. */
-export const flask = () =>
-  `<path d="M-10-26v18l-20 30a6 6 0 0 0 5 9h50a6 6 0 0 0 5-9L10-8v-18M-15-26h30" ${ln({ 'stroke-width': 5 })}/><path d="M-21 12h42" ${bare({ 'stroke-width': 4, stroke: 'var(--faint)' })}/>`;
-
-/** A door with a keyhole: the route whose path holds a secret. */
-export const door = () =>
-  `<path d="M-34 56V-30a34 34 0 0 1 68 0v86" ${ln()}/><circle cx="0" cy="6" r="7" fill="var(--ink-lines)"/><path d="M0 8v16" ${bare({ 'stroke-width': 7 })}/>`;
-
-/** The queue: three places side by side, jobs wait in them. */
-export const queue = () =>
-  `<rect x="-78" y="-40" width="156" height="80" rx="14" ${ln()}/>` +
-  [-46, 0, 46].map((x) => `<rect x="${x - 18}" y="-24" width="36" height="48" rx="6" ${bare({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`).join('');
-
-/** A job in the queue. */
-export const job = () => `<rect x="-18" y="-24" width="36" height="48" rx="6" fill="var(--ink-lines)"/><rect x="-10" y="-14" width="11" height="9" rx="2" fill="var(--card-chip)"/>`;
-
-/** A gear: work being done (in Laravel, the queued listener a worker runs). */
-export const gear = () => {
-  const teeth = Array.from({ length: 8 }, (_, i) => `<rect x="-7" y="-34" width="14" height="16" rx="3" transform="rotate(${i * 45})" fill="var(--ink-lines)"/>`).join('');
-  return `${teeth}<circle r="24" ${ln({ 'stroke-width': 6 })}/><circle r="8" fill="var(--ink-lines)"/>`;
-};
-
-/** An arrowhead pointing right, or left with `way` -1. */
-export const head = (way = 1, width = 5) => `<path d="M${-8 * way} -9 ${4 * way} 0 ${-8 * way} 9" ${bare({ 'stroke-width': width })}/>`;
-
-/** A clock face: the line beside it is time. */
-export const clock = () => `<circle r="24" ${ln({ 'stroke-width': 5 })}/><path d="M0-13V0l9 6" ${bare({ 'stroke-width': 5 })}/>`;
-
-/** The deduper's memory: a list of the events already handled, three rows. */
-export const memory = () =>
-  `<rect x="-48" y="-62" width="96" height="124" rx="14" ${ln()}/>` +
-  [-34, -2, 30].map((y) => `<rect x="-30" y="${y - 10}" width="60" height="20" rx="6" ${bare({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`).join('');
-
-/** A row of the memory, written. */
-export const row = () => `<rect x="-30" y="-10" width="60" height="20" rx="6" fill="var(--ink-lines)"/>`;
-
-/** A dotted route, as the flight lines of the brand pictures. */
-export const route = (d, faint = false) =>
-  `<path d="${d}" fill="none" stroke="var(--${faint ? 'faint' : 'ink-lines'})" stroke-width="5" stroke-dasharray="1 13" stroke-linecap="round"/>`;
+/** A magnifying glass: looking something up. Its lens is around (0, 0). */
+export const glass = (r = 21) => `<path d="M${r1(r * 0.72)} ${r1(r * 0.72)}l${r1(r * 0.85)} ${r1(r * 0.85)}" ${bare({ 'stroke-width': 9 })}/><circle r="${r}" fill="var(--raised)" fill-opacity=".25" stroke="var(--ink-lines)" stroke-width="6"/>`;
 
 // ---- The scene ------------------------------------------------------------------------
+
+// At a quarter of its size or less, whole numbers draw the same shape.
+const whole = (markup, k) => (k > 0.25 ? markup : markup.replace(/-?\d*\.\d+/g, (n) => String(Math.round(Number(n)))));
+
+/** How far Ferris turns his claws up to hold an envelope, as the courier holds the card. */
+export const HOLD = 58;
 
 export class Scene {
   /**
@@ -214,32 +193,145 @@ export class Scene {
    */
   constructor({ name, viewBox, duration, loops = 2 }) {
     Object.assign(this, { name, viewBox, duration, loops });
-    this.defs = '';
     this.body = '';
     this.tracks = [];
   }
 
-  add(markup) {
-    this.body += markup;
+  /** Puts markup, or parts, on top of what is there. */
+  add(...pieces) {
+    for (const p of pieces) this.body += typeof p === 'string' ? p : p.svg;
     return this;
   }
 
-  /** A part that moves: drawn around (0, 0), placed and moved by its track. */
-  mover(rest, markup) {
+  /**
+   * A part that moves, not yet in the scene: its markup is `svg`, so it can go inside
+   * another part. Drawn around (0, 0), placed and moved by the track that is returned.
+   */
+  part(rest, markup) {
     const n = this.tracks.length;
     const track = new Track(`k${n}`, this.duration, rest);
     this.tracks.push(track);
-    this.body += `<g class="m${n}">${markup}</g>`;
+    track.svg = `<g class="m${n}">${markup}</g>`;
     return track;
+  }
+
+  /** A part put into the scene at once. */
+  mover(rest, markup) {
+    const p = this.part(rest, markup);
+    this.add(p);
+    return p;
+  }
+
+  /** A part that turns or stretches around (x, y) of its own drawing. */
+  #joint(x, y, markup, rest = {}) {
+    const p = this.part(rest, `<g transform="translate(${-x} ${-y})">${markup}</g>`);
+    p.svg = `<g transform="translate(${x} ${y})">${p.svg}</g>`;
+    return p;
+  }
+
+  /** What every character does: `root` moves both halves (they share its class), so a
+   *  thing can be held between them. */
+  #character(x, y, k, cx, feet, back, front) {
+    const place = (markup) => `<g transform="scale(${Math.round(k * 1000) / 1000}) translate(${-cx} ${-feet})" style="${STYLE}">${whole(markup, k)}</g>`;
+    const root = this.part({}, place(back));
+    const half = root.svg.replace(place(back), place(front));
+    /** A thing lands on him: down fast, up with a little too much. */
+    root.catch = (t) => root.to(t, t + 0.1, { sy: 0.9, sx: 1.05 }, 'out').to(t + 0.1, t + 0.42, { sy: 1, sx: 1 }, 'back');
+    /** He winds up at `t` and lets go at `t` + 0.3. */
+    root.throw = (t) => root.to(t, t + 0.2, { sy: 0.9, sx: 1.05 }).to(t + 0.2, t + 0.32, { sy: 1.07, sx: 0.97 }, 'out').to(t + 0.32, t + 0.6, { sy: 1, sx: 1 });
+    return { root, back: at(x, y, root.svg), front: at(x, y, half) };
+  }
+
+  /**
+   * The bank on (x, y), 1.12 times its drawing. What it sends (`things`, one markup each)
+   * rises from behind the roof: `back` goes into the scene before `front`.
+   */
+  bank(x, y, ...things) {
+    const k = 1.12;
+    const house = this.part({}, bank());
+    const rising = things.map((markup) => this.part({ y: 0, o: 0 }, markup));
+    const roof = r1(y - 140 * k);
+    return {
+      house,
+      back: rising.map((p) => at(x, roof + 62, p.svg)).join(''),
+      front: at(x, y, house.svg).replace(/"><g class/, ` scale(${k})"><g class`),
+      /** Where a thing leaves the roof, and where a sign over it stands. */
+      roof: [x, roof - 34],
+      sign: [x, roof - 32],
+      /** At `t` thing `i` rises; at `t` + 0.45 it is over the roof, as `track`, and flies to `to`. */
+      send(t, i, track, to, height, dur = 0.75, extra = {}) {
+        house.to(t - 0.2, t, { sy: 0.94, sx: 1.03 }).to(t, t + 0.15, { sy: 1.03, sx: 0.99 }, 'out').to(t + 0.15, t + 0.4, { sy: 1, sx: 1 });
+        rising[i].set(t, { o: 1 }).to(t + 0.02, t + 0.42, { y: -96 }, 'out').set(t + 0.44, { o: 0 }).set(t + 0.5, { y: 0 });
+        track.set(t + 0.43, { x, y: roof - 34, s: 1, r: 0, o: 1 }).toss(t + 0.45, t + 0.45 + dur, { x: to[0], y: to[1], r: 0, ...extra }, height);
+        return t + 0.45 + dur;
+      },
+      /** Something lands on the roof. */
+      land: (t) => house.to(t, t + 0.1, { sy: 0.95, sx: 1.02 }, 'out').to(t + 0.1, t + 0.4, { sy: 1, sx: 1 }, 'back'),
+    };
+  }
+
+  /** Ferris standing on (x, y), `w` wide. `up` is how far his claws are turned up at rest. */
+  ferris(x, y, w, { up = 0 } = {}) {
+    const k = w / 1200;
+    const size = 1 + (up / HOLD) * 0.15;
+    const clawL = this.#joint(283, 500, CLAW_L, { r: up, s: size });
+    const clawR = this.#joint(917, 500, CLAW_R, { r: -up, s: size });
+    const eyes = this.#joint(610, 450, EYE_R + GLINT_R + EYE_L + GLINT_L);
+    const face = this.part({}, eyes.svg + MOUTH);
+    const f = this.#character(x, y, k, 600, 700, UNDER + SHELL + face.svg, clawL.svg + clawR.svg);
+    return Object.assign(f, {
+      clawL, clawR, face, eyes,
+      /** The middle of an envelope that he holds over his head, his claws turned by HOLD. */
+      top: [x, r1(y - 585 * k)],
+      /** Both claws, in degrees from where the drawing has them. */
+      claws: (t0, t1, r, ease = 'out') => { const size = 1 + Math.min(r / HOLD, 1) * 0.15; clawL.to(t0, t1, { r, s: size }, ease); clawR.to(t0, t1, { r: -r, s: size }, ease); },
+      /** Something the size of an envelope comes down on him at `t`. */
+      receive(t) {
+        this.claws(t - 0.5, t - 0.06, HOLD);
+        f.root.catch(t);
+      },
+      /** He throws what he holds: it leaves at `t` + 0.3. */
+      pass(t) {
+        f.root.throw(t);
+        this.claws(t + 0.24, t + 0.36, 14);
+        this.claws(t + 0.6, t + 0.95, 0, 'io');
+      },
+      blink: (t) => eyes.to(t, t + 0.07, { sy: 0.08 }).to(t + 0.07, t + 0.2, { sy: 1 }),
+    });
+  }
+
+  /** The gopher standing on (x, y), `w` wide. */
+  gopher(x, y, w) {
+    const k = w / 600;
+    const armL = this.#joint(200, 280, GOPHER.armL);
+    const armR = this.#joint(404, 284, GOPHER.armR);
+    const look = this.part({}, GOPHER.pupils);
+    const shadow = this.part({}, `<ellipse rx="${r1(67 * k)}" ry="${r1(8 * k)}" fill="var(--shadow)" fill-opacity="var(--shadow-opacity)"/>`);
+    // The pupils go over the eyes, under nothing else: the end of the body will do.
+    const g = this.#character(x, y, k, 300, 470, armL.svg + GOPHER.body + look.svg, armR.svg);
+    return Object.assign(g, {
+      armL, armR, look, shadow,
+      /** A jump that is over the floor from `t` to `t` + 0.5. */
+      hop(t, height = 18) {
+        g.root.to(t - 0.18, t, { sy: 0.91, sx: 1.05 }).to(t, t + 0.25, { y: -height, sy: 1.03, sx: 0.98 }, 'out').to(t + 0.25, t + 0.5, { y: 0 }, 'in').to(t + 0.5, t + 0.58, { sy: 0.94, sx: 1.03 }, 'out').to(t + 0.58, t + 0.85, { sy: 1, sx: 1 }, 'back');
+        shadow.to(t, t + 0.25, { s: 0.72 }, 'out').to(t + 0.25, t + 0.5, { s: 1 }, 'in');
+      },
+      /** Where his right paw is, for a thing he holds. */
+      paw: [r1(x + 152 * k), r1(y - 232 * k)],
+      pawL: [r1(x - 150 * k), r1(y - 230 * k)],
+      shadowSvg: at(x, y + 2, shadow.svg),
+    });
   }
 
   /** The SVG for one theme. `credits` goes into a comment, never into the picture. */
   render(theme, credits) {
-    const vars = Object.entries(THEMES[theme]).map(([k, v]) => `--${k}:${v}`).join(';');
+    // Only the colours the scene uses.
+    const vars = Object.entries(THEMES[theme]).filter(([k]) => this.body.includes(`var(--${k}`)).map(([k, v]) => `--${k}:${v}`).join(';');
+    // A part that never moves keeps its place as an attribute of its rule, with no keyframes.
     const rules = this.tracks
-      .map((t, n) => `.m${n}{${t.restRule()};animation:${t.name} ${this.duration}s linear ${this.loops} both}`)
+      .map((t, n) => `.m${n}{${t.restRule()}${t.moves.length > 1 || n === 0 ? `;animation:${t.name} ${this.duration}s ${t.ease} ${this.loops} both` : ''}}`)
       .join('');
-    const keyframes = this.tracks.map((t) => t.keyframes()).join('');
+    const keyframes = this.tracks.filter((t, n) => t.moves.length > 1 || n === 0).map((t) => t.keyframes()).join('');
     const style =
       `svg{${vars}}` +
       // Parts move in the coordinates of the picture, around their own (0, 0).
@@ -254,7 +346,6 @@ export class Scene {
       `<svg xmlns="http://www.w3.org/2000/svg" id="still" viewBox="${x} ${y} ${w} ${h}" width="${w}" height="${h}">` +
       `<!-- ${credits} -->` +
       `<style>${style}</style>` +
-      (this.defs ? `<defs>${this.defs}</defs>` : '') +
       this.body +
       `</svg>\n`
     );
