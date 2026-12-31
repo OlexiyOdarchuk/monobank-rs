@@ -686,7 +686,7 @@ fn grants_page_and_cursor() {
             "expiresAt":"2026-11-01T09:00:00Z", "grantedAt":"2026-05-01T09:00:00Z",
             "name":"Шевченко Тарас", "permissions":"psf",
             "requestIdMask":"uLkw…5C7A", "sendIds":["masked-account"]
-        }, {"expiresAt":null}],
+        }, {"requestIdMask":"ab12…z9y8","expiresAt":null}],
         "nextCursor":"private+/="
     }"#;
     let page = finish_with(first, 200, body).unwrap();
@@ -698,7 +698,7 @@ fn grants_page_and_cursor() {
     assert_eq!(grant.expires_at, AccessEnd::At(at(1_793_523_600)));
     assert_eq!(grant.send_ids[0].as_str(), "masked-account");
     assert_eq!(page.grants[1].expires_at, AccessEnd::Never);
-    let mask = grant.request_id_mask.as_ref().unwrap();
+    let mask = &grant.request_id_mask;
     assert_eq!(mask.as_str(), "uLkw…5C7A");
     let cursor = page.next_cursor.as_ref().unwrap();
     let debug = format!("{page:?} {grant:?} {mask:?} {cursor:?}");
@@ -740,7 +740,7 @@ fn a_blank_next_cursor_ends_the_list() {
     let page = finish_with(
         calls::grants(None, None).unwrap(),
         200,
-        r#"{"nextCursor":" x "}"#,
+        r#"{"grants":[],"nextCursor":" x "}"#,
     )
     .unwrap();
     assert_eq!(page.next_cursor.unwrap().as_str(), " x ");
@@ -750,7 +750,7 @@ fn a_blank_next_cursor_ends_the_list() {
 fn null_lists_of_a_grants_page_are_empty() {
     let read = |body: &str| finish_with(calls::grants(None, None).unwrap(), 200, body).unwrap();
     assert!(read(r#"{"grants":null}"#).grants.is_empty());
-    let page = read(r#"{"grants":[{"sendIds":null},{}]}"#);
+    let page = read(r#"{"grants":[{"requestIdMask":"a","sendIds":null},{"requestIdMask":"b"}]}"#);
     assert_eq!(page.grants.len(), 2);
     assert!(page.grants.iter().all(|grant| grant.send_ids.is_empty()));
 }
@@ -759,10 +759,18 @@ fn null_lists_of_a_grants_page_are_empty() {
 /// look like an access without an end.
 #[test]
 fn an_odd_time_does_not_fail_the_grants_page() {
-    let body = r#"{"grants":[{"expiresAt":""},{"expiresAt":"2026-11-01","grantedAt":"01.05.2026"},
-        {"expiresAt":"2026-11-01T09:00:00"},{"expiresAt":"2026-11-01T09:00:00Z"},{},
-        {"grantedAt":1801389600},{"grantedAt":"2026-05-01T09:00:00Z"}]}"#;
-    let page = finish_with(calls::grants(None, None).unwrap(), 200, body).unwrap();
+    let rows = [
+        r#""expiresAt":"""#,
+        r#""expiresAt":"2026-11-01","grantedAt":"01.05.2026""#,
+        r#""expiresAt":"2026-11-01T09:00:00""#,
+        r#""expiresAt":"2026-11-01T09:00:00Z""#,
+        r#""expiresAt":null"#,
+        r#""grantedAt":1801389600"#,
+        r#""grantedAt":"2026-05-01T09:00:00Z""#,
+    ]
+    .map(|fields| format!(r#"{{"requestIdMask":"m",{fields}}}"#));
+    let body = format!(r#"{{"grants":[{}]}}"#, rows.join(","));
+    let page = finish_with(calls::grants(None, None).unwrap(), 200, &body).unwrap();
     let ends: Vec<_> = page.grants.iter().map(|g| g.expires_at.clone()).collect();
     assert_eq!(
         ends,
@@ -771,9 +779,11 @@ fn an_odd_time_does_not_fail_the_grants_page() {
             AccessEnd::Unknown("2026-11-01".to_owned()),
             AccessEnd::Unknown("2026-11-01T09:00:00".to_owned()),
             AccessEnd::At(at(1_793_523_600)),
+            // Only `null` is "no end" (the spec: "null — безстроковий"); this test
+            // first took a missing `expiresAt` for it too.
             AccessEnd::Never,
-            AccessEnd::Never,
-            AccessEnd::Never,
+            AccessEnd::Unknown(String::new()),
+            AccessEnd::Unknown(String::new()),
         ]
     );
     assert_eq!(page.grants[1].granted_at, None);

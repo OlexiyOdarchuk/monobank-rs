@@ -147,7 +147,7 @@ async fn an_unreadable_access_end_leaves_the_next_field_as_it_is() {
         "GET",
         "/personal/corp/grants",
         200,
-        r#"{"grants":[{"expiresAt":"soonish","name":5}]}"#,
+        r#"{"grants":[{"expiresAt":"soonish","requestIdMask":5}]}"#,
     )
     .await;
 
@@ -156,7 +156,7 @@ async fn an_unreadable_access_end_leaves_the_next_field_as_it_is() {
     assert!(matches!(err, Error::Decode(_)), "{err:?}");
     let seen = reports.0.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "{seen:#?}");
-    assert!(seen[0].contains("grants[].name"), "{seen:?}");
+    assert!(seen[0].contains("grants[].requestIdMask"), "{seen:?}");
     assert!(!seen[0].contains("enum"), "{seen:?}");
 }
 
@@ -181,7 +181,7 @@ async fn warns_of(path: &str, body: &str) -> Vec<String> {
 async fn an_unreadable_grant_date_is_reported_without_its_text() {
     let seen = warns_of(
         "/personal/corp/grants",
-        r#"{"grants":[{"grantedAt":"yesterday"},{"grantedAt":null},{}]}"#,
+        r#"{"grants":[{"requestIdMask":"a","grantedAt":"yesterday"},{"requestIdMask":"b","grantedAt":null},{"requestIdMask":"c"}]}"#,
     )
     .await;
 
@@ -199,7 +199,7 @@ async fn a_number_for_a_time_is_reported_as_a_number() {
         ("/personal/auth/request", r#"{"validUntil":1801389600}"#),
         (
             "/personal/corp/grants",
-            r#"{"grants":[{"grantedAt":1801389601}]}"#,
+            r#"{"grants":[{"requestIdMask":"a","grantedAt":1801389601}]}"#,
         ),
     ] {
         let seen = warns_of(path, body).await;
