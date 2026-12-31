@@ -283,9 +283,17 @@ impl RelayApi {
         self
     }
 
-    /// How long a target registered over HTTP, or adopted, may go without a success: the
-    /// first failed delivery after that removes it. [`DEFAULT_FAILURE_TTL`] (24 hours)
-    /// unless set. Static targets are never removed.
+    /// How long a target registered over HTTP, or adopted, may keep failing. It is
+    /// removed once no attempt has succeeded for longer than this since the first failed
+    /// one, and at least three different events were given up for it in that time (all
+    /// three attempts failed, or the answer was one that is not tried again). So a target
+    /// that gets few events is not removed for one or two of them.
+    ///
+    /// A success, the end of a pause and a new check of its URL start both the time and
+    /// the count again. After a restart the time goes on (with a
+    /// [`state_file`](Self::state_file)) and the count starts again.
+    ///
+    /// [`DEFAULT_FAILURE_TTL`] (24 hours) unless set. Static targets are never removed.
     #[must_use]
     pub fn failure_ttl(mut self, ttl: Duration) -> Self {
         self.failure_ttl = ttl;

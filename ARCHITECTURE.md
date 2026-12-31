@@ -1838,10 +1838,20 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   checked by the same `check` when the receiver is built; `is_disjoint` for the scope check of
   #56. Only the owner's accounts are relayed (maintainer, 2026-12-17): the account
   and jar ids of client-info, read with the `Source::Bank` client when an event names an
-  unknown account and the 60 s limit allows (one read at a time, until 3 s after the
-  delivery arrived; an error or a throttled read means not relayed, still 200; the reads
-  share the token's client-info limit with the app; ids a read that started after their
-  event did not list are remembered as not the owner's, at most 1024), plus
+  unknown account and the 60 s limit allows. What is known sits behind a lock of its own
+  and is asked first, with no time limit, so a known account's event waits for no read. An
+  unknown one waits until 3 s after the delivery arrived (one read at a time, none started
+  with under 100 ms left). The read runs in a task of its own for at most 5 s, so it fills
+  the list even when its event gave up; `shutdown` does not wait for it. An event whose
+  account could not be told (time over, the read failed, the last one under a minute ago)
+  is not relayed, still 200, with one `warn` for each event (`Notice::Untold`: the reason,
+  no id); when the relay is stopping by then, it is 503 (`ShuttingDown`) and no `warn`.
+  A read is one request (no retries). An answer without a single account counts as a failed
+  read for this rule; the ids of jars and the `clientId` in it are kept. Reads only add
+  ids: an account that a later answer leaves out stays known. The reads share the token's
+  client-info limit with the app; ids a read that
+  started after their event did not list are remembered as not the owner's (at most 1024)
+  and give no `warn`. Relayed too:
   `relay_accounts`; `relay_any_account` turns
   it off. Other accounts' events, and event types without an account, are processed and
   answered 200 but not relayed (`debug`, no ids); targets with neither a bank source, a
@@ -1943,8 +1953,13 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `max_header_list_size`); limits per owner and relay-wide in `checklimit.rs`. Before
   each attempt, a delivery asks whether the target still gets the event (not removed,
   not paused, its key's scope as it is now); health (`lastSuccessAt`,
-  `failingSince`) is saved after a delivery changes it, and a target failing longer
-  than `failure_ttl` is removed. The account's client-info answer is the bank's body
+  `failingSince`) is saved after a delivery changes it. A target is removed when it has
+  had no success for longer than `failure_ttl` since `failingSince` and at least three
+  different events (by the SHA-256 of the body) were given up for it since then: attempts
+  used up or an answer that is not retried, not what a pause, a full queue or `shutdown`
+  dropped. A success, the end of a pause and a new validation `GET` reset both, and an
+  attempt that ends after a pause began adds to neither. The count
+  is only in memory: a restart starts it again and keeps `failingSince`. The account's client-info answer is the bank's body
   kept 60 s next to the token's accepted answer, cleared by a task when it ends.
   `adopt_existing` runs one at a time; its rollback after a definite refusal runs on
   the change task, so a caller that stops waiting does not stop it.
@@ -2575,7 +2590,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Two deliveries of one webhook at once | In one process the second waits for the first: a duplicate if it succeeded, processed if it failed. In two processes the second gets 503 (`InProgress`) while the first's lease holds. |
 | Webhook handler dropped or process crashed mid-handler | Nothing is confirmed or released; the claim's lease (30 s) runs out and the bank's redelivery (60 s) is processed. |
 | Webhook handler takes longer than its lease | A `warn` event. In the same process a redelivery waits for it; another process runs the event again at the same time, and the slow one's release (failure or panic) carries its own token and leaves the new claim alone. |
-| Caller drops the future | Request cancelled; no background work left behind (a webhook claim expires with its lease). Relay deliveries already queued are sent by their target's task. |
+| Caller drops the future | Request cancelled; no background work left behind (a webhook claim expires with its lease). A relay's read of client-info goes on for at most 5 s. Relay deliveries already queued are sent by their target's task. |
 | A relay target is down | Each event retried at +60 s and +600 s, then dropped for that target (`warn`, host only); at most 1024 waiting per target. |
 | The app stops with relay deliveries queued | `Relay::shutdown(timeout)`: the receiver answers 503, the queue gets until the timeout, the rest is dropped and counted. Without it, they are lost with the process. |
 | A relayed event comes back (handler failed, bank redelivers) | Processed again, not relayed again (the relay's record). |
