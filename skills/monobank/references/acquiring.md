@@ -42,8 +42,8 @@ Amounts are `Money` in minor units (kopiykas). A `debit` or `hold` invoice of 0 
 refused before sending: the bank refuses such amounts. `create_invoice`,
 `finalize_invoice`, `cancel_invoice`, `wallet_payment` and the other calls that move money
 are sent once, never retried. `Error::Transport`, `Error::Decode`,
-`Error::ResponseTooLarge` and an `Error::Api` with 408, 429 or 5xx leave the outcome
-unknown, not failed. Rules in full:
+`Error::ResponseTooLarge` and an `Error::Api` with 408 or 5xx leave the outcome
+unknown, not failed; a 429 is a refusal, nothing was done. Rules in full:
 <https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt>
 (payments) and <https://monobank.ishawyha.dev/rust/en/guides/acquiring/refunds/> (refunds).
 
@@ -59,7 +59,7 @@ unknown, not failed. Rules in full:
 - Refund: before sending, record every attempt with the shop's id of the refund and a new
   `ext_ref`. A `success` entry in the invoice's `cancel_list` for any attempt means that
   refund is done, never send it again. Send nothing while any attempt for the invoice is
-  open: its own answer was no 4xx (408 and 429 do not count) and no `failure`, the list does
+  open: its own answer was no 4xx (408 does not count) and no `failure`, the list does
   not have it as `success` or `failure`, and nobody recorded the bank's word on it. A new `ext_ref` does not make a repeat safe.
 - Still unknown: a person checks the web cabinet or asks the bank's support before anything
   is sent again. Only a lost `create_invoice` without `qr_id` may simply be made anew, never
@@ -266,7 +266,7 @@ let request = WalletPaymentRequest::new(
 // webhook still says how the payment ended.
 .webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
 println!("charging {reference}");
-// Sent once: a repeat could charge twice. After a lost answer (no answer, 408, 429 or
+// Sent once: a repeat could charge twice. After a lost answer (no answer, 408 or
 // 5xx) wait for the webhook and look for `reference` in the statement (`find_order`).
 let result = client.wallet_payment(&request).await?;
 match charge_result(&result) {

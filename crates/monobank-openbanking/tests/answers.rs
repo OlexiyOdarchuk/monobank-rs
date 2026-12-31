@@ -560,13 +560,17 @@ fn an_unknown_outcome_says_what_to_check() {
         call: impl Fn() -> monobank_openbanking::Result<Call<T>>,
         note: &str,
     ) {
-        for (status, body) in [(201, "{}"), (500, ""), (429, "")] {
+        for (status, body) in [(201, "{}"), (500, ""), (408, "")] {
             // A `DELETE` expects 204, so its 201 is an `Api` error too.
             let told = finish(call(), status, body).unwrap_err().to_string();
             assert!(told.contains(note), "{status}: {told}");
         }
-        let refused = finish(call(), 400, "").unwrap_err().to_string();
-        assert!(!refused.contains("may have"), "{refused}");
+        // The bank did not carry out what it answers with a 429 either.
+        for refusal in [400, 429] {
+            let refused = finish(call(), refusal, "").unwrap_err().to_string();
+            assert!(!refused.contains("may have"), "{refused}");
+            assert!(!refused.contains(note), "{refused}");
+        }
     }
     check(create_consent, "no call lists consents");
     check(create_payment, "no call lists payments");

@@ -1655,7 +1655,9 @@ monobank_core::endpoints! {
     #[doc(alias = "status")]
     pub fn invoice_status(&self, invoice: &InvoiceId) -> Invoice {
         require_id(invoice.as_str(), "the invoice id is empty")?;
-        ApiRequest::get(STATUS).query("invoiceId", invoice.as_str())
+        let api = ApiRequest::get(STATUS).query("invoiceId", invoice.as_str());
+        // `errCode` of an invoice: why its payment failed.
+        Call::<Invoice>::json(api).with_code_in_data()
     }
 
     /// Refunds a paid invoice, in full or in part.
@@ -1823,7 +1825,9 @@ monobank_core::endpoints! {
             redirect_url: request.redirect_url.as_deref(),
             initiation_kind: request.initiation_kind.as_ref(),
         };
-        ApiRequest::post(PAYMENT_DIRECT).json(&body)?
+        let api = ApiRequest::post(PAYMENT_DIRECT).json(&body)?;
+        // The payment may have been made: its id beside an `errCode` is not to be lost.
+        Call::<PaymentResult>::json(api).with_code_in_data()
     }
 
     /// Pays at once with card data, or Apple Pay or Google Pay data taken out of the
@@ -1855,7 +1859,8 @@ monobank_core::endpoints! {
     #[doc(alias = "/api/merchant/invoice/sync-payment")]
     pub fn sync_payment(&self, request: &SyncPaymentRequest) -> Invoice {
         require_positive(request.amount.minor(), "the amount must be positive")?;
-        ApiRequest::post(SYNC_PAYMENT).json(&request.body())?
+        let api = ApiRequest::post(SYNC_PAYMENT).json(&request.body())?;
+        Call::<Invoice>::json(api).with_code_in_data()
     }
 
     /// The receipt of a paid invoice, as a base64 PDF.

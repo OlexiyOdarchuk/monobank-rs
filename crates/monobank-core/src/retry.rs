@@ -2,6 +2,9 @@
 
 use core::time::Duration;
 
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
+
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 use crate::error::{Error, Result};
 use crate::wire::{Headers, StatusCode};
@@ -23,7 +26,8 @@ use crate::wire::{Headers, StatusCode};
 ///    deleted the object would otherwise be followed by a 404 ("already cancelled"),
 ///    and the call would fail although it worked.
 /// 2. The failure is temporary: no answer at all (connect error, timeout, broken
-///    connection), or HTTP 429, 500, 502, 503, 504. Other statuses are answers, not
+///    connection; an answer that broke off counts for a read only, as the bank has handled
+///    the request), or HTTP 429, 500, 502, 503, 504. Other statuses are answers, not
 ///    accidents, and come back as [`Error::Api`](crate::Error::Api) at once. A 403 from the
 ///    bank's edge ([`ApiError::is_edge_block`](crate::ApiError::is_edge_block)) is never
 ///    repeated.
@@ -31,7 +35,7 @@ use crate::wire::{Headers, StatusCode};
 /// Between attempts it waits:
 ///
 /// - what the bank asked for in `Retry-After` (or corp-api's
-///   `X-Rate-Limit-Retry-After-Seconds`), if that is at most
+///   `X-Rate-Limit-Retry-After-Seconds`), but at least 50 ms, if that is at most
 ///   [`max_delay`](Self::max_delay); if the bank asks for longer, the SDK does not wait
 ///   at all and returns the error, with [`ApiError::retry_after`](crate::ApiError::retry_after)
 ///   telling the caller how long the bank wants;
@@ -152,7 +156,10 @@ impl RetryPolicy {
         random: u64,
     ) -> Option<Duration> {
         match server_hint {
-            Some(hint) if hint <= self.max_delay => Some(hint),
+            // "At once" would spend the attempts within a few milliseconds.
+            Some(hint) if hint <= self.max_delay => {
+                Some(hint.max(SHORTEST_HINT).min(self.max_delay))
+            }
             Some(_) => None,
             None => Some(full_jitter(
                 backoff_ceiling(self.base_delay, self.max_delay, retry),
@@ -169,7 +176,8 @@ impl RetryPolicy {
     ///
     /// It gives up when the attempts are used up, or when the bank asked (`hint`, from
     /// [`ApiError::retry_after`](crate::ApiError::retry_after)) for a longer wait than
-    /// [`max_delay`](Self::max_delay). Without a hint the wait is the full jitter of the
+    /// [`max_delay`](Self::max_delay). A hint under 50 ms counts as 50 ms (never more than
+    /// `max_delay`). Without a hint the wait is the full jitter of the
     /// type's docs; `random` is any random number (a device passes one from its RNG).
     /// Pure: every front-end (async, blocking, a device) makes the same decisions.
     ///
@@ -196,6 +204,9 @@ impl RetryPolicy {
         self.delay_with(attempt, hint, random)
     }
 }
+
+/// The least a repeat waits when the server names a wait (`0`, or a date in the past).
+const SHORTEST_HINT: Duration = Duration::from_millis(50);
 
 /// What one attempt came to.
 #[cfg(any(feature = "tokio", feature = "blocking"))]
@@ -438,26 +449,73 @@ pub fn is_retryable_status(status: StatusCode) -> bool {
 #[must_use]
 pub fn retry_after(headers: &Headers, now: Option<jiff::Timestamp>) -> Option<Duration> {
     let header = |name| headers.get_str(name).map(str::trim);
-    if let Some(value) = header("retry-after") {
-        if let Ok(seconds) = value.parse::<u64>() {
-            return Some(Duration::from_secs(seconds));
-        }
-        if let Some(wait) = now.and_then(|now| until_http_date(value, now)) {
-            return Some(wait);
-        }
-    }
-    header("x-rate-limit-retry-after-seconds")
-        .and_then(|v| v.parse::<u64>().ok())
-        .map(Duration::from_secs)
+    header("retry-after")
+        .and_then(|value| {
+            delay_seconds(value).or_else(|| now.and_then(|now| until_http_date(value, now)))
+        })
+        .or_else(|| header("x-rate-limit-retry-after-seconds").and_then(delay_seconds))
+        .map(|wait| wait.min(LONGEST_HINT))
 }
 
-/// The wait until an HTTP date (RFC 9110: IMF-fixdate, and the obsolete forms jiff's
-/// RFC 2822 parser reads), zero for a date in the past.
+/// The longest wait [`retry_after`] tells. A longer one means the same to a caller, and
+/// this one can be added to a clock or stored without an overflow.
+const LONGEST_HINT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// `delay-seconds` of RFC 9110: digits, any number of them. One too big for the type is a
+/// long wait, not a missing hint, which would be answered with a repeat at once.
+fn delay_seconds(value: &str) -> Option<Duration> {
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(Duration::from_secs(digits.parse().unwrap_or(u64::MAX)))
+}
+
+/// The wait until an HTTP date, zero for a date in the past.
 fn until_http_date(value: &str, now: jiff::Timestamp) -> Option<Duration> {
-    static PARSER: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
-    let at = PARSER.parse_timestamp(value).ok()?;
-    let wait = at.duration_since(now);
+    let wait = http_date(value, now)?.duration_since(now);
     Some(Duration::try_from(wait).unwrap_or(Duration::ZERO))
+}
+
+/// The three forms of an HTTP date that RFC 9110 (5.6.7) has a recipient read:
+/// IMF-fixdate, RFC 850's and asctime's. A wrong day of the week does not matter.
+fn http_date(value: &str, now: jiff::Timestamp) -> Option<jiff::Timestamp> {
+    static PARSER: jiff::fmt::rfc2822::DateTimeParser =
+        jiff::fmt::rfc2822::DateTimeParser::new().relaxed_weekday(true);
+    if let Ok(at) = PARSER.parse_timestamp(value) {
+        return Some(at);
+    }
+    let at = match value.split_once(", ") {
+        Some((_, rest)) => rfc_850_date(rest.strip_suffix(" GMT")?, now)?,
+        None => {
+            let (_, rest) = value.split_once(' ')?;
+            DateTime::strptime("%b %e %H:%M:%S %Y", rest).ok()?
+        }
+    };
+    in_utc(at)
+}
+
+/// `06-Nov-94 08:49:37`. The year is the latest one that is at most 50 years ahead.
+fn rfc_850_date(value: &str, now: jiff::Timestamp) -> Option<DateTime> {
+    let (date, time) = value.split_once(' ')?;
+    let (day, year) = date.rsplit_once('-')?;
+    let year = year
+        .parse::<i16>()
+        .ok()
+        .filter(|y| (0..100).contains(y) && year.len() == 2)?;
+    let today = TimeZone::UTC.to_datetime(now);
+    let latest = today.checked_add(jiff::Span::new().years(50)).ok()?;
+    let century = today.year() - today.year().rem_euclid(100);
+    [100, 0, -100].into_iter().find_map(|shift| {
+        // 29 February exists in one century and not in another.
+        let text = alloc::format!("{day}-{:04} {time}", century + shift + year);
+        let at = DateTime::strptime("%d-%b-%Y %H:%M:%S", text).ok()?;
+        (at <= latest).then_some(at)
+    })
+}
+
+fn in_utc(at: DateTime) -> Option<jiff::Timestamp> {
+    TimeZone::UTC.to_timestamp(at).ok()
 }
 
 #[cfg(test)]
@@ -500,9 +558,19 @@ mod tests {
             Some(Duration::from_secs(30))
         );
         assert_eq!(policy.next_delay(1, Some(Duration::from_secs(31)), 0), None);
+        // "Now" is a pause of 50 ms (issue #453): three attempts within a few
+        // milliseconds would be one.
+        let floor = Some(Duration::from_millis(50));
+        assert_eq!(policy.next_delay(1, Some(Duration::ZERO), 0), floor);
         assert_eq!(
-            policy.next_delay(1, Some(Duration::ZERO), 0),
-            Some(Duration::ZERO)
+            policy.next_delay(1, Some(Duration::from_millis(49)), 0),
+            floor
+        );
+        // Never over `max_delay`, the longest single wait.
+        let short = policy.max_delay(Duration::from_millis(20));
+        assert_eq!(
+            short.next_delay(1, Some(Duration::ZERO), 0),
+            Some(Duration::from_millis(20))
         );
         // No hint: random 0 waits nothing; random = ceiling (in ns) waits the ceiling.
         assert_eq!(policy.next_delay(1, None, 0), Some(Duration::ZERO));
@@ -542,7 +610,7 @@ mod tests {
                     prop_assert!(attempt < 5);
                     prop_assert!(wait <= Duration::from_secs(30));
                     if let Some(hint) = hint {
-                        prop_assert_eq!(wait, hint);
+                        prop_assert_eq!(wait, hint.max(Duration::from_millis(50)));
                     }
                 }
                 None => prop_assert!(attempt >= 5 || hint.is_some_and(|h| h > Duration::from_secs(30))),
@@ -608,7 +676,6 @@ mod tests {
             policy.delay(1, Some(Duration::from_secs(3))),
             Some(Duration::from_secs(3))
         );
-        assert_eq!(policy.delay(1, Some(Duration::ZERO)), Some(Duration::ZERO));
         assert_eq!(policy.delay(1, Some(Duration::from_secs(60))), None);
         let patient = policy.max_delay(Duration::from_secs(61));
         assert_eq!(
@@ -664,11 +731,112 @@ mod tests {
         assert_eq!(retry_after(&both), Some(Duration::from_secs(7)));
         both.insert("retry-after", "soon");
         assert_eq!(retry_after(&both), Some(Duration::from_secs(15)));
-        // A huge value does not overflow; the policy then refuses to wait that long.
+    }
+
+    const DAY: Duration = Duration::from_secs(86_400);
+
+    // Issue #453: at most 24 h, and a number too big for any integer is a long wait, not
+    // "no hint" (RFC 9110, 10.2.3: `delay-seconds = 1*DIGIT`, with no upper bound).
+    #[test]
+    fn a_long_wait_is_shown_as_24_hours() {
+        for name in ["retry-after", "x-rate-limit-retry-after-seconds"] {
+            assert_eq!(
+                retry_after(&headers(name, "86399")),
+                Some(DAY - Duration::from_secs(1))
+            );
+            for long in [
+                "86400",
+                "86401",
+                "18446744073709551615",
+                "18446744073709551616",
+                "99999999999999999999999999999999999999999999",
+            ] {
+                assert_eq!(retry_after(&headers(name, long)), Some(DAY), "{long}");
+            }
+            for not_a_number in ["", "+", "9999999999999999999999x", "1e30", "1 2", "0.5"] {
+                assert_eq!(
+                    retry_after(&headers(name, not_a_number)),
+                    None,
+                    "{not_a_number}"
+                );
+            }
+        }
         assert_eq!(
-            retry_after(&headers("retry-after", "18446744073709551615")),
-            Some(Duration::from_secs(u64::MAX))
+            retry_after(&headers("retry-after", "Fri, 01 Jan 2027 00:00:00 GMT")),
+            Some(DAY)
         );
+        // Such a wait is not waited out: the caller learns it.
+        assert_eq!(RetryPolicy::default().next_delay(1, Some(DAY), 0), None);
+    }
+
+    // RFC 9110, 5.6.7: "a recipient ... MUST accept all three", with its own examples,
+    // which are one moment.
+    #[test]
+    fn the_three_forms_of_a_date_are_read() {
+        let forms = [
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+        ];
+        let moment: jiff::Timestamp = "1994-11-06T08:49:37Z".parse().unwrap();
+        let before = moment - jiff::SignedDuration::from_secs(100);
+        for form in forms {
+            let headers = headers("retry-after", form);
+            assert_eq!(
+                super::retry_after(&headers, Some(before)),
+                Some(Duration::from_secs(100)),
+                "{form}"
+            );
+            assert_eq!(
+                super::retry_after(&headers, Some(moment)),
+                Some(Duration::ZERO),
+                "{form}"
+            );
+            // Decades later: in the past.
+            assert_eq!(retry_after(&headers), Some(Duration::ZERO), "{form}");
+        }
+        // A day of two digits in asctime's form, and a wrong weekday.
+        for form in ["Thu Jan 01 00:01:40 2026", "Fri, 01 Jan 2026 00:01:40 GMT"] {
+            assert_eq!(
+                retry_after(&headers("retry-after", form)),
+                Some(Duration::from_secs(100)),
+                "{form}"
+            );
+        }
+        for broken in [
+            "Sunday, 99-Nov-94 08:49:37 GMT",
+            "Sunday, 06-Nov-94",
+            "Sun Nov  6 08:49:37",
+            "Sun Nov  6 08:49:37 1994 and more",
+            "Sunday, 06-Nov-94 08:49:37 EET",
+        ] {
+            assert_eq!(
+                retry_after(&headers("retry-after", broken)),
+                None,
+                "{broken}"
+            );
+        }
+    }
+
+    // RFC 9110, 5.6.7: a two-digit year that "appears to be more than 50 years in the
+    // future" is "the most recent year in the past that had the same last two digits".
+    #[test]
+    fn a_year_of_two_digits_is_at_most_50_years_ahead() {
+        // `now()` is 2026-01-01T00:00:00Z.
+        for (form, wait) in [
+            ("Thursday, 01-Jan-26 00:01:40 GMT", Duration::from_secs(100)),
+            ("Friday, 01-Jan-27 00:00:00 GMT", DAY),
+            // 50 years to the second, then a second more: 1976.
+            ("Wednesday, 01-Jan-76 00:00:00 GMT", DAY),
+            ("Thursday, 01-Jan-76 00:00:01 GMT", Duration::ZERO),
+            ("Friday, 31-Dec-99 23:59:59 GMT", Duration::ZERO),
+        ] {
+            assert_eq!(
+                retry_after(&headers("retry-after", form)),
+                Some(wait),
+                "{form}"
+            );
+        }
     }
 
     /// A scenario for both loops: the attempts fail with these (status, hint) pairs,
@@ -938,14 +1106,20 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_repeat_waits_behind_the_calls_that_asked_before_it() {
         use crate::limit::{IntervalLimiter, RateLimitContext, RateLimiter};
-        let limiter = IntervalLimiter::new(Duration::from_secs(60));
+        let limiter = std::sync::Arc::new(IntervalLimiter::new(Duration::from_secs(60)));
         let ask = || limiter.acquire(RateLimitContext::new(&crate::wire::Method::GET, "/x", None));
         let mut first = true;
         let (result, times) = attempt_times_with(RetryPolicy::default(), 1, None, || {
             let slot = ask();
             // Another call asks while the first attempt is out: it gets the slot at 60 s.
             if std::mem::take(&mut first) {
-                drop(ask());
+                let limiter = std::sync::Arc::clone(&limiter);
+                tokio::spawn(async move {
+                    let get = &crate::wire::Method::GET;
+                    limiter
+                        .acquire(RateLimitContext::new(get, "/x", None))
+                        .await
+                });
             }
             slot
         })

@@ -23,7 +23,6 @@ use core::fmt;
 use monobank_core::RetryClass;
 use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
 use monobank_types::Money;
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 #[allow(
@@ -701,7 +700,7 @@ monobank_core::endpoints! {
             .retry(RetryClass::Safe)
             .changes_state("the payment may have been cancelled: read its status")
             .gone_if_repeated();
-        Call::<IgnoredAny>::json(call).map(drop)
+        Call::empty(call)
     }
 
     /// Starts the customer's confirmation (SCA) of a payment.

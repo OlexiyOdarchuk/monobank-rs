@@ -1614,7 +1614,7 @@ async fn a_slow_answer_is_a_timeout() {
 }
 
 #[tokio::test]
-async fn a_body_cut_short_is_a_body_error_and_is_not_repeated() {
+async fn a_body_cut_short_is_a_body_error_after_the_last_attempt() {
     let connections = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&connections);
     let (url, seen) = raw_server(move |stream| {
@@ -1627,8 +1627,7 @@ async fn a_body_cut_short_is_a_body_error_and_is_not_repeated() {
             client_hung_up: false,
         }
     });
-    // A GET with the default number of attempts: safe to repeat, but the answer had
-    // begun, so the host has the request.
+    // A GET is repeated by the usual rule (the maintainer, 2026-12-30): three attempts.
     let err = client_for(&url)
         .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
         .await
@@ -1638,7 +1637,7 @@ async fn a_body_cut_short_is_a_body_error_and_is_not_repeated() {
     };
     assert!(e.is_body() && !e.is_connect(), "{e:?}");
     let _ = report(seen).await;
-    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert_eq!(connections.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]

@@ -116,7 +116,7 @@ async fn direct(client: &Client, reference: &str, amount: Money) -> Result<(), B
             // the webhook still says how the payment ended.
             .webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
     println!("paying {reference}");
-    // Sent once: a repeat could charge twice. After a lost answer (no answer, 408, 429 or
+    // Sent once: a repeat could charge twice. After a lost answer (no answer, 408 or
     // 5xx) wait for the webhook and look for `reference` in the statement (`find_order` in
     // the `acquiring_wallet` example).
     let result = client.payment_direct(&request).await?;
@@ -143,7 +143,7 @@ async fn sync(client: &Client, reference: &str, amount: Money) -> Result<(), Box
         SyncPaymentRequest::new(amount, SyncPaymentSource::Card(card)).reference(reference);
     println!("paying {reference}");
     // Answers with the invoice at once.
-    // Sent once: a repeat could charge twice. After a lost answer (no answer, 408, 429 or
+    // Sent once: a repeat could charge twice. After a lost answer (no answer, 408 or
     // 5xx) look for `reference` in the statement (`find_order` in the `acquiring_wallet`
     // example): this request takes no webhook address, so no webhook will say it.
     let invoice = client.sync_payment(&request).await?;

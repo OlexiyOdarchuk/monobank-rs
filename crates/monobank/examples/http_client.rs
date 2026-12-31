@@ -48,7 +48,7 @@ fn describe(error: &TransportError) -> &'static str {
     } else if error.is_timeout() {
         "timed out"
     } else if error.is_body() {
-        // The answer began and broke off: the bank has the request.
+        // The bank answered success and its body broke off: a payment may have been made.
         "answer cut off"
     } else {
         "failed before an answer"
