@@ -23,6 +23,9 @@ enum Expected {
     Repeated(String),
     /// The bank's refusal, its code or its description being `X`.
     Refused,
+    /// The same, where the last value of this field is no text and no number: told by the
+    /// field, and what came before it is not taken.
+    RefusedByField(&'static str),
 }
 
 /// What `call` gets wrong of answers with a repeated field; empty if nothing. `own` is a
@@ -68,6 +71,7 @@ pub fn __repeats_missed<T>(call: impl Fn() -> Result<Call<T>>, own: &str) -> Vec
     if let Node::Object(fields) = &answer {
         refusing(fields, code_is_data, &mut cases);
     }
+    only_code(&mut cases);
     let headers = Headers::new();
     for (answer, expected) in cases {
         let mut body = String::new();
@@ -93,6 +97,12 @@ pub fn __repeats_missed<T>(call: impl Fn() -> Result<Call<T>>, own: &str) -> Vec
             }
             (Expected::Refused, Err(Error::Api(error))) => {
                 error.code() == Some("X") || error.description() == Some("X")
+            }
+            (Expected::RefusedByField(field), Err(Error::Api(error))) => {
+                let told = format!("{field} is neither a text nor a number");
+                error.to_string().contains(&told)
+                    && error.code() != Some("X")
+                    && error.description() != Some("X")
             }
             _ => false,
         };
@@ -205,6 +215,11 @@ fn refusing(fields: &[(String, Node)], code_is_data: bool, cases: &mut Vec<(Node
         } else {
             Expected::Refused
         };
+        let odd = if refused == Expected::Refused {
+            Expected::RefusedByField(name)
+        } else {
+            refused.clone()
+        };
         let blank = Expected::Repeated(name.to_owned());
         for (values, expected) in [
             ([text("X"), text("X")], &refused),
@@ -213,6 +228,7 @@ fn refusing(fields: &[(String, Node)], code_is_data: bool, cases: &mut Vec<(Node
             ([text("X"), text("")], &refused),
             ([Node::Null, text("X")], &refused),
             ([text("X"), Node::Null], &refused),
+            ([text("X"), Node::Bool(true)], &odd),
             ([text(""), text(" ")], &blank),
             ([Node::Null, Node::Null], &blank),
             ([Node::Null, text("")], &blank),
@@ -224,6 +240,23 @@ fn refusing(fields: &[(String, Node)], code_is_data: bool, cases: &mut Vec<(Node
                 .collect();
             fields.extend(values.into_iter().map(|value| (name.to_owned(), value)));
             cases.push((Node::Object(fields), expected.clone()));
+        }
+    }
+}
+
+/// Adds answers with nothing but an `errCode` that came twice: a refusal of every call, as
+/// a single one is.
+fn only_code(cases: &mut Vec<(Node, Expected)>) {
+    let text = |value: &str| Node::Str(value.to_owned());
+    for values in [
+        [text("Y"), text("X")],
+        [text("X"), text("")],
+        [Node::Null, text("X")],
+    ] {
+        let twice = values.map(|value| ("errCode".to_owned(), value));
+        for beside in [None, Some(("status".to_owned(), text(" ")))] {
+            let fields = twice.iter().cloned().chain(beside).collect();
+            cases.push((Node::Object(fields), Expected::Refused));
         }
     }
 }

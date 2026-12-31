@@ -736,8 +736,7 @@ impl ApiError {
     /// status a call expects only that counts: what else it says is for the call's step to
     /// read.
     ///
-    /// Of a field that came twice any value counts. But where an `errCode` is data, one that
-    /// came twice is a repeated field and no refusal.
+    /// Of a field that came twice any value counts.
     ///
     /// The one rule for every call: [`Call`](crate::Call) asks it about a body that came
     /// whole, a front-end about one that broke off.
@@ -1132,8 +1131,6 @@ pub(crate) struct Said {
     other: bool,
     /// Nothing beside them holds something.
     alone: bool,
-    /// The `errCode` came twice.
-    code_twice: bool,
     /// The first of the fields of a success that came twice. Without a refusal it is a
     /// decode error.
     pub(crate) repeated: Option<&'static str>,
@@ -1165,7 +1162,6 @@ impl Said {
                 .fields()
                 .iter()
                 .any(|(key, value)| !describes(key) && holds_data(value)),
-            code_twice: twice("errCode"),
             repeated: REFUSING.into_iter().find(|key| is_success && twice(key)),
         }
     }
@@ -1175,7 +1171,7 @@ impl Said {
         if !self.is_success {
             return self.code && self.alone;
         }
-        self.other || (self.code && (!data_beside_code || (self.alone && !self.code_twice)))
+        self.other || (self.code && (!data_beside_code || self.alone))
     }
 }
 
@@ -2380,6 +2376,52 @@ mod tests {
                 false
             ));
             assert!(Said::of(StatusCode::OK, body.as_bytes()).repeated.is_some());
+        }
+    }
+
+    /// The same for the status of an error: a blank value takes nothing from what was said.
+    #[test]
+    fn a_blank_value_does_not_wipe_out_what_came_before_it() {
+        for status in [200, 400, 403, 422, 500, 503] {
+            for blank in [r#""""#, r#"" ""#, "null"] {
+                for name in ["errCode", "errorCode"] {
+                    for body in [
+                        format!(r#"{{"{name}":"X","{name}":{blank}}}"#),
+                        format!(r#"{{"{name}":{blank},"{name}":"X"}}"#),
+                    ] {
+                        let e = api_error(status, &[], &body);
+                        assert_eq!(e.code(), Some("X"), "{status} {body}");
+                    }
+                }
+                for name in ["errorDescription", "errText"] {
+                    let body = format!(r#"{{"errCode":"C","{name}":"X","{name}":{blank}}}"#);
+                    let e = api_error(status, &[], &body);
+                    assert_eq!(e.description(), Some("X"), "{status} {body}");
+                }
+            }
+        }
+    }
+
+    /// A last value that is no text and no number is told by its field, as a single one is:
+    /// the code before it is not taken instead.
+    #[test]
+    fn a_repeated_code_whose_last_value_is_odd_is_no_code() {
+        for status in [200, 400, 500] {
+            for name in ["errCode", "errorCode"] {
+                for odd in ["true", r#"["SECRET"]"#, r#"{"iban":"SECRET"}"#] {
+                    let body = format!(r#"{{"{name}":"FIRST","{name}":{odd}}}"#);
+                    let single = api_error(status, &[], &format!(r#"{{"{name}":{odd}}}"#));
+                    let e = api_error(status, &[], &body);
+                    assert_eq!(e.code(), None, "{status} {body}");
+                    assert_eq!(e.to_string(), single.to_string(), "{status} {body}");
+                    let text = format!("{e} {e:?}");
+                    assert!(e.to_string().contains(name), "{text}");
+                    assert!(
+                        !text.contains("SECRET") && !text.contains("FIRST"),
+                        "{text}"
+                    );
+                }
+            }
         }
     }
 

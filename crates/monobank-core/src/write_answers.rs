@@ -289,6 +289,8 @@ impl Write {
                 let twice = before(&format!(r#""{field}":{value}"#));
                 case("a field twice", &twice, unread);
             }
+            let twice = [success(r#"{"errCode":"Y","errCode":"X"}"#)];
+            case("only an errCode, twice", &twice, refused);
             let twice = before(r#""zzUnread":1,"zzUnread":2"#);
             case("a field nobody reads, twice", &twice, (Done, PLAIN, 1));
             for (name, field) in [
@@ -305,6 +307,7 @@ impl Write {
                     (r#""X""#, r#""X""#, told),
                     (r#""""#, r#""X""#, told),
                     (r#""X""#, r#""""#, told),
+                    (r#""X""#, "true", told),
                     ("null", r#"" ""#, unread),
                 ] {
                     let twice = before(&format!(r#""{field}":{first},"{field}":{second}"#));

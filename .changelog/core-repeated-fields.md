@@ -8,5 +8,5 @@
   repeated field is given as before.
 - A repeated `errCode`, `errorCode` or `errorDescription` at the top of an answer is a refusal
   if any of its values is not blank, whatever their order, and a repeated field otherwise. A
-  repeated `errCode` in `invoice_status`, `sync_payment`, `payment_direct` and
+  repeated `errCode` beside the data of `invoice_status`, `sync_payment`, `payment_direct` and
   `wallet_payment` is always a repeated field.
