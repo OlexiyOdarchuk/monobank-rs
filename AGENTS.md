@@ -32,6 +32,7 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
 | `crates/monobank-laravel` | Laravel for Rust package: service provider, config from `MONOBANK_*`, client singletons, webhook routes and events. Own version line (follows `laravel-rust`) and `rust-version` (1.99); not in the `msrv` job. |
 | `crates/monobank` | Facade: re-exports the others behind features. Also holds `examples/`, the code of the guides. |
 | `site/` | The documentation site (Starlight; Ukrainian at the root, English under `en/`). `npm ci && npm run build` inside it. |
+| `site/animations/` | The animations of the docs and READMEs: scenes in `scenes/`, written by `node site/animations/build.mjs` into `assets/animations/` (SVG with CSS keyframes, one file per theme, no text in the frames; `--check` in the site's `prebuild`). Tests: `node --test site/animations/timeline.test.mjs`. |
 | `skills/monobank` | The Agent Skill. `node scripts/check-skill.mjs` checks it against the crates. |
 | `scripts/spec-drift.py` | Downloads monobank's specs into `specs/` (git-ignored) and checks their hashes. Tests: `python3 -m unittest scripts/test_spec_drift.py`. |
 | `scripts/laravel-watch.py` | Weekly CI job: opens one issue when `laravel-rust` has a new minor (monobank-laravel follows its minor). Without `--open-issue` it only reports. Tests: `python3 -m unittest scripts/test_laravel_watch.py`. |
