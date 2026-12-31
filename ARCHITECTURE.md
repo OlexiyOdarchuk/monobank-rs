@@ -1168,7 +1168,7 @@ a known error format) and `new-field` (a key the model does not have).
 
 - Plain `http://` base URLs only for loopback, unless `allow_insecure_base_url(true)`.
   Same for the corporate callback URL (`ensure_secure_url`). Base URLs with a user name,
-  password, query or fragment are refused.
+  password (empty ones too, `https://@host`), port 0, query or fragment are refused.
 - A URL the user gives must have `//` and a host right after the scheme in its own text
   (`ensure_explicit_host`, called before parsing): `https:/x`, `https:///x`, `https:x`
   and `https:\x` are `InvalidRequest`, unquoted. The parser would read `x` as the host,

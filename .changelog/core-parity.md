@@ -22,6 +22,7 @@
   `https` proxy on the builder, or add the host to `NO_PROXY`.
 - **Changed behaviour:** a base URL on this machine is called directly, past the
   environment's proxies, as in the Go SDK.
+- A base URL with port 0 or an empty user part (`https://@host`) is refused, as in the Go SDK.
 - `IntervalLimiter`: a call dropped while it waits gives its place up, so the calls behind it
   do not wait for it; the interval is counted from when a call really went; a call no longer
   walks over all keys.

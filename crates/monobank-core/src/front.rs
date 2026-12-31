@@ -413,10 +413,18 @@ pub(crate) fn parse_base_url(url: &str) -> Result<Url> {
     if parsed.host().is_none() {
         return Err(Error::invalid("the base URL has no host"));
     }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
+    // The text, up to the end of the host, and not what was parsed: the parser drops an
+    // empty user part (`https://@host`).
+    let authority = url
+        .split_once("//")
+        .and_then(|(_, rest)| rest.split(['/', '\\', '?', '#']).next());
+    if authority.is_some_and(|authority| authority.contains('@')) {
         return Err(Error::invalid(
             "the base URL must not contain a user name or password",
         ));
+    }
+    if parsed.port() == Some(0) {
+        return Err(Error::invalid("the base URL must not have port 0"));
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err(Error::invalid(
@@ -1055,6 +1063,40 @@ mod tests {
             StatusCode::BAD_REQUEST,
             Some(u64::MAX)
         ));
+    }
+
+    // As in the Go SDK. The parser drops an empty user part, so the text is looked at.
+    #[test]
+    fn a_base_url_with_a_user_part_or_port_0_is_refused_unquoted() {
+        for url in [
+            "https://@secret-host",
+            "https://:@secret-host",
+            "https://:@secret-host:8443/api",
+            "https://user@secret-host",
+            "https://user:pw@secret-host",
+            "https://secret-host:0",
+            "https://secret-host:0/api",
+            "http://127.0.0.1:0",
+        ] {
+            let error = parse_base_url(url).unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{url}: {error:?}"
+            );
+            assert!(
+                !format!("{error} {error:?}").contains("secret-host"),
+                "{error}"
+            );
+        }
+        for url in [
+            "https://api.example",
+            "https://api.example:8443/v1",
+            "http://LOCALHOST:9000",
+            // Not a user part: the host ends before it.
+            "https://api.example/@v1",
+        ] {
+            assert!(parse_base_url(url).is_ok(), "{url}");
+        }
     }
 
     #[test]
