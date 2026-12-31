@@ -123,7 +123,7 @@ pub(crate) fn require_id(value: &str, what: &'static str) -> Result<()> {
 /// Messages never quote the URL past its origin.
 ///
 /// Without `std` there is no URL parser (url does not build for every chip): only a plain
-/// ASCII host passes, and the bank checks the rest.
+/// ASCII host and a possible port pass, and the bank checks the rest.
 pub(crate) fn check_callback_url(url: &str) -> Result<()> {
     const WHAT: &str = "the result callback URL (result_callback)";
     #[cfg(feature = "std")]
@@ -138,11 +138,16 @@ pub(crate) fn check_callback_url(url: &str) -> Result<()> {
     Url::parse(url).map_err(|_| invalid())?;
     let (scheme, rest) = url.split_once("://").ok_or_else(invalid)?;
     let authority = rest.split(['/', '?']).next().unwrap_or_default();
-    let host = match authority.split_once(']') {
-        Some((v6, _)) => v6.trim_start_matches('['),
-        None => authority.split(':').next().unwrap_or_default(),
+    let (host, port) = match authority.split_once(']') {
+        Some((v6, port)) => (v6.trim_start_matches('['), port),
+        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
     };
-    if host.is_empty() || (cfg!(not(feature = "std")) && !authority.is_ascii()) {
+    // The parser refuses such a port too; without `std` this is the only check of it.
+    let odd_port = match port.strip_prefix(':') {
+        Some(digits) => !digits.is_empty() && digits.parse::<u16>().is_err(),
+        None => !port.is_empty(),
+    };
+    if host.is_empty() || odd_port || (cfg!(not(feature = "std")) && !authority.is_ascii()) {
         return Err(invalid().into());
     }
     if scheme.eq_ignore_ascii_case("https") {
