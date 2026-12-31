@@ -247,7 +247,7 @@ async fn an_error_status_is_the_same_error() {
 async fn a_report_past_8_mib() {
     let (server, _) = setup().await;
     let body = format!(
-        r#"{{"orders":[{{"order_id":"a"}}]{}}}"#,
+        r#"{{"orders":[{{"order_id":"a","total_sum":1}}]{}}}"#,
         " ".repeat(9 << 20)
     );
     mount(&server, "/api/store/report", 200, &body).await;

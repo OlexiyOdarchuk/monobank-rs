@@ -1,9 +1,14 @@
 //! Identifiers and personal data more than one group of calls uses.
 
+use alloc::collections::BTreeMap;
 use core::fmt;
 
 use monobank_core::__private::is_probing;
-use monobank_core::{Error, InvalidRequest, Result, id_type};
+use monobank_core::{
+    Answer, ApiRequest, Call, Error, InvalidRequest, Result, StatusCode, decode_json, id_type,
+    read_json,
+};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 #[cfg(feature = "std")]
@@ -436,6 +441,52 @@ fn scalar<'de, D: Deserializer<'de>>(
                 .starts_with(|c: char| c == '"' || c == '-' || c.is_ascii_digit())
         })
         .and_then(|raw| scalar_text(&raw).ok()))
+}
+
+/// A text a callback or an answer can do without: `None` for one that is missing or no text,
+/// so that it does not cost the state it stands beside.
+pub(crate) fn only_text<'de, D, T>(deserializer: D) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    if is_probing() {
+        return Option::<T>::deserialize(deserializer);
+    }
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value
+        .filter(serde_json::Value::is_string)
+        .and_then(|text| T::deserialize(text).ok()))
+}
+
+/// A call whose answer `T` has rows of money, each an `R`, in the list `field`: the decode
+/// error of a row that cannot be read names its number.
+pub(crate) fn with_rows<T, R>(request: ApiRequest, field: &'static str) -> Call<T>
+where
+    T: DeserializeOwned + 'static,
+    R: DeserializeOwned,
+{
+    let (method, route) = (*request.method(), request.route());
+    Call::new(request, move |answer: &Answer<'_>| {
+        decode_json::<T>(method, route, answer).map_err(|error| match error {
+            Error::Decode(error) => Error::Decode(match odd_row::<R>(field, answer.body()) {
+                Some(number) => error.with_item(number),
+                None => error,
+            }),
+            other => other,
+        })
+    })
+    .with_model_on::<T>(StatusCode::OK)
+}
+
+/// The number, from 1, of the first row of the list `field` that is no `R`.
+fn odd_row<R: DeserializeOwned>(field: &str, body: &[u8]) -> Option<usize> {
+    let mut answer: BTreeMap<String, Box<RawValue>> = read_json(body).ok()?;
+    let rows: Vec<Box<RawValue>> = serde_json::from_str(answer.remove(field)?.get()).ok()?;
+    let odd = rows
+        .iter()
+        .position(|row| read_json::<R>(row.get().as_bytes()).is_err())?;
+    Some(odd + 1)
 }
 
 /// An id or a state of an answer, which is no use empty or blank: a decode error then,

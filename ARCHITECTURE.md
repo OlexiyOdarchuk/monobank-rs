@@ -2419,8 +2419,13 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   error (#446): order ids, states and a return's status, not blank (also in a callback:
   400); `orders` in the daily report (up to 32 MiB) and an id in each row; at least one
   field of an order in `data` and `info`; in the answers of confirm and reject the id of the
-  order asked about. In the report sums and ids are strict; any other field that cannot be
-  read is `None`, a number in a string or the reverse is read. A return whose status is not
+  order asked about. In the report sums and ids are strict, and a row needs at least one
+  of its three sums; the decode error names the number of the row (so does one of
+  `reverse_list`). Any other field that cannot be
+  read is `None`, a number in a string or the reverse is read. An `order_sub_state` or a
+  `message` that is no text is `None`, so it does not refuse a callback. A guarantee letter
+  without any field of one is a decode error, and a document whose signed fields are all
+  blank is passed over in `signed_string`. A return whose status is not
   exactly `OK` is an `ApiError` with status 200 and that status as its `code` (unless the
   bank sent a code), with the note that it may have been accepted. A decode error of create, QR cart, confirm,
   reject and return says the action may have been done, and so does their `ApiError` for
@@ -2469,7 +2474,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   which may have reached the bank is success (`gone_if_repeated`; the maintainer,
   2026-12-30). Each create, revoke and
   cancel is marked with core's `changes_state` and a note of its own, so an error that
-  leaves the outcome open says what to check; so is the desk's application. A link the SDK
+  leaves the outcome open says what to check; so is the desk's application. Its `approved` without a certificate is a decode error. A link the SDK
   does not need (`startAuthorisation`, an authorisation's `scaStatus`) is `None` when it
   cannot be read, so it does not fail a create; `scaRedirect` stays strict, as without it the
   customer cannot confirm. A decode error of `create_payment` and of a started authorisation

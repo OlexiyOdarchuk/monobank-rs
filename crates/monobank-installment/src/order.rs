@@ -56,8 +56,8 @@ use crate::client::Client;
 use crate::LinkClient as Client;
 use crate::common::{
     BankTime, Iban, MaskedCard, OrderId, Phone, Redacted, StoreOrderId, StoreReturnId, UrlOrigin,
-    check_callback_url, lenient_civil_time, lenient_date, not_blank, null_as_default, redact_opt,
-    require_id,
+    check_callback_url, lenient_civil_time, lenient_date, not_blank, null_as_default, only_text,
+    redact_opt, require_id, with_rows,
 };
 use crate::money::{uah, uah_option};
 use crate::prelude::*;
@@ -164,11 +164,19 @@ pub struct OrderStateInfo {
     /// The overall state (`state`).
     #[serde(deserialize_with = "not_blank")]
     pub state: OrderState,
-    /// The detailed state (`order_sub_state`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The detailed state (`order_sub_state`); `None` for a value that is no text.
+    #[serde(
+        default,
+        deserialize_with = "only_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub order_sub_state: Option<OrderSubState>,
-    /// More about the state, for people (`message`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// More about the state, for people (`message`); `None` for a value that is no text.
+    #[serde(
+        default,
+        deserialize_with = "only_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub message: Option<String>,
 }
 
@@ -845,7 +853,7 @@ impl<'de> Deserialize<'de> for Answered {
 /// A call that only reads [`OrderDetails`].
 fn details(route: &'static str, order: &OrderId) -> Result<Call<OrderDetails>> {
     let request = read_only(by_order(route, order)?);
-    Ok(Call::json(request)
+    Ok(with_rows::<Answered, Reversal>(request, "reverse_list")
         .with_decode_note(
             "no details of the order could be read from the answer (one without any \
              field of an order is refused)",
@@ -1161,7 +1169,8 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
     /// - [`Error::Decode`](crate::Error::Decode): also an answer without any field of
-    ///   the order.
+    ///   the order, and a return without a readable sum, whose number in the list the text
+    ///   names.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/order/data")]

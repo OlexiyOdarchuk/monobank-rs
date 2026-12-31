@@ -79,9 +79,9 @@ fn a_report_without_orders_or_an_order_id_is_not_an_empty_day() {
         "{}",
         r#"{"orders":null}"#,
         r#"{"orders":[{}]}"#,
-        r#"{"orders":[{"order_id":""}]}"#,
-        r#"{"orders":[{"order_id":"a"},{"order_id":"  "}]}"#,
-        r#"{"orders":[{"order_id":null}]}"#,
+        r#"{"orders":[{"order_id":"","total_sum":1}]}"#,
+        r#"{"orders":[{"order_id":"a","total_sum":1},{"order_id":"  ","total_sum":1}]}"#,
+        r#"{"orders":[{"order_id":null,"total_sum":1}]}"#,
     ] {
         refused(finish(call(), 200, body.as_bytes()));
     }
@@ -263,7 +263,7 @@ fn an_unreadable_date_keeps_its_text() {
     }
 
     let report =
-        br#"{"orders":[{"order_id":"a","order_date":"2024-01-15","operation_timestamp":"soon"}]}"#;
+        br#"{"orders":[{"order_id":"a","total_sum":1,"order_date":"2024-01-15","operation_timestamp":"soon"}]}"#;
     let rows = finish(calls::daily_report(date(2024, 1, 15)).unwrap(), 200, report).unwrap();
     assert_eq!(
         rows[0].order_date.as_ref().unwrap().get(),
@@ -602,12 +602,12 @@ fn confirm_and_reject_refuse_an_answer_about_another_order() {
 #[test]
 fn an_odd_field_that_is_not_money_does_not_lose_the_report() {
     let day = |row: &str| {
-        let body = format!(r#"{{"orders":[{{"order_id":"a"}},{row}]}}"#);
+        let body = format!(r#"{{"orders":[{{"order_id":"a","total_sum":1}},{row}]}}"#);
         let call = calls::daily_report(date(2024, 1, 15)).unwrap();
         finish(call, 200, body.as_bytes())
     };
     let row = |fields: &str| {
-        let mut rows = day(&format!(r#"{{"order_id":"b",{fields}}}"#)).unwrap();
+        let mut rows = day(&format!(r#"{{"order_id":"b","total_sum":1,{fields}}}"#)).unwrap();
         assert_eq!(rows.len(), 2, "{fields}");
         rows.pop().unwrap()
     };
@@ -638,9 +638,9 @@ fn an_odd_field_that_is_not_money_does_not_lose_the_report() {
     // Sums and ids stay strict.
     for bad in [
         r#"{"order_id":"b","total_sum":"many"}"#,
-        r#"{"order_id":"b","transferred_sum":{}}"#,
-        r#"{"order_id":"b","commission":1.005}"#,
-        r#"{"order_id":5}"#,
+        r#"{"order_id":"b","total_sum":1,"transferred_sum":{}}"#,
+        r#"{"order_id":"b","total_sum":1,"commission":1.005}"#,
+        r#"{"order_id":5,"total_sum":1}"#,
     ] {
         refused(day(bad));
     }
@@ -726,4 +726,104 @@ fn a_lost_cancel_of_a_cart_says_what_to_check() {
         let text = banks(call(), status);
         assert!(!text.contains("may have"), "{status}: {text}");
     }
+}
+
+#[test]
+#[allow(deprecated, reason = "the deprecated call is tested too")]
+fn a_letter_without_any_known_field_is_refused() {
+    let request = GuaranteeLetterRequest::new(order_id());
+    let both = |body: &str| {
+        [
+            calls::guarantee_letter(&request),
+            calls::guarantee_letter_v1(&request),
+        ]
+        .map(|call| finish(call.unwrap(), 200, body.as_bytes()))
+    };
+    for body in [
+        "{}",
+        "null",
+        r#"{"data":{"header":{"request_id":"x"}}}"#,
+        r#"{"header":null,"expansion":null}"#,
+        r#"{"header":{},"expansion":{"customer":{"document":{}},"bank":{}}}"#,
+        r#"{"header":{"request_id":" "},"expansion":{"sign":""}}"#,
+    ] {
+        for result in both(body) {
+            refused(result);
+        }
+    }
+    for body in [
+        r#"{"header":{"request_id":"x"}}"#,
+        r#"{"expansion":{"bank":{"available_parts_count":3}}}"#,
+        r#"{"expansion":{"invoice":{"invoice_amount":0}}}"#,
+    ] {
+        for result in both(body) {
+            result.unwrap();
+        }
+    }
+}
+
+/// The docs' signed string has the series, number, issuer and date of the document the
+/// buyer has: a blank one beside it is none.
+#[test]
+fn a_blank_document_does_not_displace_the_filled_one() {
+    let card = r#""id_card":{"number":"1","issued":"2","date_of_issue":"3","registry_number":"4"}"#;
+    let signed = |documents: &str| {
+        let body = format!(r#"{{"expansion":{{"customer":{{"document":{{{documents}}}}}}}}}"#);
+        serde_json::from_str::<GuaranteeLetter>(&body)
+            .unwrap()
+            .signed_string()
+    };
+    for blank in [
+        "{}",
+        r#"{"number":"","series":""}"#,
+        r#"{"number":" ","issued":null}"#,
+    ] {
+        for name in ["passport", "residence_permit", "international_passport"] {
+            assert_eq!(signed(&format!(r#""{name}":{blank},{card}"#)), "4123");
+        }
+    }
+    // A filled passport still goes first.
+    let passport = r#""passport":{"number":"5","series":"6"}"#;
+    assert_eq!(signed(&format!("{passport},{card}")), "65");
+}
+
+/// A row of money without a readable sum fails the answer and is named by its number.
+#[test]
+#[allow(deprecated, reason = "the deprecated call is tested too")]
+fn a_row_without_a_readable_sum_is_named_by_its_number() {
+    let third = "item 3 of the list";
+    for bad in [
+        r#"{"order_id":"c"}"#,
+        r#"{"order_id":"c","total_sum":null,"transferred_sum":null,"commission":null}"#,
+        r#"{"order_id":"c","total_sum":""}"#,
+        r#"{"order_id":"c","total_sum":1,"commission":"many"}"#,
+        r#"{"order_id":"c","total_sum":[]}"#,
+    ] {
+        let body = format!(
+            r#"{{"orders":[{{"order_id":"a","total_sum":1}},{{"order_id":"b","commission":0}},{bad}]}}"#
+        );
+        let call = calls::daily_report(date(2024, 1, 15)).unwrap();
+        let text = refused(finish(call, 200, body.as_bytes()));
+        assert!(text.contains(third), "{bad}: {text}");
+        assert!(text.contains("no usable list of operations"), "{text}");
+    }
+    for bad in [
+        "{}",
+        r#"{"sum":null}"#,
+        r#"{"sum":""}"#,
+        r#"{"sum":"many"}"#,
+    ] {
+        let body = format!(r#"{{"total_sum":5,"reverse_list":[{{"sum":1}},{{"sum":2}},{bad}]}}"#);
+        for call in [
+            calls::order_data(&order_id()),
+            calls::order_info(&order_id()),
+        ] {
+            let text = refused(finish(call.unwrap(), 200, body.as_bytes()));
+            assert!(text.contains(third), "{bad}: {text}");
+        }
+    }
+    // The fault is not in a row.
+    let body = br#"{"total_sum":"many","reverse_list":[{"sum":1}]}"#;
+    let text = refused(finish(calls::order_data(&order_id()).unwrap(), 200, body));
+    assert!(!text.contains("item"), "{text}");
 }

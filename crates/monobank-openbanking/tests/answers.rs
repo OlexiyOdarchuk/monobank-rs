@@ -721,3 +721,29 @@ fn a_lost_application_says_what_to_check() {
         assert!(!text.contains("may have"), "{status}: {text}");
     }
 }
+
+#[test]
+fn an_approved_application_without_its_certificate_is_refused() {
+    let csr = Csr::from_base64("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0KTUlJQgotLS0tLUVORCBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0K").unwrap();
+    for rest in [
+        "",
+        r#","certificate":null"#,
+        r#","certificate":"""#,
+        r#","certificate":" ""#,
+    ] {
+        let body = format!(r#"{{"status":"approved"{rest}}}"#);
+        assert!(
+            matches!(
+                ok(calls::certificate_status(&csr), &body),
+                Err(Error::Decode(_))
+            ),
+            "{body}"
+        );
+        for other in ["pending", "rejected", "new"] {
+            let body = format!(r#"{{"status":"{other}"{rest}}}"#);
+            ok(calls::certificate_status(&csr), &body).unwrap();
+        }
+    }
+    let body = r#"{"status":"approved","certificate":"LS0t"}"#;
+    ok(calls::certificate_status(&csr), body).unwrap();
+}

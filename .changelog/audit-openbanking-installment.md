@@ -9,6 +9,11 @@
 - `confirm_order` and `reject_order` answered with the state of another order are
   `Error::Decode`, whose text says that the action may have been done.
 - **Breaking:** `monobank_installment::BankTime` is `#[non_exhaustive]`.
+- `daily_report` refuses a row without any of its sums, and `guarantee_letter` an answer
+  without any field of a letter: `Error::Decode`. So does `CertificateDesk::certificate_status`
+  for `approved` without a certificate.
+- The decode error of `daily_report`, `order_data` and `order_info` names the number of the
+  operation or return that cannot be read.
 - The errors of installment's `cancel_qr_cart` and Open Banking's `request_certificate` that
   leave the outcome open say what to check.
 
@@ -18,5 +23,8 @@
   form no longer fail `create_payment`, `create_consent` and the start of an authorisation.
   When the answer to `create_payment` or to the start of an authorisation still cannot be read,
   `DecodeError::id` names the id it had.
+- A signed installment callback whose `message` or `order_sub_state` is no text is read, with
+  that field `None`; it was refused with 400.
+- `GuaranteeLetter::signed_string` passes over a blank document beside a filled one.
 - Installment's daily report is read when a field that is neither a sum nor an id has an
   unexpected form (`"pay_parts":"10"`, a number as `invoice_number`).

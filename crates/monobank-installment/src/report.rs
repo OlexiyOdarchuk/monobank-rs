@@ -1,9 +1,9 @@
 //! The store's daily report of operations.
 
 use jiff::civil::{Date, DateTime};
-use monobank_core::{ApiRequest, Call};
+use monobank_core::ApiRequest;
 use monobank_types::Money;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[cfg(feature = "blocking")]
 use crate::blocking;
@@ -16,6 +16,7 @@ use crate::client::Client;
 use crate::LinkClient as Client;
 use crate::common::{
     BankTime, OrderId, lenient_civil_time, lenient_date, lenient_number, lenient_text, not_blank,
+    with_rows,
 };
 use crate::money::{Percent, uah_option};
 use crate::order::read_only;
@@ -29,7 +30,7 @@ const MAX_REPORT_BYTES: usize = 32 * 1024 * 1024;
 
 /// One operation of the daily report (`orders[]`).
 ///
-/// A sum or an id that cannot be read fails the report. Any other field that cannot be read
+/// A sum or an id that cannot be read, or a row with none of the three sums, fails the report. Any other field that cannot be read
 /// is `None` (a date keeps its text), so one odd field does not lose the day; a number in a
 /// string and a text sent as a number are read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,7 +104,22 @@ struct ReportBody {
 
 #[derive(Deserialize)]
 pub(crate) struct Report {
-    orders: Vec<ReportOrder>,
+    orders: Vec<Row>,
+}
+
+/// A row with at least one of its sums: without any, the report would leave the money of an
+/// operation out without a word.
+struct Row(ReportOrder);
+
+impl<'de> Deserialize<'de> for Row {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let row = ReportOrder::deserialize(deserializer)?;
+        if row.total_sum.is_some() || row.transferred_sum.is_some() || row.commission.is_some() {
+            Ok(Self(row))
+        } else {
+            Err(serde::de::Error::custom("an operation without a sum"))
+        }
+    }
 }
 
 monobank_core::endpoints! {
@@ -127,7 +143,8 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the credentials cannot
     ///   be sent; nothing sent.
     /// - [`Error::Decode`](crate::Error::Decode): also an answer without `orders`, or an
-    ///   operation without its `order_id` or with a sum that cannot be read; the list is then unusable, which does not
+    ///   operation without its `order_id` without any sum or with a sum
+    ///   that cannot be read (the text names the row's number); the list is then unusable, which does not
     ///   mean that the day had none. A day without operations is expected to come as
     ///   `"orders":[]`; the bank's real answer for such a day has not been seen.
     /// - [`Error::Transport`](crate::Error::Transport),
@@ -152,11 +169,11 @@ monobank_core::endpoints! {
     pub fn daily_report(&self, date: Date) -> Vec<ReportOrder> {
         let api = read_only(ApiRequest::post(REPORT).json(&ReportBody { date })?)
             .max_body(MAX_REPORT_BYTES);
-        Call::json(api)
+        with_rows::<Report, Row>(api, "orders")
             .with_decode_note(
                 "the answer has no usable list of operations, which does not mean that \
                  the day had none",
             )
-            .map(|report: Report| report.orders)
+            .map(|report| report.orders.into_iter().map(|Row(row)| row).collect())
     }
 }
