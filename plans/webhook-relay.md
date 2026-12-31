@@ -165,7 +165,8 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
 - The client address comes from the program, not guessed by the relay: the
   framework-free entry point takes it as an argument (see "Serving"). Behind a reverse
   proxy, `X-Forwarded-For` is read only when the direct peer is in a configured list of
-  trusted proxies, and then its right-most untrusted address is used.
+  trusted proxies, and then its right-most untrusted address is used. Each hop is read by
+  itself: bytes that are not text in an earlier one do not hide it.
 
 ### Relay keys
 
@@ -178,7 +179,10 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
   searched offline.
 - **Metadata:** `name` (free text for people; never logged), `scope` (a filter: the most
   this key may ever receive), `maxTargets` (default 1), `expiresAt` (optional),
-  `createdAt`, `lastUsedAt`.
+  `createdAt`, `lastUsedAt`. `expiresAt` is in the future and at most `253402207200`
+  (9999-12-30T22:00:00Z, the last second Rust's `jiff::Timestamp` holds; the same in Go).
+  `maxTargets` cannot be made less than the targets the key has, those held back
+  included: `400 BAD_REQUEST`, remove some first.
 - Issued, changed and revoked by the owner or admin, in code or over `/relay/v1/keys`.
   Revoking or expiring a key removes its targets and drops their queued deliveries.
 - **Hold, then release** (#352; agreed with go-monobank-sdk #475, decided by
@@ -213,7 +217,10 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
 
 ### Admin secret
 
-At least 32 characters and not in the relay-key form; `build()` refuses anything else.
+At least 32 characters and not in the relay-key form, of what the SDKs' clients send as a
+token: visible ASCII (a header also carries spaces and tabs inside), with no whitespace at
+either end. `build()` refuses anything else and never quotes it: no request could match such
+a secret. An empty one is no secret.
 
 ## Filters
 
@@ -357,7 +364,8 @@ Every error answer has the bank's shape, `{"errCode": "...", "errText": "..."}`:
 
 `403 FORBIDDEN` is also the answer when the target's owner is gone from the relay's
 options (a key revoked meanwhile, the admin secret or account check no longer set).
-A path with a broken `%`-escape is `400 BAD_REQUEST` in the bank's JSON shape.
+A path with a broken `%`-escape is `400 BAD_REQUEST` in the bank's JSON shape. In Go,
+`net/http` answers such a request itself, `400` as plain text, before the relay sees it.
 
 ### Bank-compatible endpoints (at the root of the API host)
 
@@ -496,7 +504,8 @@ the ones the first draft left open decided by recommendation while the owner was
   MiB in total over every mailbox by default (`max_pull_bytes`, at least the
   receiver's body limit), each distinct body counted once (bodies
   are shared with the push queues and between mailboxes). At the cap, the oldest events
-  of the largest mailbox (the most bytes of the bodies it holds) are dropped first, counted as the overflow drop is.
+  of the largest mailbox (the most bytes of the bodies it holds; of equal ones, the first
+  by key id) are dropped first, counted as the overflow drop is.
 - **Cursor and epoch.** The epoch is per mailbox: a new random one whenever a mailbox is
   created, so after a restart and after the 24 h removal alike. `seq` starts at 1 in each
   mailbox and has no gaps. A device sees that events may be lost by an epoch other than
@@ -591,7 +600,7 @@ the ones the first draft left open decided by recommendation while the owner was
 - A delivery whose event its target no longer gets when it is due (the filter or the
   key's scope changed) is dropped at that attempt and counted, so a filter widened again
   before it is due loses nothing (#439). The target gathers what was dropped, apart for
-  its own filter and for the key's permissions, and writes one `warn` for each reason (the
+  its own filter and for the key's scope, and writes one `warn` for each reason (the
   target's id, the reason, the number) at the end of an attempt when it has nothing left
   waiting or being sent, or when the longest retry pause plus one attempt (605 s) has
   passed since the first loss not logged yet. A pause, a removal, a revocation or expiry
@@ -600,7 +609,8 @@ the ones the first draft left open decided by recommendation while the owner was
 
 ### Hops and loops
 
-`X-Mono-Relay-Hops`: absent means 0; a relay sends the incoming value + 1. A malformed
+`X-Mono-Relay-Hops`: absent means 0; a relay sends the incoming value + 1. The value is
+one to nine decimal digits; anything else, or two values, is malformed. A malformed
 value, or one at or above the limit (4), means the event is processed locally and not
 relayed.
 
@@ -609,7 +619,14 @@ relayed.
 For targets registered over HTTP and adopted targets, and for their validation `GET`:
 
 - `https` only; no user info; port 443 or above 1024; the host a DNS name or an IP
-  literal in canonical form (`0x7f.1`, `2130706433` and the like are refused).
+  literal in canonical form (`0x7f.1`, `2130706433` and the like are refused). The host is
+  ASCII, an international name in its `xn--` form; that is checked before its letter case
+  is changed, since some other letters have ASCII ones as their lower case (U+212A, `k`).
+- Then, after the check that it is not the relay's own ingress, the URL must be written as
+  a parser reads it, the rule of the webhook URLs the SDKs send to the bank: no space or
+  control character, no backslash, no `%` without two hex digits, no `.` or `..` segment
+  in the path. Otherwise `400 BAD_REQUEST`. A stored target that breaks it is held back.
+  Static targets and the ingress URL are checked by it when the receiver is built.
 - The host is resolved on **every** connection (not only at registration) and every
   address must be globally reachable. Refused (IANA special-purpose registries,
   "Globally Reachable = False"): `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`,
@@ -733,7 +750,8 @@ It always fetches the bank's key from `api.monobank.ua`.
   http::Response<Bytes>`. It answers the `/relay/v1` endpoints (and, once they are
   built, the bank-compatible ones); events still go to the receiver's ingress handler.
   The caller reads at most 64 KiB + 1 byte of the body: a longer one is `400
-  BAD_REQUEST`.
+  BAD_REQUEST`. The ready routes check the credential and the route first, then read the
+  body, with that limit and the receiver's `body_timeout`.
 - With the `axum` feature, `receiver.relay_api_router()` serves the API (Rust: a router
   of its own, next to `into_router()` for the ingress, since the two are usually on
   different URLs), taking the client address from `ConnectInfo`; `trusted_proxies([..])`
@@ -743,7 +761,8 @@ It always fetches the bank's key from `api.monobank.ua`.
   (before anything else, also while stopping); `503 SHUTTING_DOWN`; no such route
   `404` (also an empty key id, an id with `/`, a trailing slash); a method the route
   does not take `405 METHOD_NOT_ALLOWED` with `Allow` (before credentials; `HEAD` and
-  `OPTIONS` too); `info`; then the credential, the rights, and only then the body.
+  `OPTIONS` too); `info`; then the credential, the rights, and only then the body
+  (read only where the endpoint takes one).
 
 ## Storage
 
@@ -754,7 +773,8 @@ It always fetches the bank's key from `api.monobank.ua`.
   "sha256", "name", "scope", "maxTargets", "expiresAt", "createdAt", "lastUsedAt"}]}`.
   Loading removes the temp files a crash left, sets the mode back to `0600`, refuses an
   unknown field or a file it cannot read (the relay does not start), and drops expired
-  keys. There is no store interface (as in Go): one relay is one process, and a shared
+  keys. A negative `expiresAt` is an error; zero is a time long past; one above the
+  maximum, which older versions took, is read as the maximum. There is no store interface (as in Go): one relay is one process, and a shared
   store is not planned.
 - Key changes are one at a time: an issue or an update writes the file first and only
   then takes effect; a revocation takes effect at once, and the key comes back if the
@@ -847,7 +867,10 @@ bodies, tokens, keys, key names or client addresses.
 - Delivery: schedule (paused clock), 4 in flight, 408/429/5xx retried, `2xx` done,
   queue bound, hops, removal after 24 h, `max_event_age`, no re-relay after a handler
   failure.
-- Cross-language: a Go relay feeding a Rust receiver and the other way round.
+- Cross-language: a Go relay feeding a Rust receiver and the other way round, by recorded
+  files (`crates/monobank-personal/tests/data/relay-interop`, a copy of go-monobank-sdk's
+  `webhook/relay/testdata/interop` with ours in `rust/`): a state file, deliveries and a
+  pulled event of each SDK, read by the tests of the other.
 
 ## Rust API sketch
 

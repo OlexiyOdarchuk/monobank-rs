@@ -169,7 +169,9 @@ host, with its key in `X-Token`, sets its webhook, reads it back from `client-in
 clears it with `""`. The account's token has one webhook, a key as many as its
 `max_targets`. Before a URL is taken, the relay sends it a `GET`, which must answer `200`
 within 5 seconds. The URL must be `https` on port 443 or above 1024, and the host must
-have only public addresses; the relay checks them again on every connection.
+have only public addresses; the relay checks them again on every connection. Write an
+international host name in its `xn--` form; spaces, backslashes and `..` segments in the
+path are not taken.
 `allow_private_targets` lets the account and the admin register private addresses. A
 target that keeps failing for a day (`failure_ttl`) is removed. With `state_file`, the
 targets are kept across restarts. While a key's revocation or a target's removal is
@@ -208,7 +210,8 @@ All credentials come in `X-Token`, as with the bank:
 
 - **a relay key** (`mrk_…`) for one program, limited by its scope. The relay keeps only
   its SHA-256, in memory or in `state_file` (mode `0600`, written atomically);
-- **the admin secret**, for you: at least 32 characters, it manages keys without the bank
+- **the admin secret**, for you: at least 32 visible ASCII characters, with no space or
+  line break at either end, or `build()` refuses it; it manages keys without the bank
   token and keeps working when the bank is down;
 - **the account's own token**, with `account_token_check`: the relay asks the bank
   whose token it is, about new tokens at most once per 5 s, and remembers an accepted
