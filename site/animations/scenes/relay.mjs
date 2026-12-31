@@ -97,7 +97,7 @@ export default function relay(cast = CASTS.rust) {
 
   // ---- The bank throws one event; the signature holds.
   let t = bk.send(READY, 0, ev, top, 74, 0.65); // 2.45
-  sdk.look.to(t - 0.8, t - 0.5, { x: -22, y: -10 }).to(t - 0.1, t + 0.1, { x: 0, y: -18 });
+  sdk.look.to(t - 0.8, t - 0.5, { x: -22, y: -10 }).to(t - 0.1, t + 0.1, sdk.held(18));
   sdk.receive(t);
   ev.to(t, t + 0.1, { y: top[1] + 14 }, 'out').to(t + 0.1, t + 0.42, { y: top[1] }, 'back');
   sdk.blink(t + 0.35);

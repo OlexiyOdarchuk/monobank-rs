@@ -21,7 +21,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GRIP, holding } from './arms.mjs';
+import { GRIP, PAWS, SHOULDERS, holding } from './arms.mjs';
 import { LEG, STAND, body, legs } from './legs.mjs';
 import { Track } from './timeline.mjs';
 import { MONO_WORD } from './word.mjs';
@@ -211,6 +211,13 @@ export const glass = (r = 21) => `<path d="M${r1(r * 0.72)} ${r1(r * 0.72)}l${r1
 // At less than half of its size, whole numbers draw the same shape.
 const whole = (markup, k) => (k > 0.45 ? markup : markup.replace(/-?\d*\.\d+/g, (n) => String(Math.round(Number(n)))));
 
+/** Where each character's arms turn, where they hold (the gap of a claw, a paw), and the point
+ *  he stands on, or would without legs: all in his drawing, left before right. */
+export const HANDS = {
+  ferris: { joints: [[283, 500], [917, 500]], tips: [[78, 276], [1125, 272]], at: [600, 700] },
+  gopher: { joints: SHOULDERS, tips: PAWS, at: [300, 470] },
+};
+
 /** How far Ferris turns his claws up to hold an envelope, as the courier holds the card. */
 export const HOLD = 58;
 
@@ -224,6 +231,10 @@ export const CASTS = {
   rust: { sdk: 'ferris', you: 'gopher' },
   go: { sdk: 'gopher', you: 'ferris' },
 };
+
+/** A line in the SDK's colour: Ferris's orange, and the blue of Go, as dark as a line needs
+ *  on a white page and as light as it needs on a black one. */
+export const COLOR = { ferris: '#F74C00', gopher: '#0A8FB3' };
 
 /** How wide Ferris is as your code. */
 const CRAB = 210;
@@ -428,12 +439,14 @@ export class Scene {
   ferris(x, y, w, { up = 0 } = {}) {
     const k = w / 1200;
     const size = 1 + (up / HOLD) * 0.15;
-    const clawL = this.#joint(283, 500, CLAW_L, { r: up, s: size });
-    const clawR = this.#joint(917, 500, CLAW_R, { r: -up, s: size });
+    const [left, right] = HANDS.ferris.joints;
+    const clawL = this.#joint(...left, CLAW_L, { r: up, s: size });
+    const clawR = this.#joint(...right, CLAW_R, { r: -up, s: size });
     const eyes = this.#joint(610, 450, EYE_R + GLINT_R + EYE_L + GLINT_L);
     const face = this.part({}, eyes.svg + MOUTH);
     const f = this.#character(x, y, k, 600, 700, UNDER + SHELL + face.svg, clawL.svg + clawR.svg);
     return Object.assign(f, {
+      hands: HANDS.ferris, arms: [clawL, clawR], x, y, k,
       clawL, clawR, face, eyes,
       /** The middle of an envelope that he holds over his head, his claws turned by HOLD. */
       top: [x, r1(y - 585 * k)],
@@ -462,8 +475,8 @@ export class Scene {
    */
   gopher(x, y, w, rest, { holds = false } = {}) {
     const k = w / 600;
-    const armL = this.#joint(200, 280, GOPHER.armL);
-    const armR = this.#joint(404, 284, GOPHER.armR);
+    const armL = this.#joint(...SHOULDERS[0], GOPHER.armL);
+    const armR = this.#joint(...SHOULDERS[1], GOPHER.armR);
     const look = this.part({}, GOPHER.pupils);
     const shadow = this.part({}, `<ellipse rx="${r1(67 * k)}" ry="${r1(8 * k)}" fill="var(--shadow)" fill-opacity="var(--shadow-opacity)"/>`);
     // The pupils go over the eyes, under nothing else: the end of the body will do.
@@ -488,6 +501,7 @@ export class Scene {
     });
     return Object.assign(g, {
       armL, armR, look, lids, shadow, feet, shins, x, y, k,
+      hands: HANDS.gopher, arms: [armL, armR],
       /** The middle of his left paw, in the drawing. */
       grip: [152, 246],
       /** A jump that is over the floor from `t` to `t` + 0.5. */
@@ -515,6 +529,7 @@ export class Scene {
    *   raise(t0, t1, half) he takes up a thing that nobody sent
    *   pass(t)             he throws it: it leaves at `t` + 0.3
    *   look                where he looks, in units of Ferris's face (up to about 26)
+   *   held(n)             where he looks at what he holds: Ferris up, the gopher down
    *   refuse(t)           he shakes his head, for 0.7 s
    *   line                where a line begins on which he sends things away: over the letter
    *                       that Ferris holds, over the gopher's right paw
@@ -530,6 +545,7 @@ export class Scene {
       const { receive } = f;
       return Object.assign(f, {
         look: f.face,
+        held: (n) => ({ x: 0, y: -n }),
         shadowSvg: '',
         line: [x, Math.round(f.top[1] - 36)],
         hold: (lift = 0) => [f.top[0], f.top[1] - lift],
@@ -553,7 +569,8 @@ export class Scene {
     return Object.assign(g, {
       top,
       look: scaled(look, 1 / 3),
-      line: [r1(x + 158 * k), r1(y - 290 * k)],
+      held: (n) => ({ x: 0, y: 12 + n / 2 }),
+      line: [r1(x + 182 * k), r1(y - 300 * k)],
       hold: () => top,
       receive(t, half = 44) {
         grasp(t - 0.5, t - 0.06, half);
@@ -563,7 +580,7 @@ export class Scene {
       pass(t) {
         g.root.throw(t);
         // On over the top, the way the thing flies, until the circle is full.
-        [armL, armR].forEach((arm, i) => arm.to(t + 0.24, t + 0.6, { r: i ? 360 : -360, s: 1 }, 'out').set(t + 0.62, { r: 0 }));
+        [armL, armR].forEach((arm, i) => arm.to(t + 0.29, t + 0.62, { r: i ? 360 : -360, s: 1 }, 'out').set(t + 0.64, { r: 0 }));
       },
       refuse(t) {
         look.to(t, t + 0.15, { x: -9, y: -1 }).to(t + 0.15, t + 0.35, { x: 9 }).to(t + 0.35, t + 0.55, { x: -9 }).to(t + 0.55, t + 0.7, { x: 0 });
@@ -586,9 +603,11 @@ export class Scene {
    *   armR, armL  the arms; look, where he looks: in the measure of the gopher
    *   hop(t)      over the floor from `t` to `t` + 0.5
    *   overhead    where a sign over his head stands
+   *   spot        the place on the floor beside him for a slip that he puts down
+   *   clear       how much higher he holds another one, so that both are seen
    */
   you(cast, x, y, w) {
-    if (cast.you === 'gopher') return Object.assign(this.gopher(x, y, w), { overhead: [x + 6, y - 250] });
+    if (cast.you === 'gopher') return Object.assign(this.gopher(x, y, w), { overhead: [x + 6, y - 250], spot: x + 118, clear: 26 });
     // He is wide and low: this is the room there is beside the others.
     const k = CRAB / 1200;
     const f = this.ferris(x, y, CRAB);
@@ -600,9 +619,11 @@ export class Scene {
       look: scaled(f.face, 3),
       armL: scaled(f.clawL, 0.5),
       armR: scaled(f.clawR, 0.5),
-      paw: [r1(x + gap[0] - 14), r1(y - gap[1] - 14)],
+      paw: [r1(x + gap[0] - 6), r1(y - gap[1] - 16)],
       pawL: [r1(x - gap[0] + 14), r1(y - gap[1] - 14)],
       overhead: [x, r1(y - 610 * k - 60)],
+      spot: x + 168,
+      clear: 10,
       hop(t, height = 18) {
         const h = height * 0.7;
         root.to(t - 0.2, t - 0.06, { sy: 0.88, sx: 1.04 }).to(t - 0.06, t + 0.02, { sy: 1.05, sx: 0.98 }, 'in');

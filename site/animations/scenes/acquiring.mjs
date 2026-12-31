@@ -113,7 +113,7 @@ export default function acquiring(cast = CASTS.rust) {
   // ---- 4: the bank tells the shop: first the seal, then the gopher, then the answer.
   step(3, t + 1.6);
   t = way.arrive(1, ev, t + 1.6);
-  sdk.look.to(t - 0.5, t - 0.2, { x: 0, y: -14 });
+  sdk.look.to(t - 0.5, t - 0.2, sdk.held(14));
   sdk.blink(t + 0.35);
   checked.to(t + 0.6, t + 0.9, { o: 1, s: 1 }, 'back');
   t = way.handOn(ev, t + 1.3);

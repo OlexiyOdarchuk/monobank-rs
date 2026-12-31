@@ -89,7 +89,7 @@ export default function laravel(cast = CASTS.rust) {
   t += 1.3;
   sdk.receive(t);
   door.to(t + 0.05, t + 0.35, { y: 0 }, 'in');
-  sdk.look.to(t, t + 0.2, { x: 0, y: -14 });
+  sdk.look.to(t, t + 0.2, sdk.held(14));
   ev.to(t, t + 0.1, { y: sdk.top[1] + 12 }, 'out').to(t + 0.1, t + 0.42, { y: sdk.top[1] }, 'back');
   // The seal.
   sdk.blink(t + 0.25);

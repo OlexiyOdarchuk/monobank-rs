@@ -33,13 +33,13 @@ export default function lostAnswer(cast = CASTS.rust) {
   const sdk = s.sdk(cast, 404, FLOOR, 250);
   const you = s.you(cast, 118, FLOOR, 238);
   const way = s.way({ you, sdk, bk, bankX: BANK });
-  const down = { x: 236, y: FLOOR - 43, r: 0 };
+  const down = { x: you.spot, y: FLOOR - 43, r: 0 };
   s.add(you.shadowSvg, sdk.shadowSvg, sdk.back, you.back);
   const first = s.part({ x: way.hand[0], y: way.hand[1], o: 0 }, order());
   const spare = s.part({ x: 30, y: -38 }, no(17));
   const second = s.part(down, order() + spare.svg);
   const ask = s.part({ x: way.hand[0], y: way.hand[1], o: 0 }, glass(24));
-  const got = [way.hand[0], way.hand[1] - 26];
+  const got = [way.hand[0], way.hand[1] - you.clear];
   const told = s.part({ x: got[0], y: got[1] }, record());
   s.add(first, second, told, ask, sdk.front, you.front, bk.back);
   const paid = s.mover({ x: PAYEE - 30, y: FLOOR - 48 }, coin(24));
@@ -49,7 +49,7 @@ export default function lostAnswer(cast = CASTS.rust) {
 
   const answer = s.mover({ x: bk.roof[0], y: bk.roof[1], o: 0 }, ok(20));
   const loss = s.loss(...BREAK, 20);
-  const doubt = s.part({ x: sdk.top[0], y: sdk.top[1] - 2, o: 0, s: 0.4 }, unknown(32));
+  const doubt = s.part({ x: sdk.hold(2)[0], y: sdk.hold(2)[1], o: 0, s: 0.4 }, unknown(32));
   sdk.carry(doubt);
   const wrong = s.mover({ x: PAYEE + 62, y: FLOOR - 82, o: 0, s: 0.4 }, no(17));
   const good = s.mover({ x: PAYEE + 70, y: FLOOR - 136 }, ok());
@@ -75,7 +75,7 @@ export default function lostAnswer(cast = CASTS.rust) {
 
   // ---- Ferris does not know, and says so to the gopher.
   t += 1.5;
-  sdk.look.to(t - 0.2, t, { x: 0, y: -10 });
+  sdk.look.to(t - 0.2, t, sdk.held(10));
   sdk.raise(t - 0.1, t + 0.25, 32);
   doubt.to(t, t + 0.3, { o: 1, s: 1 }, 'back');
   sdk.pass(t + 0.7);
@@ -96,7 +96,7 @@ export default function lostAnswer(cast = CASTS.rust) {
   // ---- He asks what became of the first one, over Ferris as everything.
   t += 3.3;
   you.look.to(t - 0.3, t, { x: 8, y: -4 });
-  sdk.look.to(t, t + 0.3, { x: 0, y: -8 });
+  sdk.look.to(t, t + 0.3, sdk.held(8));
   t = way.call(ask, t, 24);
   t = way.answer(2, told, t, 32, got);
 
@@ -107,6 +107,6 @@ export default function lostAnswer(cast = CASTS.rust) {
   sdk.look.to(t + 0.2, t + 0.5, { x: 0, y: 0 });
   you.look.to(t + 0.2, t + 0.5, { x: 0, y: 0 });
   sdk.blink(t + 1.4);
-  s.cast = { you, sdk, second, down, ask, twice, doubt, over: sdk.top, calls: [first, ask], answers: [told] };
+  s.cast = { you, sdk, hand: way.hand, got, second, down, ask, twice, doubt, over: sdk.top, calls: [first, ask], answers: [told] };
   return s;
 }

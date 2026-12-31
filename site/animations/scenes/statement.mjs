@@ -8,7 +8,7 @@
 // The gopher asks once, for the whole period; the calls are Ferris's, and the gopher gets
 // one pile. The still is the outcome:
 // the whole band read, five calls for four windows.
-import { CASTS, READY, Scene, at, bare, dial, floor, hand, ln, slip } from '../lib.mjs';
+import { CASTS, COLOR, READY, Scene, at, bare, dial, floor, hand, ln, slip } from '../lib.mjs';
 
 const FLOOR = 510;
 const LEFT = 76;
@@ -53,9 +53,9 @@ export default function statement(cast = CASTS.rust) {
   let ticks = '';
   for (let w = 0; w <= 4; w++) ticks += `M${LEFT + w * WINDOW} ${BASE}v14`;
   s.add(`<path d="M${LEFT} ${BASE}H${LEFT + 4 * WINDOW}${ticks}" ${bare({ 'stroke-width': 4 })}/>`);
-  // The frame of a call: two sides that move, in Ferris's orange.
+  // The frame of a call: two sides that move, in the SDK's colour.
   const X = (w, d) => LEFT + w * WINDOW + d * STEP;
-  const side = (way) => `<path d="M${way * 14}-52H0V52H${way * 14}" fill="none" stroke="#F74C00" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>`;
+  const side = (way) => `<path d="M${way * 14}-52H0V52H${way * 14}" fill="none" stroke="${COLOR[cast.sdk]}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>`;
   const from = s.mover({ x: X(0, 0), y: BASE - 48 }, side(1));
   const to = s.mover({ x: X(0, DAYS), y: BASE - 48 }, side(-1));
 
@@ -114,7 +114,7 @@ export default function statement(cast = CASTS.rust) {
     read[i].to(c, c + 0.35, { o: 1 });
     // A full page is worth a look.
     if (call.rows === 8) {
-      sdk.look.to(c + 0.15, c + 0.4, { x: 0, y: -24 }).to(c + 1.0, c + 1.3, { x: 0, y: 0 });
+      sdk.look.to(c + 0.15, c + 0.4, sdk.held(24)).to(c + 1.0, c + 1.3, { x: 0, y: 0 });
       sdk.blink(c + 0.6);
       c += 0.75;
     }

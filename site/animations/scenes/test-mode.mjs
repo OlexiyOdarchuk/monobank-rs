@@ -59,7 +59,7 @@ export default function testMode(cast = CASTS.rust) {
   s.clear(reasons, { y: -80 });
 
   const give = (p, t) => {
-    sdk.look.to(t, t + 0.3, { x: -24, y: -6 }).to(t + 0.9, t + 1.1, { x: 0, y: -16 });
+    sdk.look.to(t, t + 0.3, { x: -24, y: -6 }).to(t + 0.9, t + 1.1, sdk.held(16));
     return way.give(p, t, 32);
   };
 
