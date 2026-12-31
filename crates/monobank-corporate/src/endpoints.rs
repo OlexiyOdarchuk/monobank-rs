@@ -23,6 +23,7 @@ use crate::company::{
     RegistrationStatus, Settings, StatusOnly,
 };
 use crate::errors::is_pending;
+use crate::grants::{GrantsAnswer, GrantsShape};
 use crate::key::CorporateKey;
 use crate::prelude::*;
 use crate::signature::{SignatureCreated, SignatureRequest, SignatureRequestId, SignatureStatus};
@@ -112,8 +113,10 @@ monobank_core::endpoints! {
     ///
     /// `GET /personal/corp/grants`.
     /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1grants/get).
-    /// Omit the cursor on the first call, then pass the previous page's
-    /// `next_cursor` until it is `None`. The default limit is 100.
+    /// One page. For all of them use the clients' `grants_stream` (blocking:
+    /// `grants_iter`), which also stops if the bank repeats a cursor; by hand, omit the
+    /// cursor on the first call, then pass the previous page's `next_cursor` until it
+    /// is `None`. The default limit is 100.
     ///
     /// The bank allows 10 requests a minute per key (`X-Key-Id`) and counts invalid
     /// ones too. Repeated after a temporary failure; each repeat counts towards the 10.
@@ -123,18 +126,13 @@ monobank_core::endpoints! {
     ///
     /// - [`Error::InvalidRequest`] for a limit outside 1..=100 or a blank cursor.
     /// - [`Error::Api`] for 400, 403, 404 or 429.
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::Decode`]: an answer without `grants`, or with a row that cannot be
+    ///   read; the error names the row's number, and the walk gives the other rows.
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/corp/grants")]
     pub fn grants(&self, limit: Option<u8>, cursor: Option<&GrantCursor>) -> GrantsPage {
-        if limit.is_some_and(|n| !(1..=100).contains(&n)) {
-            return Err(invalid("grant limit must be between 1 and 100"));
-        }
-        if let Some(value) = cursor {
-            non_empty(value.as_str(), "grant cursor")?;
-        }
-        ApiRequest::get(GRANTS)
-            .query_opt("limit", limit.map(|n| n.to_string()))
-            .query_opt("cursor", cursor.map(GrantCursor::as_str))
+        let request = grants_request(limit, cursor)?;
+        Call::new(request, read_grants_page).with_model_on::<GrantsShape>(StatusCode::OK)
     }
 
     /// Sets the company's webhook: where the bank POSTs every new transaction of every
@@ -149,7 +147,8 @@ monobank_core::endpoints! {
     /// ([`webhook`](crate::webhook#the-banks-test-post)). Receive the events with
     /// [`webhook::Receiver`](crate::webhook::Receiver). `url` must be `https` (plain
     /// `http` only to this machine), with a host, without user name, password or
-    /// fragment; a query is allowed. To remove the webhook, use
+    /// fragment; a query is allowed. It is sent as written, so spaces, line breaks,
+    /// backslashes and `https:host` are refused too. To remove the webhook, use
     /// [`delete_webhook`](Self::delete_webhook): an empty `url` is refused here. Like
     /// [`settings`](Self::settings), the call sends no `X-Request-Id`. Not repeated.
     ///
@@ -322,7 +321,9 @@ monobank_core::endpoints! {
     ///   people; 403 ([`KeyRefused`](crate::KeyRefused)).
     /// - [`Error::ResponseTooLarge`]: an answer past 64 KiB, a 401 too (it is read as
     ///   an expected status, to tell the pending one from the others).
-    /// - [`Error::Transport`], [`Error::Decode`].
+    /// - [`Error::Transport`], [`Error::Decode`]. A decode error, a blank
+    ///   `tokenRequestId` or `acceptUrl` included, may come after the bank made the
+    ///   request.
     #[doc(alias = "/personal/auth/request")]
     #[doc(alias = "X-Permissions")]
     #[doc(alias = "X-Callback")]
@@ -353,9 +354,11 @@ monobank_core::endpoints! {
     /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1auth~1request/get).
     ///
     /// HTTP 401 `X-Request-Id unauthorized` (and `Request is unauthorized yet`, the
-    /// text go-monobank-sdk documents from an earlier spec) is
-    /// [`AuthStatus::Pending`], not an error; every other 401 is an error, read with
-    /// [`AccessDenied`](crate::AccessDenied). The bank sends no notice when the client
+    /// text go-monobank-sdk documents from an earlier spec), whatever its case and its
+    /// outer or repeated spaces, is [`AuthStatus::Pending`], not an error; every other
+    /// 401 is an error, read with [`AccessDenied`](crate::AccessDenied). A 200 is an
+    /// object, `{}` for an access without an end; any other body is
+    /// [`Error::Decode`]. The bank sends no notice when the client
     /// declines: polling this is how you learn it. Repeated after a temporary failure.
     ///
     /// # Errors
@@ -394,6 +397,9 @@ monobank_core::endpoints! {
     /// - [`Error::Api`]: 401 when the access is not (or no longer) granted
     ///   ([`AccessDenied`](crate::AccessDenied)); 404 `Request not found`; 403
     ///   ([`KeyRefused`](crate::KeyRefused)).
+    /// - [`Error::MissingData`]: the answer is a monoID one (identity fields, and no
+    ///   `permissions`, name, accounts or jars): the access has permission `d` alone.
+    ///   Read it with [`mono_id`](crate::LinkClient::mono_id).
     /// - [`Error::InvalidRequest`]: `request_id` is empty or not a valid header.
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
     ///
@@ -402,7 +408,9 @@ monobank_core::endpoints! {
     #[doc(alias = "/personal/client-info")]
     #[doc(alias = "UserInfo")]
     pub fn client_info(&self, request_id: &RequestId) -> ClientInfo {
-        Call::<ClientInfo>::json(with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?)
+        let request = with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?;
+        Call::new(request, read_client_info)
+            .with_model_on::<ClientInfo>(StatusCode::OK)
             .with_known_fields(&NOT_IN_CLIENT_INFO)
     }
 
@@ -447,7 +455,9 @@ monobank_core::endpoints! {
     /// - [`Error::Api`]: 400 `invalid hashType`, `invalid document type`; 403
     ///   ([`KeyRefused`](crate::KeyRefused)). The spec names a `signingPermission` field
     ///   only in an example of a 400, without a schema, and the SDK does not send it.
-    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`]. A decode
+    ///   error, a blank `requestId` or `deeplink` included, may come after the bank made
+    ///   the request.
     #[doc(alias = "/personal/signature/create")]
     #[doc(alias = "KepSignRequest")]
     pub fn create_signature(&self, request: &SignatureRequest) -> SignatureCreated {
@@ -464,14 +474,15 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `request_id` is empty or blank; nothing is sent.
+    /// - [`Error::InvalidRequest`]: `request_id` is empty, or has spaces at its ends or
+    ///   control characters; nothing is sent.
     /// - [`Error::Api`]: 404 for an unknown request; 400; 403
     ///   ([`KeyRefused`](crate::KeyRefused)).
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/signature/status")]
     #[doc(alias = "KepSignStatus")]
     pub fn signature_status(&self, request_id: &SignatureRequestId) -> SignatureStatus {
-        non_empty(request_id.as_str(), "the signing request id")?;
+        check_id(request_id.as_str(), "the signing request id")?;
         ApiRequest::get(SIGNATURE_STATUS).query("requestId", request_id.as_str())
     }
 
@@ -485,16 +496,67 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `request_id` is empty or blank; nothing is sent.
+    /// - [`Error::InvalidRequest`]: `request_id` is empty, or has spaces at its ends or
+    ///   control characters; nothing is sent.
     /// - [`Error::Api`]: 400 `requestId not filled`; 403
     ///   ([`KeyRefused`](crate::KeyRefused)).
     /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/signature/cancel")]
     pub fn cancel_signature(&self, request_id: &SignatureRequestId) -> () {
-        non_empty(request_id.as_str(), "the signing request id")?;
+        check_id(request_id.as_str(), "the signing request id")?;
         let request = ApiRequest::delete(SIGNATURE_CANCEL).query("requestId", request_id.as_str());
         Call::new(request, |_: &Answer<'_>| Ok(()))
     }
+}
+
+/// `GET /personal/corp/grants` with its query, checked.
+fn grants_request(limit: Option<u8>, cursor: Option<&GrantCursor>) -> Result<ApiRequest> {
+    if limit.is_some_and(|n| !(1..=100).contains(&n)) {
+        return Err(invalid("grant limit must be between 1 and 100"));
+    }
+    if let Some(value) = cursor {
+        non_empty(value.as_str(), "grant cursor")?;
+    }
+    Ok(ApiRequest::get(GRANTS)
+        .query_opt("limit", limit.map(|n| n.to_string()))
+        .query_opt("cursor", cursor.map(GrantCursor::as_str)))
+}
+
+/// A struct also reads from a list, field by field: an answer whose fields may all be
+/// missing, such as `[]`, would read as an empty one.
+fn require_object(answer: &Answer<'_>, route: &'static str) -> Result<()> {
+    decode::<serde_json::Map<String, serde_json::Value>>(Method::GET, route, answer).map(drop)
+}
+
+fn read_grants_answer(answer: &Answer<'_>) -> Result<GrantsAnswer> {
+    require_object(answer, GRANTS)?;
+    decode(Method::GET, GRANTS, answer)
+}
+
+/// The answer of `GET /personal/corp/grants` as one page: a row that is not a grant
+/// fails it, and the error names the row.
+fn read_grants_page(answer: &Answer<'_>) -> Result<GrantsPage> {
+    read_grants_answer(answer)?.into_page().map_err(|number| {
+        DecodeError::new(
+            Method::GET,
+            GRANTS,
+            answer.status(),
+            serde::de::Error::custom("a row is not a grant"),
+            answer.body(),
+        )
+        .with_item(number)
+        .into()
+    })
+}
+
+/// The call of one page in a walk: the same request as `grants`, its rows left for the
+/// walk to read one by one.
+pub(crate) fn grants_walk_call(
+    limit: Option<u8>,
+    cursor: Option<&GrantCursor>,
+) -> Result<Call<GrantsAnswer>> {
+    let request = grants_request(limit, cursor)?;
+    Ok(Call::new(request, read_grants_answer).with_model_on::<GrantsShape>(StatusCode::OK))
 }
 
 /// `POST /personal/corp/webhook` with `{"webHookUrl": url}`; the answer's body is not
@@ -513,6 +575,9 @@ fn webhook(url: &str) -> Result<Call<()>> {
 /// texts are [`AuthStatus::Pending`], any other 401 is the error it is.
 fn read_access_status(answer: &Answer<'_>, now: Option<Timestamp>) -> Result<AuthStatus> {
     if answer.status() == StatusCode::OK {
+        // A struct also reads from a list, field by field, and every field of a grant
+        // may be missing: `[]` would be an access without an end.
+        require_object(answer, AUTH_REQUEST)?;
         let grant: Grant = decode(Method::GET, AUTH_REQUEST, answer)?;
         return Ok(AuthStatus::Granted(grant));
     }
@@ -522,6 +587,46 @@ fn read_access_status(answer: &Answer<'_>, now: Option<Timestamp>) -> Result<Aut
     } else {
         Err(Error::Api(error))
     }
+}
+
+/// The answer to `GET /personal/client-info` as a client. With permission `d` alone the
+/// bank sends another format (the spec): only the identity fields and `clientId`, which
+/// [`ClientInfo`] would read as an empty client.
+fn read_client_info(answer: &Answer<'_>) -> Result<ClientInfo> {
+    /// The fields the spec marks "monoID only".
+    const IDENTITY: [&str; 13] = [
+        "addressOfBirth",
+        "addressOfRegistration",
+        "birthDay",
+        "documentType",
+        "email",
+        "fName",
+        "lName",
+        "mName",
+        "gender",
+        "inn",
+        "passportNumber",
+        "passportSeries",
+        "phoneNumber",
+    ];
+    require_object(answer, CLIENT_INFO)?;
+    let info: ClientInfo = decode(Method::GET, CLIENT_INFO, answer)?;
+    let empty = info.name.is_empty()
+        && info.accounts.is_empty()
+        && info.jars.is_empty()
+        && info.managed_clients.is_empty();
+    let identity_only = empty
+        && serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(answer.body())
+            .is_ok_and(|fields| {
+                let has = |name| fields.get(name).is_some_and(|value| !value.is_null());
+                !has("permissions") && IDENTITY.into_iter().any(has)
+            });
+    if identity_only {
+        return Err(Error::MissingData(
+            "a monoID answer (permission `d`) has no client data: read it with mono_id",
+        ));
+    }
+    Ok(info)
 }
 
 /// One JSON value of an answer to `method route`; an empty body is `null`, as
@@ -564,7 +669,8 @@ fn decode<T: serde::de::DeserializeOwned>(
 /// # Errors
 ///
 /// [`Error::InvalidRequest`]: a field breaks the spec's limits (see [`Registration`]);
-/// nothing is sent.
+/// nothing is sent. Reading the answer, a blank `status` is [`Error::Decode`]; the bank
+/// may have saved the application.
 #[doc(alias = "/personal/auth/registration")]
 #[doc(alias = "RegistrationKeyRequest")]
 pub fn register(
@@ -773,6 +879,8 @@ impl StatementPager {
     ///
     /// To go on later, start the next walk at [`resume_from`](Self::resume_from) and skip
     /// the rows you already have.
+    /// If your clock may be ahead of the bank's, start a little earlier: you skip the
+    /// rows you already have anyway.
     ///
     /// # Errors
     ///
@@ -803,6 +911,8 @@ impl StatementPager {
     /// Where a later walk goes on once this one is over: its `to`, or its `now` if that is
     /// earlier (later rows were still to come) or `to` was `None`. The next walk reads
     /// that second again, as a row may still come in it: skip the rows you already have.
+    /// If your clock may be ahead of the bank's, start a little earlier: you skip the
+    /// rows you already have anyway.
     #[must_use]
     pub fn resume_from(&self) -> Timestamp {
         self.resume_from
@@ -850,12 +960,16 @@ pub(crate) fn with_request_id(request: ApiRequest, request_id: &RequestId) -> Re
 }
 
 fn check_request_id(request_id: &RequestId) -> Result<()> {
-    let id = request_id.as_str();
-    non_empty(id, "the request id")?;
+    check_id(request_id.as_str(), "the request id")
+}
+
+/// An access or signing request id: the bank trims what it is sent.
+fn check_id(id: &str, what: &'static str) -> Result<()> {
+    non_empty(id, what)?;
     if id.trim() != id || id.chars().any(char::is_control) {
-        return Err(invalid(
-            "the request id has spaces at its ends or control characters",
-        ));
+        return Err(invalid(format!(
+            "{what} has spaces at its ends or control characters"
+        )));
     }
     Ok(())
 }
