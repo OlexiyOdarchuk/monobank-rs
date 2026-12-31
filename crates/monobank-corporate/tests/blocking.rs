@@ -113,14 +113,12 @@ macro_rules! same_on_both {
 }
 
 fn registration() -> Registration {
-    Registration::new(
-        "Компанія",
-        "Сервіс обліку персональних фінансів",
-        "Роман Шевченко",
-        "380671234567",
-        "etc@example.com",
-        PNG,
-    )
+    Registration::new(PNG)
+        .name("Компанія")
+        .description("Сервіс обліку персональних фінансів")
+        .contact_person("Роман Шевченко")
+        .phone("380671234567")
+        .email("etc@example.com")
 }
 
 same_on_both!(register: "POST" "/personal/auth/registration" => r#"{"status":"Draft"}"#,

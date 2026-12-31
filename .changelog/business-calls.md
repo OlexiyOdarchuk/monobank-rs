@@ -5,7 +5,7 @@
 - `monobank-business`: new features `std` and `tokio` (both default) and `blocking`.
   `blocking::Client` makes every call on the calling thread on ureq (no tokio and no
   reqwest once the default features are off; it does not report undocumented behaviour);
-  its `statement_stream` and contact streams are iterators. Without the default
+  its `statement_iter` and contact streams are iterators. Without the default
   features the crate builds `no_std` + `alloc` (models, `calls`, the pager). A build with
   `default-features = false` that used the async client now needs the `tokio` feature;
   `webhooks` (`save_webhook`) needs `std` (#168).

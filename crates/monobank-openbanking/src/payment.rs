@@ -50,7 +50,8 @@ const AUTHORISATION: &str =
     "/v2/payments/{paymentProduct}/{paymentId}/authorisations/{authorisationId}";
 
 const CREATED: &[StatusCode] = &[StatusCode::CREATED];
-const NO_CONTENT: &[StatusCode] = &[StatusCode::NO_CONTENT];
+/// The spec answers a delete with 204; a 200 says as much, as nothing is read from it.
+const DELETED: &[StatusCode] = &[StatusCode::NO_CONTENT, StatusCode::OK];
 
 /// The rail a payment travels on (`paymentProduct`, a segment of the path).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -290,6 +291,25 @@ impl fmt::Debug for PaymentCreditor {
 const UKRAINIAN_CAPITALS: &str = "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ";
 const LATIN_CAPITALS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+/// Who gets the money: the account (`creditorAccount`) and whose it is (`creditor`).
+///
+/// A type of its own, so the payee's account cannot stand where
+/// [`CreatePaymentRequest::new`] takes the payer's. `Debug` masks the IBAN, the name and the
+/// identifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct Payee {
+    account: AccountReference,
+    creditor: Creditor,
+}
+
+impl Payee {
+    /// `account` (`creditorAccount`, by IBAN) of `creditor` (`creditor`).
+    pub fn new(account: AccountReference, creditor: Creditor) -> Self {
+        Self { account, creditor }
+    }
+}
+
 /// A new payment: what [`Client::create_payment`] sends (`singlePaymentCore`).
 ///
 /// The constructor takes what the spec requires;
@@ -299,14 +319,18 @@ const LATIN_CAPITALS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 ///
 /// ```
 /// use monobank_openbanking::consent::AccountReference;
-/// use monobank_openbanking::payment::{CreatePaymentRequest, Creditor, CreditorIdType};
+/// use monobank_openbanking::payment::{
+///     CreatePaymentRequest, Creditor, CreditorIdType, Payee,
+/// };
 /// use monobank_openbanking::{Currency, Iban, Money, Psu};
 ///
 /// let payment = CreatePaymentRequest::new(
 ///     Psu::new("203.0.113.7".parse().unwrap()),
 ///     AccountReference::new(Iban::new("UA973220010000026204373247216")).currency("UAH"),
-///     AccountReference::new(Iban::new("UA213223130000026007233566001")).currency("UAH"),
-///     Creditor::new("ТОВ \"Фінтех Сервіс\"", CreditorIdType::Usrc, "21133352"),
+///     Payee::new(
+///         AccountReference::new(Iban::new("UA213223130000026007233566001")).currency("UAH"),
+///         Creditor::new("ТОВ \"Фінтех Сервіс\"", CreditorIdType::Usrc, "21133352"),
+///     ),
 ///     Money::new(100_02, Currency::UAH),
 /// )
 /// .remittance_information("Оплата за послуги згідно рахунку 314415")
@@ -318,8 +342,7 @@ const LATIN_CAPITALS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 pub struct CreatePaymentRequest {
     psu: Psu,
     debtor_account: AccountReference,
-    creditor_account: AccountReference,
-    creditor: Creditor,
+    payee: Payee,
     amount: Money,
     remittance: Option<String>,
     redirect_uri: Option<String>,
@@ -330,8 +353,7 @@ impl fmt::Debug for CreatePaymentRequest {
         f.debug_struct("CreatePaymentRequest")
             .field("psu", &self.psu)
             .field("debtor_account", &self.debtor_account)
-            .field("creditor_account", &self.creditor_account)
-            .field("creditor", &self.creditor)
+            .field("payee", &self.payee)
             .field("amount", &self.amount)
             .field("remittance", &self.remittance.as_ref().map(|_| Redacted))
             .field("redirect_uri", &self.redirect_uri.as_deref().map(UrlOrigin))
@@ -341,22 +363,14 @@ impl fmt::Debug for CreatePaymentRequest {
 
 impl CreatePaymentRequest {
     /// `amount` (`instructedAmount`, more than zero) from `debtor_account`
-    /// (`debtorAccount`) to `creditor_account` (`creditorAccount`) of `creditor`
-    /// (`creditor`), for `psu` (the `PSU-*` headers; the customer's address is
+    /// (`debtorAccount`) to `payee` (`creditorAccount` and `creditor`), for `psu` (the `PSU-*` headers; the customer's address is
     /// required). The amount's currency must be the accounts'; otherwise the bank
     /// answers `CURRENCY_MISMATCH`.
-    pub fn new(
-        psu: Psu,
-        debtor_account: AccountReference,
-        creditor_account: AccountReference,
-        creditor: Creditor,
-        amount: Money,
-    ) -> Self {
+    pub fn new(psu: Psu, debtor_account: AccountReference, payee: Payee, amount: Money) -> Self {
         Self {
             psu,
             debtor_account,
-            creditor_account,
-            creditor,
+            payee,
             amount,
             remittance: None,
             redirect_uri: None,
@@ -385,11 +399,11 @@ impl CreatePaymentRequest {
         let instructed_amount = Amount::from_money(self.amount)?;
         self.debtor_account.check()?;
         require(
-            self.creditor_account.iban.as_ref().map_or("", Iban::as_str),
+            self.payee.account.iban.as_ref().map_or("", Iban::as_str),
             "the creditor account has no IBAN",
         )?;
-        self.creditor_account.check()?;
-        self.creditor.check()?;
+        self.payee.account.check()?;
+        self.payee.creditor.check()?;
         if let Some(text) = &self.remittance {
             require(text, "the remittance information is empty")?;
             max_chars(
@@ -400,8 +414,8 @@ impl CreatePaymentRequest {
         }
         Ok(PaymentBody {
             instructed_amount,
-            creditor_account: &self.creditor_account,
-            creditor: &self.creditor,
+            creditor_account: &self.payee.account,
+            creditor: &self.payee.creditor,
             debtor_account: &self.debtor_account,
             remittance: self.remittance.as_deref().map(|text| [text]),
         })
@@ -570,7 +584,7 @@ monobank_core::endpoints! {
     /// # #[cfg(feature = "tokio")] mod example {
     /// use monobank_openbanking::consent::AccountReference;
     /// use monobank_openbanking::payment::{
-    ///     CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct,
+    ///     CreatePaymentRequest, Creditor, CreditorIdType, Payee, PaymentProduct,
     /// };
     /// use monobank_openbanking::{Client, Currency, Iban, Money, Psu, ScaApproach};
     ///
@@ -582,8 +596,10 @@ monobank_core::endpoints! {
     ///         &CreatePaymentRequest::new(
     ///             Psu::new("203.0.113.7".parse().unwrap()),
     ///             AccountReference::new(Iban::new("UA973220010000026204373247216")),
-    ///             AccountReference::new(Iban::new("UA213223130000026007233566001")),
-    ///             Creditor::new("ТОВ \"Фінтех Сервіс\"", CreditorIdType::Usrc, "21133352"),
+    ///             Payee::new(
+    ///                 AccountReference::new(Iban::new("UA213223130000026007233566001")),
+    ///                 Creditor::new("ТОВ \"Фінтех Сервіс\"", CreditorIdType::Usrc, "21133352"),
+    ///             ),
     ///             Money::new(100_02, Currency::UAH),
     ///         )
     ///         .redirect_uri("https://tpp.example/payment/done"),
@@ -704,7 +720,7 @@ monobank_core::endpoints! {
         let call = ApiRequest::delete(PAYMENT)
             .param("paymentProduct", product.as_str())
             .param("paymentId", payment.as_str())
-            .expect(NO_CONTENT)
+            .expect(DELETED)
             // Cancelling twice ends the same way; a 404 on a repeat means the first
             // attempt cancelled it.
             .retry(RetryClass::Safe)

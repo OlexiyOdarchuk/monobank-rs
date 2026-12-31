@@ -49,7 +49,8 @@ an acquiring token. Read it from the environment (`MONO_BUSINESS_TOKEN`). Exampl
 - A transfer between two accounts of the same company arrives as two webhook events (per bank support, 2026-12-24).
 - A person is a `PersonId`: `Inn` or a `Document`. Batches and the recipient search take exactly
   one; a new contact and a one-call registry may have both or neither (`without_person`, then
-  `inn`, `document`).
+  `inn`, `document`). A new contact also needs `.last_name(..)` and `.first_name(..)`, a payslip
+  line (`PayslipAttribute::new(name, sort_order)`) its `.value(..)`.
 - Give a payment an `ExternalReference`: when the answer to `prepare_payment` is lost,
   `payment_state_by_reference` finds it.
 - `Debug` hides IBANs (country and last 4), names (first letter), tax numbers, documents,

@@ -8,6 +8,9 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
+#[path = "support/refusing_port.rs"]
+mod refusing_port;
+
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -221,11 +224,7 @@ async fn nothing_private_in_logs() {
         .await
         .unwrap_err();
     // A transport error: nothing listens on the port any more.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let (port, _held) = refusing_port::refusing_port();
     let closed = Transport::builder("https://api.monobank.ua")
         .base_url(format!("http://127.0.0.1:{port}"))
         .retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))

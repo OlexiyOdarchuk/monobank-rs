@@ -19,8 +19,7 @@ cargo add monobank --features acquiring   # also acquiring
 The default `tokio` feature gives the async clients and the webhook receivers. For a program
 without tokio: `cargo add monobank --no-default-features --features personal,blocking,rustls`,
 then `monobank::personal::blocking::Client` (each API module has a `blocking` one; the
-statement iterator is `statement_iter` in `personal` and `corporate`, `statement_stream` in
-`business`). There are no ready receivers then: check the raw bytes with
+statement iterator is `statement_iter` in `personal`, `corporate` and `business`). There are no ready receivers then: check the raw bytes with
 `monobank::personal::webhook::verify` before `parse`. With the defaults off, name `tokio` or
 `blocking`: a TLS or API feature alone builds no client, only `calls`.
 
@@ -108,10 +107,10 @@ goes into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`. More: `references
   its own. They are in `crates/monobank/examples/` and `crates/monobank-laravel/examples/` of
   <https://github.com/OlexiyOdarchuk/monobank-rs>, not in the user's project.
 - A live example reads its token from the environment (`MONO_TOKEN` for the personal API) and
-  prints no personal data. One that takes real money asks for an opt-in variable with an
-  exact value first. Others can still change data at the bank without asking
-  (`corporate_provider`, `personal_webhook`, `jar_payments webhook`): read the example's header
-  before you run it.
+  prints no personal data. One that takes real money or changes data at the bank asks for an
+  opt-in variable with an exact value first, such as `MONO_ALLOW_WEBHOOK=yes-replace-my-webhook`
+  (`personal_webhook`, `jar_payments webhook`) or `MONO_ALLOW_CORPORATE=yes-change-my-company`
+  (`corporate_provider`): only the user sets it. Read the example's header before you run it.
 
 ## Read next
 

@@ -272,7 +272,9 @@ async fn create_contact_sends_the_spec_fields() {
     let (server, client) = setup().await;
     mount(&server, "POST", "/ext/v1/salary-contacts", 200, "{}").await;
 
-    let contact = NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
+    let contact = NewSalaryContact::new(Inn::new("3096889974").into())
+        .last_name("Петренко")
+        .first_name("Петро")
         .middle_name("Петрович")
         .iban(Iban::new("UA213223130000026007233566001"))
         .pan(CardNumber::new("4444555566667777"));
@@ -299,7 +301,9 @@ async fn a_contact_by_document() {
     mount(&server, "POST", "/ext/v1/salary-contacts", 200, "{}").await;
 
     let document = Document::new(DocumentType::OldPassport, "123456").series("АБ");
-    let contact = NewSalaryContact::new("Петренко", "Петро", document.into());
+    let contact = NewSalaryContact::new(document.into())
+        .last_name("Петренко")
+        .first_name("Петро");
     client.create_salary_contact(&contact).await.unwrap();
 
     assert_eq!(
@@ -329,7 +333,9 @@ async fn changes_without_a_key_are_sent_once() {
     )
     .await;
 
-    let contact = NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into());
+    let contact = NewSalaryContact::new(Inn::new("3096889974").into())
+        .last_name("Петренко")
+        .first_name("Петро");
     assert!(client.create_salary_contact(&contact).await.is_err());
     assert!(
         client

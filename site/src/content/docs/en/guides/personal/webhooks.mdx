@@ -19,12 +19,15 @@ It needs the `axum` feature:
 
 ```sh
 export MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
-MONO_TOKEN=... cargo run -p monobank --features axum --example personal_webhook -- \
+MONO_TOKEN=... MONO_ALLOW_WEBHOOK=yes-replace-my-webhook \
+    cargo run -p monobank --features axum --example personal_webhook -- \
     https://hooks.example.com
 ```
 
 :::caution
-A token has one webhook address. The program **replaces** the one it had.
+A token has one webhook address. The program **replaces** the one it had, so it runs only
+with `MONO_ALLOW_WEBHOOK` set to exactly `yes-replace-my-webhook`. Without it the program
+says what it would change and makes no call.
 :::
 
 ## 1. A secret path

@@ -544,7 +544,7 @@ monobank_core::endpoints! {
     pub fn cancel_signature(&self, request_id: &SignatureRequestId) -> () {
         check_id(request_id.as_str(), "the signing request id")?;
         let request = ApiRequest::delete(SIGNATURE_CANCEL).query("requestId", request_id.as_str());
-        Call::empty(request)
+        empty(request)
     }
 }
 
@@ -745,7 +745,12 @@ fn webhook(url: &str) -> Result<Call<()>> {
         web_hook_url: &'a str,
     }
     let request = ApiRequest::post(WEBHOOK).json(&Body { web_hook_url: url })?;
-    Ok(Call::empty(request))
+    Ok(empty(request))
+}
+
+/// A call without an answer: the spec documents no body, so a 204 says as much as a 200.
+fn empty(request: ApiRequest) -> Call<()> {
+    Call::empty(request.expect(&[StatusCode::OK, StatusCode::NO_CONTENT]))
 }
 
 /// The answer to `GET /personal/auth/request`: 200 is the grant, the documented 401

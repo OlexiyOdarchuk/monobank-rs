@@ -29,15 +29,13 @@ async fn setup(retry: RetryPolicy) -> (MockServer, CertificateDesk) {
 const CSR: &str = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0KTUlJQgotLS0tLUVORCBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0K";
 
 fn application() -> CertificateRequest {
-    CertificateRequest::new(
-        "ТОВ \"Фінтех Сервіс\"",
-        "Іваненко Іван Іванович",
-        "+380501234567",
-        "test@example.com",
-        "Інтеграція з Open Banking API для надання послуг агрегації рахунків",
-        "12345678",
-        &Csr::from_base64(CSR).unwrap(),
-    )
+    CertificateRequest::new(&Csr::from_base64(CSR).unwrap())
+        .organization("ТОВ \"Фінтех Сервіс\"")
+        .contact_person("Іваненко Іван Іванович")
+        .phone("+380501234567")
+        .email("test@example.com")
+        .description("Інтеграція з Open Banking API для надання послуг агрегації рахунків")
+        .edrpou("12345678")
 }
 
 async fn answer(server: &MockServer, route: &str, status: u16, body: &str) {
@@ -126,8 +124,13 @@ async fn request_certificate_sends_the_spec_body_once() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 
     let (server, desk) = setup(RetryPolicy::default()).await;
-    let empty =
-        CertificateRequest::new("", "c", "p", "e", "d", "1", &Csr::from_base64(CSR).unwrap());
+    let empty = CertificateRequest::new(&Csr::from_base64(CSR).unwrap())
+        .organization("")
+        .contact_person("c")
+        .phone("p")
+        .email("e")
+        .description("d")
+        .edrpou("1");
     assert!(matches!(
         desk.request_certificate(&empty).await,
         Err(Error::InvalidRequest(_))

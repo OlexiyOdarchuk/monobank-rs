@@ -292,14 +292,12 @@ async fn a_blank_id_or_link_of_a_create_is_a_decode_error() {
             "{body}: {result:?}"
         );
     }
-    let registration = Registration::new(
-        "name",
-        "description",
-        "person",
-        "380671234567",
-        "a@example.com",
-        support::PNG,
-    );
+    let registration = Registration::new(support::PNG)
+        .name("name")
+        .description("description")
+        .contact_person("person")
+        .phone("380671234567")
+        .email("a@example.com");
     for blank in ["", " "] {
         let (server, client) = setup().await;
         let body = json!({"status": blank}).to_string();

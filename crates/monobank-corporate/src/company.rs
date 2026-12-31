@@ -26,7 +26,9 @@ pub const MAX_UPDATE_LOGO_BYTES: usize = 100 * 1024;
 /// the client.
 ///
 /// Applying in the cabinet at <https://api.monobank.ua/> is easier (the spec); this is
-/// the alternative through the API. Checked before sending, with the spec's limits:
+/// the alternative through the API. The spec requires every field, so call every setter:
+/// one that was not set is refused before sending, and named. Checked too, with the spec's
+/// limits:
 ///
 /// - `name`: 1 to 200 characters, unique among companies;
 /// - `description` (what the API is for): at most 94 characters;
@@ -38,6 +40,19 @@ pub const MAX_UPDATE_LOGO_BYTES: usize = 100 * 1024;
 ///   [`MAX_REGISTRATION_LOGO_BYTES`]; it must also be square within 5 px, which only
 ///   the bank checks. The SDK sends it as base64.
 ///
+/// ```
+/// use monobank_corporate::Registration;
+///
+/// # let logo = vec![0x89, b'P', b'N', b'G'];
+/// let registration = Registration::new(logo)
+///     .name("ТОВ \"Ворона\"")
+///     .description("Сервіс обліку персональних фінансів")
+///     .contact_person("Роман Шевченко")
+///     .phone("380671234567")
+///     .email("etc@example.com");
+/// # let _ = registration;
+/// ```
+///
 /// `Debug` shows the first letters of the company's and the contact person's names and the
 /// logo's size, and hides the description, the phone and the e-mail.
 #[derive(Clone)]
@@ -45,7 +60,8 @@ pub const MAX_UPDATE_LOGO_BYTES: usize = 100 * 1024;
 #[doc(alias = "RegistrationKeyRequest")]
 pub struct Registration {
     name: String,
-    description: String,
+    /// `None` until it is set: an empty one is allowed.
+    description: Option<String>,
     contact_person: String,
     phone: String,
     email: String,
@@ -53,28 +69,55 @@ pub struct Registration {
 }
 
 impl Registration {
-    /// An application with every field the spec requires.
-    pub fn new(
-        name: impl Into<String>,
-        description: impl Into<String>,
-        contact_person: impl Into<String>,
-        phone: impl Into<String>,
-        email: impl Into<String>,
-        logo: impl Into<Vec<u8>>,
-    ) -> Self {
+    /// An application with the `logo` (`logo`). The five texts are set by name, as nothing
+    /// else would tell a company's name from a person's: call every setter.
+    pub fn new(logo: impl Into<Vec<u8>>) -> Self {
         Self {
-            name: name.into(),
-            description: description.into(),
-            contact_person: contact_person.into(),
-            phone: phone.into(),
-            email: email.into(),
+            name: String::new(),
+            description: None,
+            contact_person: String::new(),
+            phone: String::new(),
+            email: String::new(),
             logo: logo.into(),
         }
     }
 
+    /// The company's name (`name`).
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// What the API is for (`description`).
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// The contact person (`contactPerson`).
+    pub fn contact_person(mut self, contact_person: impl Into<String>) -> Self {
+        self.contact_person = contact_person.into();
+        self
+    }
+
+    /// The contact person's phone (`phone`).
+    pub fn phone(mut self, phone: impl Into<String>) -> Self {
+        self.phone = phone.into();
+        self
+    }
+
+    /// The contact person's e-mail (`email`).
+    pub fn email(mut self, email: impl Into<String>) -> Self {
+        self.email = email.into();
+        self
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
         check::text(&self.name, "the company name", 200, true)?;
-        check::text(&self.description, "the description", 94, false)?;
+        let Some(description) = &self.description else {
+            return Err(invalid("the description is not set"));
+        };
+        check::text(description, "the description", 94, false)?;
         check::text(&self.contact_person, "the contact person", 100, true)?;
         check::phone(&self.phone)?;
         check::email(&self.email)?;
@@ -85,7 +128,7 @@ impl Registration {
         RegistrationBody {
             pubkey,
             name: &self.name,
-            description: &self.description,
+            description: self.description.as_deref().unwrap_or_default(),
             contact_person: &self.contact_person,
             phone: &self.phone,
             email: &self.email,
@@ -801,21 +844,19 @@ mod tests {
     fn registration_checks_the_spec_limits() {
         let ok = |r: &Registration| r.check().is_ok();
         let base = || {
-            Registration::new(
-                "ТОВ \"Ворона\"",
-                "Сервіс обліку персональних фінансів",
-                "Роман Шевченко",
-                "380671234567",
-                "etc@example.com",
-                PNG,
-            )
+            Registration::new(PNG)
+                .name("ТОВ \"Ворона\"")
+                .description("Сервіс обліку персональних фінансів")
+                .contact_person("Роман Шевченко")
+                .phone("380671234567")
+                .email("etc@example.com")
         };
         assert!(ok(&base()));
         let mut r = base();
         r.name = "я".repeat(201);
         assert!(!ok(&r));
         r = base();
-        r.description = "я".repeat(95);
+        r.description = Some("я".repeat(95));
         assert!(!ok(&r));
         r = base();
         r.contact_person = String::new();
@@ -871,7 +912,12 @@ mod tests {
                 serde_json::to_value(update.body()).unwrap(),
                 serde_json::json!({ "phone": phone })
             );
-            let r = Registration::new("n", "d", "c", phone, "etc@example.com", PNG);
+            let r = Registration::new(PNG)
+                .name("n")
+                .description("d")
+                .contact_person("c")
+                .phone(phone)
+                .email("etc@example.com");
             assert!(r.check().is_err(), "{phone:?}");
         }
         for email in ["not an address", ""] {
@@ -881,8 +927,38 @@ mod tests {
                 serde_json::to_value(update.body()).unwrap(),
                 serde_json::json!({ "email": email })
             );
-            let r = Registration::new("n", "d", "c", "380671234567", email, PNG);
+            let r = Registration::new(PNG)
+                .name("n")
+                .description("d")
+                .contact_person("c")
+                .phone("380671234567")
+                .email(email);
             assert!(r.check().is_err(), "{email:?}");
+        }
+    }
+
+    /// The spec requires all five texts.
+    #[test]
+    fn a_text_of_the_application_that_was_not_set_is_named() {
+        type Set = fn(Registration) -> Registration;
+        let setters: [(&str, Set); 5] = [
+            ("the company name", |r| r.name("n")),
+            ("the description", |r| r.description("")),
+            ("the contact person", |r| r.contact_person("c")),
+            ("the phone", |r| r.phone("380671234567")),
+            ("e-mail", |r| r.email("etc@example.com")),
+        ];
+        let all = |left_out: usize| {
+            setters
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| *at != left_out)
+                .fold(Registration::new(PNG), |r, (_, (_, set))| set(r))
+        };
+        assert!(all(usize::MAX).check().is_ok());
+        for (left_out, (words, _)) in setters.iter().enumerate() {
+            let error = all(left_out).check().unwrap_err();
+            assert!(error.to_string().contains(words), "{words}: {error}");
         }
     }
 

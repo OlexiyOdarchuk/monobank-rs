@@ -36,8 +36,10 @@ production a confirmed payment moves real money**, so the example's `create` als
 - `Client::create_payment` (`POST /v2/payments/{paymentProduct}`) registers the payment
   as `TransactionStatus::Received` (`RCVD`); no money moves yet. The product is
   `PaymentProduct::CreditTransfers`, or `InstantCreditTransfers`.
-- `CreatePaymentRequest::new` takes the customer (`Psu`), the payer's and the payee's
-  accounts, the payee (`Creditor`: name and identifier) and the amount. The SDK checks
+- `CreatePaymentRequest::new` takes the customer (`Psu`), the payer's account, the
+  payee (`Payee`: the account and the `Creditor`, a name and an identifier) and the amount.
+  The payer's and the payee's accounts are of different types there, so a program that swaps
+  them does not compile. The SDK checks
   the request against the spec before sending: an amount above zero in a currency with an
   alpha-3 code, IBANs of the spec's pattern, a payee name of at most 140 characters, an
   identifier of the form its type needs, a purpose of at most 420 characters, a redirect

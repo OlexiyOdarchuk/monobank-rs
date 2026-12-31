@@ -24,7 +24,7 @@ use monobank_openbanking::consent::{
     CreateConsentRequest, Recurrence,
 };
 use monobank_openbanking::payment::{
-    CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct,
+    CreatePaymentRequest, Creditor, CreditorIdType, Payee, PaymentProduct,
 };
 use monobank_openbanking::{
     AccountId, AuthorisationId, CertificateRequest, ConsentId, Csr, Currency, Environment, Error,
@@ -73,22 +73,22 @@ fn new_payment() -> CreatePaymentRequest {
     CreatePaymentRequest::new(
         Psu::new("203.0.113.7".parse().unwrap()).person(Iban::new(IBAN)),
         AccountReference::new(Iban::new(IBAN)).currency("UAH"),
-        AccountReference::new(Iban::new("UA213223130000026007233566001")).currency("UAH"),
-        Creditor::new("Іваненко Іван", CreditorIdType::Rnrct, "3096889974"),
+        Payee::new(
+            AccountReference::new(Iban::new("UA213223130000026007233566001")).currency("UAH"),
+            Creditor::new("Іваненко Іван", CreditorIdType::Rnrct, "3096889974"),
+        ),
         Money::new(10_002, Currency::UAH),
     )
 }
 
 fn application() -> CertificateRequest {
-    CertificateRequest::new(
-        "ТОВ \"Фінтех Сервіс\"",
-        "Іваненко Іван Іванович",
-        "+380501234567",
-        "test@example.com",
-        "Агрегація рахунків",
-        "12345678",
-        &csr(),
-    )
+    CertificateRequest::new(&csr())
+        .organization("ТОВ \"Фінтех Сервіс\"")
+        .contact_person("Іваненко Іван Іванович")
+        .phone("+380501234567")
+        .email("test@example.com")
+        .description("Агрегація рахунків")
+        .edrpou("12345678")
 }
 
 fn csr() -> Csr {

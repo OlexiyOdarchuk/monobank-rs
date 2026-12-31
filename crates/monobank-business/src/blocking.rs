@@ -6,7 +6,8 @@
 //! same checks before sending, the same request, retries, rate limiting and errors.
 //! Both clients run the pure calls of [`calls`], so they cannot drift
 //! apart. The streams of the async client are iterators here, run on the same machines
-//! ([`calls::StatementPager`] for the statement).
+//! ([`calls::StatementPager`] for the statement, which is
+//! [`statement_iter`](Client::statement_iter) here).
 //!
 //! Undocumented behaviour of the API (an unknown value, an answer the SDK cannot read) is
 //! not logged at `warn` here and `autoreport` sends nothing: only the async client
@@ -196,7 +197,7 @@ impl Client {
     /// let client = Client::new("token");
     /// let iban = Iban::new("UA293220010000026000000000001");
     /// let from = Timestamp::from_second(1_764_633_600)?;
-    /// for row in client.statement_stream(&iban, from, None) {
+    /// for row in client.statement_iter(&iban, from, None) {
     ///     let row = row?;
     ///     println!("{} {:?}", row.time, row.amount());
     /// }
@@ -204,7 +205,8 @@ impl Client {
     /// # }
     /// ```
     #[doc(alias = "/ext/v1/statement/{account}/{from}/{to}")]
-    pub fn statement_stream(
+    #[doc(alias = "statement_stream")]
+    pub fn statement_iter(
         &self,
         account: &Iban,
         from: Timestamp,
@@ -404,10 +406,10 @@ mod tests {
     }
 
     #[test]
-    fn statement_stream_refuses_an_empty_account_without_a_call() {
+    fn statement_iter_refuses_an_empty_account_without_a_call() {
         let client = Client::new("token");
         let from = Timestamp::from_second(1_764_633_600).unwrap();
-        let mut rows = client.statement_stream(&Iban::new(""), from, None);
+        let mut rows = client.statement_iter(&Iban::new(""), from, None);
         assert!(matches!(
             rows.next(),
             Some(Err(crate::Error::InvalidRequest(_)))

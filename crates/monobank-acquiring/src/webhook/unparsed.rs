@@ -258,14 +258,8 @@ mod tests {
                 "amount: expected an integer, got a number",
             ),
             (paid_but(r#","ccy":980"#, ""), "ccy: missing"),
-            (
-                paid_but("980", "0"),
-                "ccy: a value of the right type that could not be read",
-            ),
-            (
-                paid_but("980", "1000"),
-                "ccy: a value of the right type that could not be read",
-            ),
+            (paid_but("980", "0"), "ccy: an integer out of range"),
+            (paid_but("980", "1000"), "ccy: an integer out of range"),
             (
                 paid_but("980", r#""000""#),
                 "ccy: expected an integer, got a string",

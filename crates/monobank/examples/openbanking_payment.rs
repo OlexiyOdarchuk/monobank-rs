@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use monobank::openbanking::consent::AccountReference;
 use monobank::openbanking::payment::{
-    CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct,
+    CreatePaymentRequest, Creditor, CreditorIdType, Payee, PaymentProduct,
 };
 use monobank::openbanking::{Client, Currency, Environment, Iban, Money, PaymentId, Psu};
 
@@ -40,11 +40,13 @@ async fn create(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
         // From: the customer's account.
         AccountReference::new(Iban::new(var("MONO_OPENBANKING_IBAN")?)),
         // To: the payee's account, name and EDRPOU code.
-        AccountReference::new(Iban::new(var("MONO_OPENBANKING_CREDITOR_IBAN")?)),
-        Creditor::new(
-            var("MONO_OPENBANKING_CREDITOR_NAME")?,
-            CreditorIdType::Usrc,
-            var("MONO_OPENBANKING_CREDITOR_EDRPOU")?,
+        Payee::new(
+            AccountReference::new(Iban::new(var("MONO_OPENBANKING_CREDITOR_IBAN")?)),
+            Creditor::new(
+                var("MONO_OPENBANKING_CREDITOR_NAME")?,
+                CreditorIdType::Usrc,
+                var("MONO_OPENBANKING_CREDITOR_EDRPOU")?,
+            ),
         ),
         Money::new(100, Currency::UAH),
     )

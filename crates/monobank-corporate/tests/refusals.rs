@@ -28,14 +28,12 @@ fn every_call_tells_a_refusal_from_an_answer() {
     let signing = SignatureRequestId::new("signing");
     let account = AccountId::new("a");
     let key = support::key();
-    let registration = Registration::new(
-        "name",
-        "description",
-        "person",
-        "380671234567",
-        "a@example.com",
-        support::PNG,
-    );
+    let registration = Registration::new(support::PNG)
+        .name("name")
+        .description("description")
+        .contact_person("person")
+        .phone("380671234567")
+        .email("a@example.com");
     let document = Document::new("n", "a".repeat(64), DocumentType::Pdf);
     monobank_core::__every_call_refuses!(calls;
         register(&registration, &key),

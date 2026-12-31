@@ -1,0 +1,30 @@
+### Changed
+
+- **Breaking:** `business::blocking::Client::statement_stream` is `statement_iter`, as in the
+  blocking clients of `personal` and `corporate`.
+- **Breaking:** texts that could change places unseen are set by name. Before sending, the call
+  refuses a request in which one was not set, and names it:
+  - `openbanking::CertificateRequest::new(&csr)`, then `organization`, `contact_person`, `phone`,
+    `email`, `description` and `edrpou`;
+  - `corporate::Registration::new(logo)`, then `name`, `description`, `contact_person`, `phone`
+    and `email`;
+  - `business::salary::NewSalaryContact::new(person)` or `without_person()`, then `last_name`
+    and `first_name`;
+  - `business::payslips::PayslipAttribute::new(name, sort_order)`, then `value`.
+- **Breaking:** `openbanking::payment::CreatePaymentRequest::new(psu, debtor_account, payee,
+  amount)`: the payee's account goes with the `Creditor` in the new `Payee::new(account,
+  creditor)`, so it cannot stand in the payer's place.
+- A business payment whose `ultimate_debit` has the id and the name swapped is refused before
+  sending, as one with a swapped receiver is.
+- Calls for which no body is documented take 204 as well as 200 in every crate; new are
+  personal's and corporate's `set_webhook` and `delete_webhook`, corporate's `cancel_signature`
+  and installment's `cancel_qr_cart` (204), and Open Banking's `revoke_consent` and
+  `cancel_payment` (200).
+- The reason of an unreadable webhook event names an integer that cannot be (a currency of 1000,
+  a time past the calendar) in the same words everywhere: `ccy: an integer out of range`.
+- `personal`: a webhook or callback URL is checked with the same check for an address on this
+  machine as in the other crates.
+- Examples: `personal_webhook` and `jar_payments webhook` run only with
+  `MONO_ALLOW_WEBHOOK=yes-replace-my-webhook`, and the commands of `corporate_provider` that change
+  the company only with `MONO_ALLOW_CORPORATE=yes-change-my-company`.
+- Docs: what `isTrusted` of a jar's page (`JarPage::is_trusted`) means is not known.

@@ -45,6 +45,23 @@ fn check_length(value: &str, range: RangeInclusive<usize>, what: &'static str) -
     }
 }
 
+/// Refuses a code and a name that are the other way round: both are text, so nothing else
+/// tells a caller. `messages` are for a code without a digit and for a name that is a code.
+fn check_not_swapped(code: &str, name: &str, messages: [&'static str; 2]) -> Result<()> {
+    let [code_is_name, name_is_code] = messages;
+    let code = code.trim();
+    let is_number =
+        code.chars().any(|c| c.is_ascii_digit()) || code.chars().all(|c| c.is_ascii_alphabetic());
+    if !is_number {
+        return Err(invalid(code_is_name));
+    }
+    let name = name.trim();
+    if (8..=10).contains(&name.len()) && name.chars().all(|c| c.is_ascii_digit()) {
+        return Err(invalid(name_is_code));
+    }
+    Ok(())
+}
+
 /// Who gets the money (`receiver`).
 ///
 /// `Debug` hides the code and shows the name's first letter: the receiver may be a
@@ -71,25 +88,6 @@ impl PaymentReceiver {
             edrpou: edrpou.into(),
             name: name.into(),
         }
-    }
-
-    /// Both are text, so nothing else tells a caller that they are the other way round.
-    fn check_not_swapped(&self) -> Result<()> {
-        let code = self.edrpou.trim();
-        let is_number = code.chars().any(|c| c.is_ascii_digit())
-            || code.chars().all(|c| c.is_ascii_alphabetic());
-        if !is_number {
-            return Err(invalid(
-                "the receiver's code (receiver.edrpou) has no digit: is it the name?",
-            ));
-        }
-        let name = self.name.trim();
-        if (8..=10).contains(&name.len()) && name.chars().all(|c| c.is_ascii_digit()) {
-            return Err(invalid(
-                "the receiver's name (receiver.name) is 8 to 10 digits: is it the code?",
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -118,6 +116,9 @@ pub struct UltimateDebit {
 impl UltimateDebit {
     /// The payer's ЄДРПОУ, tax number or document (`id`) and name (`name`, 3 to 240
     /// characters).
+    ///
+    /// The other way round the payment is refused before sending, by the rule of
+    /// [`PaymentReceiver::new`].
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -450,10 +451,25 @@ endpoints! {
         require_iban(&receiver.iban, "the receiver's account (receiver.iban)")?;
         require_text(&receiver.edrpou, "the receiver's code (receiver.edrpou)")?;
         require_text(&receiver.name, "the receiver's name (receiver.name)")?;
-        receiver.check_not_swapped()?;
+        check_not_swapped(
+            &receiver.edrpou,
+            &receiver.name,
+            [
+                "the receiver's code (receiver.edrpou) has no digit: is it the name?",
+                "the receiver's name (receiver.name) is 8 to 10 digits: is it the code?",
+            ],
+        )?;
         if let Some(payer) = &payment.ultimate_debit {
             require_text(&payer.id, "the payer's id (ultimateDebit.id)")?;
             require_text(&payer.name, "the payer's name (ultimateDebit.name)")?;
+            check_not_swapped(
+                &payer.id,
+                &payer.name,
+                [
+                    "the payer's id (ultimateDebit.id) has no digit: is it the name?",
+                    "the payer's name (ultimateDebit.name) is 8 to 10 digits: is it the id?",
+                ],
+            )?;
         }
         // Three spaces pass the spec's length, but neither lookup could then find the
         // payment.

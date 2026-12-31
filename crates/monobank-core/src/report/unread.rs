@@ -6,12 +6,13 @@ use serde::de::DeserializeOwned;
 use super::probe::{self, Findings};
 use super::shape;
 use super::tree::Node;
+use super::vocab::JsonType;
 use super::{KIND_UNPARSED, Report, Shape, Undocumented};
 
 /// Where the body stops being a `T`: the field's path and what is wrong with it, such as
-/// `amount: expected an integer, got a string`, `ccy: missing`, `status: repeated` or
-/// `the body is not JSON`. Names from the model and JSON types only. Internal to the
-/// SDK's crates.
+/// `amount: expected an integer, got a string`, `ccy: an integer out of range`,
+/// `ccy: missing`, `status: repeated` or `the body is not JSON`. Names from the model and
+/// JSON types only. Internal to the SDK's crates.
 #[doc(hidden)]
 #[must_use]
 pub fn unread_reason<T: DeserializeOwned>(body: &[u8]) -> String {
@@ -33,6 +34,8 @@ pub fn unread_reason<T: DeserializeOwned>(body: &[u8]) -> String {
     };
     if found.missing {
         format!("{path}: missing")
+    } else if found.expected == JsonType::INTEGER && found.got == JsonType::INTEGER {
+        format!("{path}: an integer out of range")
     } else if found.expected.is_none() || found.got.is_none() || found.expected == found.got {
         format!("{path}: a value of the right type that could not be read")
     } else {
@@ -147,7 +150,7 @@ mod tests {
             ),
             (
                 r#"{"id":"a","amount":1,"paidWith":{"ccy":700000}}"#,
-                "paidWith.ccy: a value of the right type that could not be read",
+                "paidWith.ccy: an integer out of range",
             ),
             ("[]", "body: expected an object, got an array"),
             ("null", "body: expected an object, got null"),

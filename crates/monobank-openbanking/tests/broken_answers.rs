@@ -21,7 +21,7 @@ use monobank_openbanking::consent::{
     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest, Recurrence,
 };
 use monobank_openbanking::payment::{
-    CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct,
+    CreatePaymentRequest, Creditor, CreditorIdType, Payee, PaymentProduct,
 };
 use monobank_openbanking::{
     Client, ConsentId, Currency, Environment, Error, Iban, Money, PaymentId, Psu, RetryPolicy,
@@ -93,8 +93,10 @@ fn new_payment() -> CreatePaymentRequest {
     CreatePaymentRequest::new(
         psu(),
         AccountReference::new(Iban::new(IBAN)),
-        AccountReference::new(Iban::new("UA213223130000026007233566001")),
-        Creditor::new("Отримувач", CreditorIdType::Usrc, "21133352"),
+        Payee::new(
+            AccountReference::new(Iban::new("UA213223130000026007233566001")),
+            Creditor::new("Отримувач", CreditorIdType::Usrc, "21133352"),
+        ),
         Money::new(10_002, Currency::UAH),
     )
 }

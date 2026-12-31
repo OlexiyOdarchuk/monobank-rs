@@ -69,7 +69,7 @@ fn january() -> Period {
 fn employee(identification: &str) -> PayslipEmployee {
     PayslipEmployee::new(
         Identification::new(identification),
-        vec![PayslipAttribute::new("Базова зарплата", "50000", 1)],
+        vec![PayslipAttribute::new("Базова зарплата", 1).value("50000")],
     )
 }
 
@@ -366,7 +366,7 @@ fn a_refused_row_is_named_by_its_position() {
         invalid(calls::upload_payslips(&PayslipBatch::new(january(), rows)))
     };
     let long = "9".repeat(51);
-    let line = |name: &str| PayslipAttribute::new(name, "1", 1);
+    let line = |name: &str| PayslipAttribute::new(name, 1).value("1");
     for text in [
         upload(vec![employee("1"), employee(" ")]),
         upload(vec![employee("1"), employee(&long)]),
@@ -401,7 +401,9 @@ fn id_card(number: &str) -> Document {
 #[test]
 fn a_contact_may_have_a_tax_number_a_document_both_or_neither() {
     let send = |contact: &NewSalaryContact| body(calls::create_salary_contact(contact));
-    let neither = NewSalaryContact::without_person("Петренко", "Петро");
+    let neither = NewSalaryContact::without_person()
+        .last_name("Петренко")
+        .first_name("Петро");
     assert_eq!(
         send(&neither),
         serde_json::json!({"lastName": "Петренко", "firstName": "Петро"})
@@ -419,7 +421,9 @@ fn a_contact_may_have_a_tax_number_a_document_both_or_neither() {
         neither.clone().inn(Inn::new(" ")),
         neither.clone().document(id_card("")),
         neither.document(Document::new(DocumentType::from(""), "1")),
-        NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
+        NewSalaryContact::new(Inn::new("3096889974").into())
+            .last_name("Петренко")
+            .first_name("Петро")
             .document(id_card(" ")),
     ] {
         invalid(calls::create_salary_contact(&blank));

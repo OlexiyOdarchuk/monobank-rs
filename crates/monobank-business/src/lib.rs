@@ -123,11 +123,11 @@
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(
-    any(feature = "tokio", feature = "blocking"),
+    feature = "tokio",
     doc = "[`statement_stream`]: crate::LinkClient::statement_stream"
 )]
 #![cfg_attr(
-    not(any(feature = "tokio", feature = "blocking")),
+    not(feature = "tokio"),
     doc = concat!(
         "[`statement_stream`]: https://docs.rs/monobank-business/",
         env!("CARGO_PKG_VERSION"),

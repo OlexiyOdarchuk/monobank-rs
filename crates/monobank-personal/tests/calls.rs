@@ -318,3 +318,19 @@ fn jars_by_long_and_short_id() {
     assert_eq!(api.code(), Some("NOT_FOUND"));
     assert!(calls::by_short_id(&ShortJarId::new("")).is_err());
 }
+
+/// No body is documented, so a 204 is a success as a 200 is.
+#[test]
+fn the_calls_without_an_answer_take_200_and_204() {
+    for status in [StatusCode::OK, StatusCode::NO_CONTENT] {
+        for call in [
+            calls::set_webhook("https://example.com/hook"),
+            calls::delete_webhook(),
+        ] {
+            let headers = Headers::new();
+            call.unwrap()
+                .finish(&Answer::new(status, &headers, b""), None)
+                .unwrap();
+        }
+    }
+}

@@ -20,7 +20,16 @@ export MONO_CORPORATE_KEY_FILE=private.pem
 cargo run -p monobank --example corporate_provider --features corporate -- status
 ```
 
-Усі команди, крім `status` і `settings`, щось змінюють у банку. Гроші тут не рухаються.
+Усі команди, крім `status` і `settings`, змінюють дані вашої компанії в банку, тож
+працюють лише з `MONO_ALLOW_CORPORATE`, рівною `yes-change-my-company`:
+
+```sh
+MONO_ALLOW_CORPORATE=yes-change-my-company \
+    cargo run -p monobank --example corporate_provider --features corporate -- cancel-rename
+```
+
+Без неї програма каже, що змінила б команда, і не робить жодного виклику. Гроші тут не
+рухаються.
 
 ## Подайте заявку
 
@@ -32,12 +41,13 @@ cargo run -p monobank --example corporate_provider --features corporate -- statu
 
 <Example example="monobank/corporate_provider#apply" />
 
-- `Client::register` (`POST /personal/auth/registration`) сам додає публічну половину
-  ключа. `Registration::new` бере всі поля, яких вимагає специфікація, а SDK перевіряє її
-  межі до надсилання: назва від 1 до 200 символів, опис щонайбільше 94, контактна особа
-  від 1 до 100, телефон із 10 або 12 цифр без `+` і пробілів, e-mail і логотип PNG чи JPEG
-  до 200 КБ (`MAX_REGISTRATION_LOGO_BYTES`). Що логотип квадратний із точністю до 5 px,
-  перевіряє лише банк.
+- `Client::register` (`POST /personal/auth/registration`) сам додає публічну половину ключа.
+  `Registration::new` бере логотип, а кожен текст задається за назвою, тож два з них не
+  переплутати непомітно. Специфікація вимагає всі: заявку без котрогось SDK відхиляє, а
+  решту перевіряє за її межами до надсилання: назва від 1 до 200 символів, опис щонайбільше
+  94, контактна особа від 1 до 100, телефон із 10 або 12 цифр без `+` і пробілів, e-mail і
+  логотип PNG чи JPEG до 200 КБ (`MAX_REGISTRATION_LOGO_BYTES`). Що логотип квадратний із
+  точністю до 5 px, перевіряє лише банк.
 - Заявка починається як `Draft`: клієнт monobank, чий телефон у ній указано, завершує її в
   кабінеті й підписує договір (як ФОП або директор компанії).
 - На заявку з ключем, для якого заявка вже є, банк відповідає HTTP 200 зі статусом

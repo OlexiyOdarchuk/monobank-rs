@@ -9,7 +9,7 @@ use monobank_openbanking::consent::{
     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest, Recurrence,
 };
 use monobank_openbanking::payment::{
-    CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct,
+    CreatePaymentRequest, Creditor, CreditorIdType, Payee, PaymentProduct,
 };
 use monobank_openbanking::{
     AccountId, AuthorisationId, CertificateRequest, ConsentId, Csr, Currency, Iban, Money,
@@ -36,20 +36,20 @@ fn every_call_tells_a_refusal_from_an_answer() {
     let order = CreatePaymentRequest::new(
         psu(),
         own,
-        AccountReference::new(Iban::new("UA213223130000026007233566001")),
-        Creditor::new("Отримувач", CreditorIdType::Usrc, "21133352"),
+        Payee::new(
+            AccountReference::new(Iban::new("UA213223130000026007233566001")),
+            Creditor::new("Отримувач", CreditorIdType::Usrc, "21133352"),
+        ),
         Money::new(10_002, Currency::UAH),
     );
     let csr = Csr::from_base64("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0KTUlJQgotLS0tLUVORCBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0K").unwrap();
-    let application = CertificateRequest::new(
-        "ТОВ Приклад",
-        "Іваненко Іван",
-        "+380501234567",
-        "test@example.com",
-        "Агрегація рахунків",
-        "12345678",
-        &csr,
-    );
+    let application = CertificateRequest::new(&csr)
+        .organization("ТОВ Приклад")
+        .contact_person("Іваненко Іван")
+        .phone("+380501234567")
+        .email("test@example.com")
+        .description("Агрегація рахунків")
+        .edrpou("12345678");
     monobank_core::__every_call_refuses!(calls;
         accounts(&consent, None),
         accounts_with_balances(&consent, None),

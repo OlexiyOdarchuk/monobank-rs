@@ -163,7 +163,8 @@ impl fmt::Debug for Identification {
 
 /// One line of a payslip (`BatchAttribute`): a name and a value, such as
 /// "Базова зарплата" and "50000" with the suffix "грн". The name must not be empty
-/// (`minLength: 1`).
+/// (`minLength: 1`), and [`value`](Self::value) must be called: a line without it is
+/// refused before sending.
 ///
 /// `Debug` hides the value.
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -172,22 +173,28 @@ impl fmt::Debug for Identification {
 #[doc(alias = "BatchAttribute")]
 pub struct PayslipAttribute {
     attribute_name: String,
-    value: String,
+    value: Option<String>,
     sort_order: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     attribute_suffix: Option<String>,
 }
 
 impl PayslipAttribute {
-    /// A line named `name` (`attributeName`) with `value` (`value`, always text), shown
-    /// in the order of `sort_order` (`sortOrder`, lower first).
-    pub fn new(name: impl Into<String>, value: impl Into<String>, sort_order: u32) -> Self {
+    /// A line named `name` (`attributeName`), shown in the order of `sort_order`
+    /// (`sortOrder`, lower first). Add its [`value`](Self::value).
+    pub fn new(name: impl Into<String>, sort_order: u32) -> Self {
         Self {
             attribute_name: name.into(),
-            value: value.into(),
+            value: None,
             sort_order,
             attribute_suffix: None,
         }
+    }
+
+    /// What the line says (`value`, always text; it may be empty).
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.value = Some(value.into());
+        self
     }
 
     /// A unit after the value (`attributeSuffix`, such as "грн", "днів").
@@ -198,8 +205,8 @@ impl PayslipAttribute {
 
     /// Each text may have lines and tabs: the spec calls the lines "довільні".
     fn has_control(&self) -> bool {
-        [&self.attribute_name, &self.value]
-            .into_iter()
+        core::iter::once(&self.attribute_name)
+            .chain(&self.value)
             .chain(&self.attribute_suffix)
             .any(|text| has_control_but_lines(text))
     }
@@ -251,8 +258,8 @@ impl PayslipEmployee {
 ///     vec![PayslipEmployee::new(
 ///         Identification::new("3262002039"),
 ///         vec![
-///             PayslipAttribute::new("Базова зарплата", "50000", 1).suffix("грн"),
-///             PayslipAttribute::new("Премія", "10000", 2).suffix("грн"),
+///             PayslipAttribute::new("Базова зарплата", 1).value("50000").suffix("грн"),
+///             PayslipAttribute::new("Премія", 2).value("10000").suffix("грн"),
 ///         ],
 ///     )],
 /// );
@@ -300,6 +307,14 @@ impl PayslipBatch {
             {
                 let row = format!("employee {}, line", index + 1);
                 return Err(invalid_row(&row, line, "the name is empty"));
+            }
+            if let Some(line) = employee
+                .attributes
+                .iter()
+                .position(|line| line.value.is_none())
+            {
+                let row = format!("employee {}, line", index + 1);
+                return Err(invalid_row(&row, line, "the value is not set"));
             }
             if let Some(line) = employee
                 .attributes
@@ -538,7 +553,7 @@ endpoints! {
     ///     january,
     ///     vec![PayslipEmployee::new(
     ///         Identification::new("3262002039"),
-    ///         vec![PayslipAttribute::new("Базова зарплата", "50000", 1).suffix("грн")],
+    ///         vec![PayslipAttribute::new("Базова зарплата", 1).value("50000").suffix("грн")],
     ///     )],
     /// );
     /// // The async client: `let upload = client.upload_payslips(&batch).await?;`, then
@@ -793,7 +808,7 @@ mod tests {
     fn batches_are_checked() {
         let p = Period::new(2026, 1).unwrap();
         assert!(PayslipBatch::new(p, Vec::new()).check().is_err());
-        let line = PayslipAttribute::new("Премія", "1", 1);
+        let line = PayslipAttribute::new("Премія", 1).value("1");
         let ok = PayslipEmployee::new(Identification::new("1"), vec![line.clone()]);
         assert!(PayslipBatch::new(p, vec![ok.clone()]).check().is_ok());
         let no_lines = PayslipEmployee::new(Identification::new("1"), Vec::new());
@@ -809,7 +824,7 @@ mod tests {
     #[test]
     fn identification_and_line_name_lengths() {
         let p = Period::new(2026, 1).unwrap();
-        let line = PayslipAttribute::new("Премія", "1", 1);
+        let line = PayslipAttribute::new("Премія", 1).value("1");
         let batch = |id: String, lines: Vec<PayslipAttribute>| {
             PayslipBatch::new(
                 p,
@@ -829,7 +844,7 @@ mod tests {
             assert!(!text.contains(&long), "{text}");
         }
 
-        let unnamed = PayslipAttribute::new("", "50000", 1);
+        let unnamed = PayslipAttribute::new("", 1).value("50000");
         let err = batch("3262002039".into(), vec![line, unnamed])
             .check()
             .unwrap_err()
@@ -839,7 +854,7 @@ mod tests {
             "{err}"
         );
         // A space is a character: `minLength: 1` lets it through.
-        let spaced = PayslipAttribute::new(" ", "1", 1);
+        let spaced = PayslipAttribute::new(" ", 1).value("1");
         assert!(batch("1".into(), vec![spaced]).check().is_ok());
     }
 
@@ -847,7 +862,7 @@ mod tests {
     fn debug_hides_salaries_and_ids() {
         let employee = PayslipEmployee::new(
             Identification::new("3262002039"),
-            vec![PayslipAttribute::new("Базова зарплата", "50000", 1)],
+            vec![PayslipAttribute::new("Базова зарплата", 1).value("50000")],
         );
         let debug = format!("{employee:?}");
         assert!(

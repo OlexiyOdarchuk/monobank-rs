@@ -541,6 +541,13 @@ from a small `string_enum!` macro, so a new value from the bank is not a decode 
 Response structs are `#[non_exhaustive]` so new fields are not a breaking change.
 Request types have a constructor that takes the required fields and chained setters
 for the optional ones, written by hand (no builder crate; maintainer, 2026-12-16).
+Required texts that stand side by side, where two in the wrong order would compile and move
+money or give a wrong document, are setters too, and the call refuses, before sending, a
+request in which one was not called and names it: Open Banking's `CertificateRequest`,
+corporate's `Registration`, both names of business's `NewSalaryContact` and the value of its
+`PayslipAttribute`. Open Banking's payment takes the payee's account inside `Payee`, so it
+cannot stand in the payer's place. Two texts whose forms differ are checked instead (the
+code and the name of a business payment's receiver and of its real payer).
 
 ### Response size
 
@@ -589,7 +596,8 @@ size, and the limit also counts what a user's HTTP client decompresses.
   never the result. As such a write is not repeated, no later attempt can lose that id. Without a
   complete value, also when nothing of an announced body came, it is the error: what is lost
   could have been an `errCode`. A body that is really empty (`Content-Length: 0`, a finished chunked
-  one, 204) is a success. An answer past the size limit is not asked again; to a write its
+  one, 204) is a success. A call for which no body is documented (`Call::empty`) takes 200 and
+  204 alike in every crate. An answer past the size limit is not asked again; to a write its
   error says that the operation may have been done.
 - A refusal the bank sends with a success status (`ApiError::is_refusal`; one rule for reads
   and writes, whole bodies and ones that broke off after it, #453, 2026-12-31): an object
@@ -2221,7 +2229,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   may have line breaks and tabs; `additionalInfo` goes by its pattern). A lookup, a finalize
   or a delete takes any id that is not blank, encoded: what exists may have been made under an
   odd one. A batch upload does not, as its first call makes the registry. A blank `payCode` (if its
-  length fits), contact's name or card number is left to the bank. The spec gives the receiver's code and name no form, so only the
+  length fits), contact's name or card number is left to the bank. The spec gives the code and the
+  name of the receiver and of the real payer (`ultimateDebit`) no form, so only the
   two swapped are refused: a name of 8 to 10 digits, or a code without a digit that is not all
   Latin letters (a passport number may be).
   `statement_stream` has no cursor to follow: it narrows the period past each full
@@ -2274,7 +2283,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   models, the calls and the pager. `save_webhook` and `webhooks` need `std`: url does
   not build on riscv32imc, and setting webhook URLs is a server's job. The webhook
   receiver and the token endpoint need `tokio`, as core's webhook building blocks do.
-  `blocking::Client` runs the same calls on ureq; its `statement_stream` and the two
+  `blocking::Client` runs the same calls on ureq; its `statement_iter` and the two
   contact streams are iterators over the same machines. It does not report undocumented
   behaviour (only the async transport does). `tests/blocking.rs` runs every
   endpoint and stream through both clients against one mock and compares the requests
@@ -2764,7 +2773,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`, the `personal_payment` example
   `MONO_PAYEE_IBAN` and `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money`, the installment examples
   `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`, the `acquiring_receipt` example's `send`
-  `MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
+  `MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt`, the `personal_webhook` example and
+  `jar_payments webhook` `MONO_ALLOW_WEBHOOK=yes-replace-my-webhook`, the commands of
+  `corporate_provider` that change the company `MONO_ALLOW_CORPORATE=yes-change-my-company`;
+  Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
   run by hand; never in CI, never committed. The `acquiring_axum` example is run by hand too: it
   needs `MONOBANK_ACQUIRING_TEST_TOKEN` (it reads no other token), the address of a tunnel in
   `MONOBANK_PUBLIC_URL` and `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.

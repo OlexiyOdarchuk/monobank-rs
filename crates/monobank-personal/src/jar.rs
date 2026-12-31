@@ -299,7 +299,11 @@ pub struct JarPage {
     /// `longJarId`, and either is read).
     #[serde(rename = "extJarId", skip_serializing_if = "Option::is_none")]
     pub long_jar_id: Option<LongJarId>,
-    /// Whether the bank marks the jar as trusted (`isTrusted`).
+    /// The bank's `isTrusted`, `false` if the answer has none.
+    ///
+    /// What it means is not known: this endpoint has no documentation, and the bank says
+    /// nothing about the field. Do not take `true` for a promise about the jar or its owner,
+    /// nor `false` for a warning.
     pub is_trusted: bool,
 }
 

@@ -1495,10 +1495,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_signed_currency_of_0_is_unparsed() {
         let body = r#"{"invoiceId":"i","status":"success","amount":1,"ccy":0}"#;
-        assert_eq!(
-            unparsed_reason(body).await,
-            "ccy: a value of the right type that could not be read"
-        );
+        assert_eq!(unparsed_reason(body).await, "ccy: an integer out of range");
     }
 
     #[tokio::test(start_paused = true)]

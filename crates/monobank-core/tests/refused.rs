@@ -1,14 +1,10 @@
 //! A refused connection, in a test binary of its own.
 //!
-//! The test needs a port that refuses connections, and the only portable way to get one
-//! is to bind a listener, note the port and drop it. That frees the port for the next
-//! `bind(0)`: a test beside this one in the same process (a mock server) can be handed
-//! it before the client connects, and then both tests count or read each other's
-//! connections. A test alone in its binary has nobody to race with.
-//!
-//! Holding the port with a socket that is bound but never listens does not work either:
-//! Linux and Windows refuse a connect to it, but macOS drops the segment, so the connect
-//! hangs until the connect timeout and the test would no longer check a refusal.
+//! `refusing_port` keeps its port from everything else, so the test also starts its server
+//! on the port that refused the first attempt.
+
+#[path = "support/refusing_port.rs"]
+mod refusing_port;
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -40,12 +36,7 @@ struct ClientInfo {
 
 #[tokio::test]
 async fn refused_connections_are_retried_for_every_method() {
-    // A port nothing listens on: bind, note the port, close.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let (port, _held) = refusing_port::refusing_port();
     let t = Transport::builder("https://api.monobank.ua")
         .base_url(format!("http://127.0.0.1:{port}"))
         .retry(
@@ -82,10 +73,8 @@ async fn refused_connections_are_retried_for_every_method() {
         ("DELETE", ApiRequest::delete("/x")),
     ] {
         // A fresh port for each case: the previous server may still be closing.
-        let addr = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        let (port, _held) = refusing_port::refusing_port();
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let t = Transport::builder("https://api.monobank.ua")
             .base_url(format!("http://{addr}"))
             .retry(

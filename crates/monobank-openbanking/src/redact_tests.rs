@@ -10,7 +10,7 @@ use crate::account::{AccountDetails, BookingStatus, TransactionsPage, Transactio
 use crate::calls::TransactionsPager;
 use crate::certificate::{CertificateRequest, CertificateStatus, Csr};
 use crate::consent::{AccountAccess, AccountReference, CreateConsentRequest, Recurrence};
-use crate::payment::{CreatePaymentRequest, Creditor, CreditorIdType, Payment};
+use crate::payment::{CreatePaymentRequest, Creditor, CreditorIdType, Payee, Payment};
 use crate::{AccountId, AuthorisationId, ConsentId, Iban, PageId, Psu};
 
 /// Fake personal data: an IBAN, a phone, a name, an e-mail, a tax number, an ЄДРПОУ code.
@@ -41,15 +41,13 @@ fn certificate_applications_hide_the_applicant() {
         "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
     )
     .unwrap();
-    let request = CertificateRequest::new(
-        format!("ФОП {NAME}"),
-        NAME,
-        PHONE,
-        EMAIL,
-        "Особистий фінансовий помічник",
-        EDRPOU,
-        &csr,
-    );
+    let request = CertificateRequest::new(&csr)
+        .organization(format!("ФОП {NAME}"))
+        .contact_person(NAME)
+        .phone(PHONE)
+        .email(EMAIL)
+        .description("Особистий фінансовий помічник")
+        .edrpou(EDRPOU);
     check(
         &request,
         &[NAME, "Тарас", PHONE, "4567", EMAIL, "помічник", EDRPOU],
@@ -82,8 +80,10 @@ fn payments_and_consents_hide_people_accounts_and_redirect_paths() {
     let payment = CreatePaymentRequest::new(
         psu.clone(),
         AccountReference::new(Iban::new(IBAN)),
-        AccountReference::new(Iban::new("UA903052992990004149123456789")),
-        Creditor::new(NAME, CreditorIdType::Rnrct, INN),
+        Payee::new(
+            AccountReference::new(Iban::new("UA903052992990004149123456789")),
+            Creditor::new(NAME, CreditorIdType::Rnrct, INN),
+        ),
         Money::new(42_00, Currency::UAH),
     )
     .remittance_information(format!("Борг від {NAME}"))

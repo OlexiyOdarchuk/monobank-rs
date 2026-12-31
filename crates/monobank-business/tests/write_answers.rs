@@ -39,14 +39,16 @@ async fn every_write_says_whether_it_may_have_been_done() {
         price,
     );
     let employee = Identification::new("3262002039");
-    let bonus = PayslipAttribute::new("Премія", "10000", 1);
+    let bonus = PayslipAttribute::new("Премія", 1).value("10000");
     let payslips = PayslipBatch::new(
         january,
         vec![PayslipEmployee::new(employee.clone(), vec![bonus])],
     );
     let person = Inn::new("3096889974");
-    let contact =
-        NewSalaryContact::new("Петренко", "Петро", person.clone().into()).iban(other.clone());
+    let contact = NewSalaryContact::new(person.clone().into())
+        .last_name("Петренко")
+        .first_name("Петро")
+        .iban(other.clone());
     let contact_id = SalaryContactId::new(UUID);
     let recipients =
         vec![SalaryRecipient::new(person.into(), other, price).full_name("Петренко Петро")];

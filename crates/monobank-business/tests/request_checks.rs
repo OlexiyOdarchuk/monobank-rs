@@ -129,8 +129,10 @@ fn an_iban_has_the_form_of_one() {
     let since = StatementQuery::since(Timestamp::from_second(1_767_225_600).unwrap());
     let person = || Inn::new("3096889974");
     let contact = |iban: &str| {
-        let contact =
-            NewSalaryContact::new("Петренко", "Петро", person().into()).iban(Iban::new(iban));
+        let contact = NewSalaryContact::new(person().into())
+            .last_name("Петренко")
+            .first_name("Петро")
+            .iban(Iban::new(iban));
         calls::create_salary_contact(&contact)
     };
     for good in [SENDER, RECEIVER, "GB82WEST12345698765432"] {
@@ -177,7 +179,9 @@ fn a_tax_number_is_ten_digits() {
         ))
     };
     let contact = |inn: &str| {
-        let contact = NewSalaryContact::new("Петренко", "Петро", Inn::new(inn).into());
+        let contact = NewSalaryContact::new(Inn::new(inn).into())
+            .last_name("Петренко")
+            .first_name("Петро");
         calls::create_salary_contact(&contact)
     };
     for good in ["3096889974", "0000000001"] {
@@ -239,6 +243,49 @@ fn a_swapped_code_and_name_are_refused() {
     }
 }
 
+/// The same two texts of `UltimateDebitDto`: "ЄДРПОУ, ІПН або документ" and a name.
+#[test]
+fn a_swapped_id_and_name_of_the_payer_are_refused() {
+    let by = |id: &str, name: &str| {
+        pay(&pay_to("21133352", "ТОВ Приклад").ultimate_debit(UltimateDebit::new(id, name)))
+    };
+    for (id, name) in [
+        ("3096889974", "Петренко Петро"),
+        ("АБ123456", "Петренко Петро"),
+        ("CFGHJKLMN", "Schmidt Anna"),
+    ] {
+        taken(by(id, name), id);
+    }
+    for (id, name) in [
+        ("Петренко Петро", "3096889974"),
+        ("ТОВ \"Приклад 24\"", "21133352"),
+        ("Петренко Петро", "Петренко Петро"),
+    ] {
+        refused(by(id, name), id);
+    }
+}
+
+/// Names that are set by name can be left out: refused then, as is a payslip's value.
+#[test]
+fn a_name_or_value_that_was_not_set_is_refused() {
+    let person = || NewSalaryContact::without_person();
+    for contact in [
+        person(),
+        person().last_name("Петренко"),
+        person().first_name("Петро"),
+    ] {
+        refused(calls::create_salary_contact(&contact), "a name");
+    }
+    let payslip = |line| {
+        calls::upload_payslips(&PayslipBatch::new(
+            Period::new(2026, 1).unwrap(),
+            vec![PayslipEmployee::new(Identification::new("e"), vec![line])],
+        ))
+    };
+    refused(payslip(PayslipAttribute::new("Премія", 1)), "no value");
+    taken(payslip(PayslipAttribute::new("Премія", 1).value("")), "");
+}
+
 /// The spec gives the purpose a length only: lines and tabs are its text too.
 #[test]
 fn a_purpose_may_have_lines_and_tabs() {
@@ -295,12 +342,16 @@ fn a_blank_pay_code_name_or_card_is_the_banks_to_refuse() {
     }
     let person = || Inn::new("3096889974").into();
     for (last, first) in [("", "Петро"), ("Петренко", " "), ("\u{a0}", "")] {
-        let contact = NewSalaryContact::new(last, first, person());
+        let contact = NewSalaryContact::new(person())
+            .last_name(last)
+            .first_name(first);
         taken(calls::create_salary_contact(&contact), last);
     }
     for card in ["", " "] {
-        let contact =
-            NewSalaryContact::new("Петренко", "Петро", person()).pan(CardNumber::new(card));
+        let contact = NewSalaryContact::new(person())
+            .last_name("Петренко")
+            .first_name("Петро")
+            .pan(CardNumber::new(card));
         taken(calls::create_salary_contact(&contact), card);
     }
 }
@@ -328,7 +379,11 @@ fn a_person_without_a_tax_number_goes_by_a_document() {
         ))
     };
     let contact = |person: PersonId| {
-        calls::create_salary_contact(&NewSalaryContact::new("Петренко", "Петро", person))
+        calls::create_salary_contact(
+            &NewSalaryContact::new(person)
+                .last_name("Петренко")
+                .first_name("Петро"),
+        )
     };
     let document = || PersonId::from(Document::new(DocumentType::IdCard, "000123456"));
     let json = |request: &ApiRequest| -> serde_json::Value {
@@ -493,16 +548,26 @@ fn control_characters_are_refused() {
         let person = || Inn::new("3096889974").into();
         let document = || Document::new(DocumentType::OldPassport, "123456");
         for contact in [
-            NewSalaryContact::new(odd, "Петро", person()),
-            NewSalaryContact::new("Петренко", odd, person()),
-            NewSalaryContact::new("Петренко", "Петро", person()).middle_name(odd),
-            NewSalaryContact::new("Петренко", "Петро", person()).pan(CardNumber::new(odd)),
-            NewSalaryContact::new("Петренко", "Петро", document().series(odd).into()),
-            NewSalaryContact::new(
-                "Петренко",
-                "Петро",
-                Document::new(DocumentType::IdCard, odd).into(),
-            ),
+            NewSalaryContact::new(person())
+                .last_name(odd)
+                .first_name("Петро"),
+            NewSalaryContact::new(person())
+                .last_name("Петренко")
+                .first_name(odd),
+            NewSalaryContact::new(person())
+                .last_name("Петренко")
+                .first_name("Петро")
+                .middle_name(odd),
+            NewSalaryContact::new(person())
+                .last_name("Петренко")
+                .first_name("Петро")
+                .pan(CardNumber::new(odd)),
+            NewSalaryContact::new(document().series(odd).into())
+                .last_name("Петренко")
+                .first_name("Петро"),
+            NewSalaryContact::new(Document::new(DocumentType::IdCard, odd).into())
+                .last_name("Петренко")
+                .first_name("Петро"),
         ] {
             refused(calls::create_salary_contact(&contact), odd);
         }
@@ -524,12 +589,15 @@ fn control_characters_are_refused() {
                 vec![PayslipEmployee::new(Identification::new(id), vec![line])],
             ))
         };
-        refused(payslip(odd, PayslipAttribute::new("Премія", "1", 1)), odd);
+        refused(
+            payslip(odd, PayslipAttribute::new("Премія", 1).value("1")),
+            odd,
+        );
         // The lines are "довільні": each text of them may have line breaks and tabs.
         for line in [
-            PayslipAttribute::new(odd, "1", 1),
-            PayslipAttribute::new("Премія", "1", 1).suffix(odd),
-            PayslipAttribute::new("Премія", odd, 1),
+            PayslipAttribute::new(odd, 1).value("1"),
+            PayslipAttribute::new("Премія", 1).value("1").suffix(odd),
+            PayslipAttribute::new("Премія", 1).value(odd),
         ] {
             if matches!(control, '\n' | '\r' | '\t') {
                 taken(payslip("1", line), odd);

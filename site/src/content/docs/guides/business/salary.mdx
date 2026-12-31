@@ -36,7 +36,8 @@ MONO_BUSINESS_TOKEN=... MONO_SENDER_IBAN=UA... MONO_ALLOW_SALARY=yes-change-real
 специфікація не вимагає жодного й не забороняє обидва: `NewSalaryContact::without_person`
 і `SalaryRecipient::without_person`, а тоді `.inn(..)`, `.document(..)` чи обидва. Для
 `OldPassport` і `ForeignPassport` додайте `.series("АБ")`: без серії номер може бути не
-унікальним. Для `IdCard` банк серію ігнорує. Порожній ІПН чи номер документа SDK
+унікальним. Для `IdCard` банк серію ігнорує. Новому контакту потрібні також
+`.last_name(..)` і `.first_name(..)`. Порожній ІПН чи номер документа SDK
 відхиляє до відправлення й називає рядок списку за номером.
 
 ## Типи відомостей

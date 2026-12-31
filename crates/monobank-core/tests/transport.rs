@@ -5,6 +5,9 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
+#[path = "support/refusing_port.rs"]
+mod refusing_port;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1571,11 +1574,7 @@ async fn requests_go_through_the_proxy() {
         .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"proxied"}"#))
         .mount(&proxy)
         .await;
-    let closed = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let (closed, _held) = refusing_port::refusing_port();
     let t = Transport::builder("https://api.monobank.ua")
         .base_url(format!("http://127.0.0.1:{closed}"))
         .proxy(proxy.uri())

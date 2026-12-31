@@ -100,8 +100,12 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
   (`live_receipt`: a real payment, refunded),
   `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good` (the `acquiring_split_live` example),
   `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money` (the `personal_payment` example, which also
-  needs `MONO_PAYEE_IBAN`) and `MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt` (the
-  `acquiring_receipt` example's `send`, which mails a real receipt). The `acquiring_direct`
+  needs `MONO_PAYEE_IBAN`), `MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt` (the
+  `acquiring_receipt` example's `send`, which mails a real receipt),
+  `MONO_ALLOW_WEBHOOK=yes-replace-my-webhook` (the `personal_webhook` example and
+  `jar_payments webhook`, which replace the token's webhook address) and
+  `MONO_ALLOW_CORPORATE=yes-change-my-company` (the commands of `corporate_provider` that
+  change the company's data). The `acquiring_direct`
   example pays with card data, so it reads only `MONO_ACQUIRING_TEST_TOKEN`.
 - Changing a real installment order (`installment_lifecycle`) or putting a cart at a real
   store's QR code (`installment_qr_cart`) needs `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`.

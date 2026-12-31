@@ -181,7 +181,7 @@ same_on_both!(salary_contact: "GET" format!("/ext/v1/salary-contacts/{ID}") => C
     |c| c.salary_contact(&SalaryContactId::new(ID)));
 same_on_both!(create_salary_contact: "POST" "/ext/v1/salary-contacts" => "{}",
 |c| c.create_salary_contact(
-    &NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
+    &NewSalaryContact::new(Inn::new("3096889974").into()).last_name("Петренко").first_name("Петро")
         .iban(Iban::new("UA213223130000026007233566001")),
 ));
 same_on_both!(delete_salary_contact: "DELETE" format!("/ext/v1/salary-contacts/{ID}") => "",
@@ -243,7 +243,7 @@ r#"{"result": {"period": "2026-01", "status": "LOADED",
     january(),
     vec![PayslipEmployee::new(
         Identification::new("3262002039"),
-        vec![PayslipAttribute::new("Премія", "10000", 1)],
+        vec![PayslipAttribute::new("Премія", 1).value("10000")],
     )],
 )));
 same_on_both!(delete_payslips: "DELETE" "/ext/v1/payslips/batch" => "",
@@ -293,7 +293,7 @@ async fn statement_stream() {
     let blocking_client = blocking_on(&server);
     let blocking: Vec<_> = tokio::task::spawn_blocking(move || {
         blocking_client
-            .statement_stream(&Iban::new(IBAN), from, Some(to))
+            .statement_iter(&Iban::new(IBAN), from, Some(to))
             .collect::<monobank_business::Result<Vec<_>>>()
     })
     .await
@@ -493,7 +493,7 @@ async fn statement_walk_over_two_calls_and_an_error_mid_walk() {
         let _guard = mount_bank(&server, fail_after).await;
         let blocking_client = blocking_on(&server);
         let blocking = tokio::task::spawn_blocking(move || {
-            iterator_items(blocking_client.statement_stream(&Iban::new(IBAN), from, Some(to)))
+            iterator_items(blocking_client.statement_iter(&Iban::new(IBAN), from, Some(to)))
         })
         .await
         .unwrap();
@@ -591,7 +591,7 @@ async fn an_empty_account_is_refused_first() {
     let asynchronous = stream_items(client.statement_stream(&Iban::new(""), from, Some(to))).await;
     let blocking_client = blocking_on(&server);
     let blocking = tokio::task::spawn_blocking(move || {
-        iterator_items(blocking_client.statement_stream(&Iban::new(""), from, Some(to)))
+        iterator_items(blocking_client.statement_iter(&Iban::new(""), from, Some(to)))
     })
     .await
     .unwrap();

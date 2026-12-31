@@ -40,10 +40,12 @@ fn every_call_tells_a_refusal_from_an_answer() {
         january,
         vec![PayslipEmployee::new(
             employee.clone(),
-            vec![PayslipAttribute::new("Премія", "10000", 1)],
+            vec![PayslipAttribute::new("Премія", 1).value("10000")],
         )],
     );
-    let contact = NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
+    let contact = NewSalaryContact::new(Inn::new("3096889974").into())
+        .last_name("Петренко")
+        .first_name("Петро")
         .iban(other.clone());
     let contact_id = SalaryContactId::new(UUID);
     let recipient = SalaryRecipient::new(

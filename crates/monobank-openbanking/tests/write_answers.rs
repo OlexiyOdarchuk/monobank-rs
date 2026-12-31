@@ -12,7 +12,7 @@ use monobank_openbanking::consent::{
     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest, Recurrence,
 };
 use monobank_openbanking::payment::{
-    CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct,
+    CreatePaymentRequest, Creditor, CreditorIdType, Payee, PaymentProduct,
 };
 use monobank_openbanking::{
     CertificateDesk, CertificateRequest, Client, ConsentId, Csr, Currency, Environment, Iban,
@@ -49,8 +49,10 @@ async fn every_write_says_whether_it_may_have_been_done() {
     let order = CreatePaymentRequest::new(
         psu(),
         own,
-        AccountReference::new(Iban::new("UA213223130000026007233566001")),
-        Creditor::new("Отримувач", CreditorIdType::Usrc, "21133352"),
+        Payee::new(
+            AccountReference::new(Iban::new("UA213223130000026007233566001")),
+            Creditor::new("Отримувач", CreditorIdType::Usrc, "21133352"),
+        ),
         Money::new(10_002, Currency::UAH),
     );
     let (consent, payment) = (ConsentId::new("c"), PaymentId::new("p"));
@@ -78,15 +80,13 @@ async fn every_write_says_whether_it_may_have_been_done() {
     );
 
     let csr = Csr::from_base64("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0KTUlJQgotLS0tLUVORCBDRVJUSUZJQ0FURSBSRVFVRVNULS0tLS0K").unwrap();
-    let application = CertificateRequest::new(
-        "ТОВ Приклад",
-        "Іваненко Іван",
-        "+380501234567",
-        "test@example.com",
-        "Агрегація рахунків",
-        "12345678",
-        &csr,
-    );
+    let application = CertificateRequest::new(&csr)
+        .organization("ТОВ Приклад")
+        .contact_person("Іваненко Іван")
+        .phone("+380501234567")
+        .email("test@example.com")
+        .description("Агрегація рахунків")
+        .edrpou("12345678");
     let desk = monobank_core::__client_of!(bank, CertificateDesk::builder());
     let blocking = monobank_core::__client_of!(bank, blocking::CertificateDesk::builder());
     monobank_core::__every_write_answers!(table, bank, desk, blocking;

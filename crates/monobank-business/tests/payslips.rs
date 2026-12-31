@@ -58,8 +58,10 @@ async fn upload_sends_the_batch_and_unwraps_the_result() {
         vec![PayslipEmployee::new(
             Identification::new("3262002039"),
             vec![
-                PayslipAttribute::new("Базова зарплата", "50000", 1).suffix("грн"),
-                PayslipAttribute::new("Премія", "10000", 2),
+                PayslipAttribute::new("Базова зарплата", 1)
+                    .value("50000")
+                    .suffix("грн"),
+                PayslipAttribute::new("Премія", 2).value("10000"),
             ],
         )],
     );
@@ -110,7 +112,7 @@ async fn payslip_and_webhook_changes_are_sent_once() {
         january(),
         vec![PayslipEmployee::new(
             Identification::new("1"),
-            vec![PayslipAttribute::new("Премія", "1", 0)],
+            vec![PayslipAttribute::new("Премія", 0).value("1")],
         )],
     );
     assert!(client.upload_payslips(&batch).await.is_err());

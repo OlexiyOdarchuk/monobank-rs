@@ -33,13 +33,13 @@ top of the file.
 
 `PersonId` is a person by tax number (`inn`) or by a document: `Inn::new("…").into()` or
 `Document::new(DocumentType::…, "number")`. The recipient search and the batches of a
-registry take exactly one of the two. For a new contact and a registry made in one call
-the spec requires neither and does not forbid both:
-`NewSalaryContact::without_person` and `SalaryRecipient::without_person`, then `.inn(..)`,
-`.document(..)` or both. For `OldPassport` and `ForeignPassport` add `.series(..)`:
-without the series a number may not be unique. The bank ignores the series of an
-`IdCard`. The SDK refuses a blank tax number or document number before sending, and names
-a row of a list by its position.
+registry take exactly one of the two. For a new contact and a registry made in one call the
+spec requires neither and does not forbid both: `NewSalaryContact::without_person` and
+`SalaryRecipient::without_person`, then `.inn(..)`, `.document(..)` or both. For
+`OldPassport` and `ForeignPassport` add `.series(..)`: without the series a number may not
+be unique. The bank ignores the series of an `IdCard`. A new contact also needs
+`.last_name(..)` and `.first_name(..)`. The SDK refuses a blank tax number or document
+number before sending, and names a row of a list by its position.
 
 ## Registry types
 

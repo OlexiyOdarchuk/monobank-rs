@@ -1,11 +1,14 @@
 //! A refused connection is not an attempt: a 404 after it is the first answer the bank
-//! gave. In a binary of its own for the same reason as `refused.rs`.
+//! gave. The server starts later on the same port, as in `refused.rs`.
 
 #![cfg(all(feature = "blocking", feature = "tokio"))]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
+
+#[path = "support/refusing_port.rs"]
+mod refusing_port;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -21,6 +24,8 @@ use monobank_core::{
 /// refused and the second one gets a 404.
 struct ServerFromTheSecondAttempt {
     port: u16,
+    /// Keeps the port from everything else until the server listens.
+    _held: refusing_port::Held,
     attempts: AtomicUsize,
 }
 
@@ -49,13 +54,10 @@ impl Authorizer for ServerFromTheSecondAttempt {
 }
 
 fn setup() -> (String, ServerFromTheSecondAttempt, ApiRequest, RetryPolicy) {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let (port, held) = refusing_port::refusing_port();
     let auth = ServerFromTheSecondAttempt {
         port,
+        _held: held,
         attempts: AtomicUsize::new(0),
     };
     let request = ApiRequest::delete("/x")
@@ -75,7 +77,6 @@ fn is_404(error: &Error, auth: &ServerFromTheSecondAttempt) {
     assert_eq!(auth.attempts.load(Ordering::SeqCst), 2);
 }
 
-// One test, so that nothing else in the binary can take the port.
 #[test]
 fn a_refused_connection_is_not_an_attempt() {
     let runtime = tokio::runtime::Builder::new_current_thread()
