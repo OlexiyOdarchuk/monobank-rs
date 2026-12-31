@@ -6,14 +6,15 @@ use std::pin::pin;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
 use http::HeaderMap;
-use monobank_core::webhook::run_detached;
+use monobank_core::webhook::__body::{BodyError, within_timeout};
+use monobank_core::webhook::{run_detached, within_limit};
 
 use super::Receiver;
 use crate::webhook::{WebhookError, WebhookEvent};
 
 /// What the relay API reads of a body: one byte past the API's limit, so the API sees
 /// that it is too large.
-pub(super) const API_BODY_CAP: usize = (64 << 10) + 1;
+const API_BODY_CAP: usize = (64 << 10) + 1;
 
 /// Runs [`Receiver::handle`] on a delivery whose body was read, detached from the
 /// request (see `run_detached`), and reports every failure.
@@ -30,8 +31,11 @@ where
     E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
 {
     let reporter = receiver.clone();
-    let outcome = run_detached(handler, move |handler| async move {
-        let result = receiver.handle(&headers, body.as_ref(), handler).await;
+    let limit = receiver.inner.handler_timeout;
+    let handler = move |event| within_limit(limit, handler, event);
+    let deliveries = reporter.inner.deliveries.clone();
+    let outcome = run_detached(&deliveries, handler, move |handler, origin| async move {
+        let result = receiver.run(&headers, body.as_ref(), origin, handler).await;
         if let Err(error) = &result {
             receiver.rejected(error);
         }
@@ -46,21 +50,33 @@ where
     })
 }
 
-/// The body, read up to `cap` bytes; a body that breaks off is what came of it.
-pub(super) async fn read_capped<S, E>(stream: S, cap: usize) -> Vec<u8>
-where
-    S: Stream<Item = Result<Bytes, E>>,
-{
-    let mut stream = pin!(stream);
-    let mut out = Vec::new();
-    while out.len() < cap {
-        match stream.next().await {
-            Some(Ok(chunk)) => {
-                let room = cap - out.len();
+impl Receiver {
+    /// The relay API's body, or `None` when it did not arrive whole: that is logged and
+    /// given to `on_rejected` here, and the API answers 408.
+    pub(super) async fn read_relay_body<S, E>(&self, stream: S) -> Option<Vec<u8>>
+    where
+        S: Stream<Item = Result<Bytes, E>>,
+    {
+        let read = within_timeout(self.inner.body_timeout, async {
+            let mut stream = pin!(stream);
+            let mut out = Vec::new();
+            while out.len() < API_BODY_CAP {
+                let Some(chunk) = stream.next().await else {
+                    break;
+                };
+                let chunk = chunk.map_err(|_| BodyError::Incomplete)?;
+                let room = API_BODY_CAP - out.len();
                 out.extend_from_slice(chunk.get(..room.min(chunk.len())).unwrap_or_default());
             }
-            _ => break,
+            Ok::<_, BodyError>(out)
+        })
+        .await;
+        match read {
+            Ok(Ok(body)) => Some(body),
+            Ok(Err(_)) | Err(_) => {
+                self.rejected(&WebhookError::IncompleteBody);
+                None
+            }
         }
     }
-    out
 }

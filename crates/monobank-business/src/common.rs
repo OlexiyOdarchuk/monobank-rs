@@ -1,16 +1,19 @@
 //! Types more than one part of corp-api uses: ids, people's identifiers, pages,
 //! decimal amounts.
 
-use std::fmt;
+use core::fmt;
 
 use jiff::Timestamp;
-use monobank_core::{Error, InvalidRequest, Result, id_type};
+use monobank_core::{
+    ApiRequest, Call, Error, IdempotencyKey, InvalidRequest, Result, StatusCode, id_type,
+};
 use monobank_types::{Currency, Money, ParseMoneyError};
 use serde::de::{self, Deserialize, Deserializer};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::value::RawValue;
 
-use crate::redact::{Ends, PanMask, Redacted, redact_opt};
+use crate::prelude::*;
+use crate::redact::{Ends, Redacted, redact_opt};
 
 id_type! {
     #[no_debug]
@@ -48,15 +51,15 @@ impl fmt::Debug for Inn {
 
 id_type! {
     #[no_debug]
-    /// A full card number (`pan` of a new salary contact). `Debug` shows only the last
-    /// 4 digits; `Display` and [`as_str`](Self::as_str) give the number.
+    /// A full card number (`pan` of a new salary contact). `Debug` hides it.
+    /// `Display` and [`as_str`](Self::as_str) give the number.
     #[doc(alias = "pan")]
     pub struct CardNumber;
 }
 
 impl fmt::Debug for CardNumber {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "CardNumber({:?})", PanMask(self.as_str()))
+        f.write_str("CardNumber(***)")
     }
 }
 
@@ -170,12 +173,16 @@ impl fmt::Debug for Document {
     }
 }
 
-/// How the bank identifies a person: by tax number or by a document, never both.
+/// How the bank identifies a person: by tax number or by a document.
 ///
-/// corp-api takes either `inn` or the document fields; with both, a salary recipient
-/// is stored with an error and never paid (the spec, `SalaryRegistryBatchRecipientModel`),
-/// and the recipient search answers 400 `INCORRECT_RECIPIENT_IDENTIFIERS`. One enum
-/// makes "both" and "neither" impossible to send. `Debug` hides the values.
+/// The recipient search and the batches of a salary registry take exactly one of the
+/// two: with both, a batch's recipient is stored with an error and never paid (the spec,
+/// `SalaryRegistryBatchRecipientModel`), and the search answers 400
+/// `INCORRECT_RECIPIENT_IDENTIFIERS`. The spec has no such rule for a new contact or a
+/// registry made in one call, which may also have both or neither
+/// ([`NewSalaryContact::without_person`](crate::salary::NewSalaryContact::without_person),
+/// [`SalaryRecipient::without_person`](crate::salary::SalaryRecipient::without_person)).
+/// `Debug` hides the values.
 ///
 /// ```
 /// use monobank_business::{Document, DocumentType, Inn, PersonId};
@@ -193,15 +200,20 @@ pub enum PersonId {
 }
 
 impl PersonId {
-    /// Refuses an empty tax number or document number: the bank reads an empty string
-    /// as "not given" and answers with a vague 400.
-    pub(crate) fn check(&self) -> Result<()> {
+    /// Refuses a blank tax number, document number or document kind: the bank reads an
+    /// empty string as "not given" and answers with a vague 400.
+    pub(crate) fn check(&self) -> core::result::Result<(), &'static str> {
         let value = match self {
             Self::Inn(inn) => inn.as_str(),
-            Self::Document(document) => &document.number,
+            Self::Document(document) => {
+                if monobank_core::is_blank(document.kind.as_str()) {
+                    return Err("a person's document has no kind");
+                }
+                &document.number
+            }
         };
-        if value.trim().is_empty() {
-            return Err(invalid("a person's tax number or document number is empty"));
+        if monobank_core::is_blank(value) {
+            return Err("a person's tax number or document number is empty");
         }
         Ok(())
     }
@@ -222,7 +234,7 @@ impl From<Document> for PersonId {
 /// Written as the fields of the object around it (`#[serde(flatten)]`): `inn`, or
 /// `documentType`, `documentNumber` and, if given and not empty, `documentSeries`.
 impl Serialize for PersonId {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         match self {
             Self::Inn(inn) => map.serialize_entry("inn", inn)?,
@@ -235,6 +247,54 @@ impl Serialize for PersonId {
             }
         }
         map.end()
+    }
+}
+
+/// The `inn` and the document fields of a request where the spec requires neither and
+/// forbids neither: each may be given.
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Identity {
+    #[serde(flatten)]
+    inn: Option<PersonId>,
+    #[serde(flatten)]
+    document: Option<PersonId>,
+}
+
+/// What was given, without the name of this type.
+impl fmt::Debug for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.inn.iter().chain(&self.document))
+            .finish()
+    }
+}
+
+impl Identity {
+    pub(crate) fn set(&mut self, person: PersonId) {
+        match person {
+            PersonId::Inn(_) => self.inn = Some(person),
+            PersonId::Document(_) => self.document = Some(person),
+        }
+    }
+
+    /// Refuses a blank value in what was given.
+    pub(crate) fn check(&self) -> core::result::Result<(), &'static str> {
+        self.inn
+            .iter()
+            .chain(&self.document)
+            .try_for_each(PersonId::check)
+    }
+
+    pub(crate) fn is_exactly_one(&self) -> bool {
+        self.inn.is_some() != self.document.is_some()
+    }
+}
+
+impl From<PersonId> for Identity {
+    fn from(person: PersonId) -> Self {
+        let mut identity = Self::default();
+        identity.set(person);
+        identity
     }
 }
 
@@ -310,7 +370,8 @@ impl DecimalAmount {
     /// # Errors
     ///
     /// - [`AmountError::UnknownCurrency`] if `currency` is not in the ISO 4217 table
-    ///   of the SDK: its number of decimals is unknown, so no scale is invented.
+    ///   of the SDK, or ISO 4217 gives it no minor unit (gold `XAU`, `XDR`, `XXX` and
+    ///   the like): its number of decimals is unknown, so no scale is invented.
     /// - [`AmountError::Parse`] with [`ParseMoneyError::TooManyDecimals`] if the
     ///   number has a non-zero digit past the currency's decimals (`1.505` UAH), or
     ///   [`ParseMoneyError::Overflow`] if it does not fit `i64` minor units.
@@ -324,8 +385,8 @@ impl DecimalAmount {
     /// let balance: DecimalAmount = serde_json::from_str("42.50").unwrap();
     /// assert_eq!(balance.to_money(Currency::UAH).unwrap(), Money::new(4250, Currency::UAH));
     /// ```
-    pub fn to_money(&self, currency: Currency) -> std::result::Result<Money, AmountError> {
-        if currency.alpha3().is_none() {
+    pub fn to_money(&self, currency: Currency) -> core::result::Result<Money, AmountError> {
+        if currency.alpha3().is_none() || has_no_minor_unit(currency) {
             return Err(AmountError::UnknownCurrency(currency));
         }
         Money::parse_major(&self.0, currency).map_err(AmountError::Parse)
@@ -340,6 +401,14 @@ impl DecimalAmount {
         };
         plain_decimal(&text).map(|plain| Self(plain.into_boxed_str()))
     }
+}
+
+/// Whether ISO 4217 lists the code with "N.A." as its minor unit: bond market units,
+/// precious metals, units of account, the testing code and "no currency".
+/// [`Currency::decimals`] answers 2 for them, which is right for showing a number and
+/// wrong for turning a balance into minor units.
+fn has_no_minor_unit(currency: Currency) -> bool {
+    matches!(currency.numeric(), 955..=965 | 994 | 999)
 }
 
 /// `text` as a plain decimal (no exponent), if it is a JSON number.
@@ -419,7 +488,7 @@ impl fmt::Debug for DecimalAmount {
 }
 
 impl<'de> Deserialize<'de> for DecimalAmount {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
         let raw = <Box<RawValue>>::deserialize(deserializer)?;
         Self::from_json(raw.get())
             .ok_or_else(|| de::Error::custom("expected a decimal number of currency units"))
@@ -427,7 +496,7 @@ impl<'de> Deserialize<'de> for DecimalAmount {
 }
 
 impl Serialize for DecimalAmount {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
         let raw = RawValue::from_string(self.0.to_string()).map_err(serde::ser::Error::custom)?;
         raw.serialize(serializer)
     }
@@ -437,8 +506,8 @@ impl Serialize for DecimalAmount {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AmountError {
-    /// The currency is not in the SDK's ISO 4217 table, so its number of decimals is
-    /// unknown. Use [`DecimalAmount::as_str`] and the bank's docs for that currency.
+    /// The currency is not in the SDK's ISO 4217 table or has no minor unit there, so
+    /// its number of decimals is unknown. Use [`DecimalAmount::as_str`] and the bank's docs for that currency.
     UnknownCurrency(Currency),
     /// The number does not fit the currency: too many decimals or too large.
     Parse(ParseMoneyError),
@@ -449,15 +518,15 @@ impl fmt::Display for AmountError {
         match self {
             Self::UnknownCurrency(currency) => write!(
                 f,
-                "currency {currency} is not in the ISO 4217 table, so its decimals are unknown"
+                "the number of decimals of currency {currency} is unknown: it is not in the ISO 4217 table or has no minor unit"
             ),
             Self::Parse(e) => write!(f, "{e}"),
         }
     }
 }
 
-impl std::error::Error for AmountError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for AmountError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Parse(e) => Some(e),
             Self::UnknownCurrency(_) => None,
@@ -469,6 +538,7 @@ impl std::error::Error for AmountError {
 /// in another form. These times are not worth failing an answer for: the answer to a
 /// salary registry upload carries its id, which matters more.
 pub(crate) mod lenient_time {
+    use crate::prelude::*;
     use jiff::Timestamp;
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -491,11 +561,46 @@ pub(crate) mod lenient_time {
     }
 }
 
+/// An id or a state in an answer: a blank one is refused like a missing one, since
+/// nothing can be done with it.
+pub(crate) fn not_blank<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    let text = String::deserialize(deserializer)?;
+    if monobank_core::is_blank(&text) {
+        Err(de::Error::custom("expected a value that is not blank"))
+    } else {
+        Ok(text.into())
+    }
+}
+
+/// A list, a flag or a text sent as `null`: read like a missing one. Not for amounts.
+pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// A date or a month, or `None` if it is missing or in another form: for answers that
+/// must not be lost for it, such as the answer to an upload already applied.
+pub(crate) fn lenient_date<'de, D, T>(deserializer: D) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: core::str::FromStr,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(|text| text.parse().ok()))
+}
+
 /// A code the spec types as a string but shows as a number in its examples
 /// (`counterEdrpou: 21133352`): either is read as text.
 pub(crate) fn text_or_number<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<String>, D::Error> {
+) -> core::result::Result<Option<String>, D::Error> {
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::String(s)) => Ok(Some(s)),
@@ -518,13 +623,39 @@ pub(crate) fn invalid(message: &'static str) -> Error {
     Error::InvalidRequest(InvalidRequest::new(message))
 }
 
+/// A row of a list rejected before sending, named by its position (from 1), never by a
+/// value: a list may have a thousand rows, and their values are personal data.
+pub(crate) fn invalid_row(row: &str, index: usize, rule: &str) -> Error {
+    Error::InvalidRequest(InvalidRequest::new(format!("{row} {}: {rule}", index + 1)))
+}
+
 /// Refuses an id or a text that is empty or blank: in a path or a query the bank would
 /// answer a vague 400 or another endpoint.
 pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
-    if value.trim().is_empty() {
+    if monobank_core::is_blank(value) {
         Err(invalid(what))
     } else {
         Ok(())
+    }
+}
+
+/// A call whose success has no body to read: the calls whose answer the spec documents
+/// as empty or as `{}`.
+pub(crate) fn empty(request: ApiRequest) -> Call<()> {
+    // Nothing is read from the answer, so a 204 says as much as a 200.
+    Call::empty(request.expect(&[StatusCode::OK, StatusCode::NO_CONTENT]))
+}
+
+/// Refuses an idempotency key that is not a UUID, for the endpoints whose spec types
+/// `idempotency-key` as `format: uuid` (the salary registries).
+pub(crate) fn require_uuid_key(key: &IdempotencyKey) -> Result<()> {
+    if is_uuid(key.as_str()) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "the salary registry endpoints take a UUID as the idempotency key: \
+             use IdempotencyKey::new()",
+        ))
     }
 }
 
@@ -536,6 +667,13 @@ pub(crate) fn second(at: i64) -> Result<Timestamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_keys_must_be_uuids() {
+        let key: IdempotencyKey = "123e4567-e89b-12d3-a456-426614174000".parse().unwrap();
+        assert!(require_uuid_key(&key).is_ok());
+        assert!(require_uuid_key(&"order-1042".parse().unwrap()).is_err());
+    }
 
     fn decimal(json: &str) -> Option<String> {
         serde_json::from_str::<DecimalAmount>(json)
@@ -664,7 +802,7 @@ mod tests {
         assert!(debug.contains("UA***6001"), "{debug}");
         assert_eq!(
             format!("{:?}", CardNumber::new("4149499324892051")),
-            "CardNumber(***2051)"
+            "CardNumber(***)"
         );
         assert_eq!(
             format!("{:?}", MaskedPan::new("4444****18")),

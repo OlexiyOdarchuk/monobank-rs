@@ -5,7 +5,8 @@
 //!
 //! - No phone and no numbers of parts: the buyer picks the terms in the app.
 //! - The cart's id is the order's id ([`OrderId`]); until the buyer scans the code,
-//!   [`Client::order_state`] answers 404, which is expected.
+//!   [`Client::order_state`] answers 404 by the docs, and on 2026-12-24 the stage
+//!   answered 400 with the message "Order [..] not found". Both are expected.
 //! - No [`Client::confirm_order`]: the order is confirmed by itself, and the callback
 //!   is `SUCCESS/ACTIVE`, not `WAITING_FOR_STORE_CONFIRM`. Hand over the goods when
 //!   [`Client::order_state`] of this cart's id says so too, once per cart: a captured
@@ -25,15 +26,24 @@
 //! `P4GL9P`, `P46JZK`, `P453J4`, `P4EXEL`, `P4H8LJ`: on a 409 take another one, cancel
 //! only your own carts, and use a new `store_order_id` each time.
 
-use std::fmt;
+use core::fmt;
 
-use http::StatusCode;
-use monobank_core::{ApiRequest, InvalidRequest, Result};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
 use serde::{Deserialize, Serialize};
 
-use crate::Client;
-use crate::common::{OrderId, QrId, StoreOrderId, UrlOrigin, require_id};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+// Doc links name `Client::x`; without the async client they go to the blocking client
+// or the pure call.
+#[cfg(not(feature = "tokio"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use crate::LinkClient as Client;
+use crate::common::{OrderId, QrId, StoreOrderId, UrlOrigin, not_blank, require_id};
 use crate::order::Product;
+use crate::order::acting;
+use crate::prelude::*;
 
 const CART: &str = "/api/v1/qr/cart";
 const CANCEL: &str = "/api/v1/qr/cart/cancel";
@@ -129,6 +139,7 @@ fn is_uuid(text: &str) -> bool {
 pub struct QrCart {
     /// The cart's id (`id`), which is also the id of the order made when the buyer
     /// scans the code: use it with [`Client::order_state`] and to match callbacks.
+    #[serde(deserialize_with = "not_blank")]
     pub id: OrderId,
 }
 
@@ -137,7 +148,12 @@ struct CancelBody<'a> {
     qr_id: &'a QrId,
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod qr_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// Puts a cart of goods behind one of your store's QR codes, for the buyer to scan
     /// in the monobank app.
     ///
@@ -146,57 +162,64 @@ impl Client {
     ///
     /// The [module docs](crate::qr) have the flow. Sent once, never repeated: a second
     /// request with the same `store_order_id` is refused with 409. After
-    /// [`Error::Transport`](crate::Error::Transport), poll
-    /// [`order_state`](Self::order_state) or cancel the cart and make a new one with a
-    /// new `store_order_id`.
+    /// [`Error::Transport`](crate::Error::Transport) there is no id to poll
+    /// [`order_state`](crate::LinkClient::order_state) with: cancel the cart
+    /// ([`cancel_qr_cart`](crate::LinkClient::cancel_qr_cart)) and make a new one with
+    /// a new `store_order_id`. If the buyer scanned before that, the callback brings
+    /// the order's id.
     ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (a field is wrong, or the QR code is not
     ///   your store's); 401 (the signature is wrong); 403 (the bank switched the store
     ///   off); 409 (the code already has a cart, or the `store_order_id` was used
-    ///   before); 500.
+    ///   before); 500. After a 408, a 5xx, or a success other than 201, the
+    ///   cart may exist (the error's text says so): cancel it with
+    ///   [`cancel_qr_cart`](crate::LinkClient::cancel_qr_cart) and make a new one with
+    ///   a new `store_order_id`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
     ///   QR id, store order id or callback URL, a store order id that is not a UUID
     ///   (`format: uuid`: 8-4-4-4-12 hexadecimal digits, not the nil UUID), no
-    ///   products, or a product with an empty name, count 0 or a price that is not a
-    ///   positive number of hryvnias.
+    ///   products, or a product with an empty name, count 0, count over `i32::MAX` or a
+    ///   price that is not a positive number of hryvnias.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the cart may exist.
-    /// - [`Error::Decode`](crate::Error::Decode),
+    /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the cart exists
-    ///   but its id could not be read.
+    ///   but its id could not be read or is blank.
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use monobank_installment::order::Product;
     /// use monobank_installment::qr::QrCartRequest;
-    /// use monobank_installment::{Client, Currency, Environment, Money, QrId, StoreOrderId};
+    /// use monobank_installment::{Currency, Money, QrId, StoreOrderId, calls};
     ///
-    /// # async fn run() -> monobank_installment::Result<()> {
-    /// let client = Client::builder("COMFY", "sign_key")
-    ///     .environment(Environment::Stage)
-    ///     .build()?;
-    /// let cart = client
-    ///     .create_qr_cart(&QrCartRequest::new(
-    ///         QrId::new("P42U3Z"),
-    ///         StoreOrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377"),
-    ///         [Product::new("Телевізор", 1, Money::new(9999_99, Currency::UAH))],
-    ///         "https://shop.example/installment/callback",
-    ///     ))
-    ///     .await?;
-    /// println!("the order will be {}", cart.id);
+    /// # fn main() -> monobank_installment::Result<()> {
+    /// let cart = QrCartRequest::new(
+    ///     QrId::new("P42U3Z"),
+    ///     StoreOrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377"),
+    ///     [Product::new("Телевізор", 1, Money::new(9999_99, Currency::UAH))],
+    ///     "https://shop.example/installment/callback",
+    /// );
+    /// // With the async client: `let cart = client.create_qr_cart(&cart).await?;`, then
+    /// // `cart.id` is the order's id.
+    /// let call = calls::create_qr_cart(&cart)?;
+    /// assert_eq!(call.request().route(), "/api/v1/qr/cart");
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/api/v1/qr/cart")]
     #[doc(alias = "createQrCart")]
-    pub async fn create_qr_cart(&self, request: &QrCartRequest) -> Result<QrCart> {
+    pub fn create_qr_cart(&self, request: &QrCartRequest) -> QrCart {
         request.check()?;
-        let api = ApiRequest::post(CART)
-            .json(request)?
-            .expect(&[StatusCode::CREATED]);
-        self.send(api).await
+        acting(
+            ApiRequest::post(CART)
+                .json(request)?
+                .expect(&[StatusCode::CREATED]),
+            "the QR cart may have been created, and its state cannot be read without an \
+             id: cancel it with cancel_qr_cart, then make a new one with a new \
+             store_order_id",
+        )
     }
 
     /// Clears the cart of a QR code and frees the code for a new cart.
@@ -206,7 +229,7 @@ impl Client {
     ///
     /// If the buyer has already scanned the code, the purchase goes on regardless; a
     /// `SUCCESS/ACTIVE` callback that follows for goods you did not hand over needs
-    /// [`return_order`](Self::return_order). Sent once.
+    /// [`return_order`](crate::LinkClient::return_order). Sent once.
     ///
     /// # Errors
     ///
@@ -219,12 +242,10 @@ impl Client {
     /// - [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/v1/qr/cart/cancel")]
     #[doc(alias = "cancelQrCart")]
-    pub async fn cancel_qr_cart(&self, qr: &QrId) -> Result<()> {
+    pub fn cancel_qr_cart(&self, qr: &QrId) -> () {
         require_id(qr.as_str(), "the QR id is empty")?;
         // The spec gives the answer no body, so whatever comes is not read as JSON.
-        self.send_bytes(ApiRequest::post(CANCEL).json(&CancelBody { qr_id: qr })?)
-            .await?;
-        Ok(())
+        Call::empty(ApiRequest::post(CANCEL).json(&CancelBody { qr_id: qr })?)
     }
 }
 

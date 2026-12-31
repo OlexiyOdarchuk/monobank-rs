@@ -2,6 +2,7 @@
 //! router and the actix-web resource over a real socket. There is no bank to fake: the store's own secret signs
 //! the callbacks, so the receiver makes no request.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -139,27 +140,88 @@ async fn the_handler_gets_the_state_the_bank_sent() {
     );
 }
 
-#[tokio::test]
-async fn a_callback_without_an_order_id_is_never_deduplicated() {
-    let receiver = receiver();
-    let nameless =
-        r#"{"order_id":"","state":"IN_PROCESS","order_sub_state":"WAITING_FOR_STORE_CONFIRM"}"#;
-    let headers = signed(nameless);
-    let runs = AtomicUsize::new(0);
-    for _ in 0..3 {
-        receiver
-            .handle(&headers, nameless.as_bytes(), |_| async {
-                runs.fetch_add(1, Ordering::SeqCst);
-                Ok::<_, std::convert::Infallible>(())
-            })
-            .await
-            .unwrap();
+/// Signed bodies that are no order state: blank ids and states, and garbage.
+const UNREADABLE: [&str; 7] = [
+    r#"{"order_id":"","state":"IN_PROCESS"}"#,
+    r#"{"order_id":"  ","state":"IN_PROCESS"}"#,
+    r#"{"order_id":"a","state":""}"#,
+    r#"{"order_id":"a","state":" "}"#,
+    r#"{"hello":"world"}"#,
+    "not json",
+    "",
+];
+
+/// No signature, one that is no signature, another body's and a foreign store's.
+fn unsigned(body: &str) -> [HeaderMap; 4] {
+    [
+        HeaderMap::new(),
+        with_signature("not base64!"),
+        with_signature(&signature(SECRET, "another body")),
+        with_signature(&signature("another secret", body)),
+    ]
+}
+
+/// A deduper that counts what it is asked to do.
+#[derive(Clone, Default)]
+struct Counting(Arc<AtomicUsize>);
+
+impl Deduper for Counting {
+    fn claim<'a>(&'a self, _: &'a str, _: Duration) -> BoxFuture<'a, Result<Claim>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Claim::Done) })
     }
-    assert_eq!(
-        runs.load(Ordering::SeqCst),
-        3,
-        "no key: every delivery runs"
-    );
+
+    fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn release<'a>(&'a self, _: &'a str, _: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The signature is checked before the body is read: an unsigned body that could not be
+/// read is 401, not 400.
+#[tokio::test]
+async fn the_signature_is_checked_before_the_body_is_read() {
+    let deduper = Counting::default();
+    let receiver = Receiver::builder(client())
+        .deduper(deduper.clone())
+        .build()
+        .unwrap();
+    let runs = AtomicUsize::new(0);
+    for body in UNREADABLE {
+        for headers in unsigned(body) {
+            assert_eq!(
+                deliver(&receiver, &headers, body, &runs).await,
+                401,
+                "{body}"
+            );
+        }
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert_eq!(deduper.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_callback_with_a_blank_id_or_state_is_refused() {
+    let receiver = receiver();
+    let runs = AtomicUsize::new(0);
+    for body in [
+        r#"{"order_id":"","state":"IN_PROCESS"}"#,
+        r#"{"order_id":"  ","state":"IN_PROCESS"}"#,
+        r#"{"order_id":"a","state":""}"#,
+        r#"{"order_id":"a","state":" "}"#,
+    ] {
+        assert_eq!(
+            deliver(&receiver, &signed(body), body, &runs).await,
+            400,
+            "{body}"
+        );
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -297,13 +359,10 @@ async fn receive_claims_until_confirm_or_release_or_the_lease_ends() {
     };
     assert_eq!(pending.event().state, OrderState::InProcess);
 
-    // Before confirm: another delivery is in progress, 503, not a duplicate.
-    let error = receiver
-        .receive(&headers, accepted.as_bytes())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, WebhookError::InProgress), "{error:?}");
-    assert_eq!(error.status().as_u16(), 503);
+    // Before confirm: another delivery waits 3 s, then is 503.
+    let second = receiver.receive(&headers, accepted.as_bytes());
+    let second = tokio::time::timeout(Duration::from_secs(4), second).await;
+    assert!(matches!(second, Ok(Err(WebhookError::InProgress))));
 
     // Released: the next delivery is new again.
     pending.release().await.unwrap();
@@ -401,7 +460,13 @@ async fn a_deduper_of_your_own_is_shared_by_receivers() {
 async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let hook_seen = Arc::clone(&seen);
+    let store = Arc::new(MemoryDeduper::new());
+    let another_instance = Receiver::builder(client())
+        .deduper(Arc::clone(&store))
+        .build()
+        .unwrap();
     let receiver = Receiver::builder(client())
+        .deduper(store)
         .max_body_bytes(256)
         .on_rejected(move |error: &WebhookError| {
             let kind = match error {
@@ -431,9 +496,9 @@ async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     // 400: signed, but not an order state.
     let hello = r#"{"hello":"world"}"#;
     deliver(&receiver, &signed(hello), hello, &runs).await;
-    // 503: the state is being processed by another delivery.
+    // 503: another instance of the service is processing the state.
     let headers = signed(&accepted);
-    let Delivery::New(pending) = receiver
+    let Delivery::New(pending) = another_instance
         .receive(&headers, accepted.as_bytes())
         .await
         .unwrap()
@@ -707,11 +772,12 @@ mod router {
         let url = serve(framework, router).await;
         let http = reqwest::Client::new();
 
-        // A GET needs no signature and gets 200.
-        let ping = http.get(&url).send().await.unwrap();
-        assert_eq!(ping.status(), StatusCode::OK);
-        let head = http.head(&url).send().await.unwrap();
-        assert_eq!(head.status(), StatusCode::OK);
+        // The docs name only POST.
+        for request in [http.get(&url), http.head(&url), http.put(&url)] {
+            let refused = request.send().await.unwrap();
+            assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+            assert_eq!(refused.headers().get("allow").unwrap(), "POST");
+        }
 
         let post =
             |body: String, headers: HeaderMap| http.post(&url).headers(headers).body(body).send();
@@ -739,7 +805,7 @@ mod router {
 
         let put = http.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
-        assert_eq!(put.headers()["allow"], "GET,HEAD,POST");
+        assert_eq!(put.headers()["allow"], "POST");
 
         // Each failure reached the hook once, the one axum refused while reading too.
         assert_eq!(*rejected.lock().unwrap(), vec![401, 500, 413]);
@@ -857,7 +923,7 @@ mod router {
         .expect("disconnect, confirmation and redelivery");
     }
 
-    async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate(
+    async fn a_delivery_while_the_handler_runs_gets_its_result_and_the_next_is_a_duplicate(
         framework: Framework,
     ) {
         let gate = Arc::new(Gate::default());
@@ -874,10 +940,10 @@ mod router {
         tokio::time::timeout(Duration::from_secs(20), async {
             let first = tokio::spawn(deliver());
             gate.entered.notified().await;
-            let during = deliver().await.unwrap();
-            assert_eq!(during.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let during = tokio::spawn(deliver());
             gate.resume.notify_one();
             assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            assert_eq!(during.await.unwrap().unwrap().status(), StatusCode::OK);
             let after = deliver().await.unwrap();
             assert_eq!(after.status(), StatusCode::OK);
             assert_eq!(
@@ -1014,10 +1080,9 @@ mod router {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert_eq!(*rejected.lock().unwrap(), vec![503]);
     }
-    /// POSTs a body that claims 100 bytes and hangs up its sending side after a few, as a
-    /// connection that breaks while the bank sends; returns the answer's status.
-    async fn post_broken_off(url: &str) -> u16 {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    /// Leave the write side open to simulate a stalled sender, or close it early.
+    async fn post_partial(url: &str, disconnect: bool) -> u16 {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
         let (host, path) = url
             .strip_prefix("http://")
             .unwrap()
@@ -1029,21 +1094,22 @@ mod router {
              Content-Length: 100\r\nConnection: close\r\n\r\n{{\"order_id\""
         );
         stream.write_all(request.as_bytes()).await.unwrap();
-        stream.shutdown().await.unwrap();
-        let mut answer = Vec::new();
-        stream.read_to_end(&mut answer).await.unwrap();
-        let answer = String::from_utf8_lossy(&answer);
+        if disconnect {
+            stream.shutdown().await.unwrap();
+        }
+        let mut answer = String::new();
+        BufReader::new(stream).read_line(&mut answer).await.unwrap();
         answer.split(' ').nth(1).unwrap().parse().unwrap()
     }
 
-    /// A body that breaks off is 408, which the bank may retry, and is reported (#334),
-    /// as in the business receiver: the framework's own answer would be 400.
-    async fn a_body_that_breaks_off_is_408_and_reported(framework: Framework) {
+    /// A closed connection (#334) and a stalled body (#389) get the same refusal.
+    async fn body_timeout_and_disconnect_are_408_and_reported(framework: Framework) {
         let rejected = Arc::new(Mutex::new(Vec::new()));
         let hook = Arc::clone(&rejected);
         let runs = Arc::new(AtomicUsize::new(0));
         let handler_runs = Arc::clone(&runs);
         let router = Receiver::builder(client())
+            .body_timeout(Duration::from_millis(100))
             .on_rejected(move |error: &WebhookError| {
                 hook.lock()
                     .unwrap()
@@ -1056,9 +1122,15 @@ mod router {
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
         let url = serve(framework, router).await;
-        assert_eq!(post_broken_off(&url).await, 408);
+        assert_eq!(post_partial(&url, true).await, 408);
+        let stalled = post_partial(&url, false);
+        // Only against a hang: a loaded machine may take seconds over 100 ms.
+        let status = tokio::time::timeout(Duration::from_secs(30), stalled)
+            .await
+            .expect("the receiver must answer before the client closes");
+        assert_eq!(status, 408);
         assert_eq!(runs.load(Ordering::SeqCst), 0);
-        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408)]);
+        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408); 2]);
     }
     /// Runs each test above once with every framework that is on.
     macro_rules! on_each_framework {
@@ -1084,14 +1156,39 @@ mod router {
         };
     }
 
+    async fn the_router_checks_the_signature_before_the_body(framework: Framework) {
+        let deduper = Counting::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let router = Receiver::builder(client())
+            .deduper(deduper.clone())
+            .build()
+            .unwrap()
+            .ready(move |_: OrderStateInfo| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        let http = reqwest::Client::new();
+        for body in UNREADABLE {
+            for headers in unsigned(body) {
+                let answer = http.post(&url).headers(headers).body(body).send().await;
+                assert_eq!(answer.unwrap().status(), StatusCode::UNAUTHORIZED, "{body}");
+            }
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(deduper.0.load(Ordering::SeqCst), 0);
+    }
+
     on_each_framework!(
+        the_router_checks_the_signature_before_the_body,
         the_router_answers_the_bank,
         a_bank_that_hangs_up_does_not_lose_the_state,
-        a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate,
+        a_delivery_while_the_handler_runs_gets_its_result_and_the_next_is_a_duplicate,
         a_panicking_handler_answers_500_and_the_redelivery_runs_it_again,
         a_panicking_hook_keeps_the_answer_and_runs_once,
         a_panic_outside_the_handler_answers_500_and_is_reported_once,
         a_deduper_that_fails_answers_503_and_is_reported,
-        a_body_that_breaks_off_is_408_and_reported,
+        body_timeout_and_disconnect_are_408_and_reported,
     );
 }

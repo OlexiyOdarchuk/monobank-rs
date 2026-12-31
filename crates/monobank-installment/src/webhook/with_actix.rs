@@ -11,32 +11,39 @@ use super::Receiver;
 use crate::order::OrderStateInfo;
 
 impl Receiver {
-    /// A ready [`actix_web::Resource`] for the callback URL at `path`: GET (and HEAD)
-    /// answers 200, POST runs [`handle`](Self::handle) with `handler`, other methods
-    /// get 405. It answers as `into_router` (feature `axum`) does.
+    /// A ready [`actix_web::Resource`] for the callback URL at `path`: POST runs
+    /// [`handle`](Self::handle) with `handler`; other methods, `GET` and `HEAD` too,
+    /// get 405 with `Allow: POST`. It answers as `into_router` (feature `axum`) does.
     ///
     /// Give `result_callback` the same URL. The resource matches `path` but not the
     /// path with a trailing slash. Bodies over
     /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused with 413
     /// while they are read (by their `Content-Length` before any of it), whatever the
     /// app's `PayloadConfig`. A handler error answers 500 and the state is released, so
-    /// the bank delivers it again; other failures answer
+    /// a retry can run the handler again; other failures answer
     /// [`WebhookError::status`](crate::webhook::WebhookError::status) with
-    /// a short fixed text (503 for a delivery of a state another one is processing).
+    /// a short fixed text (503 for a delivery of a state another process is handling).
+    ///
+    /// [`body_timeout`](super::ReceiverBuilder::body_timeout) gives the whole body
+    /// 10 seconds by default. A timeout is reported as an incomplete body (408).
+    /// The handler runs outside this limit.
     ///
     /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime), so
     /// the handler must be `Send` here too. A bank that hangs up does not stop it:
     /// actix-web keeps the request of a client that closes its side, and the task finishes
-    /// the delivery even when a request is dropped. A server that stops does: at the
-    /// shutdown timeout each worker's runtime is dropped with its tasks, and the claim
-    /// stays until its lease runs out. If the handler panics, the answer is 500
-    /// and the state is released, so the redelivery runs it again.
+    /// the delivery even when a request is dropped. A server that stops may: a worker
+    /// without connections ends at once, and at the shutdown timeout every worker does, each
+    /// with the tasks on its runtime. A handler whose sender reset the connection is then cut,
+    /// and its claim stays until the lease runs out. So stop in this order:
+    /// `ServerHandle::pause`, [`wait_for_handlers`](Self::wait_for_handlers) on a clone of
+    /// the receiver, `ServerHandle::stop(true)`, whose shutdown timeout begins only
+    /// then. If the handler panics, the answer is 500
+    /// and the state is released, so a redelivery can run it again.
     ///
     /// Every failure (a body over the limit and a panic outside the handler included)
     /// is logged with its variant and status, and given to
-    /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. Other failures to
-    /// read the body, such as a client that disconnects halfway, are answered as
-    /// actix-web answers them and not reported.
+    /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. A body cut off mid-request
+    /// gets the same reporting and a 408 (`IncompleteBody`).
     ///
     /// actix-web builds the app once per worker thread, so clone the receiver and the
     /// handler into the factory. Needs the `actix-web` feature.
@@ -84,17 +91,18 @@ impl Receiver {
                 let Some(headers) = request_headers(&request) else {
                     return malformed_headers();
                 };
-                let body = match read_body(&request, payload, limit).await {
-                    Ok(body) => body,
-                    // Refused before `handle` sees it, so reported here.
-                    Err(BodyError::TooLarge) => {
-                        return receiver.refuse_too_large().error_response();
-                    }
-                    // actix-web's own answer would be 400.
-                    Err(BodyError::Broken(_)) => {
-                        return receiver.refuse_incomplete_body().error_response();
-                    }
-                };
+                let body =
+                    match read_body(&request, payload, limit, receiver.inner.body_timeout).await {
+                        Ok(body) => body,
+                        // Refused before `handle` sees it, so reported here.
+                        Err(BodyError::TooLarge) => {
+                            return receiver.refuse_too_large().error_response();
+                        }
+                        // actix-web's own answer would be 400.
+                        Err(BodyError::Incomplete) => {
+                            return receiver.refuse_incomplete_body().error_response();
+                        }
+                    };
                 match receiver.deliver(headers, body, handler).await {
                     Ok(()) => accepted(),
                     Err(error) => error.error_response(),
@@ -102,9 +110,7 @@ impl Receiver {
             }
         };
         web::resource(path)
-            .route(web::get().to(async || accepted()))
-            .route(web::head().to(async || accepted()))
             .route(web::post().to(post))
-            .default_service(not_allowed("GET,HEAD,POST"))
+            .default_service(not_allowed("POST"))
     }
 }

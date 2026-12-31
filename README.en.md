@@ -17,6 +17,10 @@ Go SDK has a site too: <https://monobank.ishawyha.dev/go/en/>.
 Async calls need a Tokio runtime. Building the default `rustls` TLS backend requires
 a C compiler for `aws-lc-sys`.
 
+Without Tokio, the blocking client makes the calls, feature `blocking`
+([guide](https://monobank.ishawyha.dev/rust/en/solutions/blocking/)):
+`cargo add monobank --no-default-features --features personal,blocking,rustls`.
+
 ## Coverage
 
 | API | Crate | Feature of `monobank` |
@@ -199,7 +203,8 @@ Turn it on in the final application only, not in a library: Cargo unifies featur
 one crate that turns it on turns it on for the whole build.
 
 A report holds names and JSON types only, never a value: no token, amount, IBAN, name,
-id or body. An unknown enum value is sent as its character class and length. Each
+id or body. An unknown enum value is sent as its character class and length. The fields
+`gender` and `documentType` are hidden: a hidden field always shows as a string. Each
 behaviour is sent once per process, at most 20 reports an hour, in the background with a
 5 s timeout, through the same proxy as the client's (`.proxy(..)`); a failure is never
 your error. Nothing is sent, and the warn says why, from:

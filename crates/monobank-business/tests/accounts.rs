@@ -1,6 +1,7 @@
 //! Accounts, the statement and payments against a mock server. The answers are built
 //! from the examples of corp-api's spec (1.0.2) unless a test says otherwise.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -124,7 +125,7 @@ async fn balances_send_the_dates() {
         query(&request),
         pairs(&[("dateFrom", "2026-01-01"), ("dateTo", "2026-01-31")])
     );
-    assert_eq!(days[0].date, date(2026, 1, 15));
+    assert_eq!(days[0].date, Some(date(2026, 1, 15)));
     assert!(!days[0].is_final);
     assert_eq!(
         days[0].balance_in(Currency::UAH).unwrap(),
@@ -205,8 +206,14 @@ async fn statement_sends_the_period_and_decodes_the_example() {
     let payer = row.ultimate_debit.as_ref().unwrap();
     assert_eq!(payer.id_code.as_deref(), Some("3096889974"));
 
-    let debug = format!("{row:?}");
-    for private in ["Оплата", "ТОВАРИСТВО", "3096889974", "21133352"] {
+    let debug = format!("{row:?} {row:#?}");
+    for private in [
+        "Оплата",
+        "ТОВАРИСТВО",
+        "3096889974",
+        "21133352",
+        "XXXX-XXXX-XXXX-XXXX",
+    ] {
         assert!(!debug.contains(private), "{private} in {debug}");
     }
 }
@@ -684,4 +691,22 @@ async fn prepare_payment_sends_additional_info_with_a_next_line_character() {
         body(&only_request(&server).await)["additionalInfo"],
         "за грудень\u{85}2026"
     );
+}
+
+#[tokio::test]
+async fn metadata_only_uses_the_successful_attempt() {
+    let (server, client) = setup_with(|b| b.retry(quick_retries())).await;
+    Mock::given(method("GET"))
+        .and(path("/ext/v1/accounts"))
+        .respond_with(ResponseTemplate::new(503).insert_header("x-rate-limit-remaining", "12"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount(&server, "GET", "/ext/v1/accounts", 200, "[]").await;
+    let response = client
+        .execute_with_metadata(monobank_business::calls::accounts().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(requests(&server).await.len(), 2);
+    assert_eq!(response.rate_limit_remaining, None);
 }

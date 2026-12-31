@@ -18,6 +18,7 @@ use tokio::runtime::Handle;
 
 use super::super::filter::{Filter, FilterError};
 use super::super::mailbox::Mailboxes;
+use super::super::notice::Notices;
 use super::super::{Registration, TargetOwner};
 use super::state::{self, StateKey, StoredTarget, WriteError, Writer};
 use super::targets::TargetRules;
@@ -37,9 +38,9 @@ const KEY_SECRET_BYTES: usize = 32;
 pub(super) const MAX_KEY_TARGETS: u32 = 2_147_483_647;
 /// The longest key name, in bytes of UTF-8.
 pub(super) const MAX_KEY_NAME: usize = 256;
-/// The last second of the year 9999, in unix seconds: the latest expiry every date
-/// library can read.
-pub(super) const MAX_EXPIRY: i64 = 253_402_300_799;
+/// 9999-12-30T22:00:00Z in unix seconds, the last second [`Timestamp`] holds: the latest
+/// expiry, so every one can be shown as it is kept.
+pub(super) const MAX_EXPIRY: i64 = 253_402_207_200;
 
 /// A SHA-256 digest.
 pub(super) type Digest = [u8; 32];
@@ -170,7 +171,7 @@ impl KeyRequest {
     }
 
     /// When the key stops working, kept in whole seconds: in the future and no later
-    /// than the end of the year 9999. An expired key is gone, as a revoked one is.
+    /// than [`Timestamp::MAX`] (9999-12-30T22:00:00Z). An expired key is gone, as a revoked one is.
     #[must_use]
     pub fn expires_at(mut self, expires_at: Timestamp) -> Self {
         self.expires_at = Some(expires_at);
@@ -222,7 +223,8 @@ impl KeyUpdate {
         self
     }
 
-    /// A new number of targets, with the bounds of [`KeyRequest::max_targets`].
+    /// A new number of targets, with the bounds of [`KeyRequest::max_targets`], and not
+    /// less than the targets the key has now: remove some first.
     #[must_use]
     pub fn max_targets(mut self, max_targets: u32) -> Self {
         self.max_targets = Some(max_targets);
@@ -348,13 +350,24 @@ impl KeyError {
 }
 
 /// What a key update may change.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct KeyMeta {
     pub(super) name: String,
     pub(super) scope: Filter,
     pub(super) max_targets: u32,
     /// Unix seconds; `None` for never.
     pub(super) expires_at: Option<i64>,
+}
+
+impl fmt::Debug for KeyMeta {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyMeta")
+            .field("name", &"***")
+            .field("scope", &self.scope)
+            .field("max_targets", &self.max_targets)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// A key as the relay holds it.
@@ -406,7 +419,7 @@ impl StoredKey {
             name: self.meta.name.clone(),
             scope: self.meta.scope.clone(),
             max_targets: self.meta.max_targets,
-            expires_at: self.meta.expires_at,
+            expires_at: Some(self.meta.expires_at),
             created_at: self.created_at,
             last_used_at: self.last_used(),
         }
@@ -416,17 +429,32 @@ impl StoredKey {
 /// A time the relay keeps, as a `Timestamp`. Times are checked to be in its range when
 /// they are set or loaded.
 fn timestamp(seconds: i64) -> Timestamp {
-    Timestamp::from_second(seconds).unwrap_or(Timestamp::UNIX_EPOCH)
+    Timestamp::from_second(seconds).unwrap_or(if seconds > 0 {
+        Timestamp::MAX
+    } else {
+        Timestamp::UNIX_EPOCH
+    })
 }
 
 /// The fields of a key request, read from code or from a body: `None` is not sent.
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub(super) struct KeyFields {
     pub(super) name: Option<String>,
     pub(super) scope: Option<Filter>,
     pub(super) max_targets: Option<u32>,
     /// `Some(None)`: no expiry.
     pub(super) expires_at: Option<Option<i64>>,
+}
+
+impl fmt::Debug for KeyFields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyFields")
+            .field("name", &self.name.as_ref().map(|_| "***"))
+            .field("scope", &self.scope)
+            .field("max_targets", &self.max_targets)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 impl From<KeyRequest> for KeyFields {
@@ -479,7 +507,7 @@ impl KeyFields {
             }
             if at > MAX_EXPIRY {
                 return Err(KeyError::Invalid(Cow::Borrowed(
-                    "expiresAt must be at most 253402300799",
+                    "expiresAt must be at most 253402207200",
                 )));
             }
         }
@@ -529,6 +557,8 @@ pub(super) struct KeyMap {
     pub(super) targets: Vec<Registration>,
     /// The mailboxes of devices that pull, one per key: removed with their key.
     pub(super) mailboxes: Arc<Mailboxes>,
+    /// Warnings of the change being made, written once the map is unlocked.
+    pub(super) notices: Notices,
 }
 
 impl KeyMap {
@@ -552,14 +582,45 @@ impl KeyMap {
 
     /// Removes the targets of a key that is gone, and drops what they queued.
     pub(super) fn forget_targets(&mut self, id: &KeyId) {
-        self.mailboxes.forget(id);
+        self.notices.add(self.mailboxes.forget(id));
+        let notices = &mut self.notices;
         self.targets.retain(|registration| {
             let of_key = registration.owner.key() == Some(id);
             if of_key {
-                registration.target.close(true);
+                notices.add(registration.target.close(true));
             }
             !of_key
         });
+    }
+
+    /// A key that is held, or whose revocation is being saved.
+    pub(super) fn held_or_revoking(&self, id: &KeyId) -> Option<&StoredKey> {
+        self.keys.get(id).or_else(|| self.revoked.get(id))
+    }
+
+    /// Whether `registration` still queues events: like [`live`](Self::live), and also
+    /// while its key's revocation is being saved, so that a failed save loses nothing
+    /// (the target is held meanwhile, and sends nothing).
+    pub(super) fn queues(&self, registration: &Registration, now: i64) -> bool {
+        match &registration.owner {
+            TargetOwner::Key(id) => self
+                .held_or_revoking(id)
+                .is_some_and(|key| !key.expired(now)),
+            _ => true,
+        }
+    }
+
+    /// Holds or releases the targets of the key `id`.
+    fn hold_targets(&mut self, id: &KeyId, hold: bool) {
+        for registration in &self.targets {
+            if registration.owner.key() == Some(id) {
+                if hold {
+                    registration.target.hold();
+                } else {
+                    self.notices.add(registration.target.release());
+                }
+            }
+        }
     }
 
     /// Whether the owner of `registration` still has access: its key is held and has
@@ -569,6 +630,34 @@ impl KeyMap {
             TargetOwner::Key(id) => self.keys.get(id).is_some_and(|key| !key.expired(now)),
             _ => true,
         }
+    }
+}
+
+/// The keys and targets, locked for a change. The warnings of the change are written once
+/// the lock is free.
+pub(super) struct MapWrite<'a> {
+    map: RwLockWriteGuard<'a, KeyMap>,
+    /// After `map`: fields are dropped in order.
+    notices: Notices,
+}
+
+impl std::ops::Deref for MapWrite<'_> {
+    type Target = KeyMap;
+
+    fn deref(&self) -> &KeyMap {
+        &self.map
+    }
+}
+
+impl std::ops::DerefMut for MapWrite<'_> {
+    fn deref_mut(&mut self) -> &mut KeyMap {
+        &mut self.map
+    }
+}
+
+impl Drop for MapWrite<'_> {
+    fn drop(&mut self) {
+        self.notices.take(&mut self.map.notices);
     }
 }
 
@@ -617,6 +706,7 @@ impl KeyStore {
                 revoked: HashMap::new(),
                 targets: Vec::new(),
                 mailboxes: Arc::new(Mailboxes::new(rules.max_pull_bytes)),
+                notices: Notices::default(),
             }),
             changing: Arc::new(tokio::sync::Mutex::new(())),
             file,
@@ -667,8 +757,11 @@ impl KeyStore {
         self.map.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn write(&self) -> RwLockWriteGuard<'_, KeyMap> {
-        self.map.write().unwrap_or_else(PoisonError::into_inner)
+    pub(super) fn write(&self) -> MapWrite<'_> {
+        MapWrite {
+            map: self.map.write().unwrap_or_else(PoisonError::into_inner),
+            notices: Notices::default(),
+        }
     }
 
     /// The key `value` (in the relay-key form, with this id) when the relay holds it and
@@ -767,7 +860,21 @@ impl KeyStore {
         let mut map = self.write();
         map.drop_expired(self.now());
         let mut changed = map.keys.get(id).ok_or(KeyError::NotFound)?.copy();
+        // The targets change only with the change lock, which is held.
+        let used = map
+            .targets
+            .iter()
+            .filter(|target| target.slot && target.owner.key() == Some(id))
+            .count();
         drop(map);
+        if fields
+            .max_targets
+            .is_some_and(|max| usize::try_from(max).is_ok_and(|max| max < used))
+        {
+            return Err(KeyError::Invalid(Cow::Borrowed(
+                "maxTargets is less than the targets the key has; remove some first",
+            )));
+        }
         fields.apply(&mut changed.meta);
         self.save(Some((id, &changed)), None, warnings)?;
         let mut map = self.write();
@@ -783,8 +890,12 @@ impl KeyStore {
         }
     }
 
-    /// Removes the key at once, then saves the removal; on a failed write the key comes
-    /// back. The save runs to its end even when the caller stops waiting.
+    /// Removes the key at once, then saves the removal; when the save fails (an error or
+    /// a panic) the key comes back. The save runs to its end even when the caller stops
+    /// waiting. Meanwhile its targets and mailbox keep queueing but send nothing, and a
+    /// pull already waiting goes on waiting: once the removal is saved the queues are
+    /// dropped and the pull is refused, and after a failed save all is delivered, so a
+    /// failed revocation loses no event.
     pub(super) async fn revoke(self: &Arc<Self>, id: KeyId) -> Result<(), KeyError> {
         let now = self.now();
         // A block, not `drop`: the guard must be gone before the await for the future
@@ -796,29 +907,24 @@ impl KeyStore {
             // its expiry may be on its way to the file.
             let expired = key.expired(now);
             map.revoked.insert(id.clone(), key);
+            map.hold_targets(&id, true);
             expired
         };
         self.change(move |store, warnings| {
+            // Brings the key back on every way out but a commit.
+            let _revoking = Revoking { store, id: &id };
             let mut map = store.write();
             map.drop_expired(store.now());
             // Otherwise another change's write saved the removal already.
             let unsaved = map.revoked.contains_key(&id);
             drop(map);
-            let saved = if !unsaved {
-                Ok(())
-            } else if store.stopping() {
-                // The state file may be the next process's: the key works again, as the
-                // file still has it.
-                Err(KeyError::ShuttingDown)
-            } else {
-                store.save(None, None, warnings)
-            };
-            if let Err(error) = saved {
-                let mut map = store.write();
-                if let Some(key) = map.revoked.remove(&id) {
-                    map.keys.insert(id, key);
+            if unsaved {
+                if store.stopping() {
+                    // The state file may be the next process's: the key works again, as
+                    // the file still has it.
+                    return Err(KeyError::ShuttingDown);
                 }
-                return Err(error);
+                store.save(None, None, warnings)?;
             }
             if expired {
                 Err(KeyError::NotFound)
@@ -827,6 +933,20 @@ impl KeyStore {
             }
         })
         .await
+    }
+
+    /// [`KeyMap::drop_expired`] once no change is being made. Only memory changes, so it
+    /// needs no thread for blocking work.
+    pub(super) async fn drop_expired_now(&self) {
+        let _changing = self.changing.lock().await;
+        self.write().drop_expired(self.now());
+    }
+
+    /// How many changes hold the change lock or wait for it.
+    #[cfg(test)]
+    pub(super) fn changes(&self) -> usize {
+        // Each owns a clone of the lock beside the store's own.
+        Arc::strong_count(&self.changing) - 1
     }
 
     /// Runs `change` with the change lock held, on the blocking pool when there is a
@@ -943,6 +1063,49 @@ impl KeyStore {
     }
 }
 
+/// A revocation being saved. When dropped it brings the key back, releases its targets
+/// and lets its waiting pull look again, unless a write saved the revocation: that write
+/// took the key out of `revoked`.
+struct Revoking<'a> {
+    store: &'a KeyStore,
+    id: &'a KeyId,
+}
+
+impl Drop for Revoking<'_> {
+    fn drop(&mut self) {
+        let mut map = self.store.write();
+        if let Some(key) = map.revoked.remove(self.id) {
+            map.keys.insert(self.id.clone(), key);
+            map.hold_targets(self.id, false);
+            map.mailboxes.wake(self.id);
+        }
+    }
+}
+
 fn panicked() -> KeyError {
     KeyError::State(io::Error::other("the key change panicked"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_of_the_stored_fields_hides_the_name() {
+        let fields = || KeyFields {
+            name: Some("Ivan's budget".into()),
+            scope: Some(Filter::default()),
+            max_targets: Some(3),
+            expires_at: None,
+        };
+        let meta = fields().into_new_meta();
+        for debug in [format!("{:?}", fields()), format!("{meta:?}")] {
+            assert!(!debug.contains("Ivan"), "{debug}");
+            assert!(
+                debug.contains("***") && debug.contains("max_targets"),
+                "{debug}"
+            );
+        }
+        assert!(format!("{:?}", KeyFields::default()).contains("name: None"));
+    }
 }

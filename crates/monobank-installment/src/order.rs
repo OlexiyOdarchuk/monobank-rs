@@ -20,21 +20,43 @@
 //! `FAIL/*`; other changes are seen only by polling. A callback is a hint, not proof:
 //! its signature covers only the body, so a captured one can be posted again. Act on
 //! what the bank answers to `order_state` or `confirm_order`.
+//!
+#![cfg_attr(
+    feature = "tokio",
+    doc = "[`Client::receive_callback`]: crate::Client::receive_callback"
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`Client::receive_callback`]: https://docs.rs/monobank-installment/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_installment/struct.Client.html#method.receive_callback"
+    )
+)]
 
-use std::fmt;
+use core::fmt;
 
-use http::StatusCode;
 use jiff::civil::{Date, DateTime};
-use monobank_core::{ApiRequest, InvalidRequest, Result, RetryClass};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, RetryClass, StatusCode};
 use monobank_types::{Currency, Money};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::Client;
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+// Doc links name `Client::x`; without the async client they go to the blocking client
+// or the pure call.
+#[cfg(not(feature = "tokio"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use crate::LinkClient as Client;
 use crate::common::{
-    Iban, MaskedCard, OrderId, Phone, Redacted, StoreOrderId, StoreReturnId, UrlOrigin,
-    initial_opt, lenient_civil_time, lenient_date, null_as_default, redact_opt, require_id,
+    BankTime, Iban, MaskedCard, OrderId, Phone, Redacted, StoreOrderId, StoreReturnId, UrlOrigin,
+    lenient_civil_time, lenient_date, not_blank, null_as_default, redact_opt, require_id,
 };
 use crate::money::{uah, uah_option};
+use crate::prelude::*;
 
 const CREATE: &str = "/api/order/create";
 const STATE: &str = "/api/order/state";
@@ -133,8 +155,10 @@ monobank_core::string_enum! {
 #[non_exhaustive]
 pub struct OrderStateInfo {
     /// The order (`order_id`).
+    #[serde(deserialize_with = "not_blank")]
     pub order_id: OrderId,
     /// The overall state (`state`).
+    #[serde(deserialize_with = "not_blank")]
     pub state: OrderState,
     /// The detailed state (`order_sub_state`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,7 +209,8 @@ pub struct OrderInvoice {
 impl OrderInvoice {
     /// The invoice's or receipt's number (`number`), its date (`date`) and where the
     /// sale happens (`source`: [`SalesChannel::Internet`] or
-    /// [`SalesChannel::Store`]).
+    /// [`SalesChannel::Store`];
+    /// [`create_order`](Client::create_order) refuses other values).
     pub fn new(number: impl Into<String>, date: Date, source: SalesChannel) -> Self {
         Self {
             number: number.into(),
@@ -242,8 +267,16 @@ impl Product {
         if self.count == 0 {
             return Err(InvalidRequest::new("a product count must be at least 1").into());
         }
+        if i32::try_from(self.count).is_err() {
+            return Err(InvalidRequest::new("a product count must be at most 2147483647").into());
+        }
         check_hryvnias(self.sum, "a product price must be a positive amount in UAH")
     }
+}
+
+/// An optional text of a request: an empty one is left out, not sent as `""`.
+fn non_empty(text: String) -> Option<String> {
+    Some(text).filter(|text| !text.is_empty())
 }
 
 /// The smallest order total and return sum, 1 UAH in kopiykas. The spec gives
@@ -279,8 +312,13 @@ fn check_hryvnias_or_zero(amount: Money, what: &'static str) -> Result<()> {
     }
 }
 
+/// The `type` of every program, the spec's example value. The spec marks the field
+/// deprecated and not used, but the sandbox refuses an order without it (#341).
+const PROGRAM_TYPE: &str = "payment_installments";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Program {
+    r#type: &'static str,
     available_parts_count: Vec<u8>,
 }
 
@@ -314,7 +352,7 @@ impl fmt::Debug for FinancialCompanyMerchantInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The seller can be a sole trader: the name and code are then a person's.
         f.debug_struct("FinancialCompanyMerchantInfo")
-            .field("store_name", &initial_opt(self.store_name.as_ref()))
+            .field("store_name", &redact_opt(self.store_name.as_ref()))
             .field("edrpou_code", &redact_opt(self.edrpou_code.as_ref()))
             .field("iban_account", &self.iban_account)
             .finish()
@@ -415,6 +453,7 @@ impl CreateOrderRequest {
             total_sum,
             invoice,
             available_programs: [Program {
+                r#type: PROGRAM_TYPE,
                 available_parts_count: parts.into_iter().collect(),
             }],
             products: products.into_iter().collect(),
@@ -425,9 +464,23 @@ impl CreateOrderRequest {
     }
 
     /// Where the bank posts the order's state when the buyer accepts or the order
-    /// fails (`result_callback`); see [`Client::receive_callback`].
+    /// fails (`result_callback`); see [`Client::receive_callback`]. An empty string is
+    /// not sent, here and in the merchant's name and IBAN.
+    ///
+    #[cfg_attr(
+        feature = "tokio",
+        doc = "[`Client::receive_callback`]: crate::Client::receive_callback"
+    )]
+    #[cfg_attr(
+        not(feature = "tokio"),
+        doc = concat!(
+            "[`Client::receive_callback`]: https://docs.rs/monobank-installment/",
+            env!("CARGO_PKG_VERSION"),
+            "/monobank_installment/struct.Client.html#method.receive_callback"
+        )
+    )]
     pub fn result_callback(mut self, url: impl Into<String>) -> Self {
-        self.result_callback = Some(url.into());
+        self.result_callback = non_empty(url.into());
         self
     }
 
@@ -455,7 +508,7 @@ impl CreateOrderRequest {
     /// The store's name for the financial company
     /// (`financial_company_merchant_info.store_name`).
     pub fn merchant_store_name(mut self, name: impl Into<String>) -> Self {
-        self.financial_company_merchant_info.store_name = Some(name.into());
+        self.financial_company_merchant_info.store_name = non_empty(name.into());
         self
     }
 
@@ -468,7 +521,8 @@ impl CreateOrderRequest {
 
     /// The seller's IBAN (`financial_company_merchant_info.iban_account`).
     pub fn merchant_iban(mut self, iban: Iban) -> Self {
-        self.financial_company_merchant_info.iban_account = Some(iban);
+        self.financial_company_merchant_info.iban_account =
+            Some(iban).filter(|iban| !iban.as_str().is_empty());
         self
     }
 
@@ -487,6 +541,12 @@ impl CreateOrderRequest {
             "the total sum (total_sum) must be at least 1 UAH",
         )?;
         require_id(&self.invoice.number, "the invoice number is empty")?;
+        if !matches!(
+            self.invoice.source,
+            SalesChannel::Internet | SalesChannel::Store
+        ) {
+            return Err(InvalidRequest::new("the order source must be INTERNET or STORE").into());
+        }
         if let Some(point) = &self.invoice.point_id
             && (point.trim().is_empty() || point.chars().count() > 50)
         {
@@ -532,6 +592,7 @@ impl CreateOrderRequest {
 #[doc(alias = "CreateOrderResponse")]
 pub struct CreatedOrder {
     /// The bank's id of the order (`order_id`).
+    #[serde(deserialize_with = "not_blank")]
     pub order_id: OrderId,
 }
 
@@ -550,7 +611,7 @@ impl Serialize for RefundMethod {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
+    ) -> core::result::Result<S::Ok, S::Error> {
         serializer.serialize_bool(matches!(self, Self::ToCard))
     }
 }
@@ -644,6 +705,7 @@ monobank_core::string_enum! {
 #[doc(alias = "ReturnResponse")]
 pub struct ReturnResult {
     /// `OK`: the return was accepted (`status`).
+    #[serde(deserialize_with = "not_blank")]
     pub status: ReturnStatus,
 }
 
@@ -656,14 +718,15 @@ pub struct Reversal {
     #[serde(with = "uah")]
     pub sum: Money,
     /// When, in Kyiv time as the bank writes it, without an offset (`timestamp`).
-    /// `None` also for a value this SDK cannot read as such (empty, with an offset or `Z`),
-    /// so one odd value does not fail the answer; offsets are never interpreted.
+    /// A value this SDK cannot read as such (with an offset or `Z`) keeps its text
+    /// ([`BankTime::Unread`]), so one odd value does not fail the answer; offsets are
+    /// never interpreted.
     #[serde(
         default,
         deserialize_with = "lenient_civil_time",
         skip_serializing_if = "Option::is_none"
     )]
-    pub timestamp: Option<DateTime>,
+    pub timestamp: Option<BankTime<DateTime>>,
 }
 
 /// An order's details: the answer of [`Client::order_data`] (and of the older
@@ -683,14 +746,14 @@ pub struct OrderDetails {
     /// The invoice's or receipt's number (`invoice_number`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoice_number: Option<String>,
-    /// The invoice's date (`invoice_date`); `None` also for a value that is not a
-    /// plain date.
+    /// The invoice's date (`invoice_date`); a value that is not a plain date keeps
+    /// its text ([`BankTime::Unread`]).
     #[serde(
         default,
         deserialize_with = "lenient_date",
         skip_serializing_if = "Option::is_none"
     )]
-    pub invoice_date: Option<Date>,
+    pub invoice_date: Option<BankTime<Date>>,
     /// The point of sale (`point_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub point_id: Option<String>,
@@ -699,14 +762,15 @@ pub struct OrderDetails {
     pub store_order_id: Option<StoreOrderId>,
     /// When the order was created, in Kyiv time as the bank writes it, without an
     /// offset (`create_timestamp`).
-    /// `None` also for a value this SDK cannot read as such (empty, with an offset or `Z`),
-    /// so one odd value does not fail the answer; offsets are never interpreted.
+    /// A value this SDK cannot read as such (with an offset or `Z`) keeps its text
+    /// ([`BankTime::Unread`]), so one odd value does not fail the answer; offsets are
+    /// never interpreted.
     #[serde(
         default,
         deserialize_with = "lenient_civil_time",
         skip_serializing_if = "Option::is_none"
     )]
-    pub create_timestamp: Option<DateTime>,
+    pub create_timestamp: Option<BankTime<DateTime>>,
     /// The returns (`reverse_list`); empty in the answer of [`Client::order_info`].
     #[serde(default, deserialize_with = "null_as_default")]
     pub reverse_list: Vec<Reversal>,
@@ -720,6 +784,73 @@ pub struct OrderDetails {
     /// The buyer's IBAN (`iban`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iban: Option<Iban>,
+}
+
+impl OrderDetails {
+    /// Whether the answer has at least one field of an order. A blank text is none.
+    fn has_a_field(&self) -> bool {
+        // Named one by one, so that a new field cannot be forgotten here.
+        let Self {
+            total_sum,
+            source,
+            invoice_number,
+            invoice_date,
+            point_id,
+            store_order_id,
+            create_timestamp,
+            reverse_list,
+            masked_card,
+            iban,
+        } = self;
+        let texts = [
+            source.as_ref().map(SalesChannel::as_str),
+            invoice_number.as_deref(),
+            point_id.as_deref(),
+            store_order_id.as_ref().map(StoreOrderId::as_str),
+            masked_card.as_ref().map(MaskedCard::as_str),
+            iban.as_ref().map(Iban::as_str),
+        ];
+        total_sum.is_some()
+            || invoice_date.is_some()
+            || create_timestamp.is_some()
+            || !reverse_list.is_empty()
+            || texts.iter().flatten().any(|text| !text.trim().is_empty())
+    }
+}
+
+/// The answer of `data` and `info`: one without any field of the order (`{}`, a shape
+/// that changed) is refused rather than read as an order nothing is known of.
+struct Answered(OrderDetails);
+
+impl<'de> Deserialize<'de> for Answered {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
+        let details = OrderDetails::deserialize(deserializer)?;
+        if details.has_a_field() {
+            Ok(Self(details))
+        } else {
+            Err(serde::de::Error::custom("no field of an order"))
+        }
+    }
+}
+
+/// A call that only reads [`OrderDetails`].
+fn details(route: &'static str, order: &OrderId) -> Result<Call<OrderDetails>> {
+    let request = read_only(by_order(route, order)?);
+    Ok(Call::json(request)
+        .with_decode_note(
+            "no details of the order could be read from the answer (one without any \
+             field of an order is refused)",
+        )
+        .map(|Answered(details)| details))
+}
+
+/// A call that changes something: an answer that cannot be read, a 408, a 5xx or
+/// an unexpected success does not mean that nothing was done, and the error says so.
+pub(crate) fn acting<T: DeserializeOwned + 'static>(
+    request: ApiRequest,
+    note: &'static str,
+) -> Call<T> {
+    Call::json(request.changes_state(note))
 }
 
 /// Whether an order is paid off: the answer of [`Client::check_paid`].
@@ -753,7 +884,12 @@ pub(crate) fn read_only(request: ApiRequest) -> ApiRequest {
     request.retry(RetryClass::Safe)
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod order_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// Creates an installment order; the buyer gets a push in the monobank app.
     ///
     /// `POST /api/order/create`, answered with `201 Created` (`200 OK` is taken as
@@ -762,7 +898,12 @@ impl Client {
     ///
     /// The order starts as `IN_PROCESS/WAITING_FOR_CLIENT`; what the buyer decides comes
     /// as a callback to [`CreateOrderRequest::result_callback`] or by polling
-    /// [`order_state`](Self::order_state).
+    /// [`order_state`](crate::LinkClient::order_state).
+    ///
+    /// The program in `available_programs` always carries `"type":"payment_installments"`,
+    /// the spec's example value. The spec marks the field deprecated and not used, but the
+    /// public sandbox refuses an order without it (400, checked on 2026-12-24). The stage
+    /// and production were not checked.
     ///
     /// Sent once, never repeated by the SDK. The bank documents the call as idempotent
     /// by `store_order_id`: a second request with the same id creates nothing and
@@ -773,7 +914,10 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (a field is wrong), 401 (the signature
-    ///   or store id is wrong), 403 (the store may not create orders), 429, 500.
+    ///   or store id is wrong), 403 (the store may not create orders), 429, 500. After a
+    ///   408, a 5xx, or a success other than 201 or 200, the order may have been
+    ///   created (the error's text says so): send the same request again, then read
+    ///   [`order_state`](crate::LinkClient::order_state).
     ///   [`ApiError::description`](crate::ApiError::description) has the bank's
     ///   `message`, [`ApiError::trace_id`](crate::ApiError::trace_id) its `Trace-Id` for
     ///   support.
@@ -783,47 +927,48 @@ impl Client {
     ///   refuse 1 to 2 UAH), a product price that is not a positive number of
     ///   hryvnias, a VAT or initial payment that is negative or not in hryvnias (0 is
     ///   sent: the spec gives them no minimum), no products or no numbers of parts, a
-    ///   number of parts outside 3 to 25, a product with an empty name or count 0, or
-    ///   credentials that cannot be sent.
+    ///   number of parts outside 3 to 25, a source other than `INTERNET` or `STORE`, a
+    ///   product with an empty name, count 0 or count over `i32::MAX`, or credentials
+    ///   that cannot be sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the order may exist.
-    /// - [`Error::Decode`](crate::Error::Decode),
+    /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
-    ///   the order but the answer cannot be read; send the same request again to get
-    ///   its id.
+    ///   the order but the answer cannot be read, or has a blank id; send the same
+    ///   request again to get its id.
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use jiff::civil::date;
     /// use monobank_installment::order::{CreateOrderRequest, OrderInvoice, Product, SalesChannel};
-    /// use monobank_installment::{Client, Currency, Environment, Money, Phone, StoreOrderId};
+    /// use monobank_installment::{Currency, Money, Phone, StoreOrderId, calls};
     ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::builder("test_store_with_confirm", "secret_98765432--123-123")
-    ///     .environment(Environment::Sandbox)
-    ///     .build()?;
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let price = Money::parse_major("2499.99", Currency::UAH)?;
-    /// let created = client
-    ///     .create_order(&CreateOrderRequest::new(
-    ///         StoreOrderId::new("ORD-2024-001234"),
-    ///         // In the sandbox a phone ending in 1 is approved.
-    ///         Phone::new("+380501234561"),
-    ///         price,
-    ///         OrderInvoice::new("INV-2024-001234", date(2024, 1, 15), SalesChannel::Internet),
-    ///         [3, 6, 10],
-    ///         [Product::new("Телевізор", 1, price)],
-    ///     ))
-    ///     .await?;
-    /// println!("order {}", created.order_id);
+    /// let order = CreateOrderRequest::new(
+    ///     StoreOrderId::new("ORD-2024-001234"),
+    ///     // In the sandbox a phone ending in 1 is approved.
+    ///     Phone::new("+380501234561"),
+    ///     price,
+    ///     OrderInvoice::new("INV-2024-001234", date(2024, 1, 15), SalesChannel::Internet),
+    ///     [3, 6, 10],
+    ///     [Product::new("Телевізор", 1, price)],
+    /// );
+    /// // With the async client: `let created = client.create_order(&order).await?;`
+    /// let call = calls::create_order(&order)?;
+    /// assert_eq!(call.request().route(), "/api/order/create");
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/api/order/create")]
     #[doc(alias = "create")]
-    pub async fn create_order(&self, request: &CreateOrderRequest) -> Result<CreatedOrder> {
+    pub fn create_order(&self, request: &CreateOrderRequest) -> CreatedOrder {
         request.check()?;
-        self.send(ApiRequest::post(CREATE).json(request)?.expect(CREATED))
-            .await
+        acting(
+            ApiRequest::post(CREATE).json(request)?.expect(CREATED),
+            "the order may have been created: send the same request again to get its id, \
+             then read its state with order_state",
+        )
     }
 
     /// The order's current state.
@@ -832,13 +977,14 @@ impl Client {
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--state).
     ///
     /// Poll it when no callback came, and for states the bank sends no callback for
-    /// (`IN_PROCESS/WAITING_FOR_CLIENT`). For a QR cart it answers 404 until the buyer
-    /// scans the code. Repeated after a temporary failure (it only reads).
+    /// (`IN_PROCESS/WAITING_FOR_CLIENT`). For a QR cart the docs say it answers 404 until
+    /// the buyer scans the code; on 2026-12-24 the stage answered 400 with the message
+    /// "Order [..] not found". Repeated after a temporary failure (it only reads).
     ///
     /// # Errors
     ///
-    /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order, or a QR cart
-    ///   not scanned yet); 500.
+    /// - [`Error::Api`](crate::Error::Api): 400 (on the stage also a QR cart not scanned
+    ///   yet, see above); 401; 404 (no such order, or a QR cart not scanned yet); 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
@@ -846,8 +992,8 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/order/state")]
     #[doc(alias = "getOrderState")]
-    pub async fn order_state(&self, order: &OrderId) -> Result<OrderStateInfo> {
-        self.send(read_only(by_order(STATE, order)?)).await
+    pub fn order_state(&self, order: &OrderId) -> OrderStateInfo {
+        read_only(by_order(STATE, order)?)
     }
 
     /// Confirms the sale: the installments start (`SUCCESS/ACTIVE`).
@@ -860,21 +1006,27 @@ impl Client {
     /// the answer's state is `SUCCESS`, not on a callback alone (a captured callback
     /// can be posted again). Not needed for a QR cart. Sent once: after
     /// [`Error::Transport`](crate::Error::Transport), read
-    /// [`order_state`](Self::order_state) before sending it again.
+    /// [`order_state`](crate::LinkClient::order_state) before sending it again.
     ///
     /// # Errors
     ///
-    /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order); 500.
+    /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order); 500. After a
+    ///   408, a 5xx, or a success other than 200, it may be confirmed (the error's
+    ///   text says so): read [`order_state`](crate::LinkClient::order_state), do not repeat.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be confirmed.
-    /// - [`Error::Decode`](crate::Error::Decode),
+    /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
-    ///   it; read the state, do not repeat.
+    ///   it, though the answer cannot be read or has no id or state; read the state, do
+    ///   not repeat.
     #[doc(alias = "/api/order/confirm")]
     #[doc(alias = "confirm")]
-    pub async fn confirm_order(&self, order: &OrderId) -> Result<OrderStateInfo> {
-        self.send(by_order(CONFIRM, order)?).await
+    pub fn confirm_order(&self, order: &OrderId) -> OrderStateInfo {
+        acting(
+            by_order(CONFIRM, order)?,
+            "the order may have been confirmed: read its state with order_state",
+        )
     }
 
     /// Cancels the order from the store's side (`FAIL/REJECTED_BY_STORE`): the goods
@@ -884,21 +1036,27 @@ impl Client {
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--reject).
     ///
     /// Sent once: after [`Error::Transport`](crate::Error::Transport), read
-    /// [`order_state`](Self::order_state) before sending it again.
+    /// [`order_state`](crate::LinkClient::order_state) before sending it again.
     ///
     /// # Errors
     ///
-    /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order); 500.
+    /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order); 500. After a
+    ///   408, a 5xx, or a success other than 200, it may be cancelled (the error's
+    ///   text says so): read [`order_state`](crate::LinkClient::order_state), do not repeat.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be cancelled.
-    /// - [`Error::Decode`](crate::Error::Decode),
+    /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
-    ///   it; read the state, do not repeat.
+    ///   it, though the answer cannot be read or has no id or state; read the state, do
+    ///   not repeat.
     #[doc(alias = "/api/order/reject")]
     #[doc(alias = "reject")]
-    pub async fn reject_order(&self, order: &OrderId) -> Result<OrderStateInfo> {
-        self.send(by_order(REJECT, order)?).await
+    pub fn reject_order(&self, order: &OrderId) -> OrderStateInfo {
+        acting(
+            by_order(REJECT, order)?,
+            "the order may have been rejected: read its state with order_state",
+        )
     }
 
     /// Returns goods of a `SUCCESS` order, in full or in part; the bank recomputes what
@@ -913,25 +1071,32 @@ impl Client {
     ///
     /// Sent once, never repeated: a repeat could return the money twice. After
     /// [`Error::Transport`](crate::Error::Transport), read
-    /// [`order_data`](Self::order_data) (its `reverse_list`) before sending it again.
+    /// [`order_data`](crate::LinkClient::order_data) (its `reverse_list`) before sending it again.
     ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (a wrong sum, or more than is owed);
-    ///   401; 404 (no such order); 500.
+    ///   401; 404 (no such order); 500. After a 408, a 5xx, or a success other than
+    ///   200, the money may have moved (the error's text says so): read
+    ///   [`order_data`](crate::LinkClient::order_data) (its `reverse_list`) before
+    ///   sending it again.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
     ///   order id or store return id, a sum below 1 UAH, or a VAT that is negative or
     ///   not in hryvnias.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the return may have
     ///   been accepted.
-    /// - [`Error::Decode`](crate::Error::Decode),
+    /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
     ///   it and the money may have moved; do not repeat, read the order.
     #[doc(alias = "/api/order/return")]
     #[doc(alias = "returnOrder")]
-    pub async fn return_order(&self, request: &ReturnRequest) -> Result<ReturnResult> {
+    pub fn return_order(&self, request: &ReturnRequest) -> ReturnResult {
         request.check()?;
-        self.send(ApiRequest::post(RETURN).json(request)?).await
+        acting(
+            ApiRequest::post(RETURN).json(request)?,
+            "the return may have been accepted: read the order with order_data (its \
+             reverse_list) before sending it again",
+        )
     }
 
     /// The order's details: total, invoice, buyer's card and IBAN, and every return.
@@ -939,36 +1104,40 @@ impl Client {
     /// `POST /api/order/data`.
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--data).
     ///
-    /// Repeated after a temporary failure (it only reads).
+    /// Repeated after a temporary failure (it only reads). On 2026-12-24 the sandbox
+    /// answered 400 with an empty body for a confirmed test order.
     ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order); 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
+    /// - [`Error::Decode`](crate::Error::Decode): also an answer without any field of
+    ///   the order.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/order/data")]
     #[doc(alias = "getOrderShortData")]
-    pub async fn order_data(&self, order: &OrderId) -> Result<OrderDetails> {
-        self.send(read_only(by_order(DATA, order)?)).await
+    pub fn order_data(&self, order: &OrderId) -> OrderDetails {
+        details(DATA, order)?
     }
 
     /// The order's details without the returns: the older form of
-    /// [`order_data`](Self::order_data).
+    /// [`order_data`](crate::LinkClient::order_data).
     ///
     /// `POST /api/order/info`, deprecated by the bank.
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--info).
     ///
     /// # Errors
     ///
-    /// As [`order_data`](Self::order_data).
-    #[deprecated(note = "the bank deprecated /api/order/info; use `order_data`")]
+    /// As [`order_data`](crate::LinkClient::order_data).
     #[doc(alias = "/api/order/info")]
+    #[deprecated(note = "the bank deprecated /api/order/info; use `order_data`")]
+    // The async and blocking forms run the deprecated pure call.
+    #[allow(deprecated)]
     #[doc(alias = "getOrderShortInfo")]
-    pub async fn order_info(&self, order: &OrderId) -> Result<OrderDetails> {
-        self.send(read_only(by_order(INFO, order)?)).await
+    pub fn order_info(&self, order: &OrderId) -> OrderDetails {
+        details(INFO, order)?
     }
 
     /// Whether the buyer has paid every part, and whether the bank can send the money
@@ -978,7 +1147,8 @@ impl Client {
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--check--paid).
     ///
     /// Works only for `SUCCESS` orders. Repeated after a temporary failure (it only
-    /// reads).
+    /// reads). On 2026-12-24 the sandbox answered 400 with an empty body for a confirmed
+    /// test order.
     ///
     /// # Errors
     ///
@@ -991,8 +1161,8 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/order/check/paid")]
     #[doc(alias = "checkInstallmentIsPaid")]
-    pub async fn check_paid(&self, order: &OrderId) -> Result<PaidStatus> {
-        self.send(read_only(by_order(CHECK_PAID, order)?)).await
+    pub fn check_paid(&self, order: &OrderId) -> PaidStatus {
+        read_only(by_order(CHECK_PAID, order)?)
     }
 }
 
@@ -1097,6 +1267,30 @@ mod tests {
             order().vat(uah(-1)),
             order().initial_payment(uah(-1)),
             order().merchant_edrpou("12-34"),
+            CreateOrderRequest::new(
+                StoreOrderId::new("ORD-1"),
+                Phone::new("+380501234561"),
+                uah(100),
+                OrderInvoice::new("INV-1", date(2024, 1, 15), SalesChannel::Checkout),
+                [3],
+                [Product::new("Item", 1, uah(100))],
+            ),
+            CreateOrderRequest::new(
+                StoreOrderId::new("ORD-1"),
+                Phone::new("+380501234561"),
+                uah(100),
+                OrderInvoice::new("INV-1", date(2024, 1, 15), SalesChannel::Marketplace),
+                [3],
+                [Product::new("Item", 1, uah(100))],
+            ),
+            CreateOrderRequest::new(
+                StoreOrderId::new("ORD-1"),
+                Phone::new("+380501234561"),
+                uah(100),
+                OrderInvoice::new("INV-1", date(2024, 1, 15), SalesChannel::Internet),
+                [3],
+                [Product::new("Item", (i32::MAX as u32) + 1, uah(100))],
+            ),
         ];
         for request in bad {
             assert!(request.check().is_err(), "{request:?}");

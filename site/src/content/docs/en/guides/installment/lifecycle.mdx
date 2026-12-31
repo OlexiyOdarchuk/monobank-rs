@@ -13,11 +13,6 @@ whether everything is paid and receive the callback. Creating an order is in the
 [first guide](/rust/en/guides/installment/order/). You need the store id and secret from the
 bank; for the sandbox the public test store is enough.
 
-:::caution[The sandbox refuses creation now]
-On 2026-12-24 the sandbox answered `create_order` with a 400 saying that a required parameter
-`type` is missing, so the sandbox walk-through stops at its first order: [issue #341](https://github.com/OlexiyOdarchuk/monobank-rs/issues/341).
-:::
-
 The program is in the repository as
 [`examples/installment_lifecycle.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_lifecycle.rs):
 
@@ -52,8 +47,11 @@ limit.
 
 <Example example="monobank/installment_lifecycle#reject" />
 
-Both calls are sent once. After `Error::Transport`, read `order_state`. Hand over the goods
-only on `SUCCESS`.
+Both calls are sent once. After `Error::Transport`, `Error::Decode` (an answer without an id
+or a state) or `Error::Api` with 408, 5xx or an unexpected 2xx the action may have been done: read
+`order_state`. Hand over the goods only on `SUCCESS`. The same holds after creating an order
+(send the same request again, then read the state) and after a return (read `reverse_list` of
+`order_data`). Any other 4xx, a 429 too, is a refusal: nothing changed.
 
 ## Is it paid off
 
@@ -74,7 +72,8 @@ Works only for orders in `SUCCESS`.
 
 <Example example="monobank/installment_lifecycle#data" />
 
-On 2026-12-24 the sandbox answered `check/paid` and `data` of a test order with a 400.
+On 2026-12-24 the sandbox answered `check/paid` and `data` of a confirmed test order with a 400
+and an empty body.
 
 ## The callback
 
@@ -84,8 +83,9 @@ buyer accepts and when an order fails; other states are seen only by polling.
 <Example example="monobank/installment_lifecycle#callback" />
 
 The receiver checks the `signature` header and runs the handler once per state. By default it
-remembers 10 000 states in the process's memory: several instances need a shared store
-(`deduper`). The signature covers only the body, so a callback is a reason to ask
+remembers 100 000 states in the process's memory: several instances need a shared store
+(`deduper`). Two states of one order are handled one after the other, but the bank may send
+them in any order. The signature covers only the body, so a callback is a reason to ask
 `order_state`, not a proof. The mode needs the `axum` feature: `--features installment,axum`,
 argument `callback`, port 8080.
 

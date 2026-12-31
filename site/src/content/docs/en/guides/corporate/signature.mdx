@@ -42,8 +42,10 @@ the SDK sends it only when you pick it.
 - `Client::create_signature` (`POST /personal/signature/create`) returns a `deeplink`:
   show it as a QR code or open it on the client's phone. The client signs by hand; there
   is no signing without them. The request lives 3 days.
-- `redirect_url` is where the app sends the client after signing; `callback_url` is where
-  the bank posts the state (below).
+- `redirect_url` is where the app sends the client after signing: `https` or your app's own
+  scheme (`myapp://auth/done`). Any other application on the phone can register the same
+  scheme, so the redirect proves nothing: ask the bank with `signature_status`.
+  `callback_url` is where the bank posts the state (below), `https` only.
 - Do not ask for the same document again while a request for it is still open: the bank
   says that can make signing fail in the app.
 
@@ -53,7 +55,8 @@ the SDK sends it only when you pick it.
 
 `Client::signature_status` (`GET /personal/signature/status`) gives each document's
 state: `pending`, `signed`, `canceled` or `expired`. `SignatureStatus::is_finished` is
-true once no document waits, and `is_signed` once every document is signed. A signed
+true once every document is signed, canceled or expired (a state the SDK does not know is
+not final), and `is_signed` once every document is signed. A signed
 document lists its signers: name, taxpayer number, certificate serial, date, and the
 signature as base64, which can be checked at
 [https://czo.gov.ua/verify](https://czo.gov.ua/verify). Names and taxpayer numbers are

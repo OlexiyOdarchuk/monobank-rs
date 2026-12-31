@@ -112,7 +112,7 @@ async fn wait(client: &Client, payment: &PaymentId) -> Result<(), Box<dyn std::e
 
 // region: cancel
 async fn cancel(client: &Client, payment: &PaymentId) -> Result<(), Box<dyn std::error::Error>> {
-    // Only while the bank still can; sent once, so read the state after any failure.
+    // Only while the bank still can; after any error, read the state.
     let cancelled = client.cancel_payment(PRODUCT, payment).await;
     let status = client.payment_status(PRODUCT, payment).await?;
     println!("The payment is {status}.");

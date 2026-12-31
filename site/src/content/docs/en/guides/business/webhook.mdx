@@ -21,19 +21,26 @@ Handle both events and make each action safe to repeat.
 2. At `hookUrl` accept payment POSTs. Enable the `business,axum` features of
    `monobank`. Give the receiver a separate `signingSecret`, the token endpoint's
    `active_tokens` and a function that writes the event to a durable queue. Both
-   endpoints must work without redirects.
+   endpoints must work without redirects. The bank gets the URLs as written, so the SDK
+   refuses a user name, a fragment, a backslash, spaces, control characters, a `%`
+   without two hex digits after it, and a host or path the URL parser would change (`127.1`,
+   `..`, look-alike characters). Write a host name with a refused sign (`״`, `և`, a typographic apostrophe) or with `ß` in
+   its `xn--` form.
 
 <Example example="monobank/business_webhook#receiver" />
 
 A token lasts `expires_in`, 600 seconds, and the receiver accepts it a minute or two
 longer, also on a server whose clock is up to a minute behind. Keep the clocks
 synchronised: a delivery with a token out of force is answered 401 and not sent
-again. To replace the token secret, add the new pair beside the old one
-(`TokenEndpoint::builder(..).add_credentials(new)`), save the new settings, and drop
-the old pair 12 minutes later or more. Without axum, pass the headers and the body
-(at most 64 KiB) to `TokenEndpoint::issue` and answer with what it returns. A longer
-body, or one cut off, never reaches `issue`: answer with what `refuse_too_large` or
-`refuse_incomplete_body` returns, and `on_rejected` sees the refusal.
+again. If you read the body yourself, pass the headers and the body (at most 64 KiB) to
+`TokenEndpoint::issue`. Answer a token with `IssuedToken::response()` (200, JSON,
+`Cache-Control: no-store`, as the ready endpoints send it), and a refusal with its
+`status()`, its `body()` and `Content-Type: application/json`. A longer body, or one cut
+off, never reaches `issue`: answer the same way with the refusal that `refuse_too_large` or
+`refuse_incomplete_body` returns, and `on_rejected` sees it.
+
+To name your own setting when a pair is wrong, ask it before `build`:
+`TokenCredentials::problem()` says what the endpoint would refuse it for.
 
 On actix-web (the `actix-web` feature instead of `axum`), the same receiver gives
 `Receiver::into_actix_resource(path, handler)`: an `actix_web::Resource` that answers POST
@@ -45,6 +52,37 @@ only, with the same answers and limits. The token address is served the same way
 Register `webhooks::WebhookSettings` with `Client::save_webhook` once both endpoints
 are running. The bank calls the token service immediately. Registering again
 replaces the previous settings.
+
+### Replace the token secret
+
+`save_webhook` replaces the token secret and the signing secret together.
+
+1. Add the new pair beside the old one in every instance
+   (`TokenEndpoint::builder(..).add_credentials(new)`). If the signing secret changes too, add
+   the new one the same way (`Receiver::builder(..).add_signing_secret(new)`). With
+   [`monobank-laravel`](/rust/en/guides/laravel/monobank-laravel/#the-corp-api-webhook) these are
+   variables: the new pair in `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and
+   `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, the old one in `..._PREVIOUS_LOGIN` and
+   `..._PREVIOUS_TOKEN_SECRET`; the new signing secret in
+   `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, the old one in
+   `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET`.
+2. Wait 30 minutes after that rollout in which no instance was down and no delivery ended in a
+   way the bank repeats: no answer within 15 seconds, a 3xx, 408, 429 or 5xx. Then call
+   `save_webhook` with the new values.
+3. If it returned an error, keep the old values and call it again: the old settings may still
+   be in force. Once it succeeds, wait at least 30 minutes, then remove the old pair and the
+   old signing secret.
+4. Compare the statement with the payments received since before the change.
+
+Do not skip the wait in step 2: the old pair does not save a late repeat. A token is refused at
+most 12 minutes after it was issued, also while its pair is still configured, and the bank does
+not repeat a delivery answered with 401. The old pair stays because the bank may still ask for
+a token with it. The bank does not document which token a repeated delivery carries.
+
+If a secret has leaked, do not wait: call `save_webhook` as soon as every instance has the new
+values, and remove the old pair and the old signing secret right after it succeeds. If it
+returned an error, call it again at once; the old values go only after it succeeds. Find the
+payments lost in between in the statement.
 
 ## Handle a delivery
 
@@ -59,8 +97,9 @@ but the clock is more than 300 seconds off the bank's, or the bank uses a signat
 version this SDK does not know yet (logged as an error: update the SDK). A token
 your service does not know or no longer accepts, or a wrong signature, is answered
 401, and that event never comes again: accept each token for its whole lifetime.
-The content type refuses nothing. With axum and with actix-web, a body that breaks off is
-answered 408.
+The content type refuses nothing. In axum and actix-web, the receiver and token
+endpoint answer 408 if the body breaks off or takes more than 10 seconds to read.
+Set `body_timeout` on each builder to change the limit or pass `Duration::ZERO` to disable it.
 
 While `save_webhook` replaces `signingSecret`, give the receiver both secrets
 (`Receiver::builder(..).add_signing_secret(old)`), so deliveries signed with either
@@ -69,7 +108,7 @@ it for metrics and alerts.
 Without axum or actix-web, limit the body before buffering it and pass the headers and untouched
 body to `handle`. Report a body your server refused while reading it to the receiver:
 `refuse_too_large()` for one over the limit (413), `refuse_incomplete_body()` for one
-that broke off (408). Each logs the refusal, hands it to `on_rejected` and returns
+that broke off or timed out (408). Each logs the refusal, hands it to `on_rejected` and returns
 the answer. For manual control, call `receive` and, for a new delivery,
 `confirm` after storage or `release` on failure.
 
@@ -99,7 +138,9 @@ event type from `X-Bank-Event-Type` and the body's SHA-256. History lives in mem
 configure a shared `Deduper` per company. Guard final states against late `PENDING`
 events.
 
-Acknowledge with 2xx after durable storage, within 15 seconds. Concurrent retries
-get 503 and queue failures get 500. [Spec 1.0.2](https://corp-api.monobank.ua/docs/#tag/webhooks)
+Acknowledge with 2xx after durable storage, within 15 seconds. A retry
+that comes during the handling waits for its result; if another process handles the event,
+it gets 503. Queue failures get 500. The states of one payment are handled one after the
+other, which does not put them in order. [Spec 1.0.2](https://corp-api.monobank.ua/docs/#tag/webhooks)
 describes retries roughly every five minutes for those responses. Tests cover the published signature vector.
 Actual headers, time window and retry timing still need a live check with the bank.

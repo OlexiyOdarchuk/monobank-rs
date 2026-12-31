@@ -2,6 +2,7 @@
 //! server. The answers are built from the examples of the spec
 //! (`specs/installment.json`, the schemas' `example` values).
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -13,7 +14,7 @@ use jiff::civil::date;
 use monobank_installment::guarantee::{GuaranteeLetterRequest, ProductType};
 use monobank_installment::order::Product;
 use monobank_installment::qr::QrCartRequest;
-use monobank_installment::{Currency, Error, Money, OrderId, Phone, QrId, StoreOrderId};
+use monobank_installment::{BankTime, Currency, Error, Money, OrderId, Phone, QrId, StoreOrderId};
 use serde_json::json;
 use support::{assert_call, mount, nothing_sent, only_request, setup};
 use wiremock::matchers::{method, path};
@@ -131,6 +132,23 @@ async fn create_qr_cart_errors() {
         Err(Error::InvalidRequest(_))
     ));
     assert!(nothing_sent(&server).await);
+
+    // `count` is int32 in a QR cart too.
+    let too_many = QrCartRequest::new(
+        QrId::new("qr-abc-123"),
+        StoreOrderId::new(ORDER),
+        [Product::new("a", 2_147_483_648, uah(100))],
+        "https://x",
+    );
+    let error = client.create_qr_cart(&too_many).await.unwrap_err();
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .contains("a product count must be at most 2147483647"),
+        "{error}"
+    );
+    assert!(nothing_sent(&server).await);
 }
 
 #[tokio::test]
@@ -238,16 +256,19 @@ async fn a_guarantee_letter_answer_that_is_no_pdf_is_a_decode_error() {
         Err(Error::Decode(_))
     ));
 
-    // Labelled a PDF, with bytes before the magic: taken.
+    // The type alone decides nothing.
     let (server, client) = setup().await;
     Mock::given(method("POST"))
         .and(path("/api/order/guarantee/letter"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_raw(b"\n%PDF-1.7".to_vec(), "application/pdf"),
+            ResponseTemplate::new(200).set_body_raw(b"<html>".to_vec(), "application/pdf"),
         )
         .mount(&server)
         .await;
-    assert!(client.guarantee_letter_pdf(&request).await.is_ok());
+    assert!(matches!(
+        client.guarantee_letter_pdf(&request).await,
+        Err(Error::Decode(_))
+    ));
 }
 
 #[tokio::test]
@@ -319,7 +340,7 @@ async fn daily_report_decodes_the_orders() {
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     assert_eq!(row.order_id, OrderId::new(ORDER));
-    assert_eq!(row.order_date, Some(date(2024, 1, 15)));
+    assert_eq!(row.order_date, Some(BankTime::Read(date(2024, 1, 15))));
     assert_eq!(row.pay_parts, Some(10));
     assert_eq!(row.commission_percent.as_ref().unwrap().as_str(), "2.5");
     assert_eq!(row.total_sum, Some(uah(249_999)));
@@ -327,7 +348,7 @@ async fn daily_report_decodes_the_orders() {
     assert_eq!(row.commission, Some(uah(6_250)));
     assert_eq!(
         row.operation_timestamp,
-        Some(date(2024, 1, 15).at(14, 30, 0, 0))
+        Some(BankTime::Read(date(2024, 1, 15).at(14, 30, 0, 0)))
     );
     let body = assert_call(&only_request(&server).await, "/api/store/report");
     assert_eq!(body, json!({"date": "2024-01-15"}));
@@ -344,21 +365,36 @@ async fn daily_report_decodes_the_orders() {
     let rows = client.daily_report(date(2024, 1, 15)).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(
-        (rows[0].operation_timestamp, rows[0].order_date),
-        (None, None)
+        rows[0].operation_timestamp,
+        Some(BankTime::Unread("2024-01-15T14:30:00Z".into()))
     );
+    assert_eq!(rows[0].order_date, None);
     assert_eq!(
         rows[1].operation_timestamp,
-        Some(date(2024, 1, 15).at(14, 30, 0, 0))
+        Some(BankTime::Read(date(2024, 1, 15).at(14, 30, 0, 0)))
     );
 
     let (server, client) = setup().await;
     mount(&server, "/api/store/report", 200, r#"{"orders":null}"#).await;
-    assert!(
-        client
-            .daily_report(date(2024, 1, 15))
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(matches!(
+        client.daily_report(date(2024, 1, 15)).await,
+        Err(Error::Decode(_))
+    ));
+}
+
+/// A report of one row in 9 MiB (JSON allows the whitespace).
+fn big_report() -> String {
+    format!(
+        r#"{{"orders":[{{"order_id":"a"}}]{}}}"#,
+        " ".repeat(9 << 20)
+    )
+}
+
+/// A day past the default limit of 8 MiB (25 000 rows and more) is read.
+#[tokio::test]
+async fn daily_report_reads_up_to_32_mib() {
+    let (server, client) = setup().await;
+    mount(&server, "/api/store/report", 200, &big_report()).await;
+    let rows = client.daily_report(date(2024, 1, 15)).await.unwrap();
+    assert_eq!(rows.len(), 1);
 }

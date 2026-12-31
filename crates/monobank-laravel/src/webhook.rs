@@ -96,8 +96,14 @@
 //!
 //! To replace the secret, put the old pair into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`
 //! and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, the new one into the two
-//! variables above, call `save_webhook` with the new pair, and remove the old pair 12
-//! minutes later or more: until then tokens issued for it can still arrive.
+//! variables above, in every instance. When to call `save_webhook`, when to remove the old
+//! pair and what to check then: "Replacing the secret" of
+//! `monobank::business::webhook::TokenEndpoint`.
+//!
+//! `save_webhook` replaces the signing secret together with the token pair. If it changes,
+//! put the old one into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_SIGNING_SECRET` and the new
+//! one into `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` in the same rollout: the receiver
+//! accepts a delivery signed with either. Remove the old one with the old pair.
 //!
 //! An app's own `TokenEndpoint` in `with_services` (an `on_rejected` hook, more pairs)
 //! replaces the provider's for the route and for the receiver's tokens. An app's own
@@ -114,7 +120,7 @@
 //!
 //! # Where the address is recorded
 //!
-//! laravel-rust 0.5 records the request's path, the secret included, in:
+//! laravel-rust records the request's path, the secret included, in:
 //!
 //! - every log line written while the request runs (the `request.path` field, in text
 //!   and in JSON), which includes the error report of a 5xx answer, such as a failed
@@ -133,6 +139,10 @@
 //! That address is the app's to choose, and no path secret is checked there; give it a
 //! random last segment too, as the routes above have. The startup checks below cover
 //! such a path as well.
+//!
+//! Laravel reads the body with the server's `body_timeout` (`SERVER_BODY_TIMEOUT`,
+//! 60 seconds per 16 KB on average by default). The receiver builder's 10-second
+//! limit applies only to the SDK's ready axum and actix-web routes.
 //!
 //! The routes limit the body to 1 MiB ([`body_limit`]), so Laravel stops reading it
 //! there, before the signature is checked, whatever the app's global limit. Each handler
@@ -165,7 +175,7 @@
 //! receiver's (a known limitation; the answer to the bank is the same 413).
 //!
 //! A 4xx answer has a fixed text (`invalid signature`, `invalid body`, `body too
-//! large`, `request body did not arrive whole`): nothing from the request goes back to the
+//! large`, `the body did not arrive whole`): nothing from the request goes back to the
 //! sender.
 //!
 //! # What reaches the Laravel log
@@ -218,7 +228,7 @@
 //! receivers remember processed events in it for a day with a
 //! `CacheDeduper`: every instance of the app, and the app after a
 //! deploy, answers a repeat 200 without running the listeners. A store that cannot be
-//! reached answers 503, and the bank delivers again. Otherwise they use
+//! reached answers 503. Otherwise they use
 //! [`MemoryDeduper`](monobank::webhook::MemoryDeduper), per process and lost on restart.
 //! A receiver of the app's own takes a deduper with `Receiver::builder(..).deduper(..)`;
 //! register it in `with_services` (installment's is
@@ -230,7 +240,10 @@
 //! Laravel lets the requests in flight finish (`SERVER_SHUTDOWN_TIMEOUT`). A process
 //! killed before a delivery's handling ends leaves its claim in the cache until the
 //! receiver's lease ends, 30 s after it was made: a redelivery before that is answered
-//! 503, a later one runs the listeners from the beginning. Listeners that run longer than
+//! 503, a later one runs the listeners from the beginning. In the process that still
+//! runs the listeners, a repeat of the event (or, except on the personal route, another
+//! state of its invoice, order or payment) waits 3 s at most and is then answered 503.
+//! Listeners that run longer than
 //! the lease can overlap with a redelivery, so make them safe to repeat and queue long
 //! work.
 
@@ -774,8 +787,8 @@ pub(crate) async fn business_if_configured(
 /// `monobank::business::webhook::Receiver` singleton and dispatches
 /// [`BusinessWebhook`](crate::BusinessWebhook).
 ///
-/// The bank retries only a 408, a 429, a 5xx or no answer: an event answered 400, 401 or
-/// 413 never comes again. So the token endpoint's tokens have to be known here. No token,
+/// The bank retries only a 3xx, a 408, a 429, a 5xx or no answer: an event answered 400,
+/// 401 or 413 never comes again. So the token endpoint's tokens have to be known here. No token,
 /// a failing token lookup, a clock more than 300 s off and an unknown signature version
 /// are answered 503, which the bank retries. A body that does not arrive whole is 408, as
 /// through `Receiver::into_router`, reported through the receiver's
@@ -871,7 +884,6 @@ pub async fn business_token(
     delivery: RawDelivery,
 ) -> laravel::Result<laravel::axum::response::Response> {
     use laravel::axum::response::IntoResponse as _;
-    use laravel::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 
     let RawDelivery { headers, body } = delivery;
     let body = match body {
@@ -888,14 +900,10 @@ pub async fn business_token(
         Err(Unread::Failed(_)) => return Ok(endpoint.refuse_incomplete_body().into_response()),
     };
     Ok(match endpoint.issue(&headers, &body) {
-        Ok(issued) => (
-            StatusCode::OK,
-            [
-                (CONTENT_TYPE, "application/json"),
-                (CACHE_CONTROL, "no-store"),
-            ],
-            issued.body(),
-        )
+        // The answer the ready endpoints send, so the two cannot drift.
+        Ok(issued) => issued
+            .response()
+            .map(laravel::axum::body::Body::from)
             .into_response(),
         Err(error) => error.into_response(),
     })
@@ -997,7 +1005,7 @@ fn client_text(error: &monobank::webhook::WebhookError) -> &'static str {
         WebhookError::Signature(_) => "invalid signature",
         WebhookError::InvalidBody(_) => "invalid body",
         WebhookError::TooLarge { .. } => "body too large",
-        WebhookError::IncompleteBody => "request body did not arrive whole",
+        WebhookError::IncompleteBody => "the body did not arrive whole",
         _ => "invalid request",
     }
 }

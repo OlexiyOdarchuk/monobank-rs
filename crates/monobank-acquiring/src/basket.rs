@@ -1,12 +1,13 @@
 //! A basket checked before it is sent: every line complete, its total right, and the
 //! lines adding up to the invoice's amount.
 
-use std::fmt;
+use core::fmt;
 
 use monobank_core::{Error, InvalidRequest};
 use monobank_types::Money;
 
 use crate::order::{BasketItem, Discount, MerchantPaymInfo};
+use crate::prelude::*;
 
 /// Builds the goods of an order (`basketOrder`) and checks them against the invoice's
 /// amount before anything is sent.
@@ -43,7 +44,7 @@ use crate::order::{BasketItem, Discount, MerchantPaymInfo};
 /// assert_eq!(info.basket_order[1].total, Some(28_50));
 /// let request = InvoiceRequest::new(amount).merchant_paym_info(info);
 /// # let _ = request;
-/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// # Ok::<(), Box<dyn core::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[must_use]
@@ -146,8 +147,9 @@ fn checked_line(mut item: BasketItem) -> Result<BasketItem, BasketProblem> {
 
 /// Why [`Basket::build`] refused a basket.
 ///
-/// `Display` names the line by its place (from 0) and the problem, and the sums for a
-/// total that does not add up; never a name, code or anything else from the line.
+/// `Display` names the line by its place (from 0) and the problem, never a sum, name,
+/// code or anything else from the basket. The sums of an amount that does not match are
+/// in [`BasketProblem::AmountMismatch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BasketError {
     line: Option<usize>,
@@ -213,15 +215,14 @@ impl fmt::Display for BasketError {
             BasketProblem::NegativePrice => f.write_str("the price of a unit is negative"),
             BasketProblem::WrongTotal => f.write_str("the total is not quantity times price"),
             BasketProblem::TooLarge => f.write_str("quantity times price is too large"),
-            BasketProblem::AmountMismatch { lines, amount } => write!(
-                f,
-                "the lines add up to {lines} minor units, the invoice's amount is {amount}"
-            ),
+            BasketProblem::AmountMismatch { .. } => {
+                f.write_str("the lines do not add up to the invoice's amount")
+            }
         }
     }
 }
 
-impl std::error::Error for BasketError {}
+impl core::error::Error for BasketError {}
 
 impl From<BasketError> for Error {
     fn from(error: BasketError) -> Self {
@@ -249,6 +250,24 @@ mod tests {
     fn problem(basket: Basket, amount: i64) -> (Option<usize>, BasketProblem) {
         let error = basket.build(uah(amount)).unwrap_err();
         (error.line(), error.problem().clone())
+    }
+
+    /// An error text names the field and the line, never a value: the sums are in
+    /// [`BasketProblem::AmountMismatch`] for a caller that wants them.
+    #[test]
+    fn the_mismatch_text_has_no_sums() {
+        let error = BasketError::new(
+            None,
+            BasketProblem::AmountMismatch {
+                lines: 12_345,
+                amount: 67_890,
+            },
+        );
+        assert_eq!(
+            error.to_string(),
+            "invalid basket: the lines do not add up to the invoice's amount"
+        );
+        assert!(!Error::from(error).to_string().contains(char::is_numeric));
     }
 
     #[test]

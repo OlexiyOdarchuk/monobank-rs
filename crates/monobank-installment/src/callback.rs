@@ -21,7 +21,7 @@ use crate::sign::{SIGNATURE_HEADER, verify};
 /// # Errors
 ///
 /// [`WebhookError::InvalidBody`] if the body is not an order state with `order_id`
-/// and `state`. Its `Display` never quotes the body.
+/// and `state`, neither of them empty or blank. Its `Display` never quotes the body.
 pub fn parse_callback(body: &[u8]) -> std::result::Result<OrderStateInfo, WebhookError> {
     serde_json::from_slice(body).map_err(|e| InvalidBody::json(e).into())
 }
@@ -144,7 +144,7 @@ impl Client {
     ) -> std::result::Result<OrderStateInfo, WebhookError> {
         check_body_size(body, max_body)?;
         let signature = headers
-            .get(SIGNATURE_HEADER)
+            .get(SIGNATURE_HEADER.as_str())
             .ok_or(SignatureError::Missing)?;
         match verify(self.secret(), body, signature.as_bytes()) {
             Ok(()) => {}
@@ -178,8 +178,8 @@ impl DedupKey for OrderStateInfo {
     /// `order_id|state|order_sub_state`: the whole of what a callback says, so each
     /// change of state is new and a redelivery of the same one is a duplicate.
     ///
-    /// `None` when `order_id` is empty: such a callback is always new and never
-    /// recorded, so a receiver runs its handler on every delivery of it.
+    /// `None` when `order_id` is empty, which no callback read by this SDK has (it is
+    /// refused): only a value changed in code.
     fn dedup_key(&self) -> Option<Cow<'_, str>> {
         if self.order_id.as_str().is_empty() {
             return None;
@@ -189,6 +189,11 @@ impl DedupKey for OrderStateInfo {
             "{}|{}|{sub}",
             self.order_id, self.state
         )))
+    }
+
+    /// The order: its states are handled one after the other in one process.
+    fn serial_key(&self) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(self.order_id.as_str()))
     }
 }
 

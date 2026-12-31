@@ -7,6 +7,7 @@
 //! The sandbox answers by the phone's last digit: 1 approved, 2 waiting for the
 //! buyer, 3 not enough limit, 4 waiting for the store's confirmation.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"

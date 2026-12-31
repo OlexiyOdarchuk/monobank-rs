@@ -16,7 +16,19 @@ use super::shape::{self, Shape};
 use super::tree::Node;
 use super::vocab::{Action, JsonType};
 
-const GOLDENS: [(&str, &str); 4] = [
+const GOLDENS: [(&str, &str); 6] = [
+    // Ours too: a time that came as a number (#457), so `got.type` is not `string`.
+    (
+        "unknown-value-integer",
+        include_str!("../../tests/fixtures/reports/unknown-value-integer.json"),
+    ),
+    // Ours, for go-monobank-sdk to copy: a field that describes a person, so the
+    // report says nothing of its value (#457). Written from the issue, not from this
+    // code's output.
+    (
+        "unknown-value-hidden",
+        include_str!("../../tests/fixtures/reports/unknown-value-hidden.json"),
+    ),
     (
         "unknown-value",
         include_str!("../../tests/fixtures/reports/unknown-value.json"),
@@ -94,6 +106,54 @@ struct PaymInfo {
     destination: String,
 }
 
+crate::string_enum! {
+    #[no_report_value]
+    /// The gender of monoID's answer.
+    pub enum Gender {
+        /// Man.
+        Man = "man",
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct MonoId {
+    client_id: String,
+    f_name: String,
+    l_name: String,
+    gender: Gender,
+    inn: String,
+}
+
+const MONO_ID_BODY: &str = r#"{"clientId":"kKGVoZuHWzqVoZuH","fName":"Петро","lName":"Петренко","gender":"IvanPetrenko","inn":"1234567890"}"#;
+
+/// A time read leniently, as the providers API reads a grant's.
+fn unreadable<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    crate::__private::note_unreadable(&value);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct GrantsAnswer {
+    grants: Vec<GrantAnswer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct GrantAnswer {
+    request_id_mask: String,
+    name: String,
+    #[serde(deserialize_with = "unreadable")]
+    granted_at: (),
+}
+
+const GRANTS_BODY: &str = r#"{"grants":[{"requestIdMask":"kKGVoZuHWzqVoZuH","name":"Петренко Іван","grantedAt":1801389600}]}"#;
+
 /// Go's `clientInfoBody`.
 const CLIENT_INFO_BODY: &str = concat!(
     r#"{"clientId":"kKGVoZuHWzqVoZuH","name":"Петренко Іван","webHookUrl":"https://example.com/hook","#,
@@ -110,7 +170,8 @@ const STATEMENT_BODY: &str = concat!(
 const INVOICE_ERROR_BODY: &str = r#"{"errCode":"leak-comment-7f3a","errText":"Петренко Іван"}"#;
 
 /// The values the inputs carry; none may reach a payload, a link or a warn.
-const PRIVATE: [&str; 13] = [
+const PRIVATE: [&str; 14] = [
+    "1801389600",
     "kKGVoZuHWzqVoZuH",
     "Петренко",
     "example.com",
@@ -171,7 +232,7 @@ fn invoice_request() -> InvoiceRequest {
 
 fn read<T: serde::de::DeserializeOwned>(body: &str) -> (Findings, Shape, bool) {
     let tree = Node::read(body.as_bytes()).unwrap();
-    let found = probe::<T>(&tree);
+    let found = probe::<T>(&tree, &[]);
     let (shape, cut) = shape::of_tree(&tree, &found.schema);
     (found, shape, cut)
 }
@@ -229,6 +290,37 @@ fn reports() -> HashMap<&'static str, Behaviour> {
             Some(body),
             cut,
         ),
+    );
+
+    let (found, hidden_body, hidden_cut) = read::<MonoId>(MONO_ID_BODY);
+    let (path, value) = found.unknown.first().cloned().unwrap();
+    out.insert(
+        "unknown-value-hidden",
+        Behaviour::new(
+            go_env(),
+            What::UnknownValue { path, value },
+            Action::DecodedAsUnknown,
+            &personal(1, "/personal/client-info"),
+            Some(hidden_body),
+            hidden_cut,
+        ),
+    );
+
+    let (found, body, cut) = read::<GrantsAnswer>(GRANTS_BODY);
+    let (path, value) = found.unknown.first().cloned().unwrap();
+    let got = found.unknown_types[&(path.clone(), value.clone())];
+    out.insert(
+        "unknown-value-integer",
+        Behaviour::new(
+            go_env(),
+            What::UnknownValue { path, value },
+            Action::DecodedAsUnknown,
+            &personal(1, "/personal/corp/grants"),
+            Some(body),
+            cut,
+        )
+        .came_as(got)
+        .without_value(),
     );
 
     let (found, body, cut) = read::<Vec<StatementItem>>(STATEMENT_BODY);
@@ -443,7 +535,13 @@ fn the_warn_has_the_link_and_the_hint() {
     assert!(off.contains("Turn on the `autoreport` feature"));
     assert!(off.contains(super::payload::README));
     let on = report.warn(Sending::On);
-    assert!(on.contains("The `autoreport` feature is on"));
+    // The limits may stop the sending, so the line promises nothing (the words of
+    // go-monobank-sdk).
+    assert!(on.ends_with(&format!(
+        "\nThe `autoreport` feature is on, so the SDK may send this report, within its \
+         limits (names and types only, no values), see {}.",
+        super::payload::README
+    )));
     assert!(!on.contains("nothing has been sent"));
     // On, but held back: the warn says why, and that nothing went out.
     let held = report.warn(Sending::Held("a debug build"));
@@ -611,6 +709,7 @@ fn a_webhook_report_has_no_request_and_no_status() {
             is_enum: false,
             in_map: false,
             missing: false,
+            hidden: false,
         })),
         Action::Answered200ToOnUnparsed,
         &Seen {
@@ -738,5 +837,436 @@ fn only_reports_inside_the_vocabulary_may_be_sent() {
         // The workspace's version between releases: a build from git, as Go's "(devel)".
         report.env.sdk = "monobank-rs 0.0.0".to_owned();
         assert_eq!(super::validate::check(&report), Err("sdk"), "{kind}");
+    }
+}
+
+#[test]
+fn a_field_that_describes_a_person_has_nothing_of_its_value_in_a_report() {
+    let empty = HeaderMap::new();
+    let report = |path: &str| {
+        let env = Env {
+            sdk: "monobank-rs 1.0.0".to_owned(),
+            os: "linux",
+            arch: "x86_64",
+            ..go_env()
+        };
+        Behaviour::new(
+            env,
+            What::UnknownValue {
+                path: path.to_owned(),
+                value: "newCard".to_owned(),
+            },
+            Action::DecodedAsUnknown,
+            &client_info_seen(&empty),
+            None,
+            false,
+        )
+    };
+    for path in [
+        "gender",
+        "documentType",
+        "accounts[].gender",
+        "accounts.documentType",
+        "gender[]",
+    ] {
+        let report = report(path);
+        let payload: Value = serde_json::from_str(report.payload()).unwrap();
+        assert_eq!(
+            payload["got"],
+            serde_json::json!({"type":"string"}),
+            "{path}"
+        );
+        let link = link_fields(&report.issue_url());
+        assert!(
+            link["shape"].ends_with("\n  \"got\": {\"type\":\"string\"}\n}"),
+            "{path}: {}",
+            link["shape"]
+        );
+        let warn = decoded(&report.warn(Sending::Off));
+        for told in ["newCard", "camelCase", "characters"] {
+            assert!(!warn.contains(told), "{path}: {told} in {warn}");
+        }
+        assert_eq!(super::validate::check(&report), Ok(()), "{path}");
+    }
+    // The sender's check holds back such a field with a class and a length, and any other
+    // field without them.
+    let mut told = report("type");
+    told.path = "gender".to_owned();
+    assert_eq!(super::validate::check(&told), Err("got"));
+    let mut untold = report("gender");
+    untold.path = "type".to_owned();
+    assert_eq!(super::validate::check(&untold), Err("got"));
+    // Any other field, a name that only ends alike included, keeps the class and length.
+    for path in [
+        "type",
+        "genderKind",
+        "accounts.transgender",
+        "genderKind.type",
+    ] {
+        let report = report(path);
+        let payload: Value = serde_json::from_str(report.payload()).unwrap();
+        assert_eq!(
+            payload["got"],
+            serde_json::json!({"class":"camelCase","length":7,"type":"string"}),
+            "{path}"
+        );
+    }
+}
+
+/// A hidden field always shows as a string.
+mod hidden_fields {
+    use super::*;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    #[allow(dead_code, reason = "only decoded")]
+    struct Person {
+        gender: Gender,
+        #[serde(default)]
+        document_type: Vec<Gender>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    #[allow(dead_code, reason = "only decoded")]
+    struct People {
+        #[serde(default)]
+        people: Vec<Person>,
+        #[serde(default)]
+        by_id: HashMap<String, Person>,
+    }
+
+    /// Reads any `gender`, as a model that keeps the raw value would.
+    #[derive(Deserialize)]
+    #[allow(dead_code, reason = "only decoded")]
+    struct Raw {
+        gender: Value,
+        kind: AccountType,
+    }
+
+    /// A model that knows neither hidden field.
+    #[derive(Deserialize)]
+    #[allow(dead_code, reason = "only decoded")]
+    struct Other {
+        id: String,
+    }
+
+    /// The JSON values a hidden field may come as, `null` among them.
+    const CAME: [&str; 5] = ["17", r#"{"zip":17}"#, "[17]", "true", "null"];
+
+    fn report(what: What, shape: Shape) -> Behaviour {
+        let empty = HeaderMap::new();
+        Behaviour::new(
+            go_env(),
+            what,
+            Action::ReturnedDecodeError,
+            &client_info_seen(&empty),
+            Some(shape),
+            false,
+        )
+    }
+
+    /// Nothing the link, the warn or the payload say names another type than a string.
+    fn only_strings(report: &Behaviour, told: &[&str]) {
+        let link = link_fields(&report.issue_url());
+        let shape = &link["shape"];
+        let warn = decoded(&report.warn(Sending::Off));
+        for word in told {
+            for text in [report.payload(), shape, &warn] {
+                assert!(!text.contains(word), "{word} in {text}");
+            }
+        }
+    }
+
+    fn payload(report: &Behaviour) -> Value {
+        serde_json::from_str(report.payload()).unwrap()
+    }
+
+    const TYPES: [&str; 3] = ["integer", "boolean", "zip"];
+
+    #[test]
+    fn a_hidden_field_that_does_not_decode_is_a_string() {
+        for came in CAME {
+            for (body, path, shape) in [
+                (
+                    format!(r#"{{"people":[{{"gender":{came}}}]}}"#),
+                    "people[].gender",
+                    serde_json::json!({"people":[{"gender":"string"}]}),
+                ),
+                (
+                    format!(r#"{{"byId":{{"k":{{"gender":{came}}}}}}}"#),
+                    "byId",
+                    serde_json::json!({"byId":{"?":{"gender":"string"}}}),
+                ),
+            ] {
+                let (found, tree, _) = read::<People>(&body);
+                let report = report(What::Unparsed(found.mismatch), tree);
+                let payload = payload(&report);
+                assert_eq!(
+                    payload["got"],
+                    serde_json::json!({"type":"string"}),
+                    "{body}"
+                );
+                assert_eq!(payload["expected"]["path"], path, "{body}");
+                assert_eq!(payload["response"]["body"], shape, "{body}");
+                only_strings(&report, &TYPES[..2]);
+                let place = match path {
+                    "byId" => "a value in byId",
+                    path => path,
+                };
+                let told = format!(", and {place} was a value, which the SDK could not read;");
+                assert!(report.reason().contains(&told), "{}", report.reason());
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_field_beside_the_one_that_failed_is_a_string() {
+        for came in CAME {
+            // `gender` reads `came` as `documentType`'s element does not fit.
+            let body = format!(r#"{{"gender":{came},"kind":17}}"#);
+            let (found, tree, _) = read::<Raw>(&body);
+            let report = report(What::Unparsed(found.mismatch), tree);
+            assert_eq!(
+                payload(&report)["response"]["body"],
+                serde_json::json!({"gender":"string","kind":"integer"}),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hidden_field_the_model_lacks_is_a_new_string() {
+        for came in CAME {
+            for name in ["gender", "documentType"] {
+                let body = format!(r#"{{"id":"x","{name}":{came}}}"#);
+                let (found, tree, _) = read::<Other>(&body);
+                let (path, got) = found.new_fields.first().cloned().unwrap();
+                let report = report(What::NewField { path, got }, tree);
+                let payload = payload(&report);
+                assert_eq!(
+                    payload["got"],
+                    serde_json::json!({"type":"string"}),
+                    "{body}"
+                );
+                assert_eq!(
+                    payload["response"]["body"],
+                    serde_json::json!({"id":"string","?":"string"}),
+                    "{body}"
+                );
+                only_strings(&report, &TYPES);
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_field_of_an_error_body_is_a_string() {
+        for came in CAME {
+            let body = format!(r#"{{"gender":{came},"a":[{{"documentType":{came}}}]}}"#);
+            let tree = Node::read(body.as_bytes()).unwrap();
+            let (shape, _) = shape::of_tree(&tree, &HashMap::new());
+            let written = shape.to_json();
+            // Without a model every key is `?`, so the two share one place.
+            assert!(
+                !written.contains("integer") && !written.contains("boolean"),
+                "{written}"
+            );
+            assert!(!written.contains("null"), "{written}");
+        }
+        let tree = Node::read(br#"{"gender":{"zip":17}}"#).unwrap();
+        let (shape, _) = shape::of_tree(&tree, &HashMap::new());
+        assert_eq!(shape.to_json(), r#"{"?":"string"}"#);
+    }
+
+    /// Nothing about what is inside a hidden field is told, however deep or however the
+    /// field is named: by the model or by a map's key.
+    #[test]
+    fn what_is_inside_a_hidden_field_is_hidden_too() {
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Inside {
+            #[serde(rename = "type")]
+            kind: AccountType,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Deep {
+            #[serde(default)]
+            document_type: Vec<Inside>,
+            #[serde(default)]
+            fields: HashMap<String, AccountType>,
+            #[serde(default)]
+            metadata: HashMap<String, Inside>,
+        }
+        for (body, path) in [
+            (
+                r#"{"documentType":[{"type":"zip"}]}"#,
+                "documentType[].type",
+            ),
+            (r#"{"fields":{"gender":"zip"}}"#, "fields.gender"),
+            (
+                r#"{"metadata":{"gender":{"type":"zip"}}}"#,
+                "metadata.gender",
+            ),
+        ] {
+            let (found, tree, _) = read::<Deep>(body);
+            let (at, value) = found.unknown.first().cloned().unwrap();
+            assert_eq!(at, path, "{body}");
+            let told = report(What::UnknownValue { path: at, value }, tree);
+            assert_eq!(
+                payload(&told)["got"],
+                serde_json::json!({"type":"string"}),
+                "{body}"
+            );
+            only_strings(&told, &["zip", "lowercase"]);
+        }
+        for body in [
+            r#"{"documentType":[{"type":17}]}"#,
+            r#"{"fields":{"gender":17}}"#,
+            r#"{"metadata":{"documentType":{"type":17}}}"#,
+        ] {
+            let (found, tree, _) = read::<Deep>(body);
+            let told = report(What::Unparsed(found.mismatch), tree);
+            assert_eq!(
+                payload(&told)["got"],
+                serde_json::json!({"type":"string"}),
+                "{body}"
+            );
+            assert!(told.is_hidden(), "{body}");
+            only_strings(&told, &["integer"]);
+        }
+    }
+
+    #[test]
+    fn a_hidden_value_stays_a_string_when_told_what_it_came_as() {
+        let what = What::UnknownValue {
+            path: "gender".to_owned(),
+            value: "17".to_owned(),
+        };
+        let report = report(what, Shape::default()).came_as(JsonType::INTEGER);
+        assert_eq!(
+            payload(&report)["got"],
+            serde_json::json!({"type":"string"})
+        );
+    }
+
+    #[test]
+    fn a_new_field_inside_a_hidden_field_is_not_told_of() {
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Inside {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Outer {
+            gender: Inside,
+        }
+        let (found, _, _) = read::<Outer>(r#"{"gender":{"id":"x","amount":17}}"#);
+        assert!(found.new_fields.is_empty(), "{:?}", found.new_fields);
+    }
+
+    /// The check before sending, so that a fault in building a report sends nothing.
+    #[test]
+    fn a_report_that_shows_more_than_a_string_may_not_be_sent() {
+        let releasable = |path: &str| {
+            let what = What::UnknownValue {
+                path: path.to_owned(),
+                value: "x".to_owned(),
+            };
+            let empty = HeaderMap::new();
+            let seen = client_info_seen(&empty);
+            let action = Action::DecodedAsUnknown;
+            let mut report = Behaviour::new(go_env(), what, action, &seen, None, false);
+            report.env = Env {
+                sdk: "monobank-rs 1.0.0".to_owned(),
+                os: "linux",
+                arch: "x86_64",
+                date: "2026-12-18".to_owned(),
+            };
+            report.response_body = None;
+            report
+        };
+        let check = |report: &Behaviour| crate::report::validate::check(report);
+        let wrong = [
+            serde_json::json!("integer"),
+            serde_json::json!("null"),
+            serde_json::json!("string|null"),
+            serde_json::json!({}),
+            serde_json::json!({"type":"string"}),
+            serde_json::json!(["string"]),
+        ];
+        for value in &wrong {
+            for body in [
+                serde_json::json!({ "gender": value }),
+                serde_json::json!({"accounts":[{"type":"string","documentType":value}]}),
+                serde_json::json!({"accounts":{"?":{"gender":value}}}),
+            ] {
+                let mut report = releasable("accounts[].type");
+                report.response_body = Some(Shape::described(&body));
+                assert_eq!(check(&report), Err("response"), "{body}");
+                let mut report = releasable("accounts[].type");
+                report.request_body = Some(Shape::described(&body));
+                assert_eq!(check(&report), Err("request"), "{body}");
+            }
+        }
+        let fine = serde_json::json!({"accounts":[{"gender":"string","documentType":"string"}]});
+        let mut report = releasable("accounts[].type");
+        report.response_body = Some(Shape::described(&fine));
+        report.request_body = Some(Shape::described(&fine));
+        assert_eq!(check(&report), Ok(()));
+    }
+
+    #[test]
+    fn a_hidden_field_that_came_as_another_type_may_not_be_sent() {
+        // The paths are replaced by ones of the vocabulary.
+        for (body, field) in [
+            (r#"{"people":[{"gender":17}]}"#, "accounts[].gender"),
+            // The path stops at the map; the report still knows the field.
+            (r#"{"byId":{"k":{"gender":17}}}"#, "accounts"),
+        ] {
+            let (found, _, _) = read::<People>(body);
+            let mut report = report(What::Unparsed(found.mismatch), Shape::default());
+            report.env = Env {
+                sdk: "monobank-rs 1.0.0".to_owned(),
+                os: "linux",
+                arch: "x86_64",
+                date: "2026-12-18".to_owned(),
+            };
+            report.response_body = None;
+            report.request_body = None;
+            field.clone_into(&mut report.path);
+            report.expected = JsonType::STRING;
+            assert_eq!(crate::report::validate::check(&report), Ok(()), "{field}");
+            report.got = JsonType::INTEGER;
+            assert_eq!(
+                crate::report::validate::check(&report),
+                Err("got"),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hidden_field_of_a_request_is_a_string() {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Request {
+            gender: Option<i64>,
+            document_type: Vec<i64>,
+            extra: Value,
+        }
+        for gender in [Some(17), None] {
+            let request = Request {
+                gender,
+                document_type: vec![17],
+                extra: serde_json::json!({"gender":{"zip":true}}),
+            };
+            assert_eq!(
+                shape::of_value(&request).unwrap().to_json(),
+                r#"{"gender":"string","documentType":"string","extra":{"?":"string"}}"#
+            );
+        }
     }
 }

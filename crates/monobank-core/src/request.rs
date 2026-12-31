@@ -33,8 +33,10 @@ pub enum RetryClass {
     /// `GET` and `HEAD` get it by default; `DELETE` does not. If a 502 comes after the
     /// bank deleted the object, the retry answers 404 ("already cancelled") and the call
     /// fails although it worked. A crate opts a `DELETE` in per endpoint with
-    /// `.retry(RetryClass::Safe)`, where a repeat is harmless (the bank answers success
-    /// for an object that is already gone), with a comment saying why and a test. A
+    /// `.retry(RetryClass::Safe)`, where a repeat is harmless, with a comment saying why
+    /// and a test: either the bank answers success for an object that is already gone,
+    /// or the crate says what a repeated 404 means (`gone_if_repeated` for one object,
+    /// `unknown_if_repeated` for a list) and marks the change (`changes_state`). A
     /// `GET` that does something besides reading (say, sends a receipt by e-mail) opts
     /// out the other way, with [`Never`](Self::Never).
     Safe,
@@ -53,6 +55,24 @@ impl fmt::Debug for RetryClass {
             Self::Never => f.write_str("Never"),
         }
     }
+}
+
+/// What a 404 means on an attempt after one that went out, for a `DELETE` whose crate
+/// opted into repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Repeat404 {
+    /// The object the path names is gone: success.
+    Gone,
+    /// Still the error, with this added to its text.
+    Unknown(&'static str),
+}
+
+/// Whether an attempt answered with `status` may have made its change: a success (one the
+/// call cannot read or does not expect), 408 or 5xx. A 429 is a refusal, as any other
+/// 4xx: the bank did not carry the request out. The one place that says so, for the text
+/// of an error and for what a repeat may assume of the attempt before it.
+pub(crate) fn may_have_been_done(status: StatusCode) -> bool {
+    status.is_success() || status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT
 }
 
 /// One request to an API: what to send, which statuses mean success, whether it may be
@@ -100,6 +120,11 @@ pub struct ApiRequest {
     pub(crate) expect: Cow<'static, [StatusCode]>,
     pub(crate) limiter_key: Option<String>,
     pub(crate) max_body: Option<usize>,
+    /// Marked with [`changes_state`](Self::changes_state).
+    changes: bool,
+    /// The call's own words for an outcome left unknown.
+    change_note: Option<&'static str>,
+    pub(crate) repeat_404: Option<Repeat404>,
 }
 
 impl fmt::Debug for ApiRequest {
@@ -145,6 +170,9 @@ impl ApiRequest {
             expect: Cow::Borrowed(&[StatusCode::OK]),
             limiter_key: None,
             max_body: None,
+            changes: false,
+            change_note: None,
+            repeat_404: None,
         }
     }
 
@@ -166,15 +194,16 @@ impl ApiRequest {
     /// A `DELETE` request, sent at most once ([`RetryClass::Never`]): a repeat after a 502
     /// that came when the bank had already deleted the object would answer 404 and turn
     /// a success into an error. Where a repeat is harmless, opt in per endpoint with
-    /// `.retry(RetryClass::Safe)`, and say why in a comment next to it (see
+    /// `.retry(RetryClass::Safe)`, say why in a comment next to it, and tell what a
+    /// repeated 404 means with `gone_if_repeated` or `unknown_if_repeated` (see
     /// [`RetryClass::Safe`]).
     pub fn delete(route: &'static str) -> Self {
         Self::new(Method::DELETE, route)
     }
 
     /// Fills the placeholder `{name}` of the route with `value`, percent-encoded as one
-    /// path segment. An empty value, `.` or `..` is refused when sending: each would
-    /// make the path point at another endpoint.
+    /// path segment. Blank values and the dot segments `.` and `..` are refused when
+    /// sending. Spaces in a nonblank value are preserved.
     pub fn param(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.params.push((name, value.into()));
         self
@@ -268,6 +297,35 @@ impl ApiRequest {
         self.retry(RetryClass::Idempotent(key))
     }
 
+    /// For a `DELETE` of the one object the path names, opted into repeats. "Repeated"
+    /// below means after an attempt that may have reached the bank: a lost or broken
+    /// answer, a timeout after sending, 408 or 5xx. A refused connection and a 429 are
+    /// not such attempts.
+    ///
+    /// - A repeated 404 with an empty body or a JSON object means the object is gone:
+    ///   success.
+    /// - A repeated 404 with anything else (a gateway's page, a body that breaks off) is
+    ///   the 404 error, saying the outcome is unknown.
+    /// - Another 4xx on a repeat keeps its status and says the earlier attempt may have
+    ///   been carried out.
+    ///
+    /// The first answer is never changed.
+    #[doc(hidden)]
+    pub fn gone_if_repeated(mut self) -> Self {
+        self.repeat_404 = Some(Repeat404::Gone);
+        self
+    }
+
+    /// For a `DELETE` of a list, opted into repeats: a repeated 404 stays an error,
+    /// since it may mean that nothing was deleted, and its text ends with `note`, which
+    /// says what to check. Another 4xx on a repeat says the earlier attempt may have
+    /// been carried out. "Repeated" is as for [`gone_if_repeated`](Self::gone_if_repeated).
+    #[doc(hidden)]
+    pub fn unknown_if_repeated(mut self, note: &'static str) -> Self {
+        self.repeat_404 = Some(Repeat404::Unknown(note));
+        self
+    }
+
     /// The statuses that mean success (default: `200 OK`). Any other comes back as
     /// [`Error::Api`]. Takes this crate's [`StatusCode`] or, with the `std` feature, the
     /// `http` crate's.
@@ -277,8 +335,9 @@ impl ApiRequest {
     }
 
     /// Raises (or lowers) the most a successful answer may have, in bytes. Without it
-    /// the limit is 8 MiB, far above the JSON answers known today; an endpoint that
-    /// returns a document (installment PDFs) sets what it needs.
+    /// the limit is the client's `max_response_size`, by default 8 MiB, far above the JSON
+    /// answers known today; an endpoint that returns a document (installment PDFs) sets
+    /// what it needs.
     ///
     /// Past the limit the call fails with [`Error::ResponseTooLarge`], without the
     /// rest of the body being read (HTTP/1.1 closes the connection, HTTP/2 resets the
@@ -286,6 +345,69 @@ impl ApiRequest {
     pub fn max_body(mut self, bytes: usize) -> Self {
         self.max_body = Some(bytes);
         self
+    }
+
+    /// The limit of a request that has none of its own: the client's.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn set_default_max_body(&mut self, bytes: usize) {
+        self.max_body.get_or_insert(bytes);
+    }
+
+    /// Marks a call that changes something, and gives it its own words for an outcome
+    /// left unknown (`note`; `None` keeps the general sentence). The error's text then
+    /// ends with them when the answer breaks off, times out, is past the size limit or
+    /// cannot be read, on 408, 5xx or a success the request does not expect, and on any 4xx
+    /// (429 too) after an earlier attempt that may have reached the bank.
+    ///
+    /// A request whose class is not [`RetryClass::Safe`] counts as such a call without
+    /// this. Mark a change whose class is `Safe` (a repeated `DELETE`), and one with
+    /// words of its own.
+    #[doc(hidden)]
+    pub fn changes_state(mut self, note: impl Into<Option<&'static str>>) -> Self {
+        self.changes = true;
+        self.change_note = note.into();
+        self
+    }
+
+    /// Whether the call may change something: marked so, or of any class but `Safe`. One
+    /// with a key counts too: a loop around the SDK may make a new key.
+    pub(crate) fn is_write(&self) -> bool {
+        self.changes || self.retry != RetryClass::Safe
+    }
+
+    /// The words of the call for an outcome left unknown: `None` for a read.
+    pub(crate) fn unknown_note(&self) -> Option<&'static str> {
+        if !self.is_write() {
+            return None;
+        }
+        Some(self.change_note.unwrap_or(match self.retry {
+            RetryClass::Idempotent(_) => {
+                "the action may have been done: repeat it only with the same idempotency key"
+            }
+            _ => "the action may have been done: check before you repeat it",
+        }))
+    }
+
+    /// `read`, the result of the call's parse step, with what to say about the outcome
+    /// added to a decode error of a change: the call's own words, or the general
+    /// sentence if the error has none yet.
+    pub(crate) fn noted<T>(&self, read: Result<T>) -> Result<T> {
+        let Some(note) = self.unknown_note() else {
+            return read;
+        };
+        read.map_err(|error| match error {
+            Error::Decode(e) if self.change_note.is_some() || !e.has_note() => {
+                Error::Decode(e.with_note(note))
+            }
+            other => other,
+        })
+    }
+
+    /// [`unknown_note`](Self::unknown_note), if an answer with `status` leaves open
+    /// whether a change was made: a success whose body is not read or not expected, 408
+    /// or 5xx. Every other status is a refusal.
+    pub(crate) fn note_for(&self, status: StatusCode) -> Option<&'static str> {
+        self.unknown_note().filter(|_| may_have_been_done(status))
     }
 
     /// What the client's rate limiter counts this request under.
@@ -311,7 +433,7 @@ impl ApiRequest {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] if a parameter is missing, empty or a dot segment, or
+    /// [`Error::InvalidRequest`] if a parameter is missing, blank or a dot segment, or
     /// one is given that the route does not have.
     pub fn path(&self) -> Result<String> {
         fill_route(self.route, &self.params)
@@ -417,12 +539,12 @@ impl ApiRequest {
     /// [`read_limit`](Self::read_limit).
     #[must_use]
     pub fn too_large(&self, status: StatusCode) -> Error {
-        Error::ResponseTooLarge(ResponseTooLarge::new(
-            self.method,
-            self.route,
-            status,
-            self.read_limit(status),
-        ))
+        let mut error =
+            ResponseTooLarge::new(self.method, self.route, status, self.read_limit(status));
+        if let Some(note) = self.note_for(status) {
+            error = error.with_note(note);
+        }
+        Error::ResponseTooLarge(error)
     }
 
     /// The error for an answer with a status the request does not expect. `now` reads
@@ -437,7 +559,11 @@ impl ApiRequest {
         now: Option<jiff::Timestamp>,
     ) -> ApiError {
         let path = self.path().unwrap_or_else(|_| String::from(self.route));
-        ApiError::from_answer(self.method, self.route, &path, answer, now)
+        let error = ApiError::from_answer(self.method, self.route, &path, answer, now);
+        match self.note_for(answer.status()) {
+            Some(note) => error.with_note(note),
+            None => error,
+        }
     }
 
     /// Whether a front-end repeats the request after `error`: it may be repeated
@@ -451,6 +577,14 @@ impl ApiRequest {
             && crate::retry::is_retryable_status(error.status())
             && !error.is_edge_block()
     }
+}
+
+/// Whether `value` is empty or only whitespace (a no-break space too): the rule for path
+/// parameters here, and for the ids the API crates send in a body or a query.
+#[doc(hidden)]
+#[must_use]
+pub fn is_blank(value: &str) -> bool {
+    value.trim().is_empty()
 }
 
 /// Replaces each `{name}` of `route` with its encoded value.
@@ -477,9 +611,9 @@ fn fill_route(route: &'static str, params: &[(&'static str, String)]) -> Result<
                 "route {route} needs the parameter {name}"
             )));
         };
-        if value.is_empty() || value == "." || value == ".." {
+        if is_blank(value) || value == "." || value == ".." {
             return Err(Error::invalid(alloc::format!(
-                "the parameter {name} of {route} is empty or a dot segment"
+                "the parameter {name} of {route} is blank or a dot segment"
             )));
         }
         encode_segment(value, &mut out);
@@ -574,6 +708,23 @@ mod tests {
             ("a\u{7f}\n", "a%7F%0A"),
         ] {
             assert_eq!(path(value), format!("/x/{sent}"), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn refuses_blank_params() {
+        // Spaces, a tab, a newline, a no-break space, a mix of them.
+        for value in [" ", "   ", "\t", "\n", "\u{a0}", " \t\r\n\u{a0}"] {
+            let err = ApiRequest::get("/x/{id}").param("id", value).path();
+            assert!(matches!(err, Err(Error::InvalidRequest(_))), "{value:?}");
+        }
+        // Spaces around other text are part of the value.
+        for (value, sent) in [("a b", "a%20b"), (" a ", "%20a%20"), (" .. ", "%20..%20")] {
+            let path = ApiRequest::get("/x/{id}")
+                .param("id", value)
+                .path()
+                .unwrap();
+            assert_eq!(path, format!("/x/{sent}"), "{value:?}");
         }
     }
 

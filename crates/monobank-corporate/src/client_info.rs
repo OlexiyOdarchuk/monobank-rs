@@ -1,7 +1,7 @@
 //! What `GET /personal/client-info` returns to a company: the client, their accounts
 //! and jars, as far as the access allows.
 
-use std::fmt;
+use core::fmt;
 
 use monobank_personal::{
     AccountId, AccountType, CashbackType, ClientId, Iban, Jar, MaskedPan, SendId, Tin,
@@ -10,17 +10,142 @@ use monobank_types::{Currency, Money};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::permission::Permissions;
-use crate::redact::Initial;
+use crate::prelude::*;
+use crate::redact::{Initial, Redacted, redact_opt};
+use crate::wire::{null_as_default, tin_from_string_or_number, without_nulls};
 
-/// The client of an access, as [`Client::client_info`](crate::Client::client_info)
+monobank_core::string_enum! {
+    #[no_report_value]
+    /// Kind of identity document returned by monoID.
+    pub enum IdentityDocumentType {
+        /// Passport booklet.
+        Passport = "passport",
+        /// International passport.
+        ForeignPassport = "zpassport",
+        /// ID card.
+        IdPassport = "idpassport",
+        /// Residence permit.
+        ResidencePermit = "ident",
+        /// No document found.
+        Unspecified = "",
+    }
+}
+
+monobank_core::string_enum! {
+    #[no_report_value]
+    /// Gender returned by monoID.
+    pub enum Gender {
+        /// Man.
+        Man = "man",
+        /// Woman.
+        Woman = "woman",
+        /// No value on file.
+        Unspecified = "",
+    }
+}
+
+/// Identity returned for permission `d` by [`mono_id`](crate::LinkClient::mono_id).
+/// JSON serialization includes sensitive identity data. Debug output hides every field.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct MonoIdInfo {
+    /// Included when the service key has payment permission `g`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<ClientId>,
+    /// Place of birth (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_of_birth: Option<String>,
+    /// Registered address (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_of_registration: Option<String>,
+    /// Birth date as DD.MM.YYYY (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub birth_day: Option<String>,
+    /// Kind of identity document (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_type: Option<IdentityDocumentType>,
+    /// Email address (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// First name (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f_name: Option<String>,
+    /// Last name (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l_name: Option<String>,
+    /// Patronymic (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub m_name: Option<String>,
+    /// Gender (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gender: Option<Gender>,
+    /// Tax identification number (monoID only). The spec types it as a string; a number
+    /// is read too.
+    #[serde(
+        default,
+        deserialize_with = "tin_from_string_or_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub inn: Option<Tin>,
+    /// Document number (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passport_number: Option<String>,
+    /// Document series (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passport_series: Option<String>,
+    /// Phone number (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_number: Option<String>,
+}
+
+impl MonoIdInfo {
+    /// Itself, or an error when no identity field has a value, which is what an access
+    /// without permission `d` gives. `clientId` does not count: other accesses have it.
+    pub(crate) fn with_identity(self) -> monobank_core::Result<Self> {
+        let fields = [
+            self.address_of_birth.as_deref(),
+            self.address_of_registration.as_deref(),
+            self.birth_day.as_deref(),
+            self.document_type
+                .as_ref()
+                .map(IdentityDocumentType::as_str),
+            self.email.as_deref(),
+            self.f_name.as_deref(),
+            self.l_name.as_deref(),
+            self.m_name.as_deref(),
+            self.gender.as_ref().map(Gender::as_str),
+            self.inn.as_ref().map(Tin::as_str),
+            self.passport_number.as_deref(),
+            self.passport_series.as_deref(),
+            self.phone_number.as_deref(),
+        ];
+        if fields.iter().flatten().any(|text| !text.trim().is_empty()) {
+            Ok(self)
+        } else {
+            Err(monobank_core::Error::MissingData(
+                "the grant has no monoID permission (`d`) and carries no identity data",
+            ))
+        }
+    }
+}
+
+impl fmt::Debug for MonoIdInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MonoIdInfo").finish_non_exhaustive()
+    }
+}
+
+/// The client of an access, as [`Client::client_info`](crate::LinkClient::client_info)
 /// returns it (`UserInfo`).
 ///
 /// Not the personal API's `ClientInfo`: here what is present depends on the
 /// permissions the client gave, so balances, the client's id and the adult flag are
 /// optional. The ids, the jars and the statement rows are `monobank-personal`'s.
 ///
-/// `Debug` shows the first letter of the name, masks ids, IBANs and card numbers, and
-/// hides [`is_adult`](Self::is_adult). `Serialize` writes the SDK's JSON form (the bank's names).
+/// `Debug` is the personal `ClientInfo`'s: the first letter of the name and how many
+/// accounts, jars and managed clients there are; it hides the id, the permissions and
+/// [`is_adult`](Self::is_adult). `Serialize` writes the SDK's JSON form (the bank's names).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -33,25 +158,33 @@ pub struct ClientInfo {
     /// a shortened name without it. Personal data.
     ///
     /// [`Permission::Name`]: crate::Permission::Name
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
-    /// The permissions the client gave (`permissions`).
-    #[serde(default)]
-    pub permissions: Permissions,
+    /// The permissions the client gave (`permissions`). `None` when the answer does not
+    /// say, which is not the same as giving none; the rest of the answer is read all
+    /// the same. The spec does not describe the answer to an access with permission
+    /// `c` ([`Permission::Checkbox`](crate::Permission::Checkbox)): it has another
+    /// format, so do not count on any field of this type there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<Permissions>,
     /// Whether the client is 18 or older (`isAdult`): only with
     /// [`Permission::IsAdult`](crate::Permission::IsAdult). `None` says nothing about
     /// the age; `Some(false)` means under 18 or the birth date is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_adult: Option<bool>,
     /// The client's accounts (`accounts`; with `s`, `f`, `S` or `F`). Only open ones.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub accounts: Vec<Account>,
     /// The client's jars (`jars`; with `j`, only those of the request's `sendIds`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub jars: Vec<Jar>,
     /// The clients whose sole proprietor accounts this client keeps as an accountant
     /// (`managedClients`; with `m`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub managed_clients: Vec<ManagedClient>,
 }
 
@@ -68,12 +201,11 @@ impl fmt::Debug for ClientInfo {
         f.debug_struct("ClientInfo")
             .field("client_id", &self.client_id)
             .field("name", &Initial(&self.name))
-            .field("permissions", &self.permissions)
-            // Hidden as the personal `ClientInfo` hides it.
-            .field("is_adult", &crate::redact::Redacted)
-            .field("accounts", &self.accounts)
-            .field("jars", &self.jars)
-            .field("managed_clients", &self.managed_clients)
+            .field("permissions", &Redacted)
+            .field("is_adult", &Redacted)
+            .field("accounts", &self.accounts.len())
+            .field("jars", &self.jars.len())
+            .field("managed_clients", &self.managed_clients.len())
             .finish()
     }
 }
@@ -84,7 +216,7 @@ impl fmt::Debug for ClientInfo {
 /// [`Permission::PersonalAccounts`](crate::Permission::PersonalAccounts) or
 /// [`Permission::SoleProprietorAccounts`](crate::Permission::SoleProprietorAccounts);
 /// with the list permissions (`S`, `F`) they are `None`, not 0. `Debug` masks the id,
-/// the IBAN and the card numbers.
+/// the IBAN and the card numbers and hides the credit limit and cashback type.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -115,7 +247,11 @@ pub struct Account {
     pub cashback_type: Option<CashbackType>,
     /// The masked numbers of the account's cards (`maskedPan`; empty for sole
     /// proprietor accounts).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "without_nulls",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub masked_pan: Vec<MaskedPan>,
     /// The account's IBAN (`iban`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -144,10 +280,10 @@ impl fmt::Debug for Account {
             .field("id", &self.id)
             .field("send_id", &self.send_id)
             .field("balance", &self.balance)
-            .field("credit_limit", &self.credit_limit)
+            .field("credit_limit", &redact_opt(self.credit_limit.as_ref()))
             .field("account_type", &self.account_type)
             .field("currency_code", &self.currency_code)
-            .field("cashback_type", &self.cashback_type)
+            .field("cashback_type", &redact_opt(self.cashback_type.as_ref()))
             .field("masked_pan", &self.masked_pan)
             .field("iban", &self.iban)
             .finish()
@@ -155,8 +291,8 @@ impl fmt::Debug for Account {
 }
 
 /// A client whose sole proprietor accounts this client keeps as an accountant (an item
-/// of `managedClients`). `Debug` shows the first letter of the name and hides the
-/// taxpayer number.
+/// of `managedClients`). `Debug` shows the first letter of the name and how many accounts
+/// there are, and hides the id and the taxpayer number.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -173,10 +309,10 @@ pub struct ManagedClient {
     )]
     pub tin: Option<Tin>,
     /// The client's name (`name`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
     /// Their sole proprietor accounts (`accounts`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub accounts: Vec<Account>,
 }
 
@@ -186,27 +322,9 @@ impl fmt::Debug for ManagedClient {
             .field("client_id", &self.client_id)
             .field("tin", &self.tin)
             .field("name", &Initial(&self.name))
-            .field("accounts", &self.accounts)
+            .field("accounts", &self.accounts.len())
             .finish()
     }
-}
-
-/// The same reading as `monobank-personal`'s for its `ManagedClient`.
-fn tin_from_string_or_number<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Tin>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Wire {
-        Text(String),
-        Number(u64),
-    }
-    Ok(
-        Option::<Wire>::deserialize(deserializer)?.map(|wire| match wire {
-            Wire::Text(text) => Tin::new(text),
-            Wire::Number(number) => Tin::new(number.to_string()),
-        }),
-    )
 }
 
 /// An id that may come empty (`sendId` when topping up is not available).
@@ -249,7 +367,8 @@ mod tests {
         assert_eq!(info.is_adult, Some(true));
         assert!(
             info.permissions
-                .contains(Permission::SoleProprietorAccounts)
+                .as_ref()
+                .is_some_and(|given| given.contains(Permission::SoleProprietorAccounts))
         );
         let account = info.account(&AccountId::new("kKGVoZuHWzqVoZuH")).unwrap();
         assert_eq!(
@@ -268,6 +387,67 @@ mod tests {
         ] {
             assert!(!debug.contains(hidden), "{hidden}: {debug}");
         }
+    }
+
+    /// The same masks as `monobank-personal`'s types of the same names.
+    #[test]
+    fn client_info_debug_masks_personal_data() {
+        let info: ClientInfo = serde_json::from_str(SPEC_EXAMPLE).unwrap();
+        let debug = format!("{info:?}");
+        assert_eq!(
+            debug,
+            "ClientInfo { client_id: Some(ClientId(***)), name: М***, permissions: ***, \
+             is_adult: ***, accounts: 1, jars: 1, managed_clients: 1 }"
+        );
+        let pretty = format!("{info:#?}");
+        for hidden in ["Account {", "Jar {", "ManagedClient {", "Мазепа", "psf"] {
+            assert!(!pretty.contains(hidden), "{hidden} in {pretty}");
+        }
+    }
+
+    #[test]
+    fn account_debug_masks_personal_data() {
+        let mut info: ClientInfo = serde_json::from_str(SPEC_EXAMPLE).unwrap();
+        // The spec example gives balance and credit limit the same value.
+        info.accounts[0].credit_limit = Some(87_654_321);
+        info.accounts[0].cashback_type = Some(CashbackType::Miles);
+        let account = &info.accounts[0];
+        let debug = format!("{account:?} {account:#?}");
+        for hidden in [
+            "87654321",
+            "Miles",
+            "kKGVoZuHWzqVoZuH",
+            "uHWzqVoZuH",
+            "UA733220010000026201234567890",
+            "537541",
+        ] {
+            assert!(!debug.contains(hidden), "{hidden} in {debug}");
+        }
+        for shown in [
+            "balance: Some(10000000)",
+            "credit_limit: Some(***)",
+            "cashback_type: Some(***)",
+            "Iban(UA***7890)",
+            "MaskedPan(***1234)",
+        ] {
+            assert!(debug.contains(shown), "{shown} not in {debug}");
+        }
+        // Whether the access shows them stays visible: `None` is not a value.
+        info.accounts[0].credit_limit = None;
+        info.accounts[0].cashback_type = None;
+        let debug = format!("{:?}", info.accounts[0]);
+        assert!(debug.contains("credit_limit: None"), "{debug}");
+        assert!(debug.contains("cashback_type: None"), "{debug}");
+    }
+
+    #[test]
+    fn managed_client_debug_shows_only_how_many_accounts() {
+        let info: ClientInfo = serde_json::from_str(SPEC_EXAMPLE).unwrap();
+        assert_eq!(
+            format!("{:?}", info.managed_clients[0]),
+            "ManagedClient { client_id: ClientId(***), tin: Some(Tin(***)), name: М***, \
+             accounts: 1 }"
+        );
     }
 
     /// The spec types `tin` as a string; the personal API's same endpoint has been

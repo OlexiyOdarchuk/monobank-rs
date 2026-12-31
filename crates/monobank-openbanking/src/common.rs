@@ -1,13 +1,51 @@
 //! Identifiers, money, links and statuses that more than one group of calls uses, and
 //! the masking of personal data in `Debug`.
 
-use std::fmt;
-use std::net::IpAddr;
+use core::fmt;
+use core::net::IpAddr;
 
 use monobank_core::{ApiError, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
+#[cfg(feature = "std")]
 use url::Url;
+
+use crate::prelude::*;
+
+/// Where the Open Banking API runs. Each needs its own certificate: a production QWAC
+/// from a qualified trust service provider, or a test one for the stage.
+///
+/// | Environment | Base URL | What it is for |
+/// |---|---|---|
+/// | [`Production`](Self::Production) | `https://openbanking.mono.bank/ext` | Real customers, with your QWAC. |
+/// | [`Stage`](Self::Stage) | `https://openbanking-ext.mono.st4g3.com/ext` | Tests, with a test QWAC from the test-certificate desk ([`certificate`](crate::certificate)). Test account `UA973220010000026204373247216` (UAH). |
+///
+/// The URLs are the spec's servers (`2026.11.10`), `/ext` included; every path of the
+/// spec follows it. The third server of the spec, `https://ob-ext.mono.st4g3.com/ext`,
+/// is only for test certificates ([`CERTIFICATE_DESK_URL`](crate::CERTIFICATE_DESK_URL)).
+/// (One example of the spec, a `Location` of a consent, points at that host; its text
+/// says the stage.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum Environment {
+    /// Real customers: `https://openbanking.mono.bank/ext`.
+    #[default]
+    Production,
+    /// Tests with a test QWAC: `https://openbanking-ext.mono.st4g3.com/ext`.
+    Stage,
+}
+
+impl Environment {
+    /// The base URL of the environment, `/ext` included.
+    #[must_use]
+    pub fn base_url(self) -> &'static str {
+        match self {
+            Self::Production => "https://openbanking.mono.bank/ext",
+            Self::Stage => "https://openbanking-ext.mono.st4g3.com/ext",
+        }
+    }
+}
 
 id_type! {
     /// The id of an account-access consent (`consentId`), from
@@ -19,6 +57,7 @@ id_type! {
 }
 
 id_type! {
+    #[no_debug]
     /// The bank's id of an account under a consent (`resourceId`, the `{accountId}` of
     /// the paths), from [`Client::accounts`](crate::Client::accounts). Not the IBAN.
     ///
@@ -28,6 +67,12 @@ id_type! {
     #[doc(alias = "resourceId")]
     #[doc(alias = "accountId")]
     pub struct AccountId;
+}
+
+impl fmt::Debug for AccountId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccountId(***)")
+    }
 }
 
 id_type! {
@@ -67,10 +112,14 @@ id_type! {
 impl RequestId {
     /// A new random id (UUID v4).
     ///
+    /// Needs the system's random numbers (`std`); without it, make a UUID your own way
+    /// and wrap it with [`RequestId::new`].
+    ///
     /// # Errors
     ///
     /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) only if the system's random
     /// number generator failed.
+    #[cfg(feature = "std")]
     pub fn random() -> Result<Self> {
         Ok(Self(monobank_core::uuid_v4()?))
     }
@@ -147,7 +196,7 @@ impl TryFrom<Currency> for CurrencyCode {
     /// # Errors
     ///
     /// [`InvalidRequest`] for a currency the SDK has no alpha-3 code for.
-    fn try_from(currency: Currency) -> std::result::Result<Self, Self::Error> {
+    fn try_from(currency: Currency) -> core::result::Result<Self, Self::Error> {
         currency
             .alpha3()
             .map(Self::new)
@@ -163,6 +212,12 @@ impl TryFrom<Currency> for CurrencyCode {
 /// unknown currency) does not fail a whole answer. [`money`](Self::money) gives the
 /// exact [`Money`] when it can; requests are made from [`Money`] with
 /// [`Amount::from_money`], so they are always exact.
+///
+/// The spec's amount is a string. A JSON number is read too: a whole one of up to 64
+/// bits exactly; another only below 10^12 and with at most 15 significant digits, and
+/// without trailing zeros (`100.50` reads as `"100.5"`). Any other number is a decode
+/// error rather than a rounded amount. (A number with more digits than the spec's
+/// pattern allows can still round to a shorter one before the SDK sees it.)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "amount")]
@@ -170,6 +225,7 @@ pub struct Amount {
     /// The currency (`currency`).
     pub currency: CurrencyCode,
     /// The amount in major units, as written: `"100.02"`, `"-15.5"` (`amount`).
+    #[serde(deserialize_with = "decimal_text")]
     pub amount: String,
 }
 
@@ -182,7 +238,7 @@ impl Amount {
     /// the spec's pattern (`-?[0-9]{1,14}(\.[0-9]{1,3})?`) does not allow: more than 14
     /// digits before the dot, or a currency with more than 3 decimals (the Unidad de
     /// Fomento, `CLF`, has 4).
-    pub fn from_money(money: Money) -> std::result::Result<Self, InvalidRequest> {
+    pub fn from_money(money: Money) -> core::result::Result<Self, InvalidRequest> {
         let currency = CurrencyCode::try_from(money.currency())?;
         let amount = major_units(money);
         if !fits_amount_pattern(&amount) {
@@ -201,6 +257,47 @@ impl Amount {
         let currency = self.currency.currency()?;
         Money::parse_major(&self.amount, currency).ok()
     }
+}
+
+/// A string as written, or a number, which the spec does not allow, as the decimal it
+/// stands for: refused rather than rounded.
+fn decimal_text<'de, D>(deserializer: D) -> core::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    // Through `Value`: with `serde_json/arbitrary_precision`, which any crate of an
+    // application can turn on, a number reaches a plain visitor as a map.
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Ok(text),
+        serde_json::Value::Number(number) => number_text(&number).ok_or_else(|| {
+            D::Error::custom("an amount sent as a number has too many digits to be read exactly")
+        }),
+        _ => Err(D::Error::custom("an amount is text or a number")),
+    }
+}
+
+/// Up to this many digits before the dot (below 10^12), every number of the spec's
+/// pattern with more than 15 significant digits reads as an `f64` whose shortest form
+/// has more than 15 too: neighbouring `f64` are closer than 0.001 there. Above,
+/// `99999999999999.999` would read as `1e14`.
+const WHOLE_DIGITS: usize = 12;
+
+/// The decimal of a number, or `None` if it may not be the one that was sent.
+fn number_text(number: &serde_json::Number) -> Option<String> {
+    if let Some(whole) = number.as_u64() {
+        return Some(whole.to_string());
+    }
+    if let Some(whole) = number.as_i64() {
+        return Some(whole.to_string());
+    }
+    let number = number.as_f64()?;
+    // `Display` writes the shortest decimal that reads back, never an exponent.
+    let text = number.to_string();
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    let significant = digits.trim_matches('0').len();
+    let unsigned = text.strip_prefix('-').unwrap_or(&text);
+    let whole = unsigned.find('.').unwrap_or(unsigned.len());
+    (number.is_finite() && whole <= WHOLE_DIGITS && significant <= 15).then_some(text)
 }
 
 /// Whether `text` matches the spec's amount pattern, `-?[0-9]{1,14}(\.[0-9]{1,3})?`.
@@ -225,6 +322,44 @@ fn major_units(money: Money) -> String {
         .to_owned()
 }
 
+/// `null` read as the empty value, for `_links` and the lists of the answers: the spec
+/// has nothing `nullable`, but a `null` there must not cost the caller the rest of the
+/// answer, such as the id of what was just created. A field with no `default` beside
+/// this stays required.
+pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// An id or a status of the answer to a create, which is no use empty or blank: a
+/// decode error then, as for a missing one.
+pub(crate) fn not_blank<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    let text = String::deserialize(deserializer)?;
+    if text.trim().is_empty() {
+        return Err(serde::de::Error::custom("an empty or blank value"));
+    }
+    Ok(T::from(text))
+}
+
+/// A status the spec does not require in the answer to a create: blank is none, so the
+/// rest of the answer is not lost.
+pub(crate) fn blank_as_none<'de, D, T>(deserializer: D) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|text| !text.trim().is_empty())
+        .map(T::from))
+}
+
 /// A link of the API's `_links` (`{"href": "..."}`).
 ///
 /// `Debug` shows the scheme and host only: a link to the bank's authorisation page
@@ -233,7 +368,8 @@ fn major_units(money: Money) -> String {
 #[non_exhaustive]
 #[doc(alias = "hrefType")]
 pub struct Href {
-    /// The URL (`href`).
+    /// The URL (`href`). Empty if the bank sent `null` or none.
+    #[serde(default, deserialize_with = "null_as_default")]
     pub href: String,
 }
 
@@ -331,6 +467,14 @@ impl fmt::Debug for Psu {
             .field("iban", &iban)
             .finish()
     }
+}
+
+/// A header of an answer as text, if it is there, is text and is not empty.
+pub(crate) fn header_text(headers: &monobank_core::Headers, name: &str) -> Option<String> {
+    headers
+        .get_str(name)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 /// `PSU-IP-Address` as the spec types it (`format: ipv4`).
@@ -458,7 +602,7 @@ pub struct ClientMessage {
 }
 
 /// A string, or `None` for anything else, so one odd field does not drop its message.
-fn lenient_text<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+fn lenient_text<'de, D>(deserializer: D) -> core::result::Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -469,7 +613,7 @@ where
 }
 
 /// A string, or a number as its decimal text (`1001`); empty for anything else.
-fn lenient_code<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+fn lenient_code<'de, D>(deserializer: D) -> core::result::Result<String, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -491,10 +635,14 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 /// Each message is read on its own: an entry that is not an object is skipped, and a
 /// field of an unexpected type is left empty while the rest of its message stays (see
 /// [`ClientMessage`]). [`ApiError::code`] and [`ApiError::description`] hold the code
-/// and text of the first message of this list. Empty if the body is not such an answer (an HTML page of a proxy,
-/// say), or was longer than the 4 KiB an [`ApiError`] keeps.
+/// and text of the first message of this list, each cut to 512 characters: a longer text
+/// ends with `…` there and is whole here. Empty if the body is not such an answer (an HTML
+/// page of a proxy, say), or was 64 KiB or longer, which is more than the client reads
+/// whole. [`ApiError::body`] shows only the first 4 KiB; the messages are read from all
+/// that was read.
 ///
-/// ```no_run
+#[cfg_attr(feature = "tokio", doc = "```no_run")]
+#[cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 /// # async fn run(client: monobank_openbanking::Client, consent: monobank_openbanking::ConsentId) {
 /// use monobank_openbanking::{CURRENCY_MISMATCH, Error, client_messages};
 ///
@@ -509,7 +657,8 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 /// ```
 #[must_use]
 pub fn client_messages(error: &ApiError) -> Vec<ClientMessage> {
-    let Ok(serde_json::Value::Object(body)) = serde_json::from_str(error.body()) else {
+    let body = error.__whole_body().as_bytes();
+    let Ok(serde_json::Value::Object(body)) = monobank_core::read_json(body) else {
         return Vec::new();
     };
     // Each entry is read on its own: one that is not an object carries no message and
@@ -563,12 +712,14 @@ pub(crate) fn redact_opt<T>(value: Option<&T>) -> Option<Redacted> {
     value.map(|_| Redacted)
 }
 
-/// A name as its first letter and `***`: enough to tell two apart in a log.
+/// A name as its first letter and `***`: enough to tell two apart in a log. A name of
+/// one letter would be shown whole, so it is `***`.
 pub(crate) struct Initial<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for Initial<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(first) = self.0.chars().next() {
+        let mut chars = self.0.chars();
+        if let (Some(first), Some(_)) = (chars.next(), chars.next()) {
             write!(f, "{first}")?;
         }
         f.write_str("***")
@@ -591,8 +742,8 @@ impl<'a> Ends<'a> {
 impl fmt::Debug for Ends<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const TAIL: usize = 4;
-        let count = self.value.chars().count();
-        if count <= self.head + TAIL + 2 {
+        let count = self.value.len();
+        if !self.value.is_ascii() || count <= self.head + TAIL + 2 {
             return f.write_str("***");
         }
         let head: String = self.value.chars().take(self.head).collect();
@@ -605,38 +756,82 @@ impl fmt::Debug for Ends<'_> {
 /// such as `myapp:done`, as `***`); empty as `""`, an unparsable one as `***`.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
+// Without `std` there is no URL parser here (`url` does not build for every chip), so
+// the whole URL is hidden.
+#[cfg(not(feature = "std"))]
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match Url::parse(self.0) {
-            // http(s), ws(s) and ftp: scheme, host and port.
-            Ok(url) if url.origin().is_tuple() => {
-                write!(f, "{}/***", url.origin().ascii_serialization())
-            }
-            // An app's own scheme (`myapp://`) has an opaque origin (`null`), and its
-            // "host" or path can carry anything: the scheme only. Without `//` after
-            // the colon the "scheme" may be a user name of a mistyped URL
-            // (`ivan:secret@host`), so nothing is shown.
-            Ok(url) if has_authority(self.0, url.scheme()) => {
-                write!(f, "{}://***", url.scheme())
-            }
-            _ if self.0.is_empty() => f.write_str("\"\""),
-            _ => f.write_str("***"),
+        if self.0.is_empty() {
+            f.write_str("\"\"")
+        } else {
+            f.write_str("***")
         }
     }
 }
 
-/// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
-/// does not change its length.
-fn has_authority(text: &str, scheme: &str) -> bool {
-    text.get(scheme.len()..)
-        .is_some_and(|rest| rest.starts_with("://"))
+#[cfg(feature = "std")]
+impl fmt::Debug for UrlOrigin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Parsing alone can turn a path into a host (https:///x) or lift a nested
+        // origin out of a blob URL. Require the authority in the original text.
+        if let Ok(url) = Url::parse(self.0)
+            && let Some((scheme, rest)) = self.0.split_once("://")
+            && scheme.eq_ignore_ascii_case(url.scheme())
+            && !rest.is_empty()
+            && !rest.starts_with(['/', '\\', '\t', '\r', '\n'])
+        {
+            let origin = url.origin();
+            if origin.is_tuple() {
+                return write!(f, "{}/***", origin.ascii_serialization());
+            }
+            // An app URL can carry personal data even in its host.
+            return write!(f, "{}://***", url.scheme());
+        }
+        if self.0.is_empty() {
+            f.write_str("\"\"")
+        } else {
+            f.write_str("***")
+        }
+    }
+}
+
+/// A code the bank may send as a number: its text then; `None` for anything else.
+pub(crate) fn lenient_code_text<'de, D>(
+    deserializer: D,
+) -> core::result::Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Some(text),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    })
+}
+
+/// A list of text lines. A value that is not a list is one line, a value that is not
+/// text is kept as its JSON text, and `null` is no line, so one odd row does not fail a
+/// page.
+pub(crate) fn lenient_lines<'de, D>(deserializer: D) -> core::result::Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let line = |value| match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(text) => Some(text),
+        other => Some(other.to_string()),
+    };
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(values) => values.into_iter().filter_map(line).collect(),
+        value => line(value).into_iter().collect(),
+    })
 }
 
 /// A date of a statement row (`2024-01-01`), read leniently: anything that is not a
 /// plain date becomes `None`, so one odd row does not fail a page.
 pub(crate) fn lenient_date<'de, D>(
     deserializer: D,
-) -> std::result::Result<Option<jiff::civil::Date>, D::Error>
+) -> core::result::Result<Option<jiff::civil::Date>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -655,7 +850,7 @@ where
 /// leniently as [`lenient_date`].
 pub(crate) fn lenient_timestamp<'de, D>(
     deserializer: D,
-) -> std::result::Result<Option<jiff::Timestamp>, D::Error>
+) -> core::result::Result<Option<jiff::Timestamp>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -671,8 +866,64 @@ where
 mod tests {
     use super::*;
 
+    /// What `serde_json` never hands over, another deserializer can.
+    #[test]
+    fn an_amount_from_a_128_bit_integer_or_no_number_at_all() {
+        use serde::de::value::{Error, F64Deserializer, I128Deserializer, U128Deserializer};
+
+        // Past 64 bits `Value` holds no number.
+        assert!(decimal_text(I128Deserializer::<Error>::new(i128::MIN)).is_err());
+        assert!(decimal_text(U128Deserializer::<Error>::new(u128::MAX)).is_err());
+        for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(decimal_text(F64Deserializer::<Error>::new(number)).is_err());
+        }
+    }
+
+    #[test]
+    fn initials_hide_single_characters() {
+        for (name, shown) in [("", "***"), ("A", "***"), ("Ї", "***"), ("Їж", "Ї***")] {
+            assert_eq!(format!("{:?}", Initial(name)), shown);
+        }
+    }
+
+    #[test]
+    fn iban_mask_boundaries() {
+        for (iban, shown) in [
+            ("UA12345", "Iban(***)"),
+            ("UA123456", "Iban(***)"),
+            ("UA1234567", "Iban(UA***4567)"),
+            ("UA123Ї4567", "Iban(***)"),
+        ] {
+            assert_eq!(format!("{:?}", Iban::new(iban)), shown);
+        }
+    }
+
+    #[test]
+    fn debug_hides_account_ids() {
+        let id = AccountId::new("private-account");
+        assert_eq!(format!("{id:?}"), "AccountId(***)");
+        assert_eq!(format!("{id:#?}"), "AccountId(***)");
+        assert_eq!(id.as_str(), "private-account");
+    }
+
+    /// Without a URL parser the whole URL is hidden; only an empty one shows as such.
+    #[cfg(not(feature = "std"))]
+    #[test]
+    fn urls_are_hidden_whole_without_std() {
+        for (url, shown) in [
+            ("https://e.example:8443/s3cret?order=1042#x", "***"),
+            ("http://ivan:secret@e.example/p", "***"),
+            ("myapp://x", "***"),
+            ("not a url", "***"),
+            ("", "\"\""),
+        ] {
+            assert_eq!(format!("{:?}", UrlOrigin(url)), shown, "{url}");
+        }
+    }
+
     /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
     /// an app URL with `//`, nothing of anything else.
+    #[cfg(feature = "std")]
     #[test]
     fn url_origin_cases() {
         for (url, shown) in [
@@ -684,7 +935,14 @@ mod tests {
             ("", "\"\""),
             ("not a url", "***"),
             ("mailto:ivan@e.example", "***"),
-            ("myapp://x", "myapp://***"),
+            ("myapp://shop/x", "myapp://***"),
+            ("HTTPS://Shop.Example:443/x", "https://shop.example/***"),
+            ("https:x", "***"),
+            ("https:/x/y", "***"),
+            ("https:///x/y", "***"),
+            ("http:///x", "***"),
+            ("blob:https://h/x", "***"),
+            ("file:///etc/passwd", "***"),
             ("MyApp://pay/1042?code=77", "myapp://***"),
             ("myapp:done", "***"),
             // A mistyped URL: its "scheme" is a user name.
@@ -725,6 +983,7 @@ mod tests {
     /// The redirect URI and links in `Debug` and logs: an http(s) origin, an app
     /// scheme's name only when `//` follows it (its "host" can carry anything), nothing
     /// of what is unparsable or has no `//`.
+    #[cfg(feature = "std")]
     #[test]
     fn urls_show_only_their_origin_or_scheme() {
         for (url, shown) in [
@@ -743,8 +1002,11 @@ mod tests {
 
     #[test]
     fn request_ids_are_uuids() {
-        let id = RequestId::random().unwrap();
-        assert!(id.is_uuid(), "{id}");
+        #[cfg(feature = "std")]
+        {
+            let id = RequestId::random().unwrap();
+            assert!(id.is_uuid(), "{id}");
+        }
         assert!(RequestId::new("99391c7e-ad88-49ec-a2ad-99ddcb1f7721").is_uuid());
         for bad in [
             "",
@@ -827,28 +1089,25 @@ mod tests {
         let link = Href {
             href: "https://ob.example/sca/abc?session=secret".to_owned(),
         };
-        assert_eq!(
-            format!("{link:?}"),
-            r"Href { href: https://ob.example/*** }"
-        );
+        // Without `std` there is no URL parser to find the origin with.
+        #[cfg(feature = "std")]
+        let shown = "Href { href: https://ob.example/*** }";
+        #[cfg(not(feature = "std"))]
+        let shown = "Href { href: *** }";
+        assert_eq!(format!("{link:?}"), shown);
         assert_eq!(format!("{:?}", Initial("Іваненко")), "І***");
         assert_eq!(format!("{:?}", redact_opt(Some(&1))), "Some(***)");
     }
 
     #[test]
     fn client_messages_reads_every_message() {
-        use http::StatusCode;
-        use http::header::HeaderMap;
-        use monobank_core::Method;
         let body = br#"{"apiClientMessages":[
             {"category":"ERROR","code":"CURRENCY_MISMATCH","text":"Currency mismatch: expected UAH, got USD"},
             {"category":"ERROR","code":"BAD_REQUEST"}]}"#;
-        let error = ApiError::from_response(
-            Method::POST,
+        let error = api_error(
             "/v2/payments/{paymentProduct}",
             "/v2/payments/credit-transfers",
-            StatusCode::BAD_REQUEST,
-            &HeaderMap::new(),
+            400,
             body,
         );
         let messages = client_messages(&error);
@@ -856,24 +1115,29 @@ mod tests {
         assert_eq!(messages[0].code, CURRENCY_MISMATCH);
         assert_eq!(messages[1].text, None);
         assert_eq!(error.code(), Some(CURRENCY_MISMATCH));
-        let html = ApiError::from_response(
-            Method::GET,
-            "/v2/accounts",
-            "/v2/accounts",
-            StatusCode::BAD_GATEWAY,
-            &HeaderMap::new(),
-            b"<html></html>",
-        );
+        let broken = br#"{"apiClientMessages":[{"code":"BAD_REQUEST","text":"no \ud83d"}]}"#;
+        let broken = client_messages(&api_error("/v2/accounts", "/v2/accounts", 400, broken));
+        assert_eq!(broken[0].text.as_deref(), Some("no \u{fffd}"));
+        let html = api_error("/v2/accounts", "/v2/accounts", 502, b"<html></html>");
         assert!(client_messages(&html).is_empty());
     }
 
+    /// The error the bank's answer `status` with `body` to a POST of `path` makes.
+    fn api_error(route: &'static str, path: &str, status: u16, body: &[u8]) -> ApiError {
+        let headers = monobank_core::Headers::new();
+        let answer = monobank_core::Answer::new(
+            monobank_core::StatusCode::from_u16(status).unwrap(),
+            &headers,
+            body,
+        );
+        ApiError::from_answer(monobank_core::Method::POST, route, path, &answer, None)
+    }
+
     fn api_error_with(body: &str) -> ApiError {
-        ApiError::from_response(
-            monobank_core::Method::POST,
+        api_error(
             "/v2/payments/{paymentProduct}",
             "/v2/payments/credit-transfers",
-            http::StatusCode::BAD_REQUEST,
-            &http::header::HeaderMap::new(),
+            400,
             body.as_bytes(),
         )
     }

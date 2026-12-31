@@ -130,7 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // endregion
 
     // region: revoke
-    // When the customer leaves your service. Sent once: after a failure, read the state.
+    // When the customer leaves your service. Repeated after a temporary failure; after any error, read the state.
     if std::env::var("MONO_ALLOW_OPENBANKING_REVOKE").as_deref() == Ok("yes-revoke-the-consent") {
         client.revoke_consent(&consent).await?;
         println!("The consent is {}.", client.consent_status(&consent).await?);

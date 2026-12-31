@@ -1,0 +1,193 @@
+---
+title: "monobank webhooks in production"
+description: "Signatures, redeliveries, your own deduper over a database, a redelivery while the event is processed, proxies and what to store, so a monobank webhook in Rust neither loses nor repeats events."
+sidebar:
+  order: 5
+  label: "Webhooks in production"
+---
+
+import Example from '~/components/Example.astro';
+
+The receiver of every API in the SDK checks the signature, limits the body, drops
+redeliveries and says which status to answer. This page is about what is left to you:
+where to keep the events you handled when the service runs in several copies, what to
+answer while one is being processed, and how not to lose an event to a proxy. The code is
+from
+[`examples/webhook_dedup.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/webhook_dedup.rs),
+which runs without the bank:
+
+```sh
+cargo test -p monobank --example webhook_dedup
+```
+
+## The signature and the body
+
+- **Verify the exact bytes of the body**, before any re-serialising of the JSON. The
+  receivers take a `HeaderMap` and the body as bytes, which every framework gives.
+- **Limit the body in your framework** before reading it: `DEFAULT_MAX_BODY_BYTES` is
+  1 MiB. The ready `into_router` (axum) and `into_actix_resource` (actix-web) do it for you.
+- **Take the bank's key from the bank itself.** The personal receiver's `key_client` must
+  reach the real `/bank/sync`: the key decides which events are genuine. The acquiring
+  receiver fetches its key from `GET /api/merchant/pubkey` with the merchant token. From
+  addresses the bank takes for a proxy, a VPS or a script platform it answers 400
+  `VPN_BLOCKED`; then there is no key and every webhook gets 503. Run the receiver on a
+  host the bank accepts.
+- A wrong signature is answered 401, and the event never reaches the handler.
+
+## Redeliveries per API
+
+| API | How long the bank waits | When it delivers again |
+|---|---|---|
+| Personal | 5 s | With no reply, the bank retries after 60 and 600 s, then disables the webhook after the third failure. The spec does not say what follows other statuses. Bank support confirmed on 2026-12-24 that sending stops after these failures, and said on 2026-12-30 that the webhook has to be registered again for later transactions. Once the endpoint is working, call `Client::set_webhook` again. |
+| Corporate (providers) | 5 s | At most 3 tries: at once, after 60 and after 600 s; the webhook stays on |
+| Acquiring | Not documented | Up to 3 attempts in all, until it gets 200 (the spec is not consistent on this); no timing given |
+| corp-api (business) | 15 s, no redirects | After a timeout, a connection error, a 3xx, 408, 429, 5xx; never after another 4xx. Per bank support (2026-12-24): 5 delivery attempts, one every 4 minutes (the spec says about every five minutes, and not to rely on the interval or a fixed number of attempts); `Retry-After` is ignored; `X-Bank-Delivery-Id` is new on every attempt (deduplicate by the dedup key, never by delivery id); changing the receiver's token stops sending; a transfer between two accounts of the same company arrives as two events |
+| Installment | Not documented | The docs do not say |
+
+So answer fast: put the event into a queue or a database and return success, and do the
+slow work later. The ready routes run the handler in a task of its own (`run_detached`),
+so a connection that drops does not stop it halfway.
+
+## The event's key
+
+A deduper recognises a redelivery by a key each API defines, never by the signature
+header: one event can have several valid signatures.
+
+| API | Key |
+|---|---|
+| Personal and corporate | `account\|id` of the transaction |
+| Acquiring | `invoiceId\|modifiedDate\|status\|...`: the whole state of the invoice, refunds included |
+| corp-api | `payment.id\|status\|reverse\|X-Bank-Event-Type` |
+| Installment | `order_id\|state\|order_sub_state` |
+
+An event without a key is always new and never recorded.
+
+## Your own deduper
+
+The default `MemoryDeduper` keeps 100 000 keys in one process's memory: after a restart it has
+forgotten everything, and a redelivery is processed again. In production, and above all
+with several copies of the service, implement the `Deduper` trait over a shared store
+whose records expire.
+
+A key has three states: free, "in progress" until its lease runs out, and "done" for the
+dedup window. This is the table a database would keep, with the SQL in the comments:
+
+<Example example="monobank/webhook_dedup#table" />
+
+- `claim` checks and takes the key **in one step**, so two deliveries arriving together
+  are not both processed.
+- `confirm` marks the key done when the handler succeeded. It needs no token: the event
+  was processed, even if the lease has run out.
+- `release` frees the key when the handler failed, but only if the key still holds the
+  same token. A late release never undoes another claim or a done key.
+- A lease nobody confirmed or released (the process crashed) runs out by itself, and the
+  bank's next delivery is processed.
+
+The trait over the table:
+
+<Example example="monobank/webhook_dedup#deduper" />
+
+For a store several copies share, make the token with `ClaimToken::random()` (128 random
+bits), not with a counter. When the store is down, return `Error::Deduper`: the receiver
+answers 503, as it does when the store stays silent for more than 2 seconds. Retry rules
+vary by API. For Redis the trait's docs give the
+same steps: `SET key <token> NX PX <lease>`, `SET key done PX <window>` to confirm, and a
+compare-and-delete script to release.
+
+Give the deduper to the receiver:
+
+<Example example="monobank/webhook_dedup#receiver" />
+
+A lease is 1 to 59 s (`MIN_LEASE`..=`MAX_LEASE`), 30 s by default (`DEFAULT_LEASE`).
+Under 1 s it does not fit a store's record lifetime; at 60 s or more a lease left by a
+crash would still hold the key when the bank delivers again. The receivers that fetch the
+bank's key (personal and acquiring) also refuse a `dedup_lease + key_timeout` of 60 s or
+more. The dedup window is yours to pick: at least the bank's whole redelivery span (about
+11 minutes for the personal API).
+
+## A redelivery while the event is being processed
+
+In one process, a delivery that arrives while the same event is still being processed waits
+for the result: after a success it is a duplicate (200), after a failure the handler runs
+again. However long the handler of `handle` or of a ready route takes, it does not run twice
+at once. The states of one
+payment, order or acquiring invoice are handled one after the other too, but the bank may
+send them in any order: compare the time or the status with what you stored.
+
+Between processes there is only the lease in the store: while it holds, another process
+answers `WebhookError::InProgress`, that is 503, and after it runs the handler. The SDK logs
+a `warn` about a handler that takes longer than the lease. This is `receive`, where you
+decide when to confirm:
+
+<Example example="monobank/webhook_dedup#in_progress" />
+
+With `handle` (the recommended way) the receiver confirms the key after the handler
+succeeded, and after an error it releases the key and answers 500, so the next delivery
+is processed. With `receive`, call `pending.confirm()` or `pending.release()`; without
+either, the key is held until the lease runs out. A failed `confirm` is only logged at
+`warn` and not answered with an error: the event was processed. The receiver remembers the
+last 1024 such events, so their redelivery to the same process does not run the handler.
+
+By default a handler has no time limit. `handler_timeout` stops it after the given time,
+releases the event and answers 500: turn it on only if the handler can be cut off at any
+`await`.
+
+The ready routes run the handler in a task of its own, and it goes on even when the bank
+hung up. Before the program ends, wait for such handlers:
+`receiver.wait_for_handlers(timeout)` returns how many did not finish. With axum call it once
+the server has stopped; with actix-web after `handle.pause()` and before `handle.stop(true)`.
+If the receiver has a relay, `Relay::shutdown` comes first.
+
+Those routes let a repeat wait for as long as the bank does. If you call `handle` or `receive`
+yourself, a delivery waits for another 3 seconds at most and then gets `InProgress` (503). While
+you hold a `Pending`, the repeats of its event and the next states of its order get that 503,
+and the bank gives up after a few attempts: put slow work on a queue and confirm at once. A
+`Pending` holds the event only until its lease ends. After that the event can be processed a
+second time, in the same process too, so confirm it, or begin `Pending::handle`, within the
+lease.
+
+| The receiver answers | Because |
+|---|---|
+| 200 | The event was processed, or it is a redelivery, or the test POST without a body |
+| 400 | Signed, but not a webhook the SDK can read (acquiring, installment) |
+| 401 | The signature (or corp-api's token) is wrong |
+| 408 | The body broke off or exceeded `body_timeout` (10 s by default in the ready axum and actix-web routes) |
+| 413 | The body is over the limit |
+| 503 | No bank key, another process is handling the event, the deduper's store failed, the receiver is shutting down; for corp-api also no access token to check with, a signed time too far from the server's clock, an unknown signature version |
+| 500 | The handler returned an error |
+
+## Proxies and the address
+
+- **The bank does not follow redirects** (corp-api says so): serve the registered URL
+  itself, with no 301 to `https` or to a trailing slash.
+- **The webhook's path is a secret too.** `/webhooks/monobank/personal/<secret>` and
+  `/webhooks/monobank/acquiring/<secret>`, a secret of at least 32 characters of
+  `A-Z a-z 0-9 - _`, in the path, not the query. See
+  [Security and privacy](/rust/en/solutions/security/).
+- A reverse proxy in front of the service must pass the bank's headers (`X-Sign`,
+  `X-Key-Id`, `X-Bank-*`, `Authorization`) and the body unchanged.
+- The personal webhook relay's HTTP API behind a proxy: list the proxies in
+  `RelayApi::trusted_proxies`. Only from them does it read `X-Forwarded-For`, to count
+  failed credentials per client instead of one counter per proxy.
+
+## What to store
+
+- **The event's body, not only your conclusion.** A signed event the SDK could not read
+  comes as `Unparsed`: store `body()` and send its report, never drop it in a
+  `_ => Ok(())` arm.
+- **The order's state together with its effects**, in one transaction. Events may come out
+  of order: for acquiring keep the state with the later `modifiedDate`.
+- **Your own link to the order.** Before handing over goods, match acquiring's
+  `invoiceId`, amount, currency and `reference` to an invoice your program created. An
+  installment callback is a hint: hand over goods on what `confirm_order` or
+  `order_state` answers.
+- Not every event comes: the corporate spec says delivery is not guaranteed, and
+  acquiring does not send a webhook for every expired invoice. Check the statement or the
+  status now and then.
+
+The ready receivers are in the guides:
+[personal](/rust/en/guides/personal/client-info/),
+[acquiring](/rust/en/guides/acquiring/testing/),
+[corp-api](/rust/en/guides/business/webhook/),
+[installment](/rust/en/guides/installment/order/),
+[relay](/rust/en/guides/personal/webhook-relay/).

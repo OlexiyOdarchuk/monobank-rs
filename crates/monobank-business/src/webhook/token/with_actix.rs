@@ -23,8 +23,9 @@ impl TokenEndpoint {
     /// [`refuse_incomplete_body`](Self::refuse_incomplete_body), so
     /// [`on_rejected`](super::TokenEndpointBuilder::on_rejected) sees them like any
     /// refusal. A header that actix-web takes and the `http` crate refuses is answered
-    /// 400, as a malformed request. Other methods get 405 with `Allow: POST`. Set the
-    /// server's read timeouts: the endpoint sets none.
+    /// 400, as a malformed request. Other methods get 405 with `Allow: POST`.
+    /// The whole body must arrive within [`body_timeout`](super::TokenEndpointBuilder::body_timeout)
+    /// (10 seconds by default) or the endpoint reports an incomplete body (408).
     ///
     /// actix-web builds the app once per worker thread, so clone the endpoint into the
     /// factory (it is an `Arc` inside). Needs the `actix-web` feature.
@@ -63,11 +64,18 @@ impl TokenEndpoint {
                     tokens.rejected(&error);
                     return response(answer(Err(error)).map(Bytes::from));
                 };
-                let issued = match read_body(&request, payload, MAX_TOKEN_REQUEST_BYTES).await {
+                let issued = match read_body(
+                    &request,
+                    payload,
+                    MAX_TOKEN_REQUEST_BYTES,
+                    tokens.inner.body_timeout,
+                )
+                .await
+                {
                     Ok(body) => tokens.issue(&headers, &body),
                     // Refused before `issue` sees it, so reported here.
                     Err(BodyError::TooLarge) => Err(tokens.refuse_too_large()),
-                    Err(BodyError::Broken(_)) => Err(tokens.refuse_incomplete_body()),
+                    Err(BodyError::Incomplete) => Err(tokens.refuse_incomplete_body()),
                 };
                 response(answer(issued).map(Bytes::from))
             }

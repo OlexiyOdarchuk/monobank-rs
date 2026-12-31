@@ -755,12 +755,13 @@ fn build_checks_targets_and_masks_them() {
 
     let receiver = Receiver::builder()
         .relay_accounts([ACCOUNT])
-        .relay_to("https://t.example/s3cret?token=abc", Filter::default())
-        .relay_to_with("https://u.example/p4th", |_| true)
+        .relay_to("https://t.example/S3CRET?token=ABC", Filter::default())
+        .relay_to_with("https://u.example/P4TH", |_| true)
         .build()
         .unwrap();
     let debug = format!("{receiver:?}");
-    for secret in ["s3cret", "abc", "p4th"] {
+    // In capitals, which the random ids of the targets never have.
+    for secret in ["S3CRET", "ABC", "P4TH"] {
         assert!(!debug.contains(secret), "{debug}");
     }
     assert!(debug.contains("https://t.example"), "{debug}");

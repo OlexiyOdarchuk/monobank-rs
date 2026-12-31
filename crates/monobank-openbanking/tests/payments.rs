@@ -1,6 +1,8 @@
 //! Payments against a mock server. The answers are built from the examples of the spec
 //! (`specs/openbanking.json`, `2026.11.10`).
 
+// The clients here have no certificate, which takes `configure_reqwest_0_13` (see support).
+#![cfg(feature = "reqwest-0_13")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -433,7 +435,7 @@ async fn a_partial_creditor_in_the_payment_decodes() {
 }
 
 #[tokio::test]
-async fn cancel_payment_takes_204_once() {
+async fn cancel_payment_takes_204() {
     let (server, client) = setup().await;
     let route = format!("/v2/payments/instant-credit-transfers/{PAYMENT}");
     mount(&server, "DELETE", &route, 204, "", &[]).await;
@@ -444,16 +446,6 @@ async fn cancel_payment_takes_204_once() {
     let sent = only_request(&server).await;
     assert_eq!(assert_call(&sent, "DELETE", &route, None), Value::Null);
     assert_no_psu(&sent);
-
-    let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
-    mount(&server, "DELETE", &route, 503, "", &[]).await;
-    assert!(
-        client
-            .cancel_payment(PaymentProduct::InstantCreditTransfers, &payment())
-            .await
-            .is_err()
-    );
-    assert_eq!(requests(&server).await.len(), 1);
 }
 
 #[tokio::test]
@@ -610,4 +602,47 @@ async fn reads_of_a_payment_are_repeated() {
         .unwrap();
     assert_eq!(status, TransactionStatus::Rejected);
     assert_eq!(requests(&server).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_blank_payment_id_is_refused_before_sending() {
+    let (server, client) = setup().await;
+    let error = client
+        .payment_status(PaymentProduct::CreditTransfers, &PaymentId::new(" \t"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+    assert!(nothing_sent(&server).await);
+}
+
+/// The spec requires no `iban` in `debtorAccount`. The payee's account without one
+/// names nobody to pay, so it is still refused.
+#[test]
+fn a_payer_without_an_iban_is_sent_and_a_payee_without_one_is_not() {
+    let payment = |debtor, creditor| {
+        monobank_openbanking::calls::create_payment(
+            PaymentProduct::CreditTransfers,
+            &CreatePaymentRequest::new(
+                Psu::new("8.8.8.8".parse().unwrap()),
+                debtor,
+                creditor,
+                Creditor::new("ТОВ", CreditorIdType::Usrc, "21133352"),
+                Money::new(1, Currency::UAH),
+            ),
+        )
+    };
+    let creditor = || AccountReference::new(Iban::new(CREDITOR));
+    for (debtor, expected) in [
+        (AccountReference::without_iban(), serde_json::json!({})),
+        (
+            AccountReference::without_iban().currency("UAH"),
+            serde_json::json!({"currency": "UAH"}),
+        ),
+    ] {
+        let call = payment(debtor, creditor()).unwrap();
+        let body: Value = serde_json::from_slice(call.request().body_bytes().unwrap()).unwrap();
+        assert_eq!(body["debtorAccount"], expected);
+    }
+    let result = payment(creditor(), AccountReference::without_iban());
+    assert!(matches!(result, Err(Error::InvalidRequest(_))));
 }

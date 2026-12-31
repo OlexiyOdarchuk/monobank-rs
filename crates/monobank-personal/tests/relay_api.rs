@@ -194,6 +194,273 @@ enum Framework {
     Actix,
 }
 
+/// Asks the ready route of `framework` with the body `chunks` gives (`Err`: the stream
+/// breaks there); returns the status, `[X-Mono-Relay, Cache-Control, Content-Type]` and
+/// the body of the answer.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn ask(
+    framework: Framework,
+    receiver: &Receiver,
+    method: Method,
+    path: &str,
+    credential: &str,
+    chunks: impl futures_util::Stream<Item = Result<bytes::Bytes, ()>> + Send + 'static,
+) -> (u16, [String; 3], bytes::Bytes) {
+    use futures_util::StreamExt as _;
+
+    const HEADERS: [&str; 3] = ["x-mono-relay", "cache-control", "content-type"];
+    match framework {
+        #[cfg(feature = "axum")]
+        Framework::Axum => {
+            use tower::ServiceExt as _;
+            let chunks = chunks
+                .map(|chunk| chunk.map_err(|()| std::io::Error::other("the connection broke")));
+            let mut request = http::Request::builder().method(method).uri(path);
+            if !credential.is_empty() {
+                request = request.header("x-token", credential);
+            }
+            let request = request.body(axum::body::Body::from_stream(chunks)).unwrap();
+            let response = receiver.relay_api_router().oneshot(request).await.unwrap();
+            let (parts, body) = response.into_parts();
+            let body = axum::body::to_bytes(body, 1 << 16).await.unwrap();
+            let headers = HEADERS.map(|name| {
+                let value = parts.headers.get(name);
+                value.map_or("", |v| v.to_str().unwrap()).to_owned()
+            });
+            (parts.status.as_u16(), headers, body)
+        }
+        #[cfg(feature = "actix-web")]
+        Framework::Actix => {
+            use actix_web::test::{TestRequest, call_service, init_service, read_body};
+            let app = init_service(
+                actix_web::App::new().default_service(receiver.relay_api_actix_service()),
+            )
+            .await;
+            let chunks = chunks
+                .map(|chunk| chunk.map_err(|()| actix_web::error::PayloadError::Incomplete(None)));
+            let payload: actix_web::dev::Payload = actix_web::dev::Payload::Stream {
+                payload: Box::pin(chunks),
+            };
+            let mut request = TestRequest::with_uri(path)
+                .method(actix_web::http::Method::from_bytes(method.as_str().as_bytes()).unwrap());
+            if !credential.is_empty() {
+                request = request.insert_header(("x-token", credential));
+            }
+            let request = request.to_request().replace_payload(payload).0;
+            let response = call_service(&app, request).await;
+            let headers = HEADERS.map(|name| {
+                let value = response.headers().get(name);
+                value.map_or("", |v| v.to_str().unwrap()).to_owned()
+            });
+            (
+                response.status().as_u16(),
+                headers,
+                read_body(response).await,
+            )
+        }
+    }
+}
+
+/// Sends the relay API a body made of `chunks` (`None`: the stream breaks there) that
+/// never ends, checks that the answer is the relay's own refusal of a body that did not
+/// arrive whole, and returns what `on_rejected` saw.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn refused_relay_body(
+    framework: Framework,
+    chunks: Vec<Option<&'static [u8]>>,
+) -> Vec<&'static str> {
+    use futures_util::StreamExt as _;
+    use std::sync::{Arc, Mutex};
+
+    let rejected = Arc::new(Mutex::new(Vec::new()));
+    let hook = Arc::clone(&rejected);
+    let receiver = Receiver::builder()
+        .relay_any_account()
+        .relay_api(RelayApi::new(INGRESS).admin_secret(Secret::new(ADMIN)))
+        .body_timeout(Duration::from_secs(2))
+        .on_rejected(move |error| hook.lock().unwrap().push(error.log_name()))
+        .build()
+        .unwrap();
+    let stream = futures_util::stream::iter(chunks)
+        .map(|chunk| chunk.map(bytes::Bytes::from_static).ok_or(()))
+        .chain(futures_util::stream::pending());
+    let path = "/relay/v1/targets";
+    let (status, headers, body) =
+        ask(framework, &receiver, Method::POST, path, ADMIN, stream).await;
+    assert_eq!(status, 408);
+    assert_eq!(headers, ["1", "no-store", "application/json"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        serde_json::json!({
+            "errCode": "BAD_REQUEST",
+            "errText": "the body did not arrive whole",
+        })
+    );
+    rejected.lock().unwrap().clone()
+}
+
+/// [`ask`] with `body`, and how many times the body was asked for.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn ask_counting(
+    framework: Framework,
+    receiver: &Receiver,
+    (method, path): (Method, &str),
+    credential: &str,
+    body: &str,
+) -> (u16, Value, usize) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let polled = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&polled);
+    let mut chunk = Some(bytes::Bytes::from(body.to_owned()));
+    let stream = futures_util::stream::poll_fn(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        std::task::Poll::Ready(chunk.take().map(Ok))
+    });
+    let (status, _, answer) = ask(framework, receiver, method, path, credential, stream).await;
+    let answer = serde_json::from_slice(&answer).unwrap_or(Value::Null);
+    (status, answer, polled.load(Ordering::SeqCst))
+}
+
+/// The order of the design ("Serving"): the route, the method, the credential and what it
+/// may do, and only then the body. What is refused before leaves nothing behind.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn the_credential_and_the_route_are_checked_before_the_body(framework: Framework) {
+    let dir = std::env::temp_dir().join(format!(
+        "monobank-relay-order-{framework:?}-{}-{}",
+        std::process::id(),
+        monobank_personal::Timestamp::now().as_nanosecond()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("relay.json");
+    let config = || RelayApi::new(INGRESS).admin_secret(Secret::new(ADMIN));
+    let r = build(config().state_file(&file));
+    let request = || KeyRequest::new("bot").max_targets(2);
+    let issued = r.relay().issue_key(request()).await.unwrap();
+    let key = issued.key.expose_secret().to_owned();
+    let foreign = build(config()).relay().issue_key(request()).await.unwrap();
+    let foreign = foreign.key.expose_secret().to_owned();
+    let one_key = format!("/relay/v1/keys/{}", issued.info.id);
+    let one_target = "/relay/v1/targets/aaaaaaaaaaaaaaaa";
+    let hook = r#"{"webHookUrl":"https://127.0.0.1/"}"#;
+    let with_body = [
+        (Method::POST, "/personal/webhook", hook, false),
+        (
+            Method::POST,
+            "/relay/v1/targets",
+            r#"{"url":"https://127.0.0.1/"}"#,
+            true,
+        ),
+        (Method::PATCH, one_target, r#"{"paused":true}"#, false),
+        (Method::POST, "/relay/v1/keys", r#"{"name":"x"}"#, true),
+        (
+            Method::PATCH,
+            one_key.as_str(),
+            r#"{"maxTargets":1,"name":"x"}"#,
+            true,
+        ),
+    ];
+    let mut refused = Vec::new();
+    for (method, path, body, manages) in with_body.clone() {
+        for (credential, status) in [
+            ("", 401),
+            ("wrong", 403),
+            (foreign.as_str(), 403),
+            // The id of a key of this relay with another secret.
+            (&format!("{}{}", &key[..15], "A".repeat(43)), 403),
+        ] {
+            refused.push((method.clone(), path, credential.to_owned(), body, status));
+        }
+        // Another method, or no such route: whatever the credential.
+        refused.push((Method::PUT, path, ADMIN.to_owned(), body, 405));
+        if manages {
+            refused.push((method, path, key.clone(), body, 403));
+        }
+    }
+    for (path, status) in [
+        ("/relay/v1/nothing", 404),
+        ("/relay/v1/targets/a/b", 404),
+        ("/bank/sync", 404),
+        ("/", 404),
+        ("/relay/v1/keys/%zz", 400),
+    ] {
+        refused.push((Method::POST, path, ADMIN.to_owned(), "{}", status));
+    }
+    // A pull reads no body, whoever asks.
+    let next = "/relay/v1/events/next";
+    for (credential, status) in [("", 401), ("wrong", 403), (&foreign, 403), (ADMIN, 403)] {
+        refused.push((Method::GET, next, credential.to_owned(), "{}", status));
+    }
+
+    let state = |r: &Receiver| {
+        let keys = r.relay().keys().unwrap().into_iter();
+        let keys: Vec<_> = keys
+            .map(|key| (key.id, key.name, key.max_targets))
+            .collect();
+        (keys, r.relay().targets().len())
+    };
+    for (method, path, credential, body, status) in refused {
+        // These requests have no client address, so on one relay they would share one
+        // counter of failed credentials: each gets a relay of its own, with the same key.
+        let r = build(config().state_file(&file));
+        let before = state(&r);
+        let (got, _, polled) =
+            ask_counting(framework, &r, (method.clone(), path), &credential, body).await;
+        assert_eq!(got, status, "{method} {path} {credential:.8}");
+        assert_eq!(
+            polled, 0,
+            "{method} {path} {credential:.8}: the body was read"
+        );
+        let after = state(&r);
+        assert_eq!(after, before, "{method} {path}");
+    }
+
+    // An accepted credential's body is read, up to the limit.
+    for (method, path, body, manages) in with_body {
+        let credential = if manages { ADMIN } else { &key };
+        let route = (method.clone(), path);
+        let (status, answer, polled) =
+            ask_counting(framework, &r, route.clone(), credential, body).await;
+        assert!(polled > 0, "{method} {path}");
+        assert!(
+            matches!(status, 200 | 404 | 422),
+            "{method} {path}: {status} {answer}"
+        );
+        let big = format!(r#"{{"name":"{}"}}"#, "a".repeat(70_000));
+        let (status, answer, _) = ask_counting(framework, &r, route, credential, &big).await;
+        assert_eq!(status, 400, "{method} {path}");
+        assert_eq!(answer["errText"], "the body is larger than 65536 bytes");
+    }
+
+    // Past the limit of failed credentials too.
+    for n in 0..12 {
+        let route = (Method::POST, "/relay/v1/keys");
+        let (status, _, polled) = ask_counting(framework, &r, route, "wrong", "{}").await;
+        assert_eq!((status, polled), (if n < 10 { 403 } else { 429 }, 0));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn relay_body_timeout_is_reported(framework: Framework) {
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let rejected = refused_relay_body(framework, vec![Some(b"{")]).await;
+    assert_eq!(rejected, ["IncompleteBody"]);
+    assert!(start.elapsed() >= Duration::from_secs(2));
+}
+
+/// A stream that breaks is refused at once, never processed as the part that came.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn a_broken_relay_body_is_refused_and_reported(framework: Framework) {
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let rejected = refused_relay_body(framework, vec![Some(b"{}"), None]).await;
+    assert_eq!(rejected, ["IncompleteBody"]);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
 /// Serves the receiver's relay API on a local port with `framework`; returns the
 /// address.
 #[cfg(any(feature = "axum", feature = "actix-web"))]
@@ -477,6 +744,9 @@ macro_rules! on_each_framework {
 }
 
 on_each_framework!(
+    relay_body_timeout_is_reported,
+    a_broken_relay_body_is_refused_and_reported,
+    the_credential_and_the_route_are_checked_before_the_body,
     the_router_serves_the_api_with_the_client_address,
     a_space_around_the_token_over_http_1_and_http_2,
 );

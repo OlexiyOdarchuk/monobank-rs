@@ -4,7 +4,7 @@
 //! that sees more distinct reports than [`MAX_SEEN`] stops looking, as past that point
 //! the reports say more about the process than about the API (Go does the same).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -17,6 +17,10 @@ pub(crate) const MAX_SEEN: usize = 1024;
 
 /// How many sends may start in one hour.
 pub(crate) const HOURLY_CAP: usize = 20;
+
+/// How often a body is read for a decode error that no place can be named for: reading a
+/// large one for every answer costs more than it tells (Go's `unplacedEvery`).
+const UNPLACED_EVERY: Duration = Duration::from_secs(60);
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -38,6 +42,8 @@ pub(crate) struct State {
     warned: Option<HashSet<String>>,
     sent: Option<HashSet<String>>,
     probed: Option<HashSet<String>>,
+    /// When a body was last read to no avail.
+    unplaced: Option<HashMap<String, Instant>>,
     window: Window,
 }
 
@@ -47,6 +53,7 @@ impl State {
             warned: None,
             sent: None,
             probed: None,
+            unplaced: None,
             window: Window {
                 start: None,
                 count: 0,
@@ -130,6 +137,19 @@ fn stop_full() {
     }
 }
 
+/// What a report is known by: its signature and the shown value.
+fn key(report: &Behaviour) -> String {
+    format!("{}\0{}", report.signature(), report.value)
+}
+
+/// Whether `report` was given already; a draft will do.
+pub(crate) fn known(report: &Behaviour) -> bool {
+    lock()
+        .warned
+        .as_ref()
+        .is_some_and(|set| set.contains(&key(report)))
+}
+
 /// Gives the warn for `report` once per process: once per signature and shown value, so
 /// that two unknown values of the same class and length, which share a signature, are
 /// each named once. Then, with `autoreport`, the report may be sent. Returns whether it
@@ -138,7 +158,7 @@ pub(crate) fn notice(report: &Behaviour) -> bool {
     if stopped() {
         return false;
     }
-    let key = format!("{}\0{}", report.signature(), report.value);
+    let key = key(report);
     let new = insert(&mut lock().warned, key);
     match new {
         None => {
@@ -170,6 +190,25 @@ pub(crate) fn notice(report: &Behaviour) -> bool {
             }
             true
         }
+    }
+}
+
+/// Whether a body of `key` was read at `now` less than a minute ago to no avail.
+pub(crate) fn unplaced_lately(key: &str, now: Instant) -> bool {
+    lock()
+        .unplaced
+        .as_ref()
+        .and_then(|at| at.get(key))
+        .is_some_and(|at| now.saturating_duration_since(*at) < UNPLACED_EVERY)
+}
+
+/// Notes that a body of `key`, read at `now`, named no place. When the map is full, the
+/// bodies are read each time.
+pub(crate) fn unplaced(key: &str, now: Instant) {
+    let mut state = lock();
+    let at = state.unplaced.get_or_insert_with(HashMap::new);
+    if at.len() < MAX_SEEN || at.contains_key(key) {
+        at.insert(key.to_owned(), now);
     }
 }
 
@@ -219,6 +258,17 @@ mod tests {
         assert!(!window.take(start + Duration::from_secs(3599), HOURLY_CAP));
         assert!(window.take(start + HOUR, HOURLY_CAP));
         assert_eq!(HOURLY_CAP, 20);
+    }
+
+    #[test]
+    fn a_body_without_a_place_is_read_again_after_a_minute() {
+        let start = Instant::now();
+        assert!(!unplaced_lately("state:a", start));
+        unplaced("state:a", start);
+        assert!(unplaced_lately("state:a", start));
+        assert!(unplaced_lately("state:a", start + Duration::from_secs(59)));
+        assert!(!unplaced_lately("state:a", start + Duration::from_secs(60)));
+        assert!(!unplaced_lately("state:b", start));
     }
 
     #[test]

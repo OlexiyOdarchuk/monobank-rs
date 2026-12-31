@@ -1,13 +1,14 @@
 //! `Debug` of every type with personal data: fake values in, none of them out.
 
-use std::fmt;
+use core::fmt;
 
 use jiff::civil::date;
 use monobank_types::{Currency, Money};
 
-use crate::common::UrlOrigin;
+use crate::common::{Initial, UrlOrigin};
 use crate::guarantee::GuaranteeLetter;
 use crate::order::{CreateOrderRequest, OrderInvoice, Product, SalesChannel};
+use crate::prelude::*;
 use crate::qr::QrCartRequest;
 use crate::validate::ClientValidation;
 use crate::{Iban, Phone, QrId, StoreOrderId};
@@ -18,6 +19,16 @@ const PHONE: &str = "+380671234567";
 const NAME: &str = "Шевченко Тарас";
 const INN: &str = "3456789012";
 const EDRPOU: &str = "12345678";
+
+/// A callback URL in `Debug`, with `std`, or without it, where there is no URL parser
+/// and nothing of the URL is shown.
+const fn callback(with_std: &'static str, without: &'static str) -> &'static str {
+    if cfg!(feature = "std") {
+        with_std
+    } else {
+        without
+    }
+}
 
 /// Checks that none of `hidden` is in `{:?}` or `{:#?}` of `value`, and all of `shown`
 /// are in `{:?}`.
@@ -66,12 +77,17 @@ fn order_requests_hide_phones_goods_merchant_data_and_callback_paths() {
             EDRPOU,
             IBAN,
             "s3cret",
+            "Ш***",
         ],
         &[
+            "store_name: Some(***)",
             "ORD-1042",
             "INV-77",
             "249999",
-            "https://shop.example:8443/***",
+            callback(
+                "https://shop.example:8443/***",
+                "result_callback: Some(***)",
+            ),
             "UA***6001",
         ],
     );
@@ -88,7 +104,11 @@ fn qr_carts_hide_goods_and_callback_paths() {
     check(
         &cart,
         &[NAME, "380671234567", "/cb"],
-        &["qr-5", "ORD-1042", "myshop://***"],
+        &[
+            "qr-5",
+            "ORD-1042",
+            callback("myshop://***", "result_callback: ***"),
+        ],
     );
 }
 
@@ -143,9 +163,41 @@ fn order_details_hide_the_card_and_account() {
     );
 }
 
+#[test]
+fn initials_hide_single_characters() {
+    for (name, shown) in [("", "***"), ("A", "***"), ("Ї", "***"), ("Їж", "Ї***")] {
+        assert_eq!(format!("{:?}", Initial(name)), shown);
+    }
+}
+
+#[test]
+fn iban_mask_boundaries() {
+    for (iban, shown) in [
+        ("UA12345", "Iban(***)"),
+        ("UA123456", "Iban(***)"),
+        ("UA1234567", "Iban(UA***4567)"),
+        ("UA123Ї4567", "Iban(***)"),
+    ] {
+        assert_eq!(format!("{:?}", Iban::new(iban)), shown);
+    }
+}
+
+#[test]
+fn card_mask_boundaries() {
+    for (card, shown) in [
+        ("12345", "MaskedCard(***)"),
+        ("123456", "MaskedCard(***)"),
+        ("1234567", "MaskedCard(***4567)"),
+        ("12Ї34567", "MaskedCard(***)"),
+    ] {
+        assert_eq!(format!("{:?}", crate::MaskedCard::new(card)), shown);
+    }
+}
+
 /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
 /// an app URL with `//`, nothing of anything else.
 #[test]
+#[cfg(feature = "std")]
 fn url_origin_cases() {
     for (url, shown) in [
         (
@@ -156,11 +208,33 @@ fn url_origin_cases() {
         ("", "\"\""),
         ("not a url", "***"),
         ("mailto:ivan@e.example", "***"),
-        ("myapp://x", "myapp://***"),
+        ("myapp://shop/x", "myapp://***"),
+        ("HTTPS://Shop.Example:443/x", "https://shop.example/***"),
+        ("https:x", "***"),
+        ("https:/x/y", "***"),
+        ("https:///x/y", "***"),
+        ("http:///x", "***"),
+        ("blob:https://h/x", "***"),
+        ("file:///etc/passwd", "***"),
         ("MyApp://pay/1042?code=77", "myapp://***"),
         ("myapp:done", "***"),
         // A mistyped URL: its "scheme" is a user name.
         ("ivan:secret@host.example", "***"),
+    ] {
+        assert_eq!(format!("{:?}", UrlOrigin(url)), shown, "{url}");
+    }
+}
+
+/// Without `std` only an empty URL shows as empty; of any other nothing is shown, not
+/// even the host.
+#[test]
+#[cfg(not(feature = "std"))]
+fn without_std_a_url_shows_nothing() {
+    for (url, shown) in [
+        ("", "\"\""),
+        ("https://e.example:8443/s3cret?order=1042#x", "***"),
+        ("myapp://pay/1042?code=77", "***"),
+        ("not a url", "***"),
     ] {
         assert_eq!(format!("{:?}", UrlOrigin(url)), shown, "{url}");
     }

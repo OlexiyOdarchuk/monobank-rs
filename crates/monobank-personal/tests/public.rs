@@ -64,7 +64,7 @@ async fn rates_sends_get_bank_currency_and_decodes_the_spec_example() {
     assert_public_get(&only_request(&server).await, "/bank/currency");
     assert_eq!(rates.len(), 1);
     let row = rates.pair(Currency::USD, Currency::UAH).unwrap();
-    assert_eq!(row.date.as_second(), 1_552_392_228);
+    assert_eq!(row.date.unwrap().as_second(), 1_552_392_228);
     assert_eq!(row.rate_sell, Some(27.0));
     assert_eq!(row.rate_buy, Some(27.2));
     assert_eq!(row.rate_cross, Some(27.1));
@@ -86,7 +86,7 @@ async fn server_key_sends_get_bank_sync_and_decodes_the_spec_example() {
         key.key_id.as_str(),
         "2626ff34473bb66260b930af946fa9641a06bcd4"
     );
-    assert_eq!(key.server_time.as_millisecond(), 1_755_509_467_397);
+    assert_eq!(key.server_time.unwrap().as_millisecond(), 1_755_509_467_397);
     let point = key.public_key.to_sec1_bytes();
     assert_eq!(&point[..4], [0x04, 0xd0, 0xd9, 0x3f]);
 }

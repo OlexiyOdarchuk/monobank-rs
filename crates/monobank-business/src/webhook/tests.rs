@@ -336,10 +336,13 @@ async fn dedup_by_payment_and_status() {
         ATTEMPT,
         "payment.incoming",
     );
-    assert!(matches!(
-        r.receive(&retry, BODY.as_bytes()).await,
-        Err(WebhookError::InProgress)
-    ));
+    // The next attempt waits for this one.
+    let second = r.receive(&retry, BODY.as_bytes());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), second)
+            .await
+            .is_err()
+    );
     pending.release().await.unwrap();
     assert!(matches!(
         r.handle(&h, BODY.as_bytes(), |_| async { Err("busy") })
@@ -1037,7 +1040,13 @@ fn the_content_type_refuses_nothing() {
 async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let hook = Arc::clone(&seen);
+    let store = Arc::new(MemoryDeduper::new());
+    let another_instance = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
+        .deduper(Arc::clone(&store))
+        .build()
+        .unwrap();
     let r = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
+        .deduper(store)
         .max_body_bytes(4096)
         .on_rejected(move |error: &WebhookError| {
             hook.lock()
@@ -1050,7 +1059,7 @@ async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     let now = Timestamp::now().as_second();
     let ok = |_| async { Ok::<_, String>(()) };
     let h = signed(BODY, now, EVENT, "payment.incoming");
-    // 401, 413, 503 (window), 503 (version), 503 (claim held), 500.
+    // 401, 413, 503 (window), 503 (version), 503 (another instance holds the claim), 500.
     let _ = r.handle(&HeaderMap::new(), BODY.as_bytes(), ok).await;
     let _ = r.handle(&h, &[b' '; 4097], ok).await;
     let stale = signed(BODY, now - 400, EVENT, "payment.incoming");
@@ -1058,7 +1067,7 @@ async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     let mut version = h.clone();
     version.insert("x-bank-signature-version", "2".parse().unwrap());
     let _ = r.receive(&version, BODY.as_bytes()).await;
-    let pending = r
+    let pending = another_instance
         .receive(&h, BODY.as_bytes())
         .await
         .unwrap()
@@ -1164,6 +1173,25 @@ async fn a_panicking_hook_changes_no_refusal_made_before_handle() {
     assert_eq!(receiver.refuse_incomplete_body().status().as_u16(), 408);
 }
 
+/// The first chunk arrives immediately. Both gaps fit the default 10 s
+/// separately, but the deadline must cover the entire request.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+fn spaced_body<B: From<&'static [u8]>, E>(
+    gap: Duration,
+) -> impl futures_util::Stream<Item = Result<B, E>> {
+    use futures_util::StreamExt as _;
+    let (first, rest) = BODY.as_bytes().split_at(10);
+    let (second, last) = rest.split_at(10);
+    futures_util::stream::iter([(Duration::ZERO, first), (gap, second), (gap, last)]).then(
+        |(delay, bytes)| async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            Ok(B::from(bytes))
+        },
+    )
+}
+
 #[cfg(feature = "axum")]
 mod router {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1234,6 +1262,40 @@ mod router {
         assert_eq!(answer.status(), 200);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         assert_eq!(*seen.lock().unwrap(), vec![("Signature", 401)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn body_timeout_covers_both_gaps_but_excludes_the_handler() {
+        for (gap_secs, expected) in [(6, 408), (4, 200)] {
+            let gap = Duration::from_secs(gap_secs);
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let receiver = reporting(&seen).build().unwrap();
+            let h = signed(
+                BODY,
+                Timestamp::now().as_second(),
+                EVENT,
+                "payment.incoming",
+            );
+            let handler = |_| async {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                Ok::<_, String>(())
+            };
+            let start = tokio::time::Instant::now();
+            let body = Body::from_stream(spaced_body::<Bytes, std::io::Error>(gap));
+            let app = receiver.into_router(handler);
+            let status = app.oneshot(post(&h, body)).await.unwrap().status().as_u16();
+            assert_eq!(status, expected);
+            if expected == 408 {
+                assert!(
+                    (Duration::from_secs(10)..Duration::from_millis(10_005))
+                        .contains(&start.elapsed())
+                );
+                assert_eq!(*seen.lock().unwrap(), [("IncompleteBody", 408)]);
+            } else {
+                assert!(start.elapsed() >= Duration::from_secs(23));
+                assert!(seen.lock().unwrap().is_empty());
+            }
+        }
     }
 
     // 4. A body that does not arrive whole is 408 (the bank retries it), not axum's 400;
@@ -1431,6 +1493,42 @@ mod actix_resource {
         assert_eq!(status(resource(), request, None).await, 200);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         assert_eq!(*seen.lock().unwrap(), vec![("Signature", 401)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn body_timeout_covers_both_gaps_but_excludes_the_handler() {
+        for (gap_secs, expected) in [(6, 408), (4, 200)] {
+            let gap = Duration::from_secs(gap_secs);
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let receiver = reporting(&seen).build().unwrap();
+            let h = signed(
+                BODY,
+                Timestamp::now().as_second(),
+                EVENT,
+                "payment.incoming",
+            );
+            let handler = |_| async {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                Ok::<_, String>(())
+            };
+            let start = tokio::time::Instant::now();
+            let payload: Payload = Payload::Stream {
+                payload: Box::pin(spaced_body(gap)),
+            };
+            let resource = receiver.into_actix_resource(PATH, handler);
+            let status = status(resource, post(&h), Some(payload)).await;
+            assert_eq!(status, expected);
+            if expected == 408 {
+                assert!(
+                    (Duration::from_secs(10)..Duration::from_millis(10_005))
+                        .contains(&start.elapsed())
+                );
+                assert_eq!(*seen.lock().unwrap(), [("IncompleteBody", 408)]);
+            } else {
+                assert!(start.elapsed() >= Duration::from_secs(23));
+                assert!(seen.lock().unwrap().is_empty());
+            }
+        }
     }
 
     #[tokio::test]

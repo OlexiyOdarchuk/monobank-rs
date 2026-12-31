@@ -6,11 +6,12 @@ use std::net::{IpAddr, Ipv4Addr};
 use jiff::civil::date;
 use monobank_types::{Currency, Money};
 
-use crate::account::{AccountDetails, TransactionsPage};
+use crate::account::{AccountDetails, BookingStatus, TransactionsPage, TransactionsQuery};
+use crate::calls::TransactionsPager;
 use crate::certificate::{CertificateRequest, CertificateStatus, Csr};
 use crate::consent::{AccountAccess, AccountReference, CreateConsentRequest, Recurrence};
 use crate::payment::{CreatePaymentRequest, Creditor, CreditorIdType, Payment};
-use crate::{Iban, Psu};
+use crate::{AccountId, ConsentId, Iban, PageId, Psu};
 
 /// Fake personal data: an IBAN, a phone, a name, an e-mail, a tax number, an ЄДРПОУ code.
 const IBAN: &str = "UA213223130000026007233566001";
@@ -38,7 +39,8 @@ fn check<T: fmt::Debug>(value: &T, hidden: &[&str], shown: &[&str]) {
 fn certificate_applications_hide_the_applicant() {
     let csr = Csr::from_pem(
         "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
-    );
+    )
+    .unwrap();
     let request = CertificateRequest::new(
         format!("ФОП {NAME}"),
         NAME,
@@ -61,6 +63,16 @@ fn certificate_applications_hide_the_applicant() {
         &status,
         &[NAME, "BEGIN CERTIFICATE"],
         &["certificate: Some(***)"],
+    );
+    // The operator's free text about the applicant.
+    let refused: CertificateStatus = serde_json::from_str(&format!(
+        r#"{{"status":"rejected","rejectReason":"Телефон {PHONE} не належить {NAME}"}}"#
+    ))
+    .unwrap();
+    check(
+        &refused,
+        &[NAME, PHONE, "Телефон"],
+        &["Rejected", "reject_reason: Some(***)"],
     );
 }
 
@@ -116,7 +128,7 @@ fn responses_hide_people_accounts_texts_and_link_paths() {
         r#"{{"resourceId":"acc-1","iban":"{IBAN}","currency":"UAH","balances":[]}}"#
     ))
     .unwrap();
-    check(&account, &[IBAN], &["acc-1", "UA***6001"]);
+    check(&account, &[IBAN, "acc-1"], &["AccountId(***)", "UA***6001"]);
     let page: TransactionsPage = serde_json::from_str(&format!(
         r#"{{"account":{{"iban":"{IBAN}"}},"transactions":{{"booked":[{{"transactionId":"tx-1",
         "transactionAmount":{{"currency":"UAH","amount":"42.00"}},"creditor":{{"name":"{NAME}"}},
@@ -130,4 +142,32 @@ fn responses_hide_people_accounts_texts_and_link_paths() {
         &[IBAN, NAME, "Тарас", "Петренко", PHONE, "SESSION-9"],
         &["tx-1", "42.00", "https://api.example/***"],
     );
+}
+
+/// A cursor leads on into a customer's statement, and a one-letter name is the whole
+/// name (#448, item 7).
+#[test]
+fn page_cursors_and_one_letter_names_stay_out() {
+    let query = TransactionsQuery::new(BookingStatus::Booked).page(PageId::new("SECRET-CURSOR"));
+    check(&query, &["SECRET-CURSOR"], &["Booked", "Some(***)"]);
+    let mut pager =
+        TransactionsPager::new(ConsentId::new("c-1"), AccountId::new("a-1"), query, None);
+    check(&pager, &["SECRET-CURSOR"], &["c-1"]);
+    // With the call made, then with the next page's cursor.
+    let _call = pager.next_call();
+    check(&pager, &["SECRET-CURSOR"], &[]);
+    let page: TransactionsPage = serde_json::from_str(
+        r#"{"account":{},"transactions":{"_links":{"next":{"href":"/x?pageId=NEXT-CURSOR"}}}}"#,
+    )
+    .unwrap();
+    pager.take(page);
+    check(&pager, &["SECRET-CURSOR", "NEXT-CURSOR"], &[]);
+
+    let page: TransactionsPage = serde_json::from_str(
+        r#"{"account":{},"transactions":{"booked":[{"transactionAmount":{"currency":"UAH",
+        "amount":"1.00"},"creditor":{"name":"Я"},"debtor":{"name":"Ян"}}]}}"#,
+    )
+    .unwrap();
+    let creditor = "creditor: Some(Party { name: Some(***) })";
+    check(&page, &[], &[creditor, "name: Some(Я***)"]);
 }

@@ -40,8 +40,10 @@ cargo run -p monobank --features installment --example installment_qr_cart -- \
 <Example example="monobank/installment_qr_cart#uuid" />
 
 - За одним кодом один кошик. Кошик живе 15 хвилин.
-- `id` кошика є `OrderId` замовлення. Виклик не повторюється: після `Error::Transport`
-  опитуйте стан або скасуйте кошик.
+- `id` кошика є `OrderId` замовлення. Виклик не повторюється. Після `Error::Transport`,
+  `Error::Decode` або `Error::Api` з 408, 5xx чи несподіваним 2xx кошик, можливо, вже є, а
+  ідентифікатора для опитування немає: скасуйте кошик і зробіть новий з новим
+  `store_order_id`. Якщо покупець устиг відсканувати, ідентифікатор прийде колбеком.
 
 ## 3. Чекайте покупця
 

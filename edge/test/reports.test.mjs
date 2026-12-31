@@ -1,21 +1,23 @@
 // Tests of POST /report/v1 (src/report.js): `node --test` from edge/.
 // The payloads are go-monobank-sdk's goldens (testdata/undocumented/snapshots), which
-// monobank-rs's own tests also compare against. KV and GitHub are local doubles: a test
-// never opens an issue.
+// monobank-rs's own tests also compare against. KV and GitHub are local doubles
+// (doubles/cloud.mjs): a test never opens an issue. What KV and GitHub do at their worst is in
+// queue.test.mjs.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import worker from '../src/worker.js';
-import { DAILY_CAP, LABELS, PER_IP_HOURLY, check, forgetSenders, openPending, reason, signature, title } from '../src/report.js';
+import { DAILY_CAP, LABELS, PER_IP_HOURLY, check, forget, hourly, reason, signature, title } from '../src/report.js';
+import { Cloud } from '../doubles/cloud.mjs';
 
 const HOST = 'https://monobank.ishawyha.dev';
 const HOUR = 3600000;
 const NOW = Date.UTC(2026, 11, 18, 12);
 const IP = '192.0.2.127';
-const TOKEN = 'test-only-no-access';
 const KINDS = ['unknown-value', 'unparsed', 'unexpected-status', 'new-field'];
 const realFetch = globalThis.fetch;
 const realNow = Date.now;
+let cloud;
 
 function golden(kind) {
   const file = new URL(`../../crates/monobank-core/tests/fixtures/reports/${kind}.json`, import.meta.url);
@@ -31,38 +33,21 @@ function payload(kind = 'unknown-value', change = (p) => p) {
 }
 
 function setup() {
-  const rows = new Map();
-  const writes = [];
-  const github = [];
-  const kv = {
-    async get(key) { return rows.has(key) ? rows.get(key) : null; },
-    async put(key, value) {
-      assert.equal(typeof value, 'string');
-      writes.push([key, value]);
-      rows.set(key, value);
-    },
-    async delete(key) { rows.delete(key); },
-    async list({ prefix = '' } = {}) {
-      return { keys: [...rows.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true };
-    },
-  };
-  globalThis.fetch = async (input, init = {}) => {
-    const url = new URL(String(input));
-    assert.equal(url.origin, 'https://api.github.com');
-    assert.equal(init.headers.authorization, `Bearer ${TOKEN}`);
-    const data = JSON.parse(init.body);
-    github.push({ method: init.method, path: url.pathname, data });
-    const number = init.method === 'POST'
-      ? github.filter((c) => c.method === 'POST').length
-      : Number(url.pathname.split('/').at(-1));
-    return Response.json({ number }, { status: init.method === 'POST' ? 201 : 200 });
-  };
-  return { rows, writes, github, env: { REPORTS: kv, GITHUB_TOKEN: TOKEN } };
+  cloud = new Cloud({ now: NOW });
+  globalThis.fetch = cloud.fetch;
+  return { cloud, env: cloud.program().env, writes: cloud.puts, github: cloud.requests };
+}
+
+// The hourly cron at `now`; its waits pass at once.
+async function cron(env, now) {
+  cloud.now = now;
+  await hourly(env, { clock: () => cloud.now, sleep: async (ms) => { cloud.now += ms; } });
 }
 
 async function post(env, body, { now = NOW, ip = IP, type = 'application/json' } = {}) {
   const text = typeof body === 'string' ? body : JSON.stringify(body);
   Date.now = () => now;
+  cloud.now = now;
   try {
     return await worker.fetch(new Request(`${HOST}/report/v1`, {
       method: 'POST',
@@ -74,10 +59,11 @@ async function post(env, body, { now = NOW, ip = IP, type = 'application/json' }
   }
 }
 
-beforeEach(() => forgetSenders());
+beforeEach(() => forget());
 afterEach(() => {
   globalThis.fetch = realFetch;
   Date.now = realNow;
+  assert.deepEqual(cloud?.faults ?? [], []);
 });
 
 describe('the shared goldens', () => {
@@ -113,6 +99,9 @@ describe('the closed vocabulary', () => {
     'another SDK name': (p) => { p.sdk = 'other-sdk 1.0.0'; },
     'a pre-release': (p) => { p.sdk = 'monobank-rs 1.0.0-rc.1'; },
     'the unreleased 0.0.0': (p) => { p.sdk = 'monobank-rs 0.0.0'; },
+    'a long major version': (p) => { p.sdk = 'monobank-rs 10000.0.0'; },
+    'a long minor version': (p) => { p.sdk = 'monobank-rs 1.12345.0'; },
+    'a long patch version': (p) => { p.sdk = 'monobank-rs 1.0.380501234567'; },
     os: (p) => { p.platform.os = free; },
     'an impossible date': (p) => { p.date = '2026-13-01'; },
     'a date in the future': (p) => { p.date = '2027-01-01'; },
@@ -164,6 +153,13 @@ describe('the closed vocabulary', () => {
     assert.equal(writes.length, 0);
   });
 
+  test('a part of a version has at most 4 digits', () => {
+    for (const version of ['9999.9999.9999', '1.0.0', '10.20.300']) {
+      const p = payload('unparsed', (q) => { q.sdk = `monobank-rs ${version}`; });
+      assert.doesNotThrow(() => check(JSON.stringify(p), NOW), version);
+    }
+  });
+
   test('"?" ends a path, and only a new field\'s', async () => {
     const { env } = setup();
     assert.equal((await post(env, payload('new-field'))).status, 202);
@@ -213,98 +209,248 @@ describe('the closed vocabulary', () => {
   test('without the token or the KV binding: 503', async () => {
     const { env } = setup();
     assert.equal((await post({ REPORTS: env.REPORTS }, payload())).status, 503);
-    assert.equal((await post({ GITHUB_TOKEN: TOKEN }, payload())).status, 503);
+    assert.equal((await post({ GITHUB_TOKEN: env.GITHUB_TOKEN }, payload())).status, 503);
   });
 });
 
 describe('issues', () => {
-  test('one signature opens one issue, in the sending SDK\'s repository, with the labels', async () => {
+  test('a report is stored; the cron opens one issue for each signature, in the sending SDK\'s repository, with the labels', async () => {
     const { env, github } = setup();
-    assert.equal(await (await post(env, payload('unparsed'))).text(), 'opened\n');
-    assert.equal(await (await post(env, payload('unparsed'), { now: NOW + 1000 })).text(), 'counted\n');
-    assert.equal(await (await post(env, golden('unparsed').payload, { now: NOW + 2000 })).text(), 'opened\n');
-    const opened = github.filter((c) => c.method === 'POST');
-    assert.deepEqual(opened.map((c) => c.path), [
-      '/repos/OlexiyOdarchuk/monobank-rs/issues',
-      '/repos/OlexiyOdarchuk/go-monobank-sdk/issues',
-    ]);
-    assert.deepEqual(LABELS, ['undocumented behaviour', 'autoreport']);
-    assert.deepEqual(opened[0].data.labels, LABELS);
-    assert.equal(opened[0].data.title, golden('unparsed').issue.title);
-    const text = opened[0].data.body;
-    for (const heading of ['SDK', 'Platform', 'Kind', 'Where', 'Reason', 'Shape', 'Reports']) {
-      assert.ok(text.includes(`\n### ${heading}\n`), heading);
+    for (const [at, p] of [payload('unparsed'), payload('unparsed'), golden('unparsed').payload].entries()) {
+      const res = await post(env, p, { now: NOW + at * 1000 });
+      assert.equal(res.status, 202);
+      assert.equal(await res.text(), 'Accepted\n');
     }
-    assert.ok(text.includes('\nmonobank-rs 1.0.0\n') && text.includes('\nlinux x86_64\n'), text);
-    assert.ok(text.includes(golden('unparsed').issue.reason), text);
-    assert.ok(text.includes('Reported once, first on 2026-12-18, last on 2026-12-18.'), text);
+    assert.equal(github.length, 0, 'a report asks GitHub for nothing');
+    await cron(env, NOW + HOUR);
+    const opened = github.filter((c) => c.method === 'POST');
+    assert.deepEqual(opened.map((c) => c.path).sort(), [
+      '/repos/OlexiyOdarchuk/go-monobank-sdk/issues',
+      '/repos/OlexiyOdarchuk/monobank-rs/issues',
+    ]);
+    const { data } = opened.find((c) => c.path.includes('monobank-rs'));
+    assert.deepEqual(LABELS, ['undocumented behaviour', 'autoreport']);
+    assert.deepEqual(data.labels, LABELS);
+    assert.equal(data.title, golden('unparsed').issue.title);
+    for (const heading of ['SDK', 'Platform', 'Kind', 'Where', 'Reason', 'Shape', 'Reports']) {
+      assert.ok(data.body.includes(`\n### ${heading}\n`), heading);
+    }
+    assert.ok(data.body.includes('\nmonobank-rs 1.0.0\n') && data.body.includes('\nlinux x86_64\n'), data.body);
+    assert.ok(data.body.includes(golden('unparsed').issue.reason), data.body);
+    assert.ok(data.body.includes('Reported on 2026-12-18.'), data.body);
+    await cron(env, NOW + 2 * HOUR);
+    assert.equal(github.filter((c) => c.method === 'POST').length, 2, 'once');
   });
 
-  test('a repeat updates the counter in the body, at most once an hour, and adds no comment', async () => {
+  test('a later day or a new version is written into the body by the cron, with no comment', async () => {
     const { env, github } = setup();
-    await post(env, payload('new-field'));
-    await post(env, payload('new-field'), { now: NOW + 10 * 60000 });
-    assert.equal(github.length, 1, 'the second within the hour is only counted');
-    await post(env, payload('new-field', (p) => { p.sdk = 'monobank-rs 1.1.0'; }), { now: NOW + 2 * HOUR });
-    assert.equal(github.length, 2);
-    const patch = github[1];
-    assert.equal(patch.method, 'PATCH');
-    assert.equal(patch.path, '/repos/OlexiyOdarchuk/monobank-rs/issues/1');
-    assert.deepEqual(Object.keys(patch.data), ['body']);
-    assert.ok(patch.data.body.includes('Reported 3 times'), patch.data.body);
-    assert.ok(patch.data.body.includes('SDK versions: monobank-rs 1.0.0, monobank-rs 1.1.0.'), patch.data.body);
+    const from = (version) => payload('new-field', (p) => { p.sdk = `monobank-rs ${version}`; });
+    await post(env, from('1.0.0'));
+    await cron(env, NOW + HOUR);
+    const updates = () => github.filter((c) => c.method === 'PATCH');
+
+    await post(env, from('1.0.0'), { now: NOW + 2 * HOUR });
+    await cron(env, NOW + 3 * HOUR);
+    assert.equal(updates().length, 0, 'nothing new was said');
+
+    await post(env, from('1.10.0'), { now: NOW + 26 * HOUR });
+    await post(env, from('1.9.0'), { now: NOW + 26 * HOUR + 5000 });
+    assert.equal(updates().length, 0, 'only the cron asks GitHub');
+    await cron(env, NOW + 27 * HOUR);
+    assert.equal(updates().length, 1);
+    const [update] = updates();
+    assert.equal(update.path, '/repos/OlexiyOdarchuk/monobank-rs/issues/1');
+    assert.deepEqual(Object.keys(update.data), ['body']);
+    assert.ok(update.data.body.includes('Reported on 2 days, first on 2026-12-18, last on 2026-12-19.'), update.data.body);
     // By version, not as text: 1.10.0 after 1.9.0.
-    for (const version of ['1.10.0', '1.9.0']) {
-      await post(env, payload('new-field', (p) => { p.sdk = `monobank-rs ${version}`; }), { now: NOW + 4 * HOUR });
-    }
-    await post(env, payload('new-field'), { now: NOW + 6 * HOUR });
-    assert.ok(
-      github.at(-1).data.body.includes('SDK versions: monobank-rs 1.0.0, monobank-rs 1.1.0, monobank-rs 1.9.0, monobank-rs 1.10.0.'),
-      github.at(-1).data.body,
-    );
+    assert.ok(update.data.body.includes('SDK versions: monobank-rs 1.0.0, monobank-rs 1.9.0, monobank-rs 1.10.0.'), update.data.body);
+    await cron(env, NOW + 28 * HOUR);
+    assert.equal(updates().length, 1);
     assert.ok(github.every((c) => !c.path.includes('/comments')));
   });
 
-  test('at most 5 new issues a day; the rest wait, and the cron opens them the next day', async () => {
-    const { env, github, rows } = setup();
+  test('a report that waits takes the later days and versions into its issue', async () => {
+    const { env, cloud: { issues } } = setup();
+    await post(env, payload('new-field'));
+    await post(env, payload('new-field', (p) => { p.sdk = 'monobank-rs 1.1.0'; }), { now: NOW + 24 * HOUR });
+    await cron(env, NOW + 25 * HOUR);
+    assert.equal(issues.length, 1);
+    assert.ok(issues[0].body.includes('Reported on 2 days, first on 2026-12-18, last on 2026-12-19.'), issues[0].body);
+    assert.ok(issues[0].body.includes('SDK versions: monobank-rs 1.0.0, monobank-rs 1.1.0.'), issues[0].body);
+  });
+
+  test('at most 5 new issues a day, the oldest first; the rest wait for the next day', async () => {
+    const { env, cloud: { issues, rows } } = setup();
     const places = [
       'GET /personal/client-info', 'POST /api/merchant/invoice/create', 'GET /api/merchant/invoice/status',
       'GET /api/merchant/details', 'GET /api/merchant/invoice/receipt', 'GET /api/merchant/employee/list',
       'GET /api/merchant/monopay/pubkey-list',
     ];
-    const outcomes = [];
     for (const [at, where] of places.entries()) {
       const p = payload('unexpected-status', (q) => {
         q.where = where;
         q.request.client = where.includes('personal') ? 'personal' : 'acquiring';
       });
-      outcomes.push(await (await post(env, p, { ip: `192.0.2.${at}` })).text());
+      // The first two came a day later than the rest.
+      assert.equal((await post(env, p, { now: at < 2 ? NOW : NOW - 24 * HOUR })).status, 202);
     }
-    assert.deepEqual(outcomes, [...Array(DAILY_CAP).fill('opened\n'), 'queued\n', 'queued\n']);
-    assert.equal(github.length, DAILY_CAP);
-    assert.equal(await openPending(env, NOW + HOUR), 0, 'the same day: still capped');
-    assert.equal(await openPending(env, NOW + 24 * HOUR), 2);
-    assert.equal(github.length, DAILY_CAP + 2);
-    assert.ok(![...rows.keys()].some((k) => k.startsWith('pending|')));
+    await cron(env, NOW + HOUR);
+    assert.equal(issues.length, DAILY_CAP);
+    assert.ok(issues.every((i) => !i.title.includes('client-info') && !i.title.includes('invoice/create')));
+    await cron(env, NOW + 2 * HOUR);
+    assert.equal(issues.length, DAILY_CAP, 'the same day: still 5');
+    await cron(env, NOW + 13 * HOUR);
+    assert.equal(issues.length, places.length);
+    assert.equal(rows.call(cloud, 'pending|').size, 0);
   });
 
-  test('no IP or token is stored; a sender is limited in memory', async () => {
+  test('no address or token is stored; a sender is limited in memory', async () => {
     const { env, writes } = setup();
     for (let i = 0; i < PER_IP_HOURLY; i++) assert.equal((await post(env, payload())).status, 202);
     assert.equal((await post(env, payload())).status, 429);
-    assert.equal((await post(env, payload(), { ip: '192.0.2.200' })).status, 202);
+    assert.equal((await post(env, payload('unparsed'), { ip: '192.0.2.200' })).status, 202);
+    await cron(env, NOW + HOUR);
     assert.ok(writes.length > 0);
-    for (const [key, value] of writes) {
-      for (const secret of [IP, '192.0.2.200', TOKEN]) {
-        assert.ok(!key.includes(secret) && !value.includes(secret), key);
+    for (const { key, value, metadata } of writes) {
+      for (const secret of [IP, '192.0.2.200', env.GITHUB_TOKEN]) {
+        assert.ok(!`${key} ${value} ${JSON.stringify(metadata)}`.includes(secret), key);
       }
     }
   });
 
-  test('a GitHub failure keeps the report waiting', async () => {
-    const { env, rows } = setup();
-    globalThis.fetch = async () => new Response('no', { status: 500 });
-    assert.equal(await (await post(env, payload())).text(), 'queued\n');
-    assert.ok([...rows.keys()].some((k) => k.startsWith('pending|')));
+  test('an IPv6 sender is its /64, however the address is written', async () => {
+    const { env } = setup();
+    const from = async (ip) => (await post(env, payload(), { ip })).status;
+    for (let i = 0; i < PER_IP_HOURLY; i++) assert.equal(await from(`2001:db8:0:7:${i.toString(16)}::1`), 202);
+    for (const ip of ['2001:db8:0:7::', '2001:DB8::7:1:2:3:4', '2001:0db8:0000:0007:ffff:ffff:ffff:ffff']) {
+      assert.equal(await from(ip), 429, ip);
+    }
+    for (const ip of ['2001:db8:0:8::1', '2001:db8::7', '::1', '192.0.2.7', '192.0.2.8']) assert.equal(await from(ip), 202, ip);
+  });
+});
+
+describe('fields that describe a person', () => {
+  const hidden = () => payload('unknown-value-hidden');
+
+  test('type alone is accepted, with the golden\'s signature', async () => {
+    assert.doesNotThrow(() => check(JSON.stringify(hidden()), NOW));
+    assert.doesNotThrow(() => check(JSON.stringify(golden('unknown-value-hidden').payload), NOW));
+    assert.equal(await signature(hidden()), golden('unknown-value-hidden').signature);
+  });
+
+  test('a class or a length for them is refused with 400', async () => {
+    const { env, github } = setup();
+    for (const path of ['gender', 'documentType', 'accounts[].gender', 'accounts.documentType', 'gender[]', 'gender.type', 'documentType[].type', 'accounts.gender.type']) {
+      const alone = hidden();
+      alone.expected.path = path;
+      assert.doesNotThrow(() => check(JSON.stringify(alone), NOW), path);
+      for (const got of [
+        { class: 'lowercase', length: 3, type: 'string' },
+        { class: 'lowercase', type: 'string' },
+        { length: 3, type: 'string' },
+      ]) {
+        const told = hidden();
+        told.expected.path = path;
+        told.got = got;
+        assert.equal((await post(env, told)).status, 400, `${path} ${JSON.stringify(got)}`);
+      }
+    }
+    assert.equal(github.length, 0);
+  });
+
+  test('any other field needs all three', () => {
+    for (const path of ['accounts[].type', 'type']) {
+      for (const got of [{ type: 'string' }, { class: 'lowercase', type: 'string' }, { length: 3, type: 'string' }]) {
+        const p = hidden();
+        p.expected.path = path;
+        p.got = got;
+        assert.throws(() => check(JSON.stringify(p), NOW), `${path} ${JSON.stringify(got)}`);
+      }
+      const all = hidden();
+      all.expected.path = path;
+      all.got = { class: 'lowercase', length: 3, type: 'string' };
+      assert.doesNotThrow(() => check(JSON.stringify(all), NOW), path);
+    }
+  });
+
+  test('a body that shows more than a string at one is refused with 400', async () => {
+    const { env, github } = setup();
+    const wrong = ['integer', 'null', 'string|null', {}, { type: 'string' }, ['string'], [], null];
+    for (const value of wrong) {
+      for (const body of [
+        { gender: value },
+        { accounts: [{ type: 'string', documentType: value }] },
+        { accounts: { '?': { gender: value } } },
+      ]) {
+        for (const part of ['response', 'request']) {
+          const p = hidden();
+          p[part].body = body;
+          assert.throws(() => check(JSON.stringify(p), NOW), `${part} ${JSON.stringify(body)}`);
+        }
+      }
+    }
+    const told = hidden();
+    told.response.body = { gender: 'integer' };
+    assert.equal((await post(env, told)).status, 400);
+    const fine = hidden();
+    fine.response.body = { accounts: [{ gender: 'string', documentType: 'string' }] };
+    fine.request.body = fine.response.body;
+    assert.doesNotThrow(() => check(JSON.stringify(fine), NOW));
+    assert.equal(github.length, 0);
+  });
+
+  test('another type in got is refused, whatever the kind', () => {
+    for (const kind of ['unparsed', 'unknown-value']) {
+      for (const path of ['gender', 'accounts[].documentType', 'documentType[]']) {
+        for (const type of ['integer', 'object', 'array', 'null']) {
+          const p = kind === 'unparsed' ? payload(kind) : hidden();
+          p.expected = { ...p.expected, path };
+          p.got = { type: 'string' };
+          assert.doesNotThrow(() => check(JSON.stringify(p), NOW), `${kind} ${path}`);
+          p.got = { type };
+          assert.throws(() => check(JSON.stringify(p), NOW), `${kind} ${path} ${type}`);
+        }
+      }
+    }
+  });
+
+  test('the issue says only that the value is not one the SDK knows', async () => {
+    assert.equal(reason(hidden()), golden('unknown-value-hidden').issue.reason.replace(', which the SDK does not know', ' the SDK does not know'));
+    assert.equal(title(hidden()), golden('unknown-value-hidden').issue.title);
+    const { env, github } = setup();
+    assert.ok((await post(env, hidden())).ok);
+    await cron(env, NOW + HOUR);
+    const text = github.find((c) => c.method === 'POST').data.body;
+    assert.ok(text.includes('"got": {"type":"string"}'), text);
+    assert.doesNotMatch(text, /class|characters|"length"/);
+  });
+});
+
+describe('a hidden field that did not decode', () => {
+  test('the reason names no type', () => {
+    const p = payload('unparsed');
+    for (const path of ['gender', 'list[].documentType']) {
+      p.expected = { path, type: 'string' };
+      p.got = { type: 'string' };
+      assert.ok(reason(p).includes(`, and ${path} was a value, which the SDK could not read;`), reason(p));
+    }
+    p.expected = { path: 'list[].type', type: 'string' };
+    p.got = { type: 'integer' };
+    assert.ok(reason(p).includes(', and list[].type was an integer where the SDK expects a string;'), reason(p));
+  });
+});
+
+describe('an unknown value that did not come as a string', () => {
+  const integer = () => payload('unknown-value-integer');
+
+  test('is accepted with its type, with the golden\'s signature', async () => {
+    assert.doesNotThrow(() => check(JSON.stringify(integer()), NOW));
+    assert.doesNotThrow(() => check(JSON.stringify(golden('unknown-value-integer').payload), NOW));
+    assert.equal(await signature(integer()), golden('unknown-value-integer').signature);
+    const { env, github } = setup();
+    assert.ok((await post(env, integer())).ok);
+    await cron(env, NOW + HOUR);
+    const text = github.find((c) => c.method === 'POST').data.body;
+    assert.ok(text.includes('"got": {"class":"digits","length":10,"type":"integer"}'), text);
   });
 });

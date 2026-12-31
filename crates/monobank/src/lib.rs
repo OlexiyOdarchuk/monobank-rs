@@ -1,4 +1,4 @@
-//! Unofficial async Rust SDK for the monobank APIs.
+//! Unofficial Rust SDK for the monobank APIs, async or blocking.
 //!
 //! This is the crate to add. Each monobank API is a module behind a feature:
 //!
@@ -14,11 +14,22 @@
 //! ```sh
 //! cargo add monobank                        # personal
 //! cargo add monobank --features acquiring   # personal and acquiring
-//! cargo add monobank --no-default-features --features installment,rustls
+//! cargo add monobank --no-default-features --features installment,tokio,rustls
 //! ```
 //!
+//! How calls are made is a feature too, passed to every API that is on:
+//!
+//! - `tokio` (default): the async clients, on tokio and reqwest, and the webhook
+//!   receivers.
+//! - `blocking`: a `blocking::Client` in each API module, on ureq, which runs a call on
+//!   the calling thread. With `default-features = false, features = ["personal",
+//!   "blocking", "rustls"]` neither tokio nor reqwest is built.
+//! - neither: the models and the `calls` of each API, which build requests and read
+//!   answers without I/O. Without `std` too (it comes with both clients) the crate is
+//!   `no_std` + `alloc`.
+//!
 //! TLS: `rustls` is on by default. For the platform's TLS use
-//! `default-features = false, features = ["personal", "native-tls"]`. The `axum`
+//! `default-features = false, features = ["personal", "tokio", "native-tls"]`. The `axum`
 //! feature adds ready webhook handlers (`into_router`), the `actix-web` feature the same
 //! for actix-web 4 (`into_actix_resource`). `reqwest-0_13` adds `configure_reqwest_0_13`
 //! to every client builder, to adjust the reqwest 0.13 client the SDK builds; without
@@ -27,7 +38,8 @@
 //! from `k256::PublicKey` (k256 0.14), in the same way.
 //! `autoreport` sends the reports of undocumented API behaviour, which the SDK always
 //! logs at `warn` with a prefilled issue link, to the issue tracker too: names and JSON
-//! types only, never a value.
+//! types only, never a value. Only the async client has `axum`, `actix-web`,
+//! `reqwest-0_13` and `autoreport`, so each of them turns `tokio` on.
 //!
 // The examples below name modules that exist only with their feature. The hidden `# #[cfg(..)]`
 // lines compile them to nothing without it, so `cargo test --doc` passes under every
@@ -35,7 +47,7 @@
 //! A first call, with no token (feature `personal`):
 //!
 //! ```no_run
-//! # #[cfg(feature = "personal")]
+//! # #[cfg(all(feature = "personal", feature = "tokio"))]
 //! # async fn run() -> monobank::Result<()> {
 //! let rates = monobank::personal::PublicClient::new().rates().await?;
 //! println!("{} currency pairs", rates.len());
@@ -104,7 +116,7 @@
 //!    currency; not every currency has 2 decimals.
 //! 2. **Respect the bank's limits.** Personal `client_info` and `statement`: one call per
 //!    60 s (the statement limit counts per token, says monobank's support). Give a
-//!    client an [`IntervalLimiter`] rather than writing sleep loops. Rates change at most
+//!    client an `IntervalLimiter` rather than writing sleep loops. Rates change at most
 //!    once in 5 minutes, so cache them. Too
 //!    many calls from one IP get it blocked for about a day
 //!    ([`ApiError::is_edge_block`]). The limits as measured are on the
@@ -128,7 +140,7 @@
 //!    and cannot fail; clones share the connection pool and the limiter. Open Banking has
 //!    no `new`: `Client::builder(environment).identity(..).build()` reads the certificate
 //!    and fails on a bad one, so build it once at start-up and stop there on an error. The SDK starts
-//!    no runtime: use it from tokio.
+//!    no runtime: use the async clients from tokio.
 //!
 //! # Dates and times
 //!
@@ -165,22 +177,30 @@
 //! | `openbanking` | [`openbanking_accounts`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/openbanking_accounts.rs) | A customer's consent, then their balances |
 //! | `personal` | [`errors`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/errors.rs), [`webhook_relay`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/webhook_relay.rs) | Handling each error; one webhook shared by several programs |
 //! | none | [`money`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/money.rs) | `Money`, currencies and MCC |
+//! | `personal`, `blocking` | [`blocking`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/blocking.rs) | Rates without tokio; checking a webhook in a synchronous handler |
 //! | `personal`, `acquiring`, `installment` | [`offline`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/offline.rs) | Building requests and reading answers without the network |
 //!
 //! Unofficial: this SDK is not made or endorsed by monobank.
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(not(feature = "std"), no_std)]
 
 /// Money, currencies and MCC codes, shared by every API.
 pub use monobank_types as types;
 
 pub use monobank_core::{
-    ApiError, DecodeError, Error, IdempotencyKey, IntervalLimiter, Method, PageOverflow,
-    RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, SignatureError, StatusCode,
-    TransportError,
+    ApiError, DecodeError, Error, IdempotencyKey, Method, PageOverflow, ResponseTooLarge, Result,
+    RetryPolicy, Secret, SignatureError, StatusCode, TransportError,
 };
 pub use monobank_types::{Currency, Mcc, Money};
+
+#[cfg(feature = "blocking")]
+pub use monobank_core::BlockingRateLimiter;
+#[cfg(feature = "std")]
+pub use monobank_core::IntervalLimiter;
+#[cfg(feature = "tokio")]
+pub use monobank_core::RateLimiter;
 
 /// What a webhook receiver is built from, for every API: the bank's key
 /// ([`KeyCache`](webhook::KeyCache)), filtering of redelivered events
@@ -188,6 +208,11 @@ pub use monobank_types::{Currency, Mcc, Money};
 /// limit ([`check_body_size`](webhook::check_body_size)) and the answer to give
 /// ([`WebhookError`](webhook::WebhookError), which an axum or actix-web handler can return
 /// as is with the `axum` or `actix-web` feature).
+#[cfg(feature = "tokio")]
+pub use monobank_core::webhook;
+/// What parsing a webhook event returns, without I/O. With the `tokio` feature this
+/// module also holds what a webhook receiver is built from.
+#[cfg(not(feature = "tokio"))]
 pub use monobank_core::webhook;
 
 /// Personal Open API (`api.monobank.ua`): public rates and jars without a token, and
@@ -200,6 +225,8 @@ pub use monobank_personal as personal;
 /// monoКЕП. Every request is signed with the company's secp256k1 key.
 ///
 /// ```no_run
+/// # #[cfg(feature = "tokio")]
+/// # {
 /// use monobank::corporate::{AccessRequest, Client, CorporateKey, Permission};
 ///
 /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -209,6 +236,7 @@ pub use monobank_personal as personal;
 ///     .await?;
 /// println!("show the client {}", access.accept_url);
 /// # Ok(())
+/// # }
 /// # }
 /// ```
 #[cfg(feature = "corporate")]
@@ -223,6 +251,8 @@ pub use monobank_acquiring as acquiring;
 /// a cash desk, client checks, guarantee letters, the daily report and signed callbacks.
 ///
 /// ```no_run
+/// # #[cfg(feature = "tokio")]
+/// # {
 /// use monobank::installment::{Client, Environment, OrderId};
 ///
 /// # async fn run() -> monobank::Result<()> {
@@ -235,6 +265,7 @@ pub use monobank_acquiring as acquiring;
 /// println!("{}", state.state);
 /// # Ok(())
 /// # }
+/// # }
 /// ```
 #[cfg(feature = "installment")]
 pub use monobank_installment as installment;
@@ -243,12 +274,15 @@ pub use monobank_installment as installment;
 /// statements, payments, salary contacts and registries, payslips, the payment webhook.
 ///
 /// ```no_run
+/// # #[cfg(feature = "tokio")]
+/// # {
 /// # async fn run() -> monobank::Result<()> {
 /// let client = monobank::business::Client::new("company token");
 /// for account in client.accounts().await? {
 ///     println!("{:?} {} {}", account.iban, account.balance, account.currency);
 /// }
 /// # Ok(())
+/// # }
 /// # }
 /// ```
 #[cfg(feature = "business")]
@@ -259,6 +293,8 @@ pub use monobank_business as business;
 /// TLS with a qualified certificate; and the desk that issues test certificates.
 ///
 /// ```no_run
+/// # #[cfg(feature = "tokio")]
+/// # {
 /// use monobank::openbanking::{Client, ConsentId, Environment};
 ///
 /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -273,6 +309,7 @@ pub use monobank_business as business;
 ///     .await?;
 /// println!("{status}");
 /// # Ok(())
+/// # }
 /// # }
 /// ```
 #[cfg(feature = "openbanking")]

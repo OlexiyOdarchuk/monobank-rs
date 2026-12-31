@@ -33,9 +33,18 @@ an acquiring token. Read it from the environment (`MONO_BUSINESS_TOKEN`). Exampl
 - `prepare_payment`, `create_salary_registry` and `submit_salary_registry_batch` take an
   `IdempotencyKey`: one per payment or batch, stored before sending. The SDK repeats them with
   the key; after an error that remains, call again with the same key, never a new one (a new key
-  is a second payment). The registry calls need a UUID key: `IdempotencyKey::new()`.
+  is a second payment). The registry calls need a UUID key: `IdempotencyKey::new()`. A payment
+  takes any key of 3 to 256 characters, without whitespace at its ends or control characters.
+- The four deletes are repeated after a lost connection, 429 and a temporary 5xx. For one
+  contact or an import a 404 on a repeat is success; for a list of contacts or payslips it
+  stays an error that says the outcome is unknown: read before retrying. A 429 is not an
+  earlier attempt; another 4xx on a repeat says the earlier one may have worked.
 - Every other call that changes something is sent once and never repeated: read before retrying.
-- A person is a `PersonId`: `Inn` or a `Document`, never both.
+- Per bank support (2026-12-24): corp-api limits are 5000 read requests and 100 write requests per hour per company, and `search_salary_registry_recipients` is read-only (retried as safe).
+- A transfer between two accounts of the same company arrives as two webhook events (per bank support, 2026-12-24).
+- A person is a `PersonId`: `Inn` or a `Document`. Batches and the recipient search take exactly
+  one; a new contact and a one-call registry may have both or neither (`without_person`, then
+  `inn`, `document`).
 - Give a payment an `ExternalReference`: when the answer to `prepare_payment` is lost,
   `payment_state_by_reference` finds it.
 - `Debug` hides IBANs (country and last 4), names (first letter), tax numbers, documents,

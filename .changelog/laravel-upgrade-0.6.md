@@ -1,0 +1,1 @@
+- Upgrade `monobank-laravel` and `laravel-rust` together to 0.6. Follow the [framework upgrade guide](https://docs.rs/crate/laravel-rust/0.6.0/source/docs/upgrade.md) when migrating your app.

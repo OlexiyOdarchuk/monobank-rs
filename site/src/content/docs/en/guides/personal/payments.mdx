@@ -14,7 +14,7 @@ confirms it. Payments have to be enabled for the token at
 [api.monobank.ua](https://api.monobank.ua/).
 
 :::caution[Not confirmed live]
-These calls follow the spec `v250818`; they have not been confirmed against the live bank.
+These calls follow the spec `v261218`; they have not been confirmed against the live bank.
 Try them with a small amount before you rely on them.
 :::
 
@@ -36,11 +36,15 @@ MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-mone
 
 <Example example="monobank/personal_payment#create" />
 
-- Amount: at least 1 UAH, hryvnia only. Purpose: 3 to 420 characters. `externalId`: up to 50
+- Amount: at least 1 UAH, hryvnia only. Purpose: 3 to 420 characters, not only spaces. `externalId`: up to 50
   characters, unique for the client for 24 hours. The SDK checks these before sending.
+- Pass a UAH account ID from `client_info` to `request.account(id)` or let the bank choose, by priority:
+  iron, platinum, black.
+  For a sole proprietor account the bank requires `Payee::Card` with the owner's black,
+  white, platinum or iron card and a purpose of at least 6 characters.
 - Payee: `Payee::Iban`, `Payee::Card` or `Payee::Phone`.
-- The call is **never repeated by itself**. After a timeout, a 5xx or an answer that cannot be
-  read, the payment may exist. Repeating with the same `externalId` is safe: the bank refuses
+- The call is **never repeated by itself**. After a timeout, a 5xx or an answer without a
+  readable `paymentId`, the payment may exist. Repeating with the same `externalId` is safe: the bank refuses
   it again for 24 hours (a 400 for the duplicate). But the first payment's `paymentId` is then
   unknown and the API cannot look up by `externalId`, so you cannot call `payment_status`.
   The outcome comes with the final status, which carries your `externalId`, at `callback_url`
@@ -54,7 +58,11 @@ MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-mone
 <Example example="monobank/personal_payment#follow" />
 
 `partially_completed` means only some debits succeeded: look at `legs`. Status fields other
-than the id and the state may be missing: do not read them as zero.
+than the id and the state may be missing: do not read them as zero. `legs` is `None` also
+when one of the debits cannot be read.
+
+`status` in the answer to `create_payment` may be `None`: the state is unknown, neither
+confirmed nor paid. Ask `payment_status`.
 
 Instead of polling you can give a `callback_url`: the bank sends the final status there.
 Without one the status goes to the token's webhook, if one is set, where the transaction receiver gets it as

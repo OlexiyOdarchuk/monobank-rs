@@ -36,9 +36,16 @@ pub struct ServerKey {
     /// starting with `0x04`; a compressed point would be accepted too).
     #[serde(rename = "serverPubKey", with = "public_key")]
     pub public_key: PublicKey,
-    /// The bank's clock when it answered (`serverTimeMsec`, unix milliseconds).
-    #[serde(rename = "serverTimeMsec", with = "serde_helpers::unix_millis")]
-    pub server_time: Timestamp,
+    /// The bank's clock when it answered (`serverTimeMsec`, unix milliseconds); `None` if
+    /// the answer has no readable time.
+    #[serde(
+        rename = "serverTimeMsec",
+        default,
+        serialize_with = "serde_helpers::unix_millis_option::serialize",
+        deserialize_with = "crate::wire::readable_millis",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub server_time: Option<Timestamp>,
 }
 
 /// Base64 of a SEC1 point, checked to lie on secp256k1 and not be the identity.
@@ -50,6 +57,7 @@ mod public_key {
     use serde::{Deserialize, Deserializer, Serializer};
 
     use crate::PublicKey;
+    use crate::prelude::*;
 
     /// Writes base64 of the uncompressed point, as the bank sends it.
     pub(super) fn serialize<S: Serializer>(
@@ -96,7 +104,7 @@ mod tests {
             key.key_id.as_str(),
             "2626ff34473bb66260b930af946fa9641a06bcd4"
         );
-        assert_eq!(key.server_time.as_millisecond(), 1_755_509_467_397);
+        assert_eq!(key.server_time.unwrap().as_millisecond(), 1_755_509_467_397);
         assert_eq!(STANDARD.encode(key.public_key.to_sec1_bytes()), SPEC_KEY);
     }
 

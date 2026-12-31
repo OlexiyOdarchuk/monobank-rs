@@ -2,6 +2,7 @@
 //! client, and the axum router and the actix-web resource over a real socket. The receiver's key and dedup logic,
 //! with paused time, is tested in `src/webhook/receiver.rs`.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,17 +15,20 @@
 mod support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use monobank_acquiring::invoice::Invoice;
 use monobank_acquiring::webhook::{HeaderMap, Receiver, WebhookError, WebhookKey};
+use monobank_acquiring::{IntervalLimiter, RetryPolicy};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::pkcs8::EncodePublicKey as _;
 use p256::pkcs8::LineEnding;
-use support::{TOKEN, setup};
-use wiremock::MockServer;
+use support::{TOKEN, setup, setup_with};
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn bank_key() -> SigningKey {
     let scalar: Vec<u8> = (1..=32).collect();
@@ -105,6 +109,48 @@ async fn the_key_is_fetched_with_the_merchants_token_once() {
     assert_eq!(requests[0].headers.get("x-token").unwrap(), TOKEN);
     let expected = WebhookKey::from_base64_pem(&key_field(&signer)).unwrap();
     assert_eq!(receiver.cached_key(), Some(expected));
+}
+
+/// The merchant client's limiter paces its other calls only. With it, a fetch repeated
+/// after a failure would wait out the interval, past the time the key cache gives a fetch.
+#[tokio::test]
+async fn the_key_is_fetched_past_the_rate_limiter_of_the_client() {
+    let signer = bank_key();
+    let (server, client) = setup_with(|b| {
+        b.retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))
+            .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
+    })
+    .await;
+    Mock::given(path("/api/merchant/pubkey"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let answer = format!(r#"{{"key":"{}"}}"#, key_field(&signer));
+    support::mount(&server, "GET", "/api/merchant/pubkey", 200, &answer).await;
+    let receiver = Receiver::builder(client.clone()).build().unwrap();
+    // The first attempt gets 503, the repeat gets the key: within the delivery's wait.
+    let body = body("success");
+    receiver
+        .handle(
+            &signed(&signer, &body),
+            body.as_bytes(),
+            |_: Invoice| async { Ok::<_, std::convert::Infallible>(()) },
+        )
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    // The same client otherwise: the merchant's token.
+    for request in &requests {
+        support::assert_call(request, "GET", "/api/merchant/pubkey");
+        assert_eq!(request.headers.get("x-token").unwrap(), TOKEN);
+    }
+    // The client itself keeps its limiter: the first call takes the slot, the next waits.
+    // The mock does not know the call: 404, not repeated.
+    client.merchant_details().await.unwrap_err();
+    let next = tokio::time::timeout(Duration::from_millis(200), client.merchant_details()).await;
+    assert!(next.is_err(), "{next:?}");
 }
 
 #[tokio::test]
@@ -361,11 +407,12 @@ mod router {
         let url = serve(framework, router).await;
         let http = reqwest::Client::new();
 
-        // A GET needs no key and gets 200.
-        let ping = http.get(&url).send().await.unwrap();
-        assert_eq!(ping.status(), StatusCode::OK);
-        let head = http.head(&url).send().await.unwrap();
-        assert_eq!(head.status(), StatusCode::OK);
+        // The docs name only POST.
+        for request in [http.get(&url), http.head(&url), http.put(&url)] {
+            let refused = request.send().await.unwrap();
+            assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+            assert_eq!(refused.headers()["allow"], "POST");
+        }
         assert_eq!(key_calls(&server).await, 0);
 
         let post =
@@ -397,7 +444,7 @@ mod router {
 
         let put = http.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
-        assert_eq!(put.headers()["allow"], "GET,HEAD,POST");
+        assert_eq!(put.headers()["allow"], "POST");
 
         // Each failure reached the hook once, the one axum refused while reading too.
         assert_eq!(*rejected.lock().unwrap(), vec![503, 500, 413]);
@@ -516,7 +563,7 @@ mod router {
         .expect("disconnect, confirmation and redelivery");
     }
 
-    async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate(
+    async fn a_delivery_while_the_handler_runs_gets_its_result_and_the_next_is_a_duplicate(
         framework: Framework,
     ) {
         let gate = Arc::new(Gate::default());
@@ -533,10 +580,10 @@ mod router {
         tokio::time::timeout(Duration::from_secs(20), async {
             let first = tokio::spawn(deliver());
             gate.entered.notified().await;
-            let during = deliver().await.unwrap();
-            assert_eq!(during.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let during = tokio::spawn(deliver());
             gate.resume.notify_one();
             assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            assert_eq!(during.await.unwrap().unwrap().status(), StatusCode::OK);
             let after = deliver().await.unwrap();
             assert_eq!(after.status(), StatusCode::OK);
             assert_eq!(
@@ -700,10 +747,9 @@ mod router {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert_eq!(*rejected.lock().unwrap(), vec![503]);
     }
-    /// POSTs a body that claims 100 bytes and hangs up its sending side after 12, as a
-    /// connection that breaks while the bank sends; returns the answer's status.
-    async fn post_broken_off(url: &str) -> u16 {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    /// Leave the write side open to simulate a stalled sender, or close it early.
+    async fn post_partial(url: &str, disconnect: bool) -> u16 {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
         let (host, path) = url
             .strip_prefix("http://")
             .unwrap()
@@ -715,22 +761,23 @@ mod router {
              Content-Length: 100\r\nConnection: close\r\n\r\n{{\"invoiceId\""
         );
         stream.write_all(request.as_bytes()).await.unwrap();
-        stream.shutdown().await.unwrap();
-        let mut answer = Vec::new();
-        stream.read_to_end(&mut answer).await.unwrap();
-        let answer = String::from_utf8_lossy(&answer);
+        if disconnect {
+            stream.shutdown().await.unwrap();
+        }
+        let mut answer = String::new();
+        BufReader::new(stream).read_line(&mut answer).await.unwrap();
         answer.split(' ').nth(1).unwrap().parse().unwrap()
     }
 
-    /// A body that breaks off is 408, which the bank may retry, and is reported (#334),
-    /// as in the business receiver: the framework's own answer would be 400.
-    async fn a_body_that_breaks_off_is_408_and_reported(framework: Framework) {
+    /// A closed connection (#334) and a stalled body (#389) get the same refusal.
+    async fn body_timeout_and_disconnect_are_408_and_reported(framework: Framework) {
         let (_server, client) = setup().await;
         let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
         let hook = Arc::clone(&rejected);
         let runs = Arc::new(AtomicUsize::new(0));
         let handler_runs = Arc::clone(&runs);
         let router = Receiver::builder(client)
+            .body_timeout(Duration::from_millis(100))
             .on_rejected(move |error: &WebhookError| {
                 hook.lock()
                     .unwrap()
@@ -743,9 +790,15 @@ mod router {
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
         let url = serve(framework, router).await;
-        assert_eq!(post_broken_off(&url).await, 408);
+        assert_eq!(post_partial(&url, true).await, 408);
+        let stalled = post_partial(&url, false);
+        // Only against a hang: a loaded machine may take seconds over 100 ms.
+        let status = tokio::time::timeout(Duration::from_secs(30), stalled)
+            .await
+            .expect("the receiver must answer before the client closes");
+        assert_eq!(status, 408);
         assert_eq!(runs.load(Ordering::SeqCst), 0);
-        assert_eq!(*rejected.lock().unwrap(), vec![("IncompleteBody", 408)]);
+        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408); 2]);
     }
     /// Runs each test above once with every framework that is on.
     macro_rules! on_each_framework {
@@ -774,11 +827,11 @@ mod router {
     on_each_framework!(
         the_router_answers_the_bank,
         a_bank_that_hangs_up_does_not_lose_the_state,
-        a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate,
+        a_delivery_while_the_handler_runs_gets_its_result_and_the_next_is_a_duplicate,
         a_panicking_handler_answers_500_and_the_redelivery_runs_it_again,
         a_panicking_hook_keeps_the_answer_and_runs_once,
         a_panic_outside_the_handler_answers_500_and_is_reported_once,
         a_deduper_that_fails_answers_503_and_is_reported,
-        a_body_that_breaks_off_is_408_and_reported,
+        body_timeout_and_disconnect_are_408_and_reported,
     );
 }

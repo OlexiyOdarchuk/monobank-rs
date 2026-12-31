@@ -97,7 +97,7 @@ async fn create_sends_only_the_selected_receiver_fields() {
             .await;
         let created = client.create_payment(&request).await.unwrap();
         assert_eq!(created.payment_id.as_str(), ID);
-        assert_eq!(created.status, PaymentState::AwaitingConfirmation);
+        assert_eq!(created.status, Some(PaymentState::AwaitingConfirmation));
         assert_eq!(
             created.expires_at.unwrap().to_string(),
             "2026-12-15T10:03:00Z"
@@ -183,8 +183,11 @@ async fn status_and_cancel_decode_the_same_shape() {
             assert!(!debug.contains(hidden));
         }
         if state == "success" {
-            assert_eq!(payment.legs[0].status, Some(LegState::Success));
-            assert_eq!(payment.legs[0].amount, Some(15000));
+            assert_eq!(
+                payment.legs.as_ref().unwrap()[0].status,
+                Some(LegState::Success)
+            );
+            assert_eq!(payment.legs.as_ref().unwrap()[0].amount, Some(15000));
             response["status"] = json!("new");
             response["receiver"]["type"] = json!("other");
             response["legs"][0]["status"] = json!("later");
@@ -195,11 +198,11 @@ async fn status_and_cancel_decode_the_same_shape() {
                 Some(ReceiverType::Unknown("other".into()))
             );
             assert_eq!(
-                future.legs[0].status,
+                future.legs.as_ref().unwrap()[0].status,
                 Some(LegState::Unknown("later".into()))
             );
         } else {
-            assert!(payment.legs.is_empty());
+            assert!(payment.legs.unwrap().is_empty());
         }
     }
 }
@@ -349,7 +352,7 @@ fn minimal_responses_decode() {
         serde_json::from_value(json!({"paymentId": ID, "status": "awaiting_confirmation"}))
             .unwrap();
     assert_eq!(created.payment_id.as_str(), ID);
-    assert_eq!(created.status, PaymentState::AwaitingConfirmation);
+    assert_eq!(created.status, Some(PaymentState::AwaitingConfirmation));
     assert!(created.expires_at.is_none() && created.payer.is_none());
     assert!(created.receiver.is_none());
 
@@ -357,7 +360,7 @@ fn minimal_responses_decode() {
         serde_json::from_value(json!({"paymentId": ID, "status": "expired"})).unwrap();
     assert_eq!(status.status, PaymentState::Expired);
     assert!(status.external_id.is_none() && status.amount.is_none() && status.ccy.is_none());
-    assert!(status.legs.is_empty());
+    assert!(status.legs.is_none());
     assert!(status.purpose.is_none() && status.receiver.is_none());
     assert!(status.expires_at.is_none() && status.modified.is_none());
 
@@ -384,7 +387,9 @@ fn minimal_responses_decode() {
     for missing in ["paymentId", "status"] {
         let mut body = json!({"paymentId": ID, "status": "awaiting_confirmation"});
         body.as_object_mut().unwrap().remove(missing);
-        assert!(serde_json::from_value::<CreatedPayment>(body.clone()).is_err());
+        // The id alone is enough right after the creation.
+        let created = serde_json::from_value::<CreatedPayment>(body.clone());
+        assert_eq!(created.is_ok(), missing == "status");
         assert!(serde_json::from_value::<PaymentStatus>(body).is_err());
     }
 }
@@ -432,7 +437,7 @@ fn each_optional_payment_field_may_be_missing() {
         let status: PaymentStatus = serde_json::from_value(body).unwrap();
         assert_eq!(status.payment_id.as_str(), ID);
         assert_eq!(status.status, PaymentState::Success);
-        assert_eq!(status.legs.len(), 1);
+        assert_eq!(status.legs.map(|legs| legs.len()), Some(1));
         assert_eq!(status.external_id.is_none(), missing == "externalId");
         assert_eq!(status.amount.is_none(), missing == "amount");
         assert_eq!(status.ccy.is_none(), missing == "ccy");
@@ -506,8 +511,8 @@ impl monobank_personal::RateLimiter for RecordingLimiter {
 
 // Each payment call has its own key, its route: with `IntervalLimiter::per_key` it never
 // shares the keyless interval of `client_info` and `set_webhook`, and a status poll or a
-// cancel does not wait behind the create. A route has slashes, which no account or jar
-// id (the statement keys) has, so the keys cannot meet.
+// cancel does not wait behind the create. Statements have a key of their own,
+// `/personal/statement`, so the keys cannot meet.
 #[tokio::test]
 async fn each_payment_call_has_its_route_as_the_limiter_key() {
     let server = MockServer::start().await;
@@ -567,4 +572,41 @@ async fn with_per_key_a_payment_call_does_not_wait_behind_client_info() {
     .expect("the status call waited behind client_info")
     .unwrap();
     assert_eq!(status.status, PaymentState::Success);
+}
+
+#[tokio::test]
+async fn selected_debit_account_and_additional_payer_types() {
+    use monobank_personal::AccountId;
+    let server = MockServer::start().await;
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    for (kind, expected) in [("white", CardType::White), ("fop", CardType::Fop)] {
+        let id = "kKGVoZuHWzqVoZuH";
+        let payment = order().account(AccountId::new(id));
+        assert!(!format!("{payment:?}").contains(id));
+        endpoint("/personal/payment/create")
+            .and(body_json(json!({
+                "externalId": EXTERNAL, "account": id, "receiver":{"type":"card","card":CARD},
+                "amount":15000,"ccy":980,"purpose":PURPOSE,"callbackUrl":CALLBACK
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "paymentId": ID,"status":"awaiting_confirmation","payer":{"type":kind}
+            })))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let created = client.create_payment(&payment).await.unwrap();
+        assert_eq!(created.payer.unwrap().card_type, Some(expected));
+    }
+    for blank in ["", "  "] {
+        let payment = order().account(AccountId::new(blank));
+        assert!(matches!(
+            client.create_payment(&payment).await,
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }

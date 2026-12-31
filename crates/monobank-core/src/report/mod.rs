@@ -10,8 +10,10 @@
 //! is public. Apps get the [`Report`], such as from the personal webhook's
 //! `UnparsedEvent::report`.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
+use std::time::Instant;
 
 use http::HeaderMap;
 use serde::de::DeserializeOwned;
@@ -39,7 +41,10 @@ mod vocab;
 
 #[cfg(feature = "__report-names")]
 #[doc(hidden)]
-pub use names::{__deserialize_models_in, __misread_by, __names_outside_vocabulary};
+pub use names::{
+    __calls_in, __deserialize_models_in, __misread_by, __names_outside_vocabulary,
+    __takes_a_refusal_for,
+};
 #[doc(hidden)]
 pub use payload::Via;
 use payload::{Behaviour, Env, What};
@@ -304,7 +309,48 @@ pub fn __note_enum() {
 /// Called by `string_enum!` when it kept a value as `Unknown`. Not part of the API.
 #[doc(hidden)]
 pub fn __note_unknown(value: &str) {
-    probe::note_unknown(value);
+    probe::note_unknown(value, true);
+}
+
+/// Whether a probe reads the body now. Not part of the API.
+#[doc(hidden)]
+#[must_use]
+pub fn __probing() -> bool {
+    probe::probing()
+}
+
+/// Reads a field that may be of any form. Not part of the API.
+#[doc(hidden)]
+pub fn __leniently<R>(read: impl FnOnce() -> R) -> R {
+    probe::leniently(read)
+}
+
+/// As [`__note_unknown`], for an enum whose values a report leaves out. Not part of the
+/// API.
+#[doc(hidden)]
+pub fn __note_unknown_unshown(value: &str) {
+    probe::note_unknown(value, false);
+}
+
+/// A value the model reads more loosely than its type (a time) and could not read: an
+/// unknown value without its text, with the JSON type it came as. Not part of the API.
+#[doc(hidden)]
+pub fn __note_unreadable(value: &serde_json::Value) {
+    use serde_json::Value;
+
+    let got = match value {
+        Value::Null => vocab::JsonType::NULL,
+        Value::Bool(_) => vocab::JsonType::BOOLEAN,
+        Value::Number(n) if n.is_f64() => vocab::JsonType::NUMBER,
+        Value::Number(_) => vocab::JsonType::INTEGER,
+        Value::String(_) => vocab::JsonType::STRING,
+        Value::Array(_) => vocab::JsonType::ARRAY,
+        Value::Object(_) => vocab::JsonType::OBJECT,
+    };
+    match value {
+        Value::String(text) => probe::note_unknown_as(text, false, got),
+        other => probe::note_unknown_as(&other.to_string(), false, got),
+    }
 }
 
 /// The shape of a request body the SDK sends: struct field names and JSON types only.
@@ -345,14 +391,16 @@ pub(crate) enum Outcome {
     Failed(Action),
 }
 
-/// Whether `place` is looked at for new fields now: once per process. Listed places
-/// need no allocation or lock; others go to the bounded set in `state`.
-fn first_look(place: Place<'_>) -> bool {
+/// Whether `place` is looked at now for new fields of `model`: once per process for
+/// each model, as two calls of one endpoint read its answer with two. Listed places need
+/// no allocation or lock; others go to the bounded set in `state`.
+fn first_look(place: Place<'_>, model: &'static str) -> bool {
     let (method, path) = match place {
         Place::Request { method, route } => (Some(method), route),
         Place::Webhook(kind) => (None, kind),
     };
-    vocab::first_look(method, path).unwrap_or_else(|| state::first_look(&place_name(place)))
+    vocab::first_look(method, path, model)
+        .unwrap_or_else(|| state::first_look(&format!("{} {model}", place_name(place))))
 }
 
 /// The place as a report names it.
@@ -363,64 +411,110 @@ fn place_name(place: Place<'_>) -> String {
     }
 }
 
+/// How many of an answer's unknown values are looked at: those already reported cost a
+/// draft and a hash each, for every answer.
+const MAX_UNKNOWN_LOOKED_AT: usize = 256;
+
+/// How many unknown values not reported before one answer or delivery may report.
+const MAX_NEW_UNKNOWN: usize = 4;
+
 /// Looks at a body decoded (or not) into `T` and reports what does not match: the
 /// first field that does not fit, enum values kept as `Unknown` (with `unknown_action`)
-/// and, with `autoreport` and the first time for this place, keys the model does not
-/// read. The fast path costs nothing: the body is read again only when something
-/// happened.
+/// and, with `autoreport` and the first time for this place and model, keys the model
+/// does not read, but for the top-level keys in `known`. The fast path costs nothing:
+/// the body is read again only when something happened.
 pub(crate) fn check_body<T: DeserializeOwned>(
     seen: &Seen<'_>,
     body: &[u8],
     outcome: Outcome,
     unknown_action: Action,
+    known: &'static [&'static str],
 ) {
     state::guard(|| {
         let (decoded, unknown) = match outcome {
             Outcome::Decoded { unknown } => (true, unknown),
             Outcome::Failed(_) => (false, false),
         };
-        let new_fields = cfg!(feature = "autoreport") && decoded && first_look(seen.place);
+        let new_fields = cfg!(feature = "autoreport")
+            && decoded
+            && first_look(seen.place, std::any::type_name::<T>());
         if decoded && !unknown && !new_fields {
+            return;
+        }
+        // A failure that named no place is looked at again a minute later.
+        let unplaced_key = match outcome {
+            Outcome::Failed(action) => Some(format!(
+                "{}\0{}\0{}",
+                place_name(seen.place),
+                action.as_str(),
+                std::any::type_name::<T>()
+            )),
+            Outcome::Decoded { .. } => None,
+        };
+        let now = Instant::now();
+        if unplaced_key
+            .as_deref()
+            .is_some_and(|key| state::unplaced_lately(key, now))
+        {
             return;
         }
         let too_long = body.len() > MAX_SCAN;
         let tree = if too_long { None } else { Node::read(body) };
         let Some(tree) = tree else {
+            if let Some(key) = &unplaced_key {
+                state::unplaced(key, now);
+            }
             if let Outcome::Failed(action) = outcome {
                 let what = What::Unparsed(None);
-                notice(Behaviour::new(
-                    Env::current(),
-                    what,
-                    action,
-                    seen,
-                    None,
-                    too_long,
-                ));
+                let draft = Behaviour::draft(Env::current(), what, action, seen);
+                notice_new(draft, || (None, too_long));
             }
             return;
         };
-        let found = probe::probe::<T>(&tree);
-        let (body_shape, cut) = shape::of_tree(&tree, &found.schema);
-        let report = |what: What, action: Action| {
-            let shape = Some(body_shape.clone());
-            notice(Behaviour::new(
-                Env::current(),
-                what,
-                action,
-                seen,
-                shape,
-                cut,
-            ));
+        let found = probe::probe::<T>(&tree, known);
+        // Built for the first report that is new, if any.
+        let shape = OnceCell::new();
+        let body = || {
+            let (shape, cut) = shape.get_or_init(|| shape::of_tree(&tree, &found.schema));
+            (Some(shape.clone()), *cut)
         };
+        let draft =
+            |what: What, action: Action| Behaviour::draft(Env::current(), what, action, seen);
+        let report = |what: What, action: Action| notice_new(draft(what, action), body);
         if let Outcome::Failed(action) = outcome {
-            report(What::Unparsed(found.mismatch), action);
+            if let (None, Some(key)) = (&found.mismatch, &unplaced_key) {
+                state::unplaced(key, now);
+            }
+            report(What::Unparsed(found.mismatch.clone()), action);
             return;
         }
-        for (path, value) in found.unknown {
-            report(What::UnknownValue { path, value }, unknown_action);
+        // Counted after the ones already reported, so that the rest of an answer that
+        // stays the same are heard of the next times.
+        let mut new = 0;
+        for (path, value) in found.unknown.iter().take(MAX_UNKNOWN_LOOKED_AT) {
+            if new == MAX_NEW_UNKNOWN {
+                break;
+            }
+            let shown = !found.unshown.contains(path);
+            let got = found
+                .unknown_types
+                .get(&(path.clone(), value.clone()))
+                .copied();
+            let (path, value) = (path.clone(), value.clone());
+            let mut noticed = draft(What::UnknownValue { path, value }, unknown_action);
+            if let Some(got) = got {
+                noticed = noticed.came_as(got);
+            }
+            let report = if shown {
+                noticed
+            } else {
+                noticed.without_value()
+            };
+            new += usize::from(notice_new(report, body));
         }
         if new_fields {
-            for (path, got) in found.new_fields {
+            for (path, got) in &found.new_fields {
+                let (path, got) = (path.clone(), *got);
                 report(What::NewField { path, got }, Action::DecodedAsUnknown);
             }
         }
@@ -430,24 +524,53 @@ pub(crate) fn check_body<T: DeserializeOwned>(
 /// [`check_body`] for the model a [`Call`](crate::Call) decodes into, kept without its
 /// type: the call's parse step may map the model to another type.
 #[derive(Clone, Copy)]
-pub(crate) struct ModelCheck(fn(&Seen<'_>, &[u8], Outcome, Action));
+pub(crate) struct ModelCheck {
+    check: fn(&Seen<'_>, &[u8], Outcome, Action, &'static [&'static str]),
+    /// The one status whose answers are the model; `None` for every expected status.
+    only: Option<u16>,
+    /// Top-level keys the endpoint documents and the model does not read.
+    known: &'static [&'static str],
+}
 
 impl ModelCheck {
-    /// The check of `T`.
+    /// The check of `T`, for every expected status.
     pub(crate) fn of<T: DeserializeOwned>() -> Self {
-        Self(check_body::<T>)
+        Self {
+            check: check_body::<T>,
+            only: None,
+            known: &[],
+        }
+    }
+
+    /// The check of `T`, only for answers with `status`: a call that also expects
+    /// another status (an error the parse step reads) has another body there.
+    pub(crate) fn on<T: DeserializeOwned>(status: u16) -> Self {
+        Self {
+            check: check_body::<T>,
+            only: Some(status),
+            known: &[],
+        }
+    }
+
+    /// The same check, with `names` not counted as new fields.
+    pub(crate) fn knowing(mut self, names: &'static [&'static str]) -> Self {
+        self.known = names;
+        self
     }
 
     /// Runs it.
     pub(crate) fn check(self, seen: &Seen<'_>, body: &[u8], outcome: Outcome, action: Action) {
-        (self.0)(seen, body, outcome, action);
+        if self.only.is_some_and(|status| status != seen.status) {
+            return;
+        }
+        (self.check)(seen, body, outcome, action, self.known);
     }
 }
 
 /// Reports an error answer whose status the spec does not list for the route, or whose
 /// body is in no format the SDK knows (`known_format` false). Not reported: 401, 403,
-/// 404 on a path with an id, 429, every 5xx, a body that is not JSON, and routes the
-/// spec does not cover.
+/// 404 on a path with an id, 429, every 5xx, a body that is not JSON, routes the spec
+/// does not cover, and a 400 in a known format on a route whose spec lists no 4xx.
 pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
     state::guard(|| {
         let Place::Request { route, .. } = seen.place else {
@@ -463,23 +586,22 @@ pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
         if listed.statuses.is_empty() || excluded || body.trim_ascii().is_empty() {
             return;
         }
-        if listed.statuses.contains(&status) && known_format {
+        // A spec that names no 4xx at all says nothing about mistakes in a request: a
+        // 400 is the ordinary answer to one.
+        let ordinary = status == 400 && !listed.statuses.iter().any(|s| (400..500).contains(s));
+        if known_format && (ordinary || listed.statuses.contains(&status)) {
             return;
         }
         let Some(tree) = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten() else {
             return;
         };
-        let (body_shape, cut) = shape::of_tree(&tree, &HashMap::new());
         let what = What::UnexpectedStatus(tree.json_type());
         let action = Action::ReturnedApiError;
-        notice(Behaviour::new(
-            Env::current(),
-            what,
-            action,
-            seen,
-            Some(body_shape),
-            cut,
-        ));
+        let draft = Behaviour::draft(Env::current(), what, action, seen);
+        notice_new(draft, || {
+            let (shape, cut) = shape::of_tree(&tree, &HashMap::new());
+            (Some(shape), cut)
+        });
     });
 }
 
@@ -504,7 +626,7 @@ pub fn webhook<T: DeserializeOwned>(
             unknown: saw_unknown,
         },
     };
-    check_body::<T>(&seen, body, outcome, Action::DecodedAsUnknown);
+    check_body::<T>(&seen, body, outcome, Action::DecodedAsUnknown, &[]);
 }
 
 /// Reports a webhook event of a type the SDK does not know: `unknown-value` at `path`
@@ -518,29 +640,28 @@ pub fn webhook_unknown_type(
     path: &'static str,
     value: &str,
 ) {
+    // An empty field is no news, as in an enum field of a model.
+    if value.is_empty() {
+        return;
+    }
     state::guard(|| {
         let seen = webhook_seen(kind, via, headers, 200);
-        let tree = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten();
-        let (body_shape, cut) = match &tree {
-            Some(tree) => {
-                let (shape, cut) = shape::of_tree(tree, &HashMap::new());
-                (Some(shape), cut)
-            }
-            None => (None, body.len() > MAX_SCAN),
-        };
         let what = What::UnknownValue {
             path: path.to_owned(),
             value: value.to_owned(),
         };
         let action = Action::Answered200ToOnUnknownType;
-        notice(Behaviour::new(
-            Env::current(),
-            what,
-            action,
-            &seen,
-            body_shape,
-            cut,
-        ));
+        let draft = Behaviour::draft(Env::current(), what, action, &seen);
+        notice_new(draft, || {
+            let tree = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten();
+            match &tree {
+                Some(tree) => {
+                    let (shape, cut) = shape::of_tree(tree, &HashMap::new());
+                    (Some(shape), cut)
+                }
+                None => (None, body.len() > MAX_SCAN),
+            }
+        });
     });
 }
 
@@ -563,12 +684,14 @@ fn webhook_seen<'a>(
     }
 }
 
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "each report is made to be noticed"
-)]
-fn notice(report: Behaviour) {
-    state::notice(&report);
+/// Gives `draft` with the answer's shape, from `body`, unless it was given already:
+/// then neither the shape nor the payload is built. Returns whether it was new.
+fn notice_new(draft: Behaviour, body: impl FnOnce() -> (Option<BodyShape>, bool)) -> bool {
+    if state::known(&draft) {
+        return false;
+    }
+    let (shape, cut) = body();
+    state::notice(&draft.with_body(shape, cut))
 }
 
 #[cfg(test)]

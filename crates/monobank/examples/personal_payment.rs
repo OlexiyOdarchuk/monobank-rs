@@ -9,7 +9,7 @@
 //!
 //! **This moves real money** once the owner confirms it in the monobank app, so it does
 //! not run until `MONO_ALLOW_PAYMENT` has the value above. Payments have to be enabled
-//! for the token at <https://api.monobank.ua/>. The calls follow the spec `v250818`;
+//! for the token at <https://api.monobank.ua/>. The calls follow the spec `v261218`;
 //! they have not been confirmed against the live bank.
 
 use std::process::ExitCode;
@@ -90,9 +90,8 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     );
     let created = client.create_payment(&request).await?;
     println!(
-        "payment {}: {}, confirm it in the app",
-        created.payment_id.as_str(),
-        created.status
+        "payment {}: confirm it in the app",
+        created.payment_id.as_str()
     );
     // endregion
 

@@ -13,15 +13,16 @@ use std::time::Duration;
 
 use futures_util::TryStreamExt;
 use monobank::personal::{Client, Timestamp};
+use monobank::types::{Category, Mcc};
 use monobank::{Currency, Error, IntervalLimiter, Money};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // region: client
     // The spec allows one statement call per minute (per token, says monobank's
-    // support). With this limiter each account has its own minute and the client waits
-    // its turn instead of failing with HTTP 429; `IntervalLimiter::new` keeps one minute
-    // for the whole client. The statement stream also waits a minute between its own calls.
+    // support). With this limiter the client's statements, whatever the account, wait
+    // their turn instead of failing with HTTP 429, and `client_info` has its own minute.
+    // The statement stream also waits a minute between its own calls.
     let client = Client::builder(std::env::var("MONO_TOKEN")?)
         .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
         .build()?;
@@ -47,12 +48,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match rows.try_next().await {
             Ok(Some(row)) => {
                 // Negative is money out. `amount` is in the account's currency, which
-                // the row does not name: take it from the account.
+                // the row does not name: a hryvnia one here.
                 if row.amount < 0 {
                     let total = spent
-                        .entry(row.mcc.category())
-                        .or_insert_with(|| Money::new(0, account.currency_code));
-                    *total = total.checked_add(row.amount_in(account.currency_code))?;
+                        .entry(row.mcc.map_or(Category::Unknown, Mcc::category))
+                        .or_insert_with(|| Money::new(0, Currency::UAH));
+                    *total = total.checked_add(row.amount_in(Currency::UAH))?;
                 }
             }
             Ok(None) => break,

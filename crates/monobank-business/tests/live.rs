@@ -3,6 +3,8 @@
 //! without it the tests fail rather than pass without calling the bank. They only read:
 //! nothing is paid, created or deleted.
 
+#![cfg(feature = "tokio")]
+
 use futures_util::TryStreamExt;
 use jiff::{SignedDuration, Timestamp};
 use monobank_business::statement::StatementQuery;

@@ -28,14 +28,24 @@ Rules that are easy to get wrong:
 - The SDK checks requests against the spec before sending (IBAN pattern, redirect URI, creditor
   id form for its `CreditorIdType`, amounts, lengths); a refusal is `Error::InvalidRequest` and
   nothing is sent.
-- Nothing that creates or deletes is repeated: the API has no idempotency key, so a repeated
-  `create_payment` registers a second payment. After `Error::Transport`, read the state first.
+- `revoke_consent` and `cancel_payment` are repeated after a lost connection, 429 and 5xx; a
+  404 on a repeat is success.
+- Nothing that creates is repeated: the API has no idempotency key, so a repeated
+  `create_payment` registers a second payment. After `Error::Transport`, a 408 or 5xx, or `Error::Decode` (such as a `201` without an
+  id), do not send it again without finding out: there is no id to look it up by (after
+  `Error::Decode`, `DecodeError::body()` may still hold it), and the API
+  lists neither payments nor consents. For a payment, check the payer's statement if you hold
+  a consent of theirs.
+- After any error of `revoke_consent` or `cancel_payment`, read the status: a 400 does not
+  prove that it was too late.
 - A payment moves no money until the customer confirms. `AcceptedSettlementCompleted` is debited
   from the payer, `AcceptedCreditSettlementCompleted` credited to the payee; `Rejected` and
   `Cancelled` are final failures.
 - A consent's frequency per day is the budget of account calls; the account calls pass the
   consent id to the client's rate limiter as its key, so `IntervalLimiter::per_key` keeps each
-  consent within it. Each page of `transactions_stream` is one call.
+  consent within it. With such a long interval build the client with
+  `.retry(RetryPolicy::none())`: a repeat waits for the limiter too, 6 hours at 4 calls a day. Each page of `transactions_stream` is one call.
+  Repeated reads may count towards the budget as well (the spec does not say).
 - A currency other than the account's gets `CURRENCY_MISMATCH`.
 - A missing, expired or refused certificate usually ends the TLS handshake: `Error::Transport`,
   not an HTTP status. Each environment needs its own certificate.

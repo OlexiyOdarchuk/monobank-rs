@@ -1,6 +1,8 @@
 //! Consents against a mock server. The answers are built from the examples of the spec
 //! (`specs/openbanking.json`, `2026.11.10`).
 
+// The clients here have no certificate, which takes `configure_reqwest_0_13` (see support).
+#![cfg(feature = "reqwest-0_13")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
@@ -210,13 +212,6 @@ async fn create_consent_errors() {
     let psu = || Psu::new("8.8.8.8".parse().unwrap());
     let account = || AccountReference::new(Iban::new(IBAN));
     for bad in [
-        CreateConsentRequest::new(
-            psu(),
-            AccountAccess::new(),
-            Recurrence::Recurring,
-            date(2024, 12, 31),
-            4,
-        ),
         CreateConsentRequest::new(
             psu(),
             AccountAccess::new().card(AccountRights::new(account(), [])),
@@ -601,7 +596,7 @@ async fn a_pinned_request_id_is_sent_and_must_be_a_uuid() {
 }
 
 #[tokio::test]
-async fn revoke_consent_takes_204_and_is_not_repeated() {
+async fn revoke_consent_takes_204() {
     let (server, client) = setup().await;
     let route = format!("/v2/consents/account-access/{CONSENT}");
     mount(&server, "DELETE", &route, 204, "", &[]).await;
@@ -615,17 +610,6 @@ async fn revoke_consent_takes_204_and_is_not_repeated() {
         serde_json::Value::Null
     );
     assert_no_psu(&sent);
-
-    // go-monobank-sdk repeated a DELETE after a 502 and reported the "already revoked"
-    // answer of the repeat as the error.
-    let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
-    mount(&server, "DELETE", &route, 502, "", &[]).await;
-    let err = client
-        .revoke_consent(&ConsentId::new(CONSENT))
-        .await
-        .unwrap_err();
-    assert_eq!(err.api_error().unwrap().status(), 502);
-    assert_eq!(requests(&server).await.len(), 1);
 
     let (server, client) = setup().await;
     for dot in ["", ".", ".."] {
@@ -660,4 +644,35 @@ async fn a_base_url_keeps_its_ext_prefix() {
         .await
         .unwrap();
     assert_eq!(only_request(&server).await.url.path(), route);
+}
+
+/// The spec requires `access` but no list in it, and no `iban` in an account.
+#[test]
+fn a_consent_without_accounts_or_ibans_is_sent_as_the_spec_allows() {
+    let sent = |access: AccountAccess| {
+        let call = monobank_openbanking::calls::create_consent(&CreateConsentRequest::new(
+            Psu::new("8.8.8.8".parse().unwrap()),
+            access,
+            Recurrence::Recurring,
+            date(2027, 12, 31),
+            4,
+        ))
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(call.request().body_bytes().unwrap()).unwrap();
+        body["access"].clone()
+    };
+    assert_eq!(sent(AccountAccess::new()), serde_json::json!({}));
+    let rights = |account| AccountRights::new(account, [AccessRight::Balances]);
+    assert_eq!(
+        sent(
+            AccountAccess::new()
+                .card(rights(AccountReference::without_iban()))
+                .current(rights(AccountReference::without_iban().currency("UAH")))
+        ),
+        serde_json::json!({
+            "cards": [{"account": {}, "rights": ["balances"]}],
+            "payments": [{"account": {"currency": "UAH"}, "rights": ["balances"]}],
+        })
+    );
 }

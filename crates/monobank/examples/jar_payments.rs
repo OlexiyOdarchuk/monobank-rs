@@ -217,7 +217,7 @@ fn own_jar<'a>(info: &'a ClientInfo, link: &ShortJarId) -> Result<&'a Jar, &'sta
         })
         .ok_or("the link is not one of this token's jars")?;
     // The link fills in hryvnias only, and the prices are in hryvnias.
-    if jar.currency_code != Currency::UAH {
+    if jar.currency_code != Some(Currency::UAH) {
         return Err("the jar is not in hryvnias");
     }
     Ok(jar)
@@ -256,10 +256,10 @@ async fn poll(
         // A read that starts after the deadline sees every on-time top-up.
         let last = Timestamp::now() > expires;
         // The limiter makes this call wait for its minute (one statement call per
-        // account per 60 s). One answer holds at most 500 rows: for a busy jar or a
+        // token per 60 s). One answer holds at most 500 rows: for a busy jar or a
         // longer period, use `statement_stream`.
         for item in client.statement(&account, from, None).await? {
-            report(&orders.record(&item, jar.currency_code)?);
+            report(&orders.record(&item, Currency::UAH)?);
         }
         if last || orders.is_paid(code) {
             return Ok(());
@@ -360,7 +360,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let path = webhook::path(&std::env::var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")?)?;
             let url = format!("{address}{path}");
             let account = AccountId::from(jar.id.clone());
-            let app = webhook::router(&path, Arc::clone(&orders), account, jar.currency_code)?;
+            let app = webhook::router(&path, Arc::clone(&orders), account, Currency::UAH)?;
             // Listening before the webhook is set: the spec describes a GET to the
             // address first (monobank's support said on 2026-12-23 that none is sent),
             // and events may start right after.

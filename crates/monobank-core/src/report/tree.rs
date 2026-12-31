@@ -26,15 +26,28 @@ pub(crate) enum Node {
     Object(Vec<(String, Node)>),
 }
 
+#[cfg(test)]
+thread_local! {
+    static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many bodies this thread has read, for the tests to count.
+#[cfg(test)]
+pub(crate) fn reads() -> usize {
+    READS.with(std::cell::Cell::get)
+}
+
 impl Node {
     /// The tree of `body`, or `None` when it is not JSON. An empty body is `null`, as
     /// the transport decodes it.
     pub(crate) fn read(body: &[u8]) -> Option<Self> {
+        #[cfg(test)]
+        READS.with(|reads| reads.set(reads.get() + 1));
         let body = body.trim_ascii();
         if body.is_empty() {
             return Some(Self::Null);
         }
-        serde_json::from_slice(body).ok()
+        crate::call::read_json(body).ok()
     }
 
     pub(crate) fn json_type(&self) -> JsonType {

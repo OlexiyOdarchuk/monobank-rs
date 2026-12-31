@@ -102,7 +102,10 @@ fn warn_if_readable_by_others(_variable: &str, _file: &std::fs::File) {}
 
 /// The company's key from `path`, and the client that signs with it.
 #[cfg(feature = "corporate")]
-pub(crate) fn corporate_client(path: &Path) -> Result<monobank::corporate::Client, String> {
+pub(crate) fn corporate_client(
+    path: &Path,
+    agent: Option<&str>,
+) -> Result<monobank::corporate::Client, String> {
     use crate::config::CORPORATE_KEY_FILE;
     use monobank::corporate::{Client, CorporateKey};
 
@@ -114,7 +117,11 @@ pub(crate) fn corporate_client(path: &Path) -> Result<monobank::corporate::Clien
             path.display()
         )
     })?;
-    Ok(Client::new(key))
+    let mut builder = Client::builder(key);
+    if let Some(name) = agent {
+        builder = builder.user_agent(name);
+    }
+    builder.build().map_err(|error| error.to_string())
 }
 
 /// Where the Open Banking client takes its identity from.
@@ -132,6 +139,7 @@ pub(crate) struct OpenBankingFiles {
 #[cfg(feature = "openbanking")]
 pub(crate) fn openbanking_client(
     files: &OpenBankingFiles,
+    agent: Option<&str>,
 ) -> Result<monobank::openbanking::Client, String> {
     use crate::config::{
         OPENBANKING_CERT_FILE, OPENBANKING_ENVIRONMENT, OPENBANKING_KEY_FILE,
@@ -163,8 +171,11 @@ pub(crate) fn openbanking_client(
 
     let mut builder = Client::builder(environment)
         .identity(String::clone(&cert), Secret::from(String::clone(&key)));
+    if let Some(name) = agent {
+        builder = builder.user_agent(name);
+    }
     if let Some(root) = &root {
-        builder = builder.root_certificate(String::clone(root));
+        builder = builder.trust_only_root_certificate(String::clone(root));
     }
     builder
         .build()

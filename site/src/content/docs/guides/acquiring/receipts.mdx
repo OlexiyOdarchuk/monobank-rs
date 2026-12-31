@@ -1,0 +1,86 @@
+---
+title: "Квитанції та фіскальні чеки в еквайрингу monobank на Rust"
+description: "Отримати квитанцію оплаченого рахунку monobank у PDF на Rust, попросити банк надіслати її покупцю на пошту й прочитати фіскальні чеки підключеного ПРРО."
+sidebar:
+  order: 10
+  label: "Квитанції й чеки"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** дати покупцю квитанцію оплаченого рахунку: файлом PDF, який ви зберігаєте чи
+показуєте, або листом від банку. З підключеним ПРРО також бачити фіскальні чеки, які він
+зробив.
+
+**Що потрібно:** токен магазину. Документація банку каже, що метод квитанції не працює з
+тестовим токеном, і клієнт у `Mode::Test` відхиляє `receipt` і `send_receipt` до
+надсилання (як їх усе ж перевірити, див.
+[Тестування](/rust/guides/acquiring/testing/#receipts)). `fiscal_checks` не відхиляється.
+
+Програма лежить у репозиторії як
+[`examples/acquiring_receipt.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_receipt.rs):
+
+```sh
+export MONO_ACQUIRING_TOKEN=...
+cargo run -p monobank --features acquiring --example acquiring_receipt -- pdf p2_9ZgpZVsl3 receipt.pdf
+cargo run -p monobank --features acquiring --example acquiring_receipt -- checks p2_9ZgpZVsl3
+```
+
+## 1. Квитанція в PDF
+
+`receipt` повертає PDF у base64 у полі `file`:
+
+<Example example="monobank/acquiring_receipt#pdf" />
+
+Приклад розкодовує його кількома власними рядками замість залежності:
+
+<Example example="monobank/acquiring_receipt#decode" />
+
+`Debug` для `Receipt` показує розмір PDF, а не сам PDF: там перелічено, що купив покупець.
+`receipt` лише читає, і після тимчасового збою його повторюють.
+
+## 2. Надішліть її покупцю
+
+Із токеном магазину це надсилає справжню квитанцію, тож `send` у прикладі працює лише з
+`MONO_ALLOW_RECEIPT_EMAIL`, рівною `yes-email-a-real-receipt`:
+
+```sh
+MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt \
+  cargo run -p monobank --features acquiring --example acquiring_receipt -- send p2_9ZgpZVsl3 buyer@example.com
+```
+
+<Example example="monobank/acquiring_receipt#send" />
+
+`send_receipt` є запитом `GET`, але SDK надсилає його один раз: якщо банк лист відправив, а
+відповідь загубилася, повтор надіслав би покупцю ще один. Адреса йде в рядку запиту,
+якого SDK ніколи не пише в журнали чи помилки. Порожню адресу відхилено до надсилання.
+Адреси для фіскального чека ПРРО натомість ідуть у дані замовлення
+(`MerchantPaymInfo::customer_email`, `customerEmails`).
+
+## 3. Фіскальні чеки
+
+З ПРРО, підключеним у вебкабінеті, дані замовлення (`merchantPaymInfo`) обов'язкові в
+кожному рахунку, і каса робить чек на продаж та по одному на кожне повернення:
+
+<Example example="monobank/acquiring_receipt#checks" />
+
+- `kind`: `sale` чи `return`. `status`: `new`, `process`, `done` або `failed` (тоді
+  `status_description` каже чому).
+- `tax_url`: посилання на чек у податковій; `file`, якщо є: чек у PDF у base64.
+- `fiscalization_source`: сервіс ПРРО, що його зробив: `checkbox`, `monopay` чи
+  `vchasnokasa`.
+- Для розщепленого рахунку список містить чеки кожного отримувача з підключеним ПРРО в
+  порядку створення; `split_receiver_id` називає отримувача.
+
+## Що може піти не так
+
+- `Error::InvalidRequest` на `receipt` чи `send_receipt`: клієнт у тестовому режимі.
+- `Error::Api` із 404 `NOT_FOUND`: такого рахунку нема.
+
+## Посилання
+
+- Rustdoc: [`Client::receipt`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.receipt),
+  [`Client::send_receipt`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.send_receipt),
+  [`Client::fiscal_checks`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.fiscal_checks).
+- Банк: [invoice/receipt](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--receipt),
+  [фіскальні чеки](https://monobank.ua/api-docs/acquiring/extras/prro/get--api--merchant--invoice--fiscal-checks).

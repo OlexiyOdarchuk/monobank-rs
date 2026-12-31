@@ -1,8 +1,10 @@
 //! The company's secp256k1 key: loading it, its id, its public half.
 
-use std::fmt;
+use core::fmt;
+#[cfg(feature = "std")]
 use std::path::Path;
 
+use crate::prelude::*;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use k256::ecdsa::signature::Signer as _;
@@ -34,7 +36,9 @@ monobank_core::id_type! {
 /// writes it (SEC1, `-----BEGIN EC PRIVATE KEY-----`), or in PKCS#8 (`-----BEGIN
 /// PRIVATE KEY-----`, what `openssl genpkey` and `openssl pkcs8 -topk8 -nocrypt`
 /// write; also version 1 without the outer public key, as Python `ecdsa` writes it). A
-/// public key stored in the hybrid form is refused ([`KeyError::HybridPublicKey`]).
+/// public key stored in the hybrid form is refused ([`KeyError::HybridPublicKey`]), as
+/// are explicit curve parameters ([`KeyError::ExplicitParameters`]). Spaces at the ends
+/// of lines are ignored.
 /// Other PEM blocks in the same text (such as `EC PARAMETERS`) are skipped. The
 /// key is checked: it must be on secp256k1, its scalar must be valid (not 0, below the
 /// group order), and a public key stored with it must be its own.
@@ -98,12 +102,18 @@ impl CorporateKey {
             // A legacy OpenSSL key encrypted with a password.
             return Err(KeyError::Encrypted);
         }
-        let der = decode_pem(block).map_err(|_| KeyError::Malformed)?;
+        let der = decode_pem(&without_trailing_spaces(block)).map_err(|_| KeyError::Malformed)?;
         let secret = if label == SEC1_LABEL {
-            from_sec1(&der)?
+            from_sec1(&der)
         } else {
-            from_pkcs8(&der)?
+            from_pkcs8(&der)
         };
+        let secret = secret.map_err(|error| match error {
+            KeyError::Malformed | KeyError::WrongCurve if has_explicit_curve(&der) => {
+                KeyError::ExplicitParameters
+            }
+            error => error,
+        })?;
         Self::from_secret(&secret)
     }
 
@@ -113,6 +123,7 @@ impl CorporateKey {
     ///
     /// [`KeyError::Io`] if the file cannot be read; otherwise as
     /// [`from_pem`](Self::from_pem).
+    #[cfg(feature = "std")]
     pub fn from_pem_file(path: impl AsRef<Path>) -> Result<Self, KeyError> {
         let text = Zeroizing::new(std::fs::read_to_string(path).map_err(KeyError::Io)?);
         Self::from_pem(&text)
@@ -167,7 +178,7 @@ impl CorporateKey {
         // RFC 7468: lines of 64 characters. Base64 is ASCII, so the byte chunks are
         // whole characters.
         for line in encoded.as_bytes().chunks(64) {
-            pem.push_str(std::str::from_utf8(line).unwrap_or_default());
+            pem.push_str(core::str::from_utf8(line).unwrap_or_default());
             pem.push('\n');
         }
         pem.push_str("-----END PUBLIC KEY-----\n");
@@ -198,6 +209,28 @@ impl CorporateKey {
         let signature: Signature = self.signing.sign(message);
         STANDARD.encode(signature.to_der().as_bytes())
     }
+}
+
+/// `block` without the spaces that end its lines, which the PEM decoder refuses. The
+/// copy of the key is sized first, so none is left behind by a reallocation, and it is
+/// cleared when dropped.
+fn without_trailing_spaces(block: &str) -> Zeroizing<String> {
+    let mut clean = Zeroizing::new(String::with_capacity(block.len()));
+    for line in block.lines().map(str::trim_end) {
+        if !clean.is_empty() {
+            clean.push('\n');
+        }
+        clean.push_str(line);
+    }
+    clean
+}
+
+/// Whether a key spells its curve out instead of naming it: only explicit parameters
+/// carry the field type `prime-field` (1.2.840.10045.1.1). `sec1` does not read them.
+fn has_explicit_curve(der: &[u8]) -> bool {
+    const PRIME_FIELD: [u8; 9] = [0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x01, 0x01];
+    der.windows(PRIME_FIELD.len())
+        .any(|part| part == PRIME_FIELD)
 }
 
 /// The bytes of one PEM block, its base64 wrapped at any width: RFC 7468's 64, the 76 of
@@ -376,9 +409,20 @@ pub enum KeyError {
     /// The key is not on secp256k1 (a P-256 key, or not an EC key at all).
     #[error("the private key is not a secp256k1 key")]
     WrongCurve,
-    /// The private scalar is 0, not below the group order, or of a wrong length.
-    #[error("the private key's value is not a valid secp256k1 scalar")]
+    /// The private scalar is 0, not below the group order, or not of 24 to 32 bytes (a
+    /// leading zero can make it 33). openssl reads the last and writes the usual 32
+    /// bytes back.
+    #[error(
+        "the private key's value is not a valid secp256k1 scalar; if openssl reads the \
+         file, re-export it (`openssl ec -in key.pem -out fixed.pem`)"
+    )]
     InvalidScalar,
+    /// The key spells out its curve (`-param_enc explicit`) instead of naming it.
+    #[error(
+        "the key has explicit curve parameters; convert it to the named curve \
+         (`openssl ec -in key.pem -param_enc named_curve -out named.pem`)"
+    )]
+    ExplicitParameters,
     /// The public key stored with the private key is not its own.
     #[error("the public key stored with the private key does not belong to it")]
     PublicKeyMismatch,
@@ -392,6 +436,7 @@ pub enum KeyError {
     )]
     HybridPublicKey,
     /// The key file could not be read.
+    #[cfg(feature = "std")]
     #[error("the key file could not be read")]
     Io(#[source] std::io::Error),
 }
@@ -512,6 +557,76 @@ DAtb5+k6KI86J84OSUtsAX1u0fntt/PBDg==
         let own = CorporateKey::from_pem(SEC1).unwrap().public_point();
         let v2 = CorporateKey::from_pem(&pkcs8_v2_with(&own)).unwrap();
         assert_eq!(v2.key_id().as_str(), GO_KEY_ID);
+    }
+
+    /// The test key with spaces and line breaks around it and after its lines, as a
+    /// copy through an environment variable or an editor leaves them.
+    #[test]
+    fn trailing_spaces_and_line_breaks_around_a_pem_are_accepted() {
+        for pem in [SEC1, PKCS8] {
+            let spaced = pem.replace('\n', "  \t\n");
+            for text in [
+                format!("\n\n  \n{pem}\n \n\n"),
+                spaced.clone(),
+                spaced.replace('\n', "\r\n"),
+                pem.trim_end().to_owned() + "   ",
+            ] {
+                let key = CorporateKey::from_pem(&text).unwrap_or_else(|e| panic!("{e}: {text:?}"));
+                assert_eq!(key.key_id().as_str(), GO_KEY_ID);
+            }
+        }
+    }
+
+    /// `openssl ecparam -name secp256k1 -genkey -noout -param_enc explicit`, a key made
+    /// for this test.
+    const EXPLICIT_SEC1: &str = "-----BEGIN EC PRIVATE KEY-----
+MIIBUQIBAQQgiguO83sJBJLX6Td34KYbZr2+G/GGhoyPB9BWFdjxSmCggeMwgeAC
+AQEwLAYHKoZIzj0BAQIhAP////////////////////////////////////7///wv
+MEQEIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABCAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAABwRBBHm+Zn753LusVaBilc6HCwcCm/zbLc4o
+2VnygVsW+BeYSDradyajxGVdpPv8DhEIqP0XtEimhVQZnEfQj/sQ1LgCIQD/////
+///////////////+uq7c5q9IoDu/0l6M0DZBQQIBAaFEA0IABJLXw4jQ2UiYG7QA
+F58yFawXWoyXly16gEl5dFjOH1ixRDJKo4tz0tuxOFtfw+4UEqlAormlgo7L9XS0
+zLMVPt4=
+-----END EC PRIVATE KEY-----
+";
+
+    /// The same key, `openssl pkcs8 -topk8 -nocrypt`.
+    const EXPLICIT_PKCS8: &str = "-----BEGIN PRIVATE KEY-----
+MIIBYQIBADCB7AYHKoZIzj0CATCB4AIBATAsBgcqhkjOPQEBAiEA////////////
+/////////////////////////v///C8wRAQgAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAEIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHBEEE
+eb5mfvncu6xVoGKVzocLBwKb/NstzijZWfKBWxb4F5hIOtp3JqPEZV2k+/wOEQio
+/Re0SKaFVBmcR9CP+xDUuAIhAP////////////////////66rtzmr0igO7/SXozQ
+NkFBAgEBBG0wawIBAQQgiguO83sJBJLX6Td34KYbZr2+G/GGhoyPB9BWFdjxSmCh
+RANCAASS18OI0NlImBu0ABefMhWsF1qMl5cteoBJeXRYzh9YsUQySqOLc9LbsThb
+X8PuFBKpQKK5pYKOy/V0tMyzFT7e
+-----END PRIVATE KEY-----
+";
+
+    #[test]
+    fn explicit_curve_parameters_are_refused_with_the_conversion() {
+        for pem in [EXPLICIT_SEC1, EXPLICIT_PKCS8] {
+            let error = CorporateKey::from_pem(pem).unwrap_err();
+            assert!(matches!(error, KeyError::ExplicitParameters), "{error:?}");
+            assert!(
+                error.to_string().contains("-param_enc named_curve"),
+                "{error}"
+            );
+        }
+    }
+
+    /// A scalar of 33 bytes (a leading zero) is not read; openssl reads it and writes
+    /// 32 bytes back.
+    #[test]
+    fn a_scalar_of_a_wrong_length_is_refused_with_the_conversion() {
+        let mut long = [7; 33];
+        long[0] = 0;
+        for scalar in [&long[..], &[7; 23]] {
+            let error = CorporateKey::from_pem(&sec1_of(scalar, None)).unwrap_err();
+            assert!(matches!(error, KeyError::InvalidScalar), "{error:?}");
+            assert!(error.to_string().contains("openssl ec -in"), "{error}");
+        }
     }
 
     #[test]
@@ -668,6 +783,7 @@ MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgtGZOPGv4JCXHvfyd5uwDagXX3MNh1qHYNRD8
     }
 
     #[test]
+    #[cfg(feature = "std")]
     fn a_missing_file_is_an_io_error() {
         let err = CorporateKey::from_pem_file("/nonexistent/monobank/key.pem").unwrap_err();
         assert!(matches!(err, KeyError::Io(_)));

@@ -23,7 +23,7 @@ use monobank_personal::webhook::{
     Claim, ClaimToken, Deduper, Delivery, MemoryDeduper, Receiver, SignatureError, WebhookError,
     WebhookEvent,
 };
-use monobank_personal::{BoxFuture, Error, PublicClient, RetryPolicy};
+use monobank_personal::{BoxFuture, Error, IntervalLimiter, PublicClient, RetryPolicy};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -151,13 +151,14 @@ async fn a_signed_event_is_new_once_and_the_key_is_fetched_as_the_spec_says() {
     assert!(request.headers.get("x-token").is_none());
     assert!(request.body.is_empty());
 
-    // A second delivery while the first is still being processed: 503.
-    let error = receiver
-        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, WebhookError::InProgress), "{error:?}");
-    assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
+    // A second delivery while the first is still being processed waits for it.
+    let headers = signed(&key_one(), ID_ONE, BODY);
+    let second = receiver.receive(&headers, BODY.as_bytes());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), second)
+            .await
+            .is_err()
+    );
 
     // Processed: the bank's redelivery (after 60 s) of the same event is a duplicate.
     pending.confirm().await;
@@ -641,6 +642,55 @@ async fn a_slow_key_fetch_is_503_and_the_next_delivery_gets_its_result() {
     .expect("finished in time");
 }
 
+/// The limiter of the key client paces its other calls only. With it, a fetch repeated
+/// after a failure would wait out the interval, past the time the key cache gives a fetch.
+#[tokio::test]
+async fn the_key_is_fetched_past_the_rate_limiter_of_its_client() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bank/currency"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_one(), ID_ONE))
+        .mount(&server)
+        .await;
+    let client = PublicClient::builder()
+        .base_url(server.uri())
+        .retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))
+        .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
+        .build()
+        .unwrap();
+    // The limiter's slot of this minute is taken.
+    client.rates().await.unwrap();
+    let receiver = Receiver::builder()
+        .key_client(client.clone())
+        .build()
+        .unwrap();
+    // The first attempt gets 503, the repeat gets the key: within the delivery's wait.
+    let delivery = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap();
+    assert!(!delivery.is_duplicate());
+    assert_eq!(
+        sync_calls(&server).await,
+        3,
+        "the rates, then two key calls"
+    );
+    // The client itself keeps its limiter.
+    let rates = tokio::time::timeout(Duration::from_millis(200), client.rates()).await;
+    assert!(rates.is_err(), "{rates:?}");
+}
+
 #[tokio::test]
 async fn a_refresh_started_by_a_dropped_forged_request_does_not_break_genuine_deliveries() {
     // The bank rotates its key. A stranger posts a forged event naming a random key
@@ -732,10 +782,10 @@ async fn a_signed_body_the_sdk_cannot_parse_is_unparsed_and_an_unknown_type_is_k
         "not json".to_owned(),
         r#"{"type":"StatementItem","data":{}}"#.to_owned(),
         r#"{"data":{}}"#.to_owned(),
-        // A fractional amount, `mcc: null`, a field of another type.
+        // A fractional amount, `amount: null`, a needed field of another type.
         BODY.replace("-95000,\"operationAmount\"", "-95000.5,\"operationAmount\""),
-        BODY.replace("\"mcc\":7997", "\"mcc\":null"),
-        BODY.replace("\"hold\":false", "\"hold\":\"false\""),
+        BODY.replace("\"amount\":-95000", "\"amount\":null"),
+        BODY.replace("\"currencyCode\":980", "\"currencyCode\":true"),
     ] {
         let body = body.as_str();
         let delivery = receiver
@@ -792,7 +842,7 @@ async fn a_signed_body_the_sdk_cannot_parse_is_unparsed_and_an_unknown_type_is_k
 async fn an_unparsed_event_is_handled_once_answered_200_and_its_handler_error_is_500() {
     let server = bank(&key_one(), ID_ONE).await;
     let receiver = receiver(&server);
-    let body = BODY.replace("\"mcc\":7997", "\"mcc\":null");
+    let body = BODY.replace("\"amount\":-95000", "\"amount\":null");
     let body = body.as_str();
     let headers = signed(&key_one(), ID_ONE, body);
     let runs = AtomicUsize::new(0);
@@ -818,7 +868,7 @@ async fn an_unparsed_event_is_handled_once_answered_200_and_its_handler_error_is
                 assert_eq!(event.body(), body.as_bytes());
                 assert_eq!(
                     event.reason(),
-                    "data.statementItem.mcc: expected an integer, got null"
+                    "data.statementItem.amount: expected an integer, got null"
                 );
                 runs.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, std::convert::Infallible>(())
@@ -873,7 +923,7 @@ async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body()
     let now = jiff::Timestamp::now().as_second().to_string();
     let fresh = BODY
         .replace("1554466347", &now)
-        .replace("\"mcc\":7997", "\"mcc\":null");
+        .replace("\"amount\":-95000", "\"amount\":null");
     let receive = async |body: &str| {
         receiver
             .receive(&signed(&key_one(), ID_ONE, body), body.as_bytes())
@@ -936,7 +986,7 @@ async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body()
         .unwrap();
     assert_eq!(hooked.load(Ordering::SeqCst), 1);
     // Older than `max_event_age`, by the time in its body.
-    let old = BODY.replace("\"mcc\":7997", "\"mcc\":null");
+    let old = BODY.replace("\"amount\":-95000", "\"amount\":null");
     let delivery = receive(&old).await;
     assert!(
         matches!(&delivery, Delivery::Stale(WebhookEvent::Unparsed(_))),
@@ -1738,10 +1788,9 @@ mod router {
         assert_eq!(sync_calls(&server).await, 0);
     }
 
-    /// POSTs a body that claims 100 bytes and hangs up its sending side after a few, as a
-    /// connection that breaks while the bank sends; returns the answer's status.
-    async fn post_broken_off(url: &str) -> u16 {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    /// Leave the write side open to simulate a stalled sender, or close it early.
+    async fn post_partial(url: &str, disconnect: bool) -> u16 {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
         let (host, path) = url
             .strip_prefix("http://")
             .unwrap()
@@ -1753,16 +1802,16 @@ mod router {
              Content-Length: 100\r\nConnection: close\r\n\r\n{{\"type\""
         );
         stream.write_all(request.as_bytes()).await.unwrap();
-        stream.shutdown().await.unwrap();
-        let mut answer = Vec::new();
-        stream.read_to_end(&mut answer).await.unwrap();
-        let answer = String::from_utf8_lossy(&answer);
+        if disconnect {
+            stream.shutdown().await.unwrap();
+        }
+        let mut answer = String::new();
+        BufReader::new(stream).read_line(&mut answer).await.unwrap();
         answer.split(' ').nth(1).unwrap().parse().unwrap()
     }
 
-    /// A body that breaks off is 408, which the bank may retry, and is reported (#334),
-    /// as in the business receiver: the framework's own answer would be 400.
-    async fn a_body_that_breaks_off_is_408_and_reported(framework: Framework) {
+    /// A closed connection (#334) and a stalled body (#389) get the same refusal.
+    async fn body_timeout_and_disconnect_are_408_and_reported(framework: Framework) {
         let server = bank(&key_one(), ID_ONE).await;
         let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
         let hook = Arc::clone(&rejected);
@@ -1770,6 +1819,7 @@ mod router {
         let handler_runs = Arc::clone(&runs);
         let router = Receiver::builder()
             .key_client(key_client(&server))
+            .body_timeout(Duration::from_millis(100))
             .on_rejected(move |error| {
                 hook.lock()
                     .unwrap()
@@ -1782,9 +1832,15 @@ mod router {
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
         let url = serve(framework, router).await;
-        assert_eq!(post_broken_off(&url).await, 408);
+        assert_eq!(post_partial(&url, true).await, 408);
+        let stalled = post_partial(&url, false);
+        // Only against a hang: a loaded machine may take seconds over 100 ms.
+        let status = tokio::time::timeout(Duration::from_secs(30), stalled)
+            .await
+            .expect("the receiver must answer before the client closes");
+        assert_eq!(status, 408);
         assert_eq!(runs.load(Ordering::SeqCst), 0);
-        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408)]);
+        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408); 2]);
     }
 
     async fn the_router_answers_the_bank(framework: Framework) {
@@ -2175,7 +2231,7 @@ mod router {
         .expect("disconnect, confirmation and redelivery");
     }
 
-    async fn a_delivery_during_processing_is_503_and_the_next_one_a_duplicate(
+    async fn a_delivery_during_processing_gets_its_result_and_the_next_one_is_a_duplicate(
         framework: Framework,
     ) {
         let server = bank(&key_one(), ID_ONE).await;
@@ -2192,10 +2248,10 @@ mod router {
         tokio::time::timeout(Duration::from_secs(20), async {
             let first = tokio::spawn(deliver());
             gate.entered.notified().await;
-            let second = deliver().await.unwrap();
-            assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let second = tokio::spawn(deliver());
             gate.resume.notify_one();
             assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            assert_eq!(second.await.unwrap().unwrap().status(), StatusCode::OK);
             let third = deliver().await.unwrap();
             assert_eq!(third.status(), StatusCode::OK);
             assert_eq!(
@@ -2226,30 +2282,37 @@ mod router {
     async fn a_handler_that_panics_after_its_lease_does_not_free_the_next_claim() {
         use tower::ServiceExt as _;
 
-        // A's handler panics after its 1 s lease ran out; meanwhile B claimed the
-        // event. A's release (by its token) must leave B's claim: C, inside B's lease,
-        // gets 503 and does not run the handler a third time. The lease runs out when
+        // Two instances of a service over one store. A's handler, in the first, panics
+        // after its 1 s lease ran out; meanwhile B claimed the event in the second. A's
+        // release (by its token) must leave B's claim: C, in the first and inside B's
+        // lease, gets 503 and does not run the handler a third time. The lease runs out when
         // the test moves tokio's paused clock, and the handlers move on the test's
         // signals, so nothing depends on the speed of the machine.
         let server = bank(&key_one(), ID_ONE).await;
         let started = Arc::new(AtomicUsize::new(0));
         let steps = Arc::new(Steps::default());
-        let receiver = Receiver::builder()
-            .key_client(key_client(&server))
-            .dedup_lease(Duration::from_secs(1))
-            .build()
-            .unwrap();
-        // Fetch the key with another event first, on the real clock: the rest then
-        // needs no I/O, and the requests go to the router in process.
-        let warm = body_with("tx-warm", -1);
-        let _ = receiver
-            .receive(&signed(&key_one(), ID_ONE, &warm), warm.as_bytes())
-            .await
-            .unwrap();
+        let store = Arc::new(MemoryDeduper::new());
+        let mut receivers = Vec::new();
+        for warm in ["tx-warm-1", "tx-warm-2"] {
+            let receiver = Receiver::builder()
+                .key_client(key_client(&server))
+                .deduper(Arc::clone(&store))
+                .dedup_lease(Duration::from_secs(1))
+                .build()
+                .unwrap();
+            // Fetch the key with another event first, on the real clock: the rest then
+            // needs no I/O, and the requests go to the router in process.
+            let warm = body_with(warm, -1);
+            let _ = receiver
+                .receive(&signed(&key_one(), ID_ONE, &warm), warm.as_bytes())
+                .await
+                .unwrap();
+            receivers.push(receiver);
+        }
         tokio::time::pause();
 
         let (runs, signals) = (Arc::clone(&started), Arc::clone(&steps));
-        let router = receiver.into_router(move |_event: WebhookEvent| {
+        let handler = move |_event: WebhookEvent| {
             let run = runs.fetch_add(1, Ordering::SeqCst);
             let steps = Arc::clone(&signals);
             async move {
@@ -2265,34 +2328,38 @@ mod router {
                 steps.b_go.notified().await;
                 Ok::<_, std::convert::Infallible>(())
             }
-        });
-        let deliver = || {
+        };
+        let routers: Vec<_> = receivers
+            .into_iter()
+            .map(|receiver| receiver.into_router(handler.clone()))
+            .collect();
+        let deliver = |instance: usize| {
             let mut request = http::Request::post("/")
                 .body(axum::body::Body::from(BODY))
                 .unwrap();
             *request.headers_mut() = signed(&key_one(), ID_ONE, BODY);
-            let router = router.clone();
+            let router = routers[instance].clone();
             async move { router.oneshot(request).await.unwrap().status() }
         };
 
         // The paused clock moves on its own only when every task waits, that is when
         // the test is stuck, so this ends a regression instead of hanging.
         tokio::time::timeout(Duration::from_secs(60), async {
-            let a = tokio::spawn(deliver());
+            let a = tokio::spawn(deliver(0));
             steps.a_started.notified().await;
             tokio::time::advance(Duration::from_secs(1)).await;
-            let b = tokio::spawn(deliver());
+            let b = tokio::spawn(deliver(1));
             steps.b_started.notified().await;
             steps.a_go.notify_one();
             assert_eq!(a.await.unwrap(), StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(
-                deliver().await,
+                deliver(0).await,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "B still holds it"
             );
             steps.b_go.notify_one();
             assert_eq!(b.await.unwrap(), StatusCode::OK);
-            assert_eq!(deliver().await, StatusCode::OK, "a duplicate");
+            assert_eq!(deliver(0).await, StatusCode::OK, "a duplicate");
             assert_eq!(started.load(Ordering::SeqCst), 2);
         })
         .await
@@ -2386,10 +2453,10 @@ mod router {
         a_panicking_on_rejected_hook_runs_once_and_keeps_the_answer,
         a_panicking_hook_on_a_body_over_the_limit_keeps_the_413,
         a_chunked_body_over_the_limit_is_413_and_reported,
-        a_body_that_breaks_off_is_408_and_reported,
+        body_timeout_and_disconnect_are_408_and_reported,
         a_deduper_that_fails_answers_503_and_is_reported,
         a_bank_that_hangs_up_does_not_lose_the_event,
-        a_delivery_during_processing_is_503_and_the_next_one_a_duplicate,
+        a_delivery_during_processing_gets_its_result_and_the_next_one_is_a_duplicate,
         a_panicking_handler_answers_500_and_the_redelivery_runs_it_again,
         a_handler_that_panics_before_returning_its_future_is_released,
     );

@@ -56,6 +56,9 @@ already gave you. For one page with your own filters there is `Client::statement
   spend calls on empty months. If the computer's clock is behind by more than an hour,
   newer operations are left out without an error. A `from` more than an hour in the future
   is `Error::InvalidRequest`, and nothing is sent.
+- To go on later, start the next stream at `to`, or at the time just before the first poll
+  if that is earlier or `to` is `None`; not at the second after it, as an operation may
+  still come in that second. Skip the operations you already have. If your clock may be ahead of the bank's, start a little earlier: you skip the rows you already have anyway.
 - An error is the stream's last item; the rows before it are correct.
 - `Error::PageOverflow`: 500 or more operations in one second cannot be told apart by time.
   The stream reads the rest of the period, then ends with this error; `at` names the

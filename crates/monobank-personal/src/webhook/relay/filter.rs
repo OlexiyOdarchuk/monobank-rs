@@ -408,7 +408,8 @@ impl Filter {
     ///
     /// let unknown = Filter::from_json(br#"{"unknown_key": "credit"}"#).unwrap_err();
     /// assert_eq!(unknown.code(), "BAD_FILTER");
-    /// // The name cut to 64 characters, then escaped as a JSON string.
+    /// // The name cut to 64 characters, then escaped as a JSON string, with invisible and
+    /// // direction marks written as `\uXXXX` too.
     /// assert_eq!(unknown.to_string(), r#"unknown field "unknown_key""#);
     /// # Ok::<(), monobank_personal::webhook::relay::FilterError>(())
     /// ```
@@ -495,22 +496,10 @@ impl Filter {
     }
 
     /// The rules of the protocol that code can break through the builders: ranges, and
-    /// lists with no values.
+    /// lists with no values. Of more than one broken, the field first in the protocol's
+    /// table is named, as go-monobank-sdk does.
     pub(crate) fn check(&self) -> Result<(), FilterError> {
-        let empty = [
-            ("accounts", self.accounts.as_ref().map(Vec::len)),
-            ("currencyCodes", self.currency_codes.as_ref().map(Vec::len)),
-            ("mcc", self.mcc.as_ref().map(Vec::len)),
-            ("categories", self.categories.as_ref().map(Vec::len)),
-        ]
-        .into_iter()
-        .find(|(_, len)| *len == Some(0));
-        if let Some((name, _)) = empty {
-            return Err(FilterError::field(
-                name,
-                "a list of at least one value (leave the field out to match all)",
-            ));
-        }
+        has_values("accounts", self.accounts.as_deref())?;
         for (name, amount) in [
             ("minAmount", self.min_amount),
             ("maxAmount", self.max_amount),
@@ -523,9 +512,10 @@ impl Filter {
             && min > max
         {
             return Err(FilterError::new(
-                "the filter field `minAmount` is above `maxAmount`",
+                "the field \"minAmount\" is above \"maxAmount\"",
             ));
         }
+        has_values("currencyCodes", self.currency_codes.as_deref())?;
         if let Some(codes) = &self.currency_codes
             && codes.iter().any(|&code| code > MAX_CURRENCY_CODE)
         {
@@ -534,19 +524,32 @@ impl Filter {
                 "a list of integers from 0 to 999",
             ));
         }
+        has_values("mcc", self.mcc.as_deref())?;
         for entry in self.mcc.iter().flatten() {
             let (from, to) = entry.bounds();
-            if to > MAX_MCC {
+            if from > MAX_MCC || to > MAX_MCC {
                 return Err(FilterError::field("mcc", MCC_EXPECTED));
             }
             if from > to {
                 return Err(FilterError::new(
-                    "the filter field `mcc` has a range whose first code is above its last",
+                    "the field \"mcc\" has a range whose first code is above its last",
                 ));
             }
         }
-        Ok(())
+        has_values("categories", self.categories.as_deref())
     }
+}
+
+/// Refuses a list set to no values: it would match nothing, and is mostly a mistake.
+fn has_values<T>(name: &str, list: Option<&[T]>) -> Result<(), FilterError> {
+    if list.is_some_and(<[T]>::is_empty) {
+        return Err(FilterError {
+            message: Cow::Owned(format!(
+                "the field \"{name}\" must have at least one value (leave it out to match all)"
+            )),
+        });
+    }
+    Ok(())
 }
 
 const MCC_EXPECTED: &str = "a list of codes from 0 to 9999 and [from, to] ranges";
@@ -733,7 +736,7 @@ impl FilterError {
 
     fn field(name: &str, expected: &str) -> Self {
         Self {
-            message: Cow::Owned(format!("the filter field `{name}` must be {expected}")),
+            message: Cow::Owned(format!("the field \"{name}\" must be {expected}")),
         }
     }
 
@@ -751,29 +754,29 @@ impl FilterError {
 }
 
 /// The text of an unknown field, the same in filter and body errors and in
-/// go-monobank-sdk (#421, #498): `unknown field "<name>"`, the name cut to 64 characters,
+/// go-monobank-sdk (#421, #498, #500): `unknown field "<name>"`, the name cut to 64 characters,
 /// then escaped as a JSON string, so a quote, a backtick or a control character cannot
-/// make the text ambiguous. The name is the sender's own text: kept short.
+/// make the text ambiguous. The characters the bank's error text hides
+/// ([`monobank_core::is_hidden_char`]: controls, line and paragraph separators, invisible
+/// and direction marks, interlinear annotations) are written as `\uXXXX` with lowercase
+/// hex, a surrogate pair beyond the BMP, so none of them can change how the text reads
+/// and the name stays valid JSON. The name is the sender's own text: kept short.
 pub(crate) fn unknown_field_text(name: &str) -> String {
     use std::fmt::Write as _;
 
     let cut: String = name.chars().take(64).collect();
     // A `String` always serializes; the fallback is never used.
-    let quoted = serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".to_owned());
-    // serde_json escapes C0 controls only. U+2028 and U+2029, DEL and the C1 controls
-    // are escaped here as well, in the form `\u007f` to `\u009f`, as go-monobank-sdk
-    // does since its #498, so a log viewer or terminal that acts on them shows one plain
-    // line. All are valid JSON
-    // either way, so the text still reads back as the name.
-    let mut text = String::with_capacity(quoted.len() + 14);
+    let json = serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".to_owned());
+    // serde_json escapes only what JSON requires (below U+0020, `"`, `\`); the rest of
+    // the set is left raw, and its escapes hold no character of the set themselves.
+    let mut text = String::with_capacity("unknown field ".len() + json.len());
     text.push_str("unknown field ");
-    for c in quoted.chars() {
-        if c == '\u{7f}'
-            || ('\u{80}'..='\u{9f}').contains(&c)
-            || matches!(c, '\u{2028}' | '\u{2029}')
-        {
-            // Writing to a `String` cannot fail.
-            let _ = write!(text, "\\u{:04x}", u32::from(c));
+    for c in json.chars() {
+        if monobank_core::is_hidden_char(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                // Writing to a `String` cannot fail.
+                let _ = write!(text, "\\u{unit:04x}");
+            }
         } else {
             text.push(c);
         }

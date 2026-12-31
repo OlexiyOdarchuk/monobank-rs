@@ -13,7 +13,7 @@ use super::super::mailbox::{Cursor, MAX_WAIT, Mailboxes, NoTurn, Step};
 use super::super::raw::RawEvent;
 use super::super::registry::TargetId;
 use super::credentials::Credential;
-use super::keys::{KeyId, KeyStore};
+use super::keys::{KeyId, KeyMap, KeyStore};
 use super::{Answer, Api, Refusal};
 
 pub(super) const PATH_EVENTS: &str = "/relay/v1/events/next";
@@ -126,29 +126,40 @@ impl KeyStore {
 
     /// The keys with a mailbox that wants `raw`: held, not expired, their scope lets it
     /// through.
-    pub(super) fn pull_keys(&self, raw: &RawEvent<'_>) -> Vec<KeyId> {
-        let map = self.read();
-        let now = self.now();
+    pub(super) fn pull_keys(map: &KeyMap, raw: &RawEvent<'_>, now: i64) -> Vec<KeyId> {
         map.mailboxes
             .keys()
             .into_iter()
             .filter(|id| {
-                map.keys
-                    .get(id)
+                // Also while the key's revocation is being saved: no pull gets an event
+                // then, and a failed save finds every one in the mailbox.
+                map.held_or_revoking(id)
                     .is_some_and(|key| !key.expired(now) && key.meta.scope.matches_raw(raw))
             })
             .collect()
     }
 
-    /// The key's scope as it is now; `None` once it is revoked or expired.
-    fn live_scope(&self, id: &KeyId) -> Option<Filter> {
+    /// What a pull of the key may do now.
+    fn access(&self, id: &KeyId) -> Access {
         let now = self.now();
-        self.read()
-            .keys
-            .get(id)
-            .filter(|key| !key.expired(now))
-            .map(|key| key.meta.scope.clone())
+        let map = self.read();
+        match map.held_or_revoking(id) {
+            Some(key) if key.expired(now) => Access::Gone,
+            Some(_) if map.revoked.contains_key(id) => Access::Revoking,
+            Some(key) => Access::Live(key.meta.scope.clone()),
+            None => Access::Gone,
+        }
     }
+}
+
+/// What a pull of a key may do: see [`KeyStore::access`].
+enum Access {
+    /// Look into the mailbox, with the key's scope as it is now.
+    Live(Filter),
+    /// The key's revocation is being saved: go on waiting, without a look.
+    Revoking,
+    /// Revoked or expired.
+    Gone,
 }
 
 impl Api {
@@ -183,13 +194,32 @@ impl Api {
         };
         let deadline = started + Duration::from_secs(query.wait);
         let notify = turn.notify();
+        // Where the last look ended: nothing that came after it was seen.
+        let mut seen = None;
         loop {
             // Made before the look, so an event that comes after it wakes this pull.
             let woken = notify.notified();
             // Read before the mailbox is locked: a revocation locks the keys first, then
             // the mailboxes.
-            let Some(scope) = self.keys.live_scope(&id) else {
-                return Answer::Refused(key_gone());
+            let scope = match self.keys.access(&id) {
+                Access::Live(scope) => scope,
+                Access::Gone => return Answer::Refused(key_gone()),
+                Access::Revoking => {
+                    // A pull that had not looked yet is a new one: refused. One that
+                    // waits gets no event, and its cursor covers none that came since.
+                    let Some(cursor) = seen.take() else {
+                        return Answer::Refused(key_gone());
+                    };
+                    if mailboxes.is_stopped() {
+                        return Answer::Refused(shutting_down());
+                    }
+                    if Instant::now() >= deadline {
+                        return Answer::NoEvent(cursor);
+                    }
+                    seen = Some(cursor);
+                    let _ = tokio::time::timeout_at(deadline, woken).await;
+                    continue;
+                }
             };
             let step = turn.step(query.after.as_ref(), Instant::now(), |forward: &Forward| {
                 scope.matches_raw(&RawEvent::from_body(&forward.body))
@@ -214,6 +244,7 @@ impl Api {
                     if Instant::now() >= deadline {
                         return Answer::NoEvent(cursor.to_string());
                     }
+                    seen = Some(cursor.to_string());
                 }
             }
             // Either way the loop looks once more: at the deadline that look answers.

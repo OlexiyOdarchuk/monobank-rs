@@ -1,17 +1,37 @@
 //! The company's payment webhook: where the bank sends payment events, and how it
 //! gets a token to send them.
 //!
-//! For incoming events see [`crate::webhook::Receiver`].
+//! For incoming events see [`webhook::Receiver`].
+//!
+#![cfg_attr(
+    feature = "tokio",
+    doc = "[`webhook::Receiver`]: crate::webhook::Receiver"
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook::Receiver`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/webhook/struct.Receiver.html"
+    )
+)]
 
-use std::fmt;
+use core::fmt;
 
-use monobank_core::{ApiRequest, Error, Result, Secret};
+use monobank_core::{
+    ApiRequest, Error, InvalidRequest, Result, Secret, endpoints, ensure_url_as_written,
+};
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 use url::Url;
 
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
 use crate::client::Client;
+use crate::common::empty;
 use crate::common::{invalid, require_text};
+use crate::prelude::*;
 use crate::redact::UrlOrigin;
 
 const WEBHOOKS: &str = "/ext/v1/webhooks";
@@ -38,6 +58,18 @@ const WEBHOOKS: &str = "/ext/v1/webhooks";
 /// );
 /// # let _ = settings;
 /// ```
+#[cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`Client::save_webhook`]: crate::LinkClient::save_webhook"
+)]
+#[cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = concat!(
+        "[`Client::save_webhook`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/struct.Client.html#method.save_webhook"
+    )
+)]
 #[derive(Clone)]
 #[must_use]
 #[doc(alias = "WebhookRequest")]
@@ -88,17 +120,20 @@ impl WebhookSettings {
                 "the webhook signing secret must differ from the token secret",
             ));
         }
-        check_url(&self.token_url, "the webhook token URL is not a URL")?;
-        check_url(&self.hook_url, "the webhook URL is not a URL")
+        check_url(&self.token_url, "the webhook token URL")?;
+        check_url(&self.hook_url, "the webhook URL")
     }
 }
 
 /// The bank calls these URLs and takes HTTPS only; a loopback address would be the
 /// bank's own machine, so it gets no exception.
 fn check_url(text: &str, what: &'static str) -> Result<()> {
-    let url = Url::parse(text).map_err(|_| invalid(what))?;
+    // Before parsing, which would correct or drop parts of the text the bank is sent.
+    ensure_url_as_written(text, what)?;
+    let not_a_url = || Error::from(InvalidRequest::new(format!("{what} is not a URL")));
+    let url = Url::parse(text).map_err(|_| not_a_url())?;
     if !url.has_host() {
-        return Err(invalid(what));
+        return Err(not_a_url());
     }
     match url.scheme() {
         "https" => Ok(()),
@@ -120,7 +155,7 @@ impl fmt::Debug for WebhookSettings {
 }
 
 impl Serialize for WebhookSettings {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
         // `Secret` has no `Serialize` on purpose; this is the one place the secrets
         // leave the process, in the body to the bank.
         let mut s = serializer.serialize_struct("WebhookRequest", 5)?;
@@ -133,7 +168,13 @@ impl Serialize for WebhookSettings {
     }
 }
 
-impl Client {
+endpoints! {
+    /// The pure forms of the webhooks endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod webhooks_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// Creates or replaces the company's payment webhook.
     ///
     /// `POST /ext/v1/webhooks`.
@@ -150,8 +191,12 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the login or a secret
-    ///   is empty, the two secrets are equal, or a URL is not an `https://` URL;
-    ///   nothing was sent.
+    ///   is empty, the two secrets are equal, or a URL is not an `https://` URL or has a
+    ///   part the URL parser would correct or drop (a user name or password, a fragment,
+    ///   a backslash, a space, a line break or another control character, a `%` without two
+    ///   hex digits after it), or a host or path the parser would change (`127.1`, `..`,
+    ///   look-alike characters; write a host name with `ß` in its `xn--` form); nothing was
+    ///   sent.
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl): a URL is plain `http://`
     ///   (to any host: the bank calls it, not this machine); nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 with one of these
@@ -169,30 +214,32 @@ impl Client {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// use monobank_business::Secret;
-    /// use monobank_business::Client;
+    /// ```
     /// use monobank_business::webhooks::WebhookSettings;
+    /// use monobank_business::{Secret, calls};
     ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// // Read the secrets from your configuration, never from code.
+    /// # let (token_secret, signing_secret) = ("token-secret", "signing-secret");
     /// let settings = WebhookSettings::new(
     ///     "monobusiness-client-id",
-    ///     Secret::new(std::env::var("WEBHOOK_TOKEN_SECRET")?),
-    ///     Secret::new(std::env::var("WEBHOOK_SIGNING_SECRET")?),
+    ///     Secret::new(token_secret),
+    ///     Secret::new(signing_secret),
     ///     "https://api.company.example/webhooks/token",
     ///     "https://api.company.example/webhooks/payments",
     /// );
-    /// client.save_webhook(&settings).await?;
+    /// // The async client: `client.save_webhook(&settings).await?;`.
+    /// let call = calls::save_webhook(&settings)?;
+    /// assert_eq!(call.request().path_and_query()?, "/ext/v1/webhooks");
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/ext/v1/webhooks")]
     #[doc(alias = "save-webhook")]
-    pub async fn save_webhook(&self, settings: &WebhookSettings) -> Result<()> {
+    pub fn save_webhook(&self, settings: &WebhookSettings) -> () {
         settings.check()?;
         let request = ApiRequest::post(WEBHOOKS).json(settings)?;
-        self.send_empty(request).await
+        empty(request)
     }
 }
 
@@ -227,6 +274,64 @@ mod tests {
             settings("a", "b", "http://127.0.0.1:8080/token").check(),
             Err(Error::InsecureUrl(_))
         ));
+    }
+
+    #[test]
+    fn a_url_without_two_slashes_is_refused_unquoted() {
+        for url in [
+            "http:/s3cret/x",
+            "http:///s3cret/x",
+            "http:s3cret/x",
+            "https:/s3cret/v1",
+            "https:///s3cret/v1",
+            "https:s3cret/x",
+            "https:\\s3cret\\x",
+        ] {
+            let error = settings("a", "b", url).check().unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{url}: {error:?}"
+            );
+            assert!(!format!("{error} {error:?}").contains("s3cret"), "{url}");
+        }
+        for url in [
+            "HTTPS://Api.company.example/t",
+            "https://api.company.example:8443/t",
+            "https://[2001:db8::1]/t",
+        ] {
+            assert!(settings("a", "b", url).check().is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_url_the_parser_would_correct_is_refused_unquoted() {
+        for url in [
+            "https://ivan:pw@api.company.example/s3cret",
+            "https://api.company.example/s3cret#part",
+            "https://api.company.example\\s3cret",
+            " https://api.company.example/s3cret",
+            "https://api.company.example/s3cret ",
+            "https://api.company.example/s3 cret",
+            "https://api.company.example/s3\ncret",
+        ] {
+            for settings in [
+                settings("a", "b", url),
+                WebhookSettings::new(
+                    "client-id",
+                    Secret::new("a"),
+                    Secret::new("b"),
+                    "https://api.company.example/token",
+                    url,
+                ),
+            ] {
+                let error = settings.check().unwrap_err();
+                assert!(
+                    matches!(error, Error::InvalidRequest(_)),
+                    "{url:?}: {error:?}"
+                );
+                assert!(!format!("{error} {error:?}").contains("s3"), "{url:?}");
+            }
+        }
     }
 
     #[test]

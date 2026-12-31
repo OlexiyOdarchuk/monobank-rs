@@ -6,14 +6,17 @@
 //! crate would quietly turn `127.1` into `127.0.0.1`, or `%65xample.com` into
 //! `example.com`, where Go refuses both.
 
+use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use monobank_core::{Error, ensure_url_as_written};
 
 /// Why a URL cannot be a target. The text never quotes the URL, whose path is often a
 /// secret.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UrlRefusal {
     /// Not a URL of a form the relay reads: `400 BAD_REQUEST`.
-    Bad(&'static str),
+    Bad(Cow<'static, str>),
     /// A URL the relay may not send to: `422 TARGET_ADDRESS_FORBIDDEN`.
     Forbidden(&'static str),
 }
@@ -25,23 +28,33 @@ pub(crate) fn forbidden_addr(addr: IpAddr) -> bool {
     match addr {
         IpAddr::V4(v4) => forbidden_v4(v4),
         IpAddr::V6(v6) => {
+            if let Some(v4) = embedded_v4(v6) {
+                return forbidden_v4(v4);
+            }
             let bits = u128::from(v6);
-            if in_net(bits, NAT64, 96) {
-                // The low 32 bits are the IPv4 address; the cast keeps exactly them.
-                #[allow(clippy::cast_possible_truncation)]
-                return forbidden_v4(Ipv4Addr::from(bits as u32));
-            }
-            if in_net(bits, SIX_TO_FOUR, 16) {
-                // Bits 16..48 from the top are the IPv4 address.
-                #[allow(clippy::cast_possible_truncation)]
-                return forbidden_v4(Ipv4Addr::from((bits >> 80) as u32));
-            }
             !in_net(bits, GLOBAL_UNICAST, 3)
                 || FORBIDDEN_IN_GLOBAL
                     .iter()
                     .any(|&(net, len)| in_net(bits, net, len))
         }
     }
+}
+
+/// The IPv4 address in a NAT64 or 6to4 one.
+fn embedded_v4(addr: Ipv6Addr) -> Option<Ipv4Addr> {
+    let bits = u128::from(addr);
+    let v4 = if in_net(bits, NAT64, 96) {
+        // The low 32 bits.
+        bits
+    } else if in_net(bits, SIX_TO_FOUR, 16) {
+        // Bits 16..48 from the top.
+        bits >> 80
+    } else {
+        return None;
+    };
+    // The cast keeps exactly the 32 bits of the address.
+    #[allow(clippy::cast_possible_truncation)]
+    Some(Ipv4Addr::from(v4 as u32))
 }
 
 /// `relay/1`'s IPv4 ranges: the IANA special-purpose registry's "Globally Reachable =
@@ -100,19 +113,24 @@ pub(crate) fn forbidden_socket(addr: SocketAddr) -> bool {
 /// Checks a target URL sent over HTTP: an absolute `https` URL without user
 /// information or fragment, on port 443 or above 1024, whose host is a DNS name or an
 /// IP address in canonical form, and not the relay's own ingress. An IP literal must be
-/// globally reachable unless `allow_private`.
+/// globally reachable unless `allow_private`. Nothing in the URL may make a parser read
+/// another one than is written, such as `..` in its path: the relay sends to what its
+/// parser reads.
 pub(crate) fn check_target_url(
     raw: &str,
     ingress: &str,
     allow_private: bool,
 ) -> Result<(), UrlRefusal> {
-    const NOT_ABSOLUTE: UrlRefusal = UrlRefusal::Bad("it must be an absolute URL with a host");
+    const NOT_ABSOLUTE: UrlRefusal =
+        UrlRefusal::Bad(Cow::Borrowed("it must be an absolute URL with a host"));
     let url = GoUrl::parse(raw).ok_or(NOT_ABSOLUTE)?;
     if url.scheme.is_empty() || url.opaque || url.host.is_empty() {
         return Err(NOT_ABSOLUTE);
     }
     if raw.contains('#') {
-        return Err(UrlRefusal::Bad("it must not have a fragment"));
+        return Err(UrlRefusal::Bad(Cow::Borrowed(
+            "it must not have a fragment",
+        )));
     }
     if url.scheme != "https" {
         return Err(UrlRefusal::Forbidden("it must be https"));
@@ -128,7 +146,38 @@ pub(crate) fn check_target_url(
     {
         return Err(UrlRefusal::Forbidden("it is the relay's own ingress"));
     }
-    Ok(())
+    // Last, so that the ingress has one answer however it is spelled.
+    ensure_url_as_written(raw, "it").map_err(|error| {
+        UrlRefusal::Bad(match error {
+            Error::InvalidRequest(rule) => Cow::Owned(rule.message().to_owned()),
+            _ => Cow::Borrowed("it must be written as a parser reads it"),
+        })
+    })
+}
+
+/// Checks that the relay's own ingress URL has its host and port in the form a target
+/// added over HTTP must have, so that comparing the two as text finds the ingress. It may
+/// have what a target may not: a local address, any port, plain `http`. The caller has
+/// parsed the rest of the URL. The error is the rule, without the URL.
+pub(crate) fn check_ingress_url(raw: &str) -> Result<(), &'static str> {
+    const NOT_ABSOLUTE: &str = "it must be an absolute URL with a host";
+    let url = GoUrl::parse(raw).ok_or(NOT_ABSOLUTE)?;
+    if url.scheme.is_empty() || url.opaque || url.host.is_empty() {
+        return Err(NOT_ABSOLUTE);
+    }
+    if url.host.ends_with(b":") {
+        return Err("the port is empty");
+    }
+    let (_, port) = split_host_port(&url.host);
+    let number = std::str::from_utf8(port).ok().map(str::parse::<u16>);
+    if !port.is_empty() && (port.starts_with(b"0") || !matches!(number, Some(Ok(_)))) {
+        return Err("the port must be from 1 to 65535, without a leading zero");
+    }
+    match check_host(&url.host, true) {
+        Ok(()) => Ok(()),
+        Err(UrlRefusal::Forbidden(rule)) => Err(rule),
+        Err(UrlRefusal::Bad(_)) => Err("the host is not valid"),
+    }
 }
 
 fn check_port(host: &[u8]) -> Result<(), UrlRefusal> {
@@ -160,6 +209,13 @@ fn check_host(host: &[u8], allow_private: bool) -> Result<(), UrlRefusal> {
     const NOT_GLOBAL: UrlRefusal = UrlRefusal::Forbidden("the address is not globally reachable");
     if host.contains(&b'%') {
         return Err(UrlRefusal::Forbidden("the host must not be escaped"));
+    }
+    // Before the letter case is changed: some other letters have ASCII ones as their
+    // lower case, such as U+212A.
+    if !host.is_ascii() {
+        return Err(UrlRefusal::Forbidden(
+            "the host must be ASCII, a name in its xn-- form",
+        ));
     }
     let (name, _) = split_host_port(host);
     let name = name.to_ascii_lowercase();
@@ -324,12 +380,21 @@ impl<'a> GoUrl<'a> {
     /// What the relay's ingress is compared by: wider than [`same_url`], as servers take
     /// more than one spelling of a path for the same. The scheme and the query do not
     /// count, nor a trailing dot of the host, nor how the path is escaped, or slashes
-    /// and dots in it that change nothing.
+    /// and dots in it that change nothing. The host and the port have one spelling:
+    /// [`check_ingress_url`] and [`check_target_url`] refuse the others. An IPv6 address
+    /// with an IPv4 one in it (NAT64, 6to4, IPv4-mapped) is compared as that one.
     fn location(&self) -> Vec<u8> {
         let (name, port) = split_host_port(&self.host);
         let mut name = name.to_ascii_lowercase();
         if name.ends_with(b".") {
             name.pop();
+        }
+        let v4 = std::str::from_utf8(&name)
+            .ok()
+            .and_then(|name| name.parse::<Ipv6Addr>().ok())
+            .and_then(|v6| v6.to_ipv4_mapped().or_else(|| embedded_v4(v6)));
+        if let Some(v4) = v4 {
+            name = v4.to_string().into_bytes();
         }
         let port = if port == b"443" || port == b"80" {
             &[][..]
@@ -673,11 +738,11 @@ mod tests {
 
     use super::*;
 
-    fn bad(result: Result<(), UrlRefusal>) -> bool {
+    fn bad(result: &Result<(), UrlRefusal>) -> bool {
         matches!(result, Err(UrlRefusal::Bad(_)))
     }
 
-    fn forbidden(result: Result<(), UrlRefusal>) -> bool {
+    fn forbidden(result: &Result<(), UrlRefusal>) -> bool {
         matches!(result, Err(UrlRefusal::Forbidden(_)))
     }
 
@@ -863,7 +928,7 @@ mod tests {
         for addr in FORBIDDEN_IPV6 {
             let addr: Ipv6Addr = addr.parse().unwrap();
             let raw = format!("https://[{addr}]/hook");
-            assert!(forbidden(check_target_url(&raw, "", false)), "{raw}");
+            assert!(forbidden(&check_target_url(&raw, "", false)), "{raw}");
             assert_eq!(
                 check_target_url(&raw, "", true),
                 Ok(()),
@@ -906,6 +971,8 @@ mod tests {
             ("https://example.com:1024/hook", false, Some(false)),
             ("https://example.com:0443/hook", false, Some(false)),
             ("https://example.com:65536/hook", false, Some(false)),
+            ("https://example.com:0/hook", false, Some(false)),
+            ("https://example.com:08443/hook", false, Some(false)),
             ("https://example.com:/hook", false, Some(false)),
             ("https://0x7f.1/hook", false, Some(false)),
             ("https://2130706433/hook", false, Some(false)),
@@ -924,6 +991,9 @@ mod tests {
             ("https://[93.184.216.34]/hook", false, Some(true)),
             ("https://exa_mple.com/hook", false, Some(false)),
             ("https://bücher.example/hook", false, Some(false)),
+            // In lower case these two are ASCII: k and i.
+            ("https://e\u{212a}ample.com/x", false, Some(false)),
+            ("https://\u{130}ngress.example/x", false, Some(false)),
             ("https://%65xample.com/hook", false, Some(true)),
             ("https://-example.com/hook", false, Some(false)),
             ("https://example..com/hook", false, Some(false)),
@@ -956,13 +1026,84 @@ mod tests {
             let got = check_target_url(url, INGRESS, allow_private);
             match expected {
                 None => assert_eq!(got, Ok(()), "{url}"),
-                Some(true) => assert!(bad(got), "{url}: {got:?}"),
-                Some(false) => assert!(forbidden(got), "{url}: {got:?}"),
+                Some(true) => assert!(bad(&got), "{url}: {got:?}"),
+                Some(false) => assert!(forbidden(&got), "{url}: {got:?}"),
             }
-            if let Err(UrlRefusal::Bad(text) | UrlRefusal::Forbidden(text)) = got {
-                assert!(!text.contains("hook"), "the error never quotes the URL");
-            }
+            let text = match got {
+                Ok(()) => continue,
+                Err(UrlRefusal::Bad(text)) => text,
+                Err(UrlRefusal::Forbidden(text)) => text.into(),
+            };
+            assert!(!text.contains("hook"), "the error never quotes the URL");
         }
+    }
+
+    /// U+212A lowercases to `k` and U+0130 to `i` with a dot: the host is looked at as it
+    /// was sent, before its letter case is changed.
+    #[test]
+    fn a_host_of_other_letters_is_never_read_as_an_ascii_one() {
+        const TEXT: &str = "the host must be ASCII, a name in its xn-- form";
+        for raw in [
+            "https://\u{212a}yiv.example/hook",
+            "https://example.\u{212a}yiv/hook",
+            "https://\u{130}vano.example/hook",
+            "https://b\u{fc}cher.example/hook",
+            "https://ex\u{ff41}mple.com/hook",
+            "https://1\u{3002}1.1.1/hook",
+        ] {
+            assert!(
+                matches!(
+                    check_target_url(raw, "", true),
+                    Err(UrlRefusal::Forbidden(text)) if text == TEXT
+                ),
+                "{raw}"
+            );
+        }
+        // Nor taken for the same URL, or for the ingress.
+        assert!(!same_url(
+            "https://\u{212a}yiv.example/hook",
+            "https://kyiv.example/hook"
+        ));
+        assert_eq!(
+            check_target_url(
+                "https://kyiv.example/hook",
+                "https://\u{212a}yiv.example/other",
+                false
+            ),
+            Ok(())
+        );
+    }
+
+    /// `ensure_url_as_written`: nothing that a parser reads as another URL.
+    #[test]
+    fn a_target_url_is_sent_to_as_it_is_written() {
+        for raw in [
+            "https://example.com/a/../hook",
+            "https://example.com/./hook",
+            "https://example.com/a/%2e%2E/hook",
+            "https://example.com/a\\hook",
+            "https://example.com/ho\u{a0}ok",
+            "https://example.com/ho ok",
+            "https://example.com/hook?a=%zz",
+            "https://example.com/hook?a=\\",
+        ] {
+            let got = check_target_url(raw, "", true);
+            assert!(bad(&got), "{raw}: {got:?}");
+        }
+        for raw in [
+            "https://example.com/hook?a=../b",
+            "https://example.com/a//hook",
+            "https://example.com/%20%2F?x=%00",
+            "https://example.com/\u{433}\u{430}\u{43a}",
+        ] {
+            assert_eq!(check_target_url(raw, "", false), Ok(()), "{raw}");
+        }
+        // The ingress has one answer however it is spelled.
+        assert!(forbidden(&check_target_url(
+            "https://relay.example/x/../hook",
+            "https://relay.example/hook",
+            false
+        )));
     }
 
     #[test]
@@ -983,9 +1124,9 @@ mod tests {
             "https://relay.example/mono/x/../hook",
             "https://relay.example/mono/x/%2e%2E/hook",
         ] {
-            assert!(forbidden(check_target_url(raw, INGRESS, false)), "{raw}");
+            assert!(forbidden(&check_target_url(raw, INGRESS, false)), "{raw}");
             assert!(
-                forbidden(check_target_url(INGRESS, raw, false)),
+                forbidden(&check_target_url(INGRESS, raw, false)),
                 "ingress {raw}"
             );
         }
@@ -998,16 +1139,79 @@ mod tests {
         ] {
             assert_eq!(check_target_url(raw, INGRESS, false), Ok(()), "{raw}");
         }
-        assert!(forbidden(check_target_url(
+        assert!(forbidden(&check_target_url(
+            "https://XN--bcher-kva.example/hook",
+            "https://xn--bcher-kva.example/hook",
+            false
+        )));
+        assert!(forbidden(&check_target_url(
             "https://relay.example",
             "https://relay.example/",
             false
         )));
-        assert!(forbidden(check_target_url(
+        assert!(forbidden(&check_target_url(
             INGRESS,
             "http://relay.example:80/mono/hook",
             false
         )));
+    }
+
+    /// NAT64, 6to4 and IPv4-mapped: the same address in another form. The rows are those
+    /// of go-monobank-sdk's `TestCheckTargetURL_ingressInAnotherForm`.
+    #[test]
+    fn the_ingress_is_refused_in_another_form_of_its_address() {
+        // The host, and whether it may be a target where private ones are not allowed.
+        const SAME: &[(&str, bool)] = &[
+            ("93.184.216.34", true),
+            ("[64:ff9b::5db8:d822]", true), // RFC 6052, section 2.1
+            ("[2002:5db8:d822::]", true),   // RFC 3056, section 2
+            // The rest does not count, as for a forbidden address.
+            ("[2002:5db8:d822:1::1]", true),
+            ("[::ffff:93.184.216.34]", false), // RFC 4291, section 2.5.5.2
+        ];
+        const OTHER: &[&str] = &[
+            "93.184.216.35",
+            "[64:ff9b::5db8:d823]",
+            "[2002:5db8:d823::]",
+            "[::ffff:93.184.216.35]",
+            "[2606:4700::5db8:d822]",
+            "[64:ff9b:1::5db8:d822]",
+            "93-184-216-34.example",
+        ];
+        const OWN: Result<(), UrlRefusal> =
+            Err(UrlRefusal::Forbidden("it is the relay's own ingress"));
+        for (ingress, _) in SAME {
+            let hook = format!("https://{ingress}/mono/hook");
+            for (target, public) in SAME {
+                let check = |rest: &str, private| {
+                    check_target_url(&format!("https://{target}{rest}"), &hook, private)
+                };
+                assert_eq!(check("/mono/hook", true), OWN, "{target}, {ingress}");
+                assert_eq!(check("/other", true), Ok(()), "{target}, {ingress}");
+                assert_eq!(
+                    check(":8443/mono/hook", true),
+                    Ok(()),
+                    "{target}, {ingress}"
+                );
+                if *public {
+                    assert_eq!(check("/mono/hook", false), OWN, "{target}, {ingress}");
+                }
+                assert_eq!(check("/other", false).is_ok(), *public, "{target}");
+            }
+            for other in OTHER {
+                let other = format!("https://{other}/mono/hook");
+                assert_eq!(
+                    check_target_url(&other, &hook, true),
+                    Ok(()),
+                    "{other}, {hook}"
+                );
+                assert_eq!(
+                    check_target_url(&hook, &other, true),
+                    Ok(()),
+                    "{hook}, {other}"
+                );
+            }
+        }
     }
 
     #[test]

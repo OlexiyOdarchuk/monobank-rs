@@ -13,6 +13,8 @@
     "additionalPurpose",
     "additionalPurposeAllowed",
     "additional_params",
+    "addressOfBirth",
+    "addressOfRegistration",
     "agentFee",
     "agentFeePercent",
     "agreement",
@@ -45,6 +47,7 @@
     "barcode",
     "basketOrder",
     "batchStats",
+    "birthDay",
     "booked",
     "bookingDate",
     "c",
@@ -61,7 +64,6 @@
     "cards",
     "cashbackAmount",
     "cashbackType",
-    "categories",
     "category",
     "cause",
     "cavv",
@@ -118,7 +120,6 @@
     "currencyCode",
     "currencyCodeA",
     "currencyCodeB",
-    "currencyCodes",
     "currentPage",
     "customer",
     "customerEmails",
@@ -139,7 +140,6 @@
     "dest_mfo",
     "dest_name",
     "destination",
-    "direction",
     "discounts",
     "displayType",
     "document",
@@ -174,6 +174,7 @@
     "externalId",
     "externalPaymentId",
     "externalReference",
+    "fName",
     "failUrl",
     "failedEmployees",
     "failedInBatch",
@@ -195,9 +196,12 @@
     "fullName",
     "fully_paid",
     "gToken",
+    "gender",
     "goal",
     "googlePay",
     "granted",
+    "grantedAt",
+    "grants",
     "hasMore",
     "hash",
     "hashType",
@@ -240,6 +244,7 @@
     "keyId",
     "keyName",
     "keyValue",
+    "lName",
     "lastName",
     "last_name",
     "leClientID",
@@ -250,12 +255,12 @@
     "login",
     "logo",
     "longJarId",
+    "mName",
     "managedClients",
     "masked",
     "maskedCard",
     "maskedName",
     "maskedPan",
-    "maxAmount",
     "mcc",
     "merchantCategoryCode",
     "merchantId",
@@ -265,7 +270,6 @@
     "metadata",
     "middleName",
     "middle_name",
-    "minAmount",
     "mit",
     "mode",
     "modified",
@@ -275,6 +279,7 @@
     "nds",
     "next",
     "nextChargeDate",
+    "nextCursor",
     "number",
     "odb_contract_number",
     "oldName",
@@ -297,6 +302,8 @@
     "pagination",
     "pan",
     "passport",
+    "passportNumber",
+    "passportSeries",
     "payCode",
     "pay_parts",
     "payer",
@@ -317,6 +324,7 @@
     "permissionsPending",
     "permissionsWhitelist",
     "phone",
+    "phoneNumber",
     "point_id",
     "post",
     "product",
@@ -351,6 +359,7 @@
     "removeLogo",
     "renameRequest",
     "requestId",
+    "requestIdMask",
     "request_id",
     "requested",
     "residence_permit",
@@ -600,11 +609,26 @@
     },
     "GET /api/merchant/monopay/pubkey-list": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        405,
+        429,
+        500
+      ]
     },
     "GET /api/merchant/pos-transaction-cancel/status": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        405,
+        429,
+        500
+      ]
     },
     "GET /api/merchant/pubkey": {
       "client": "acquiring",
@@ -642,11 +666,26 @@
     },
     "GET /api/merchant/split-receiver/get-by-id": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        405,
+        429,
+        500
+      ]
     },
     "GET /api/merchant/split-receiver/list": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        405,
+        429,
+        500
+      ]
     },
     "GET /api/merchant/statement": {
       "client": "acquiring",
@@ -672,23 +711,61 @@
     },
     "GET /api/merchant/subscription/list": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        405,
+        429,
+        500
+      ]
     },
     "GET /api/merchant/subscription/payments": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        405,
+        429,
+        500
+      ]
     },
     "GET /api/merchant/subscription/status": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        405,
+        429,
+        500
+      ]
     },
     "GET /api/merchant/t2p/terminal/list": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        405,
+        429,
+        500
+      ]
     },
     "GET /api/merchant/t2p/terminal/payment/external/status": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        405,
+        500
+      ]
     },
     "GET /api/merchant/wallet": {
       "client": "acquiring",
@@ -707,6 +784,10 @@
         200,
         429
       ]
+    },
+    "GET /bank/jar/{longJarId}": {
+      "client": "personal",
+      "statuses": []
     },
     "GET /bank/sync": {
       "client": "personal",
@@ -880,6 +961,16 @@
         404
       ]
     },
+    "GET /personal/corp/grants": {
+      "client": "corporate",
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        429
+      ]
+    },
     "GET /personal/corp/settings": {
       "client": "corporate",
       "statuses": [
@@ -993,6 +1084,10 @@
         500
       ]
     },
+    "POST /api/handler": {
+      "client": "personal",
+      "statuses": []
+    },
     "POST /api/merchant/invoice/cancel": {
       "client": "acquiring",
       "statuses": [
@@ -1066,15 +1161,38 @@
     },
     "POST /api/merchant/monopay/pubkey-delete": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        405,
+        429,
+        500
+      ]
     },
     "POST /api/merchant/monopay/pubkey-import": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        405,
+        429,
+        500
+      ]
     },
     "POST /api/merchant/pos-transaction-cancel": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        405,
+        429,
+        500
+      ]
     },
     "POST /api/merchant/qr/reset-amount": {
       "client": "acquiring",
@@ -1090,15 +1208,39 @@
     },
     "POST /api/merchant/subscription/create": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        405,
+        429,
+        500
+      ]
     },
     "POST /api/merchant/subscription/edit": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        405,
+        429,
+        500
+      ]
     },
     "POST /api/merchant/subscription/remove": {
       "client": "acquiring",
-      "statuses": []
+      "statuses": [
+        200,
+        400,
+        403,
+        404,
+        405,
+        429,
+        500
+      ]
     },
     "POST /api/merchant/wallet/payment": {
       "client": "acquiring",

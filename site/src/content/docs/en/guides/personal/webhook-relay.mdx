@@ -93,15 +93,18 @@ target unchanged, and the relay cannot forge or change an event. It adds
 | Network error, timeout (5 s), `408`, `429`, `5xx` | Tried again 60 s after, then 600 s after that, then dropped for that target. |
 | Any other answer, including a redirect | Dropped for that target, not followed. |
 | More than 4 deliveries to one target at once | The rest wait; at most 1024 wait, then the oldest is dropped. |
-| Your handler fails | The bank delivers again and the handler runs again; the event is **not** sent to the targets a second time. |
+| Your handler fails | The event is released: if the bank delivers it again, the handler runs again; the event is **not** sent to the targets a second time. |
 | An event older than 24 h comes in (a replay) | Answered 200, not processed, not relayed (`max_event_age`). |
 | A request that fails the bank's signature | Never relayed. |
 | The bank delivers an event again after it was relayed | Not relayed again while the relay's record remembers it (`relay_record`; the in-memory one forgets on a restart). |
 | An event of an account that is not yours or listed | Processed by your handler, not relayed. |
 
 Proxies from the environment (`HTTP_PROXY`, `HTTPS_PROXY`) are never used. Dropped
-deliveries are logged with the host only, never the path, which is often the target's
-secret.
+deliveries are logged at `warn`. A delivery given up on, or pushed out of a full queue, is
+logged with the target's host. What is dropped because the target was removed or paused, or
+its key revoked or expired, is logged with the target's id and the number; what a changed
+filter or key scope no longer lets through, also with the reason. The path is never logged:
+it is often the target's secret.
 
 The queue is in memory. The record of relayed events protects against repeats; it does
 not guarantee delivery: if the process dies while an event is queued and the targets have
@@ -115,8 +118,9 @@ it lets the queue reach the targets.
 <Example example="monobank/webhook_relay#shutdown" />
 
 This is the one place the SDK runs work in the background: one task per target, on your
-tokio runtime. `shutdown` stops it: the receiver answers `503` from then on, so the bank
-delivers again later, and the queued deliveries get until the timeout.
+tokio runtime. `shutdown` stops it: the receiver answers `503` from then on, and the
+queued deliveries get until the timeout. The spec does not say whether the bank delivers an
+event again after a `503`.
 
 ## Register with a relay instead of the bank
 
@@ -165,10 +169,22 @@ host, with its key in `X-Token`, sets its webhook, reads it back from `client-in
 clears it with `""`. The account's token has one webhook, a key as many as its
 `max_targets`. Before a URL is taken, the relay sends it a `GET`, which must answer `200`
 within 5 seconds. The URL must be `https` on port 443 or above 1024, and the host must
-have only public addresses; the relay checks them again on every connection.
-`allow_private_targets` lets the account and the admin register private addresses. A
+have only public addresses; the relay checks them again on every connection. Write an
+international host name in its `xn--` form; spaces, backslashes and `..` segments in the
+path are not taken.
+`allow_private_targets` lets the account and the admin register private addresses. In the
+relay's own URL (`RelayApi::new`) the host and the port are written as for targets added
+over HTTP: no extra zeros, an international name in its `xn--` form; a local address, any
+port and `http` are allowed in it. A
 target that keeps failing for a day (`failure_ttl`) is removed. With `state_file`, the
-targets are kept across restarts.
+targets are kept across restarts. While a key's revocation or a target's removal is
+being written to that file, the events that come for its targets are queued but not sent:
+if the write fails, the change is undone and they are delivered, so a failed write loses
+nothing; once it succeeds, they are dropped with the target. When a target's URL is
+replaced, the old URL gets events until the new one is written. Pulls are affected only by
+a revocation: a new pull with the key is refused with `403` at once, and one already
+waiting gets no event during the write. It ends with `403` once the write succeeds, goes
+on as before if it fails, and ends with the usual `204` if its `wait` runs out first.
 
 When, after a restart, the options no longer allow a stored target, it stays in the file
 but is paused: listed with `paused: true` and logged once with its `id` and owner (never
@@ -196,8 +212,11 @@ key of its own.
 All credentials come in `X-Token`, as with the bank:
 
 - **a relay key** (`mrk_…`) for one program, limited by its scope. The relay keeps only
-  its SHA-256, in memory or in `state_file` (mode `0600`, written atomically);
-- **the admin secret**, for you: at least 32 characters, it manages keys without the bank
+  its SHA-256, in memory or in `state_file` (mode `0600`, written atomically). `expiresAt`
+  is at most `253402207200` (the end of the year 9999), and `maxTargets` cannot be made less
+  than the number of targets the key has: delete some first;
+- **the admin secret**, for you: at least 32 visible ASCII characters, with no space or
+  line break at either end, or `build()` refuses it; it manages keys without the bank
   token and keeps working when the bank is down;
 - **the account's own token**, with `account_token_check`: the relay asks the bank
   whose token it is, about new tokens at most once per 5 s, and remembers an accepted

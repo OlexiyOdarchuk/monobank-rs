@@ -2,7 +2,7 @@
 title: "monobank API rate limits and how to respect them"
 description: "The known monobank API rate limits, with sources and dates, and how to share one client and one limiter so your Rust program waits instead of getting 429."
 sidebar:
-  order: 2
+  order: 3
   label: "Rate limits"
 counterpart: solutions/rate-limits
 ---
@@ -11,11 +11,12 @@ import Example from '~/components/Example.astro';
 
 monobank's limits are tight and mostly per token. The SDK does not hide them: it gives you
 a limiter that makes calls wait their turn, and it documents for each call what is known
-about its limit. This is a client for statements in which each account has its own minute:
+about its limit. For programs without Tokio see [Blocking calls](/rust/en/solutions/blocking/).
+This is a client that makes one statement call a minute:
 
 <Example example="monobank/statements#client" />
 
-## Known limits
+## Known limits of the personal API
 
 | Call | Limit | Source |
 |---|---|---|
@@ -27,13 +28,26 @@ about its limit. This is a client for statements in which each account has its o
 | Too many calls from one address | The bank's edge (AWS) blocks the address for about a day with an HTML 403 | observed |
 | A webhook the bank sends you | You must answer `200` within 5 s; the bank tries again after 60 and 600 s, then turns the webhook off | spec of `POST /personal/webhook` |
 
-The other APIs get their limits in their own guides, as those are written. A limit
-that is not in this table is not known, not absent: do not read silence as permission.
+## Known limits of the other APIs
+
+| API | Limit | Source |
+|---|---|---|
+| Acquiring | Not published; too many calls get 429 with the code `TMR`. The status of a T2P payment (`GET /api/merchant/t2p/terminal/payment/external/status`): at most one call in 5 s per payment. The bank asks not to use the invoice status call as the main way to follow invoices; webhooks are | acquiring docs |
+| corp-api (business) | Per company: 5000 read requests and 100 write requests per hour (per bank support, 2026-12-24); the salary-registry recipients search is read-only. More calls get 429 with `X-Rate-Limit-Retry-After-Seconds`, which the SDK's retries honour | corp-api docs; bank support (2026-12-24) |
+| Corporate (providers) | The list of active grants: 10 requests a minute per key, invalid ones included. No limit documented for statements, only 429 for too many calls from one IP address | spec `v261113` |
+| Installment | Not published; 429 is among the answers of its calls | installment docs |
+| Open Banking | A consent's `frequencyPerDay` is your budget of account calls a day; the spec does not say how the bank enforces it | spec `2026.11.10` |
+
+A limit that is not in these tables is not known, not absent: do not read silence as
+permission. corp-api's header is a wait like `Retry-After`: the SDK waits it when it is at
+most `max_delay`, and otherwise returns the error with `retry_after()` set.
 
 ## One limiter for the client
 
 ```text
-call → [your code] → limiter waits its turn → request → (retry policy) → answer
+call → [your code] → limiter waits its turn → request → answer
+                       ↑                                  │
+                       └── the retry policy's pause ──────┘ temporary failure
 ```
 
 `IntervalLimiter` keeps a minimum interval between calls:
@@ -46,18 +60,35 @@ What the key is depends on the call, and each call documents it:
 
 | Call | Key |
 |---|---|
-| Statement | The account id, so each account has its own minute. To keep one statement call a minute per token, use `IntervalLimiter::new` |
+| Statement | One for all accounts (`/personal/statement`), as the bank counts statements per token |
 | Jar calls | The jar's id |
 | Accounts, setting the webhook, rates | None: the calls of the same client share one interval |
+| Corporate statement | One opaque key per access and account pair. Even for the default account (`"0"`), different accesses have independent limits in one `Client` |
+| Acquiring: a T2P payment's status | The payment's id, so `IntervalLimiter::per_key(Duration::from_secs(5))` keeps each payment to one call in 5 s |
+| Open Banking account calls | The consent id, so `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` paces each consent of 4 calls a day. Use `RetryPolicy::none()` beside it, or a repeat waits 6 hours |
+| Other calls of acquiring, corp-api, installment | None |
 
 How the limiter behaves:
 
-- **Asked once per call, not once per retry.** Retries are paced by the retry policy.
-- **Waiting calls go out in the order they asked.** A dropped call leaves its slot taken,
-  so the limit errs on the slow side.
-- **Memory stays bounded.** A key quiet for a whole interval is forgotten when the limiter
-  is next used; there is no background task.
-- **It never fails.** A limiter of your own can (`Error::RateLimiter`); then nothing is sent.
+- **Asked before every request, the SDK's own repeats included**, because the bank counts
+  them all. A repeat waits for its pause from the retry policy (or the bank's
+  `Retry-After`) and then for the limiter. The interval runs from the attempt before, so
+  the longer of the two decides; they do not add up.
+- **A repeated call takes longer**, up to (attempts − 1) × interval: with 60 s and the
+  default three attempts, two minutes. It is longer still if other calls are waiting for the same
+  limiter: a repeat goes after them. If the interval is long or a late answer
+  is of no use, turn the repeats off with `RetryPolicy::none()`.
+- **The bank's key for webhooks goes past it.** The personal and acquiring receivers fetch
+  the key with your client but without its limiter: after a failed fetch the repeat would
+  wait out the interval while deliveries get `503`. A receiver fetches the key at most once
+  in 30 seconds by default.
+- **Waiting calls go out in the order they asked.** A dropped call gives its place
+  up: the calls behind it move up, and the interval between the requests sent stays.
+- **Memory stays bounded.** Once an interval, when it is next used, the limiter forgets the keys
+  that have been quiet that long; there is no background task.
+- **It never fails.** A limiter of your own can: before the first request the call returns
+  `Error::RateLimiter` and nothing is sent; before a repeat it returns the failure that
+  caused the repeat, and the SDK writes a `warn` to the log.
 
 ## Share one client and one limiter
 
@@ -69,6 +100,8 @@ the **limiter**. So:
   allowance twice.
 - To share one limit between different clients (two parts of a program that
   use the same token), wrap the limiter in an `Arc` and give every builder a clone of it.
+- Do not share a `per_key` limiter between clients with **different** tokens: the key does
+  not depend on the token, so their statements would wait for each other.
 - A limiter lives in one process. If several processes or machines use one token, they
   need a limit they share. `RateLimiter` is a trait for that: implement it on top of Redis
   or a database, and return `Error::RateLimiter` when the store is down.

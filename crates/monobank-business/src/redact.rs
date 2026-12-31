@@ -1,7 +1,9 @@
 //! `Debug` output without personal data, card numbers or secrets.
 
-use std::fmt;
+use core::fmt;
 
+use crate::prelude::*;
+#[cfg(feature = "std")]
 use url::Url;
 
 /// Stands in for a value with personal data (a tax number, a payment purpose, a
@@ -24,7 +26,8 @@ pub(crate) struct Initial<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for Initial<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(first) = self.0.chars().next() {
+        let mut chars = self.0.chars();
+        if let (Some(first), Some(_)) = (chars.next(), chars.next()) {
             write!(f, "{first}")?;
         }
         f.write_str("***")
@@ -46,8 +49,8 @@ pub(crate) struct Ends<'a> {
 impl fmt::Debug for Ends<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const TAIL: usize = 4;
-        let count = self.value.chars().count();
-        if count <= self.head + TAIL {
+        let count = self.value.len();
+        if !self.value.is_ascii() || count <= self.head + TAIL + 2 {
             return f.write_str("***");
         }
         let head: String = self.value.chars().take(self.head).collect();
@@ -56,61 +59,77 @@ impl fmt::Debug for Ends<'_> {
     }
 }
 
-/// A card number for `Debug`: its last four digits (`***1111`), as a card mask is
-/// shown elsewhere in the SDK, or `***` for a value too short to be a card number.
-pub(crate) struct PanMask<'a>(pub(crate) &'a str);
-
-impl fmt::Debug for PanMask<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let pan = self.0;
-        // Fewer than 13 characters is no card number; its last four would be a third
-        // of it.
-        match pan.get(pan.len().saturating_sub(4)..) {
-            Some(tail) if pan.len() >= 13 && pan.is_ascii() => write!(f, "***{tail}"),
-            _ => f.write_str("***"),
-        }
-    }
-}
-
 /// A URL as its origin and `/***`: the path of a webhook URL may hold a secret. A
 /// scheme with no origin of its own (`myapp://`) shows only the scheme, as
 /// `myapp://***`.
+#[cfg(feature = "std")]
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
+#[cfg(feature = "std")]
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match Url::parse(self.0) {
-            // http(s), ws(s) and ftp: scheme, host and port.
-            Ok(url) if url.origin().is_tuple() => {
-                write!(f, "{}/***", url.origin().ascii_serialization())
+        // Parsing alone can turn a path into a host (https:///x) or lift a nested
+        // origin out of a blob URL. Require the authority in the original text.
+        if let Ok(url) = Url::parse(self.0)
+            && let Some((scheme, rest)) = self.0.split_once("://")
+            && scheme.eq_ignore_ascii_case(url.scheme())
+            && !rest.is_empty()
+            && !rest.starts_with(['/', '\\', '\t', '\r', '\n'])
+        {
+            let origin = url.origin();
+            if origin.is_tuple() {
+                return write!(f, "{}/***", origin.ascii_serialization());
             }
-            // An app's own scheme (`myapp://`) has an opaque origin (`null`), and its
-            // "host" or path can carry anything: the scheme only. Without `//` after
-            // the colon the "scheme" may be a user name of a mistyped URL
-            // (`ivan:secret@host`), so nothing is shown.
-            Ok(url) if has_authority(self.0, url.scheme()) => {
-                write!(f, "{}://***", url.scheme())
-            }
-            _ if self.0.is_empty() => f.write_str("\"\""),
-            _ => f.write_str("***"),
+            // An app URL can carry personal data even in its host.
+            return write!(f, "{}://***", url.scheme());
+        }
+        if self.0.is_empty() {
+            f.write_str("\"\"")
+        } else {
+            f.write_str("***")
         }
     }
-}
-
-/// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
-/// does not change its length.
-fn has_authority(text: &str, scheme: &str) -> bool {
-    text.get(scheme.len()..)
-        .is_some_and(|rest| rest.starts_with("://"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn initials_hide_single_characters() {
+        for (name, shown) in [("", "***"), ("A", "***"), ("Ї", "***"), ("Їж", "Ї***")] {
+            assert_eq!(format!("{:?}", Initial(name)), shown);
+        }
+    }
+
+    #[test]
+    fn iban_mask_boundaries() {
+        for (iban, shown) in [
+            ("UA12345", "Iban(***)"),
+            ("UA123456", "Iban(***)"),
+            ("UA1234567", "Iban(UA***4567)"),
+            ("UA123Ї4567", "Iban(***)"),
+        ] {
+            assert_eq!(format!("{:?}", crate::Iban::new(iban)), shown);
+        }
+    }
+
+    #[test]
+    fn card_mask_boundaries() {
+        for (card, shown) in [
+            ("12345", "MaskedPan(***)"),
+            ("123456", "MaskedPan(***)"),
+            ("1234567", "MaskedPan(***)"),
+            ("12Ї34567", "MaskedPan(***)"),
+        ] {
+            assert_eq!(format!("{:?}", crate::MaskedPan::new(card)), shown);
+        }
+    }
+
     /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
     /// an app URL with `//`, nothing of anything else.
     #[test]
+    #[cfg(feature = "std")]
     fn url_origin_cases() {
         for (url, shown) in [
             (
@@ -121,7 +140,14 @@ mod tests {
             ("", "\"\""),
             ("not a url", "***"),
             ("mailto:ivan@e.example", "***"),
-            ("myapp://x", "myapp://***"),
+            ("myapp://shop/x", "myapp://***"),
+            ("HTTPS://Shop.Example:443/x", "https://shop.example/***"),
+            ("https:x", "***"),
+            ("https:/x/y", "***"),
+            ("https:///x/y", "***"),
+            ("http:///x", "***"),
+            ("blob:https://h/x", "***"),
+            ("file:///etc/passwd", "***"),
             ("MyApp://pay/1042?code=77", "myapp://***"),
             ("myapp:done", "***"),
             // A mistyped URL: its "scheme" is a user name.
@@ -145,8 +171,12 @@ mod tests {
             head: 2,
         };
         assert_eq!(format!("{short:?}"), "***");
-        assert_eq!(format!("{:?}", PanMask("4149499324892051")), "***2051");
-        assert_eq!(format!("{:?}", PanMask("4444****18")), "***");
+        assert_eq!(format!("{:?}", redact_opt(Some(&1))), "Some(***)");
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn url_origin_hides_the_path() {
         assert_eq!(
             format!(
                 "{:?}",
@@ -155,6 +185,5 @@ mod tests {
             "https://api.company.example/***"
         );
         assert_eq!(format!("{:?}", UrlOrigin("not a url")), "***");
-        assert_eq!(format!("{:?}", redact_opt(Some(&1))), "Some(***)");
     }
 }
