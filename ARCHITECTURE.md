@@ -706,7 +706,9 @@ ends with `Error::Decode` after rows without any `totalPages`, three empty pages
 with more promised (as go-monobank-sdk; #454), three times the same page, or another
 `currentPage` than the one asked for (a first page that says one less sets the count from 0
 for the walk). A subscription
-that comes on two pages is given once by its id, a charge by its `chargedAt` and all else.
+that comes on two pages is given once by its id, a charge by the instant of its `chargedAt`
+and all else; a charge whose time is no instant is given every time it comes, as nothing
+tells it from another (agreed with go-monobank-sdk).
 Corporate grants follow `nextCursor` and stop when a cursor repeats (see "Per-API notes").
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
