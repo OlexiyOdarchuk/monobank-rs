@@ -408,12 +408,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_is_connect_and_hides_the_url() {
-        // A port that refuses connections for as long as `_held` lives: the local end of a
-        // connection, so nothing listens on it, and no test beside this one can be given it.
+        // A port that refuses connections: the listener's, after it is gone, while a connection
+        // it accepted is open. No `bind(0)` or `connect` is given the port meanwhile.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let server = listener.accept().unwrap().0;
-        let port = client.local_addr().unwrap().port();
+        drop(listener);
         let _held = (client, server);
         let url = format!("http://127.0.0.1:{port}/personal/statement/0?token=SECRET");
         let error = reqwest::Client::new().get(&url).send().await.unwrap_err();
