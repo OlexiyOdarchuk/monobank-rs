@@ -239,6 +239,8 @@ pub use error::is_hidden_char;
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 pub use front::{USER_AGENT, ensure_secure_url};
 #[doc(hidden)]
+pub use id::same_id;
+#[doc(hidden)]
 #[cfg(feature = "std")]
 pub use id::uuid_v4;
 #[doc(hidden)]

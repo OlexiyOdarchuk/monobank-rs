@@ -237,10 +237,11 @@ impl InvoicePoll {
     /// # Errors
     ///
     /// [`PollError`] with the read's error and the last state when waiting will not help:
-    /// [`Error::Api`] with a 4xx other than 408 and 429, [`Error::Decode`],
+    /// [`Error::Api`] with a 4xx other than 408 and 429 or with 501 or 505, [`Error::Decode`],
     /// [`Error::InvalidRequest`] and the like, and an [`Error::Transport`] for a certificate
     /// that is refused, a host that does not speak TLS or a request that cannot be built. A
-    /// 408, a 429, a 5xx and any other [`Error::Transport`] are waited out instead.
+    /// 408, a 429, a 5xx other than 501 and 505, and any other [`Error::Transport`] are waited
+    /// out instead.
     pub fn take(
         &mut self,
         read: Result<Invoice>,
@@ -289,6 +290,8 @@ impl InvoicePoll {
                         .max(interval),
                 )
             }
+            // 501 and 505: the server does not do this, now or later.
+            Error::Api(e) if matches!(e.status().as_u16(), 501 | 505) => None,
             Error::Api(e) if e.status().is_server_error() => Some(interval),
             Error::Transport(e) if !e.is_permanent() => Some(interval),
             _ => None,
@@ -321,7 +324,7 @@ impl Client {
     ///
     /// Every read goes through the client's rate limiter and retries; waiting for them
     /// counts against the timeout. A 408 or 429 the retries did not get past is waited out
-    /// (its `Retry-After`, or twice the interval) and the poll goes on; so does a 5xx or a
+    /// (its `Retry-After`, or twice the interval) and the poll goes on; so does a 5xx (not 501 or 505) or a
     /// transport error that may pass, after one interval. The poll returns
     /// as soon as no further read fits before the deadline, and drops a read still
     /// running at the deadline; it then answers [`PollOutcome::TimedOut`] with the last
@@ -335,10 +338,11 @@ impl Client {
     ///
     /// [`PollError`]: the first error of [`invoice_status`](Self::invoice_status) that will
     /// not pass by waiting, with the last state read before it. That is [`Error::Api`] with a
-    /// 4xx other than 408 and 429 (an unknown invoice, a bad token), [`Error::Decode`] and the
+    /// 4xx other than 408 and 429 (an unknown invoice, a bad token), a 501 or 505,
+    /// [`Error::Decode`] and the
     /// like, and [`Error::Transport`] when the host's certificate is refused, the host does
     /// not speak TLS, or the request cannot be built. [`Error::InvalidRequest`]
-    /// if `invoice` is blank, before anything is sent. A 408, a 429, a 5xx or
+    /// if `invoice` is blank, before anything is sent. A 408, a 429, another 5xx or
     /// any other [`Error::Transport`] is not returned: the poll reads again, and if the time
     /// runs out first the answer is [`PollOutcome::TimedOut`] with it. In a function that
     /// returns the SDK's `Result`, `?` keeps the error alone.
@@ -453,7 +457,7 @@ impl crate::blocking::Client {
     ///
     /// As [`Client::poll_invoice`](crate::Client::poll_invoice): [`PollError`] with the first
     /// error of `invoice_status` that will not pass by waiting and the last state read, or
-    /// with [`Error::InvalidRequest`] for a blank `invoice`. A 408, a 429, a 5xx or an
+    /// with [`Error::InvalidRequest`] for a blank `invoice`. A 408, a 429, another 5xx or an
     /// [`Error::Transport`] that may pass is read again, and if the time runs out first the
     /// answer is [`PollOutcome::TimedOut`] with the last state and the last error.
     #[doc(alias = "/api/merchant/invoice/status")]
@@ -793,6 +797,41 @@ mod tests {
         // Nothing was read before it.
         let err = poll.take(answered(404, &[], ""), secs(0)).unwrap_err();
         assert!(err.last.is_none());
+    }
+
+    #[test]
+    fn a_5xx_is_waited_out_unless_it_stays() {
+        for status in [500, 502, 503, 504, 599] {
+            let step =
+                next(InvoicePoll::new(ten_seconds()).take(answered(status, &[], ""), secs(0)));
+            assert_eq!(step, End::Wait(secs(2)), "{status}");
+        }
+        for status in [501, 505] {
+            let mut poll = InvoicePoll::new(ten_seconds());
+            let _ = next(poll.take(Ok(invoice("processing")), secs(0)));
+            let err = poll.take(answered(status, &[], ""), secs(2)).unwrap_err();
+            assert!(matches!(&err.error, Error::Api(e) if e.status() == status));
+            assert_eq!(err.last.as_deref(), Some(&invoice("processing")));
+        }
+    }
+
+    #[test]
+    fn a_deadline_in_the_pause_after_a_failed_read_keeps_the_failure() {
+        // Whether the pause does not fit, or the clock runs past the deadline in it.
+        let mut poll = InvoicePoll::new(ten_seconds());
+        let PollStep::Done(PollOutcome::TimedOut(seen)) =
+            poll.take(answered(503, &[], ""), secs(9)).unwrap()
+        else {
+            panic!("no other read fits")
+        };
+        assert!(matches!(seen.error, Some(Error::Api(e)) if e.status() == 503));
+        let mut poll = InvoicePoll::new(ten_seconds());
+        let _ = next(poll.take(answered(503, &[], ""), secs(7)));
+        assert_eq!(poll.time_left(secs(11)), None);
+        let PollOutcome::TimedOut(seen) = poll.timed_out() else {
+            panic!("the time ran out")
+        };
+        assert!(matches!(seen.error, Some(Error::Api(e)) if e.status() == 503));
     }
 
     #[test]

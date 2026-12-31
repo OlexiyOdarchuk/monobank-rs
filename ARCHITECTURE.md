@@ -2362,18 +2362,21 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   the deadline is dropped and the result is `PollOutcome::TimedOut(PollTimeout)`, never an
   error: the last state read and the error of the last read, if that one failed. A 408 or
   429 is waited out (`Retry-After`, or twice the interval), a transport error that may pass
-  or a 5xx is read again after one interval, any other error ends the poll with `PollError`
+  or a 5xx other than 501 and 505 is read again after one interval, any other error ends the poll with `PollError`
   (the error and the last state; `?` turns it into `Error`). A transport error that no wait
   cures (core's hidden `TransportError::is_permanent`: a refused certificate, a failed TLS
-  handshake, a request that cannot be built, an answer from another URL) ends it too; a
+  handshake, a request that cannot be built, an answer from another URL; with native-tls only
+  the OpenSSL reasons and system codes listed there, as an unknown one may pass) ends it too; a
   name that does not resolve and a refused connection are waited out. A pause past
   the deadline (or past what `Instant` holds) ends it with `TimedOut`. An answer that names
   another object than the one asked for is a decode error (`invoice_status`,
-  `subscription_status`, `split_receiver`; T2P and POS when their optional id came), and so
-  is a T2P or POS state with no status, id or amount, and a statement without `list` (a
-  `null` one is empty). `qr/list` and the submerchants keep a row without `amountType`,
+  `subscription_status`, `split_receiver`; T2P and POS when their optional id came; two UUIDs
+  are one in any letter case, core's hidden `same_id`), and so
+  is a T2P or POS state with no status, id or amount, and a list that did not come (a
+  `null` one is empty; a page of subscriptions or charges may leave it out beside
+  `totalItems: 0`, and the T2P terminals always, as the docs say). `qr/list` and the submerchants keep a row without `amountType`,
   `pageUrl` or `iban`, though the spec requires them.
-  Before sending: card number, expiry, CVV and ECI by shape, never shown in the error; the
+  Before sending: card number, expiry, CVV (3 or 4 digits) and ECI (empty passes) by shape, never shown in the error; the
   goods of a refund and a capture as basket lines; `webHookUrl`, `chargeUrl` and `statusUrl`
   only `http` or `https`; no currency 0. `Basket::build`
   computes totals in i128 from thousandths, fills a missing one half up, accepts a

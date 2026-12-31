@@ -219,6 +219,13 @@ pub struct T2pPayment {
     pub error_message: Option<String>,
 }
 
+/// The one list the bank says may be missing: when the merchant has no terminals.
+#[derive(Deserialize)]
+pub(crate) struct TerminalsBody {
+    #[serde(default, deserialize_with = "crate::answer::null_as_default")]
+    list: Vec<T2pTerminal>,
+}
+
 impl Tells for T2pPayment {
     fn tells(&self) -> bool {
         self.status.is_some()
@@ -266,7 +273,7 @@ monobank_core::endpoints! {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/t2p/terminal/list")]
     pub fn t2p_terminals(&self) -> Vec<T2pTerminal> {
-        answer::list(ApiRequest::get(TERMINALS))
+        answer::json(ApiRequest::get(TERMINALS)).map(|body: TerminalsBody| body.list)
     }
 
     /// A T2P payment of the last 90 days, by your id of it.
@@ -286,7 +293,7 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
     ///   nothing was sent.
     /// - [`Error::Decode`](crate::Error::Decode): also an answer about another payment
-    ///   (ids are compared without the case of their letters), or one with no status, id
+    ///   (two UUIDs are compared without the case of their letters), or one with no status, id
     ///   or amount.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
@@ -298,11 +305,10 @@ monobank_core::endpoints! {
             .limiter_key(payment.as_str());
         let asked = payment.clone();
         answer::telling(api).and_then(move |answer: T2pPayment| {
-            // A UUID, which iOS writes in capitals, may come back in small letters.
             let other = answer
                 .external_payment_id
                 .as_ref()
-                .is_some_and(|id| !id.as_str().eq_ignore_ascii_case(asked.as_str()));
+                .is_some_and(|id| !monobank_core::same_id(id.as_str(), asked.as_str()));
             if other {
                 Err(answer::another_object(PAYMENT_STATUS).into())
             } else {

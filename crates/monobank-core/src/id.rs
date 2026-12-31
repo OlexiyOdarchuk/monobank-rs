@@ -156,7 +156,15 @@ fn hex_digit(nibble: u8) -> char {
     char::from_digit(u32::from(nibble), 16).unwrap_or('0')
 }
 
-#[cfg(test)]
+/// Whether two ids name the same thing. UUIDs may differ in the case of their letters (iOS
+/// writes them in capitals, and a bank may store them parsed); any other id is compared
+/// exactly.
+#[doc(hidden)]
+#[must_use]
+pub fn same_id(a: &str, b: &str) -> bool {
+    a == b || is_uuid(a) && is_uuid(b) && a.eq_ignore_ascii_case(b)
+}
+
 fn is_uuid(s: &str) -> bool {
     s.len() == 36
         && s.char_indices().all(|(i, c)| match i {
@@ -170,6 +178,27 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn only_uuids_are_the_same_in_another_letter_case() {
+        const UUID: &str = "9f6a2c1e-0b3d-4e5f-8a7b-c0d1e2f3a4b5";
+        assert!(same_id(UUID, UUID));
+        assert!(same_id(UUID, &UUID.to_uppercase()));
+        assert!(same_id("order-7", "order-7"));
+        for (a, b) in [
+            ("order-7", "ORDER-7"),
+            (UUID, "9f6a2c1e-0b3d-4e5f-8a7b-c0d1e2f3a4b6"),
+            (UUID, "9F6A2C1E0B3D4E5F8A7BC0D1E2F3A4B5"),
+            // As long as a UUID, but not one.
+            (
+                "9f6a2c1e-0b3d-4e5f-8a7b-c0d1e2f3a4bx",
+                "9F6A2C1E-0B3D-4E5F-8A7B-C0D1E2F3A4BX",
+            ),
+            (UUID, ""),
+        ] {
+            assert!(!same_id(a, b) && !same_id(b, a), "{a} {b}");
+        }
+    }
 
     #[test]
     fn version_and_variant_bits() {

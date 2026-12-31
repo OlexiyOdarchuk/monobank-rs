@@ -367,14 +367,6 @@ impl StatementItem {
     }
 }
 
-/// The statement's `{"list": [...]}`. The list must be there: an answer without it would read
-/// as "no payments". `null` is an empty one, as elsewhere in the bank's answers.
-#[derive(Deserialize)]
-pub(crate) struct StatementBody {
-    #[serde(deserialize_with = "crate::answer::null_as_default")]
-    pub(crate) list: Vec<StatementItem>,
-}
-
 /// A submerchant's terminal, from [`Client::submerchants`].
 ///
 /// `Debug` hides the owner's name, tax code and IBAN: a submerchant may be a person.
@@ -551,7 +543,7 @@ monobank_core::endpoints! {
             .query("from", from.to_string())
             .query_opt("to", to.map(|to| to.to_string()))
             .query_opt("code", query.code.as_ref().map(SubmerchantCode::as_str));
-        answer::json(api).map(|body: StatementBody| body.list)
+        answer::list(api)
     }
 
     /// The submerchants' terminals, for the few merchants who must name one when they
@@ -564,7 +556,8 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// As [`merchant_details`](Client::merchant_details).
+    /// As [`merchant_details`](Client::merchant_details). An answer without its `list` is an
+    /// [`Error::Decode`](crate::Error::Decode).
     #[doc(alias = "/api/merchant/submerchant/list")]
     pub fn submerchants(&self) -> Vec<Submerchant> {
         answer::list(ApiRequest::get(SUBMERCHANTS))
@@ -580,7 +573,8 @@ monobank_core::endpoints! {
     ///
     /// # Errors
     ///
-    /// As [`merchant_details`](Client::merchant_details).
+    /// As [`merchant_details`](Client::merchant_details). An answer without its `list` is an
+    /// [`Error::Decode`](crate::Error::Decode).
     #[doc(alias = "/api/merchant/employee/list")]
     #[deprecated(
         since = "1.0.0",

@@ -438,6 +438,18 @@ mod tests {
         assert!(reconcile(&[row("a", "success", 100, 980, 1, &[])], &local).is_clean());
     }
 
+    /// A failed payment you hold as failed agrees; money held or under way does not.
+    #[test]
+    fn a_failure_you_know_of_is_clean_and_held_money_is_not() {
+        let failed = LocalPayment::new(uah(100), InvoiceStatus::Failure);
+        let local = HashMap::from([(id("a"), failed)]);
+        assert!(reconcile(&[row("a", "failure", 100, 980, 1, &[])], &local).is_clean());
+        for remote in ["hold", "processing"] {
+            let report = reconcile(&[row("a", remote, 100, 980, 1, &[])], &local);
+            assert!(!report.is_clean(), "{remote}");
+        }
+    }
+
     #[test]
     fn amount_currency_and_status() {
         let statement = [row("a", "success", 100, 980, 1, &[])];

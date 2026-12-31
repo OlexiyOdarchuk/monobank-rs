@@ -587,19 +587,53 @@ impl SubscriptionPayment {
     }
 }
 
+/// The rows of a page. A page without them would read as "nothing", so it is an error unless
+/// the bank says beside it that there are none (`totalItems: 0`).
+fn page_rows<T>(
+    rows: Option<Vec<T>>,
+    pagination: Option<&Pagination>,
+    missing: &'static str,
+) -> core::result::Result<Vec<T>, &'static str> {
+    match rows {
+        Some(rows) => Ok(rows),
+        None if pagination.is_some_and(|p| p.total_items == Some(0)) => Ok(Vec::new()),
+        None => Err(missing),
+    }
+}
+
+/// [`SubscriptionPayments`] as the bank sends it.
+#[derive(Deserialize)]
+pub(crate) struct SubscriptionPaymentsBody {
+    #[serde(default, deserialize_with = "crate::answer::maybe_list")]
+    payments: Option<Vec<SubscriptionPayment>>,
+    #[serde(default, deserialize_with = "crate::answer::nested")]
+    pagination: Option<Pagination>,
+}
+
+impl TryFrom<SubscriptionPaymentsBody> for SubscriptionPayments {
+    type Error = &'static str;
+
+    fn try_from(body: SubscriptionPaymentsBody) -> core::result::Result<Self, Self::Error> {
+        Ok(Self {
+            payments: page_rows(
+                body.payments,
+                body.pagination.as_ref(),
+                "missing field `payments`",
+            )?,
+            pagination: body.pagination,
+        })
+    }
+}
+
 /// A page of charges, from [`Client::subscription_payments`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SubscriptionPaymentsBody")]
 #[non_exhaustive]
 pub struct SubscriptionPayments {
     /// The charges (`payments`).
-    #[serde(deserialize_with = "crate::answer::null_as_default")]
     pub payments: Vec<SubscriptionPayment>,
     /// Paging (`pagination`).
-    #[serde(
-        default,
-        deserialize_with = "crate::answer::nested",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pagination: Option<Pagination>,
 }
 
@@ -739,19 +773,35 @@ impl SubscriptionListItem {
     }
 }
 
+/// [`SubscriptionList`] as the bank sends it.
+#[derive(Deserialize)]
+pub(crate) struct SubscriptionListBody {
+    #[serde(default, deserialize_with = "crate::answer::maybe_list")]
+    list: Option<Vec<SubscriptionListItem>>,
+    #[serde(default, deserialize_with = "crate::answer::nested")]
+    pagination: Option<Pagination>,
+}
+
+impl TryFrom<SubscriptionListBody> for SubscriptionList {
+    type Error = &'static str;
+
+    fn try_from(body: SubscriptionListBody) -> core::result::Result<Self, Self::Error> {
+        Ok(Self {
+            list: page_rows(body.list, body.pagination.as_ref(), "missing field `list`")?,
+            pagination: body.pagination,
+        })
+    }
+}
+
 /// A page of subscriptions, from [`Client::subscriptions`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SubscriptionListBody")]
 #[non_exhaustive]
 pub struct SubscriptionList {
     /// The subscriptions (`list`).
-    #[serde(default, deserialize_with = "crate::answer::null_as_default")]
     pub list: Vec<SubscriptionListItem>,
     /// Paging (`pagination`).
-    #[serde(
-        default,
-        deserialize_with = "crate::answer::nested",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pagination: Option<Pagination>,
 }
 

@@ -84,13 +84,17 @@ fn card_data_has_its_shape() {
     ] {
         assert!(refused(direct(pan, EXP, CVV)).contains("pan"), "{pan:?}");
     }
+    // 4 digits on an American Express card.
+    for cvv in ["123", "1234"] {
+        drop(direct(PAN, EXP, cvv).unwrap());
+    }
     for exp in ["0142", "1242"] {
         drop(direct(PAN, exp, CVV).unwrap());
     }
     for exp in ["", "0042", "1342", "642", "06/42", "062042", "+642", "ab42"] {
         assert!(refused(direct(PAN, exp, CVV)).contains("exp"), "{exp:?}");
     }
-    for cvv in ["", "12", "1234", "12a", " 123"] {
+    for cvv in ["", "12", "12345", "12a", " 123"] {
         assert!(refused(direct(PAN, EXP, cvv)).contains("cvv"), "{cvv:?}");
     }
 }
@@ -99,12 +103,20 @@ fn card_data_has_its_shape() {
 fn the_data_of_a_sync_payment_has_its_shape() {
     drop(sync(SyncPaymentSource::Card(card(PAN, EXP, "02"))).unwrap());
     drop(sync(SyncPaymentSource::Card(card(PAN, EXP, "02").cvv(CVV))).unwrap());
+    // A wallet may give no ECI: the spec requires the field, not a value.
+    for eci in ["", "7", "212"] {
+        drop(sync(SyncPaymentSource::Card(card(PAN, EXP, eci))).unwrap());
+        let data = DeviceTokenData::new(PAN, EXP, eci);
+        drop(sync(SyncPaymentSource::ApplePay(data)).unwrap());
+    }
     for wrong in [
         card(EXP, PAN, "02"),
         card(PAN, "02", EXP),
         card("02", EXP, PAN),
-        card(PAN, EXP, ""),
-        card(PAN, EXP, "02").cvv(EXP),
+        card(PAN, EXP, EXP),
+        card(PAN, EXP, " "),
+        card(PAN, EXP, "2a"),
+        card(PAN, EXP, "02").cvv("12345"),
         card(PAN, EXP, "02").cvv(""),
     ] {
         refused(sync(SyncPaymentSource::Card(wrong)));
@@ -117,6 +129,7 @@ fn the_data_of_a_sync_payment_has_its_shape() {
             ("02", EXP, PAN),
             ("", EXP, "02"),
             (PAN, EXP, " "),
+            (PAN, EXP, "0642"),
         ] {
             let text = refused(sync(source(DeviceTokenData::new(token, exp, eci))));
             assert!(!text.contains(PAN), "{text}");

@@ -107,12 +107,12 @@ pub(crate) fn of_payment<T: DeserializeOwned + 'static>(
     of_write(request, note, "invoiceId").with_code_in_data()
 }
 
-/// The `{"list": [...]}` wrapper of the bank's list answers; a missing or `null` list
-/// is an empty one. The statement has its own wrapper: there a missing list is an error.
+/// The `{"list": [...]}` wrapper of the bank's list answers. The list must be there: an
+/// answer without it would read as "nothing". A `null` one is empty, as the bank writes it.
 #[derive(Deserialize)]
 #[serde(bound(deserialize = "T: Deserialize<'de>"))]
 pub(crate) struct ListBody<T> {
-    #[serde(default = "Vec::new", deserialize_with = "null_as_default")]
+    #[serde(deserialize_with = "null_as_default")]
     pub(crate) list: Vec<T>,
 }
 
@@ -171,6 +171,16 @@ pub(crate) fn about<T: 'static>(
 pub(crate) fn another_object(route: &'static str) -> DecodeError {
     let source = serde_json::Error::custom("the answer is about another object than asked for");
     DecodeError::new(Method::GET, route, StatusCode::OK, source, b"")
+}
+
+/// A list that may be missing, `null` as an empty one: for an answer that says elsewhere
+/// whether there is anything.
+pub(crate) fn maybe_list<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    null_as_default(deserializer).map(Some)
 }
 
 /// `null` read as the default value, like a missing field: the bank writes

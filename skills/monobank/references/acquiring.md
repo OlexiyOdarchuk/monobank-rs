@@ -197,7 +197,7 @@ fn router(
 The bank sends an `expired` webhook only for a hold not finalized in time and for an
 invoice made with `saveCardData`; for the other invoices only a status read shows they
 expired. `poll_invoice` reads until the invoice ends or the timeout passes, and keeps
-reading after 408, 429, 5xx and transport errors that may pass (a refused certificate ends
+reading after 408, 429, 5xx (not 501, 505) and transport errors that may pass (a refused certificate ends
 it at once). `PollOutcome::TimedOut` has the `last` state and the last `error`;
 `PollError` has the `error` that ended the poll and the `last` state, and `?` turns it into
 `Error`.

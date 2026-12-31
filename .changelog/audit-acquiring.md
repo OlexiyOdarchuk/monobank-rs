@@ -5,7 +5,8 @@
 ### Changed
 
 - `poll_invoice` ends at once on a transport failure that waiting cannot cure (a refused
-  certificate, a host that does not speak TLS, a request that cannot be built).
+  certificate, a host that does not speak TLS, a request that cannot be built), and on 501 and
+  505.
   `PollOutcome::TimedOut` holds a `PollTimeout` (`last`, `error`), and `poll_invoice` and
   `InvoicePoll::take` fail with `PollError`, which keeps the last state; `?` turns it into
   `Error`. `PollOutcome`, `PollStep` and `InvoicePoll` are no longer `Clone` or comparable.
@@ -13,7 +14,8 @@
   `poll_invoice`, `subscription_status`, `split_receiver`, and `t2p_payment_status` and
   `pos_cancel_status` when the answer has an id.
 - `t2p_payment_status` and `pos_cancel_status` refuse an answer with no status, id or amount,
-  and `statement` one without `list`, which read as "no payments".
+  and every list call but `t2p_terminals` one without its list, which read as "nothing". A page
+  of subscriptions or charges may leave it out beside `totalItems: 0`.
 - `QrCashDesk::amount_type`, `QrCashDesk::page_url` and `Submerchant::iban` are optional: one
   row without them no longer fails the whole list.
 - `classify_subscription` never grants access without a known payment: an unknown status or a

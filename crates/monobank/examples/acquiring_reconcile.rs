@@ -17,7 +17,8 @@
 //! p2_Kq7Pw2mZx1,420.00,UAH,reversed,420.00
 //! ```
 //!
-//! `status` and `refunded` may be empty. Export the same period the program asks the
+//! `refunded` may be empty: nothing was refunded. `status` is needed: `success` for an order
+//! you treat as paid. Export the same period the program asks the
 //! bank for, or the edges show up as differences.
 
 use std::collections::HashMap;

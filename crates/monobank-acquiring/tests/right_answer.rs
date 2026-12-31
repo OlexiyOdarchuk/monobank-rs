@@ -13,9 +13,11 @@ use std::fmt::Debug;
 use monobank_acquiring::invoice::InvoiceStatus;
 use monobank_acquiring::merchant::StatementQuery;
 use monobank_acquiring::pos::CancelRef;
-use monobank_acquiring::subscription::SubscriptionId;
+use monobank_acquiring::subscription::{
+    SubscriptionId, SubscriptionListQuery, SubscriptionPaymentsQuery,
+};
 use monobank_acquiring::t2p::ExternalPaymentId;
-use monobank_acquiring::{Error, InvoiceId, Result, SplitReceiverId, Timestamp, calls};
+use monobank_acquiring::{Error, InvoiceId, Result, SplitReceiverId, Timestamp, WalletId, calls};
 use monobank_core::{Answer, Call, Headers, StatusCode};
 
 fn read<T>(call: Result<Call<T>>, body: &str) -> Result<T> {
@@ -109,6 +111,11 @@ fn an_id_the_spec_does_not_promise_may_be_missing() {
 /// iOS writes a UUID in capitals, and a server may keep it in small letters.
 #[test]
 fn your_own_id_may_come_back_in_another_letter_case() {
+    // Only a UUID has no letter case of its own.
+    refused(
+        calls::t2p_payment_status(&ExternalPaymentId::new("ORDER-7")),
+        r#"{"externalPaymentId":"order-7","status":"success"}"#,
+    );
     let asked = ExternalPaymentId::new("6F9619FF-8B86-D011-B42D-00CF4FC964FF");
     let body = r#"{"externalPaymentId":"6f9619ff-8b86-d011-b42d-00cf4fc964ff","status":"success"}"#;
     read(calls::t2p_payment_status(&asked), body).unwrap();
@@ -162,6 +169,47 @@ fn a_statement_without_its_list_is_a_decode_error() {
     // The spec says that the list of terminals may be missing.
     for body in ["{}", r#"{"list":null}"#, r#"{"list":[]}"#] {
         assert_eq!(read(calls::t2p_terminals(), body).unwrap(), [], "{body}");
+    }
+}
+
+#[test]
+fn a_list_that_did_not_come_is_never_an_empty_one() {
+    fn check<T: Debug>(call: impl Fn() -> Result<Call<Vec<T>>>, field: &str) {
+        for body in ["{}", r#"{"message":"maintenance"}"#] {
+            refused(call(), body);
+        }
+        for rows in ["null", "[]"] {
+            let body = format!(r#"{{"{field}":{rows}}}"#);
+            assert!(read(call(), &body).unwrap().is_empty(), "{body}");
+        }
+    }
+    let since: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    check(calls::submerchants, "list");
+    check(calls::qr_list, "list");
+    check(calls::split_receivers, "list");
+    check(calls::monopay_keys, "result");
+    check(|| calls::fiscal_checks(&InvoiceId::new("i")), "checks");
+    check(|| calls::wallet(&WalletId::new("w")), "wallet");
+
+    let list = || calls::subscriptions(&SubscriptionListQuery::new(since));
+    let subscription = SubscriptionId::new("s2_x");
+    let charges = || {
+        calls::subscription_payments(&SubscriptionPaymentsQuery::new(subscription.clone(), since))
+    };
+    for body in [
+        "{}",
+        r#"{"pagination":{"totalItems":2,"totalPages":1}}"#,
+        r#"{"pagination":{"totalPages":0}}"#,
+        r#"{"totalItems":null,"pagination":null}"#,
+    ] {
+        refused(list(), body);
+        refused(charges(), body);
+    }
+    // The bank says that there are none.
+    let none = r#"{"pagination":{"totalItems":0,"totalPages":0}}"#;
+    for body in [none, r#"{"list":null,"payments":null}"#] {
+        assert!(read(list(), body).unwrap().list.is_empty(), "{body}");
+        assert!(read(charges(), body).unwrap().payments.is_empty(), "{body}");
     }
 }
 

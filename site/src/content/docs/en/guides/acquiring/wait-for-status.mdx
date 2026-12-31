@@ -40,7 +40,8 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --examp
   documents no limit for `invoice/status`; keep it modest.
 - `stop_on_hold()` ends the wait at `hold` too, for a hold you then capture (see
   [Holds](/rust/en/guides/acquiring/holds/)). Without it `hold` is waited through.
-- A 408, a 429, a 5xx or a transport error does not end the poll: it waits and reads again.
+- A 408, a 429, a 5xx (except 501 and 505) or a transport error does not end the poll: it
+  waits and reads again.
   The errors that waiting will not fix do: 4xx (an unknown invoice, a bad token), an
   answer that cannot be read, a blank invoice id.
 - Nothing runs in the background. Dropping the future stops the poll.

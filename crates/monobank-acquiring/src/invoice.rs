@@ -995,7 +995,7 @@ pub struct CardData {
 impl CardData {
     /// The card number (`pan`), its expiry as `MMYY` (`exp`) and its CVV2 (`cvv`).
     ///
-    /// Digits only, without spaces: 12 to 19 in the number, 4 in the expiry, 3 in the CVV2.
+    /// Digits only, without spaces: 12 to 19 in the number, 4 in the expiry, 3 or 4 in the CVV2.
     /// [`Client::payment_direct`] refuses anything else before sending, so values in the
     /// wrong order never leave.
     #[must_use]
@@ -1050,21 +1050,26 @@ fn check_expiry(exp: &Secret) -> Result<()> {
     }
 }
 
-/// Visa and Mastercard, which acquiring takes, print 3 digits.
+/// 3 digits, 4 on an American Express card. Which cards the merchant takes is the bank's to
+/// say.
 fn check_cvv(cvv: &Secret) -> Result<()> {
-    if is_digits(cvv.expose_secret(), 3..=3) {
+    if is_digits(cvv.expose_secret(), 3..=4) {
         Ok(())
     } else {
-        Err(InvalidRequest::new("cvv must be 3 digits").into())
+        Err(InvalidRequest::new("cvv must be 3 or 4 digits").into())
     }
 }
 
-/// 2 digits, or 3 as Mastercard also writes it; never the 4 of an expiry.
+/// 2 digits, or 3 as Mastercard also writes it; never the 4 of an expiry. Empty passes: a
+/// wallet may give none, and the spec requires the field, not a value in it.
 fn check_eci(eci: &str) -> Result<()> {
-    if is_digits(eci, 1..=3) {
+    if eci.is_empty() || is_digits(eci, 1..=3) {
         Ok(())
     } else {
-        Err(InvalidRequest::new("eciIndicator must be 1 to 3 digits").into())
+        Err(
+            InvalidRequest::new("eciIndicator must be 1 to 3 digits, or empty if there is none")
+                .into(),
+        )
     }
 }
 
@@ -1331,8 +1336,8 @@ impl SyncCardData {
     /// The card number (`pan`) of `kind` (`type`), its expiry as `MMYY` (`exp`), and
     /// the Electronic Commerce Indicator of its authentication (`eciIndicator`).
     ///
-    /// Digits only: 12 to 19 in the number, 4 in the expiry, 1 to 3 in the indicator, 3 in
-    /// the [`cvv`](Self::cvv). [`Client::sync_payment`] refuses anything else before
+    /// Digits only: 12 to 19 in the number, 4 in the expiry, 1 to 3 in the indicator (or
+    /// empty, if there is none), 3 or 4 in the [`cvv`](Self::cvv). [`Client::sync_payment`] refuses anything else before
     /// sending.
     pub fn new(
         pan: impl Into<Secret>,
@@ -1448,7 +1453,7 @@ impl DeviceTokenData {
     /// The device token (`token`), its expiry as `MMYY` (`exp`) and the Electronic
     /// Commerce Indicator (`eciIndicator`).
     ///
-    /// The expiry is 4 digits and the indicator 1 to 3: [`Client::sync_payment`] refuses
+    /// The expiry is 4 digits and the indicator 1 to 3, or empty if the wallet gave none: [`Client::sync_payment`] refuses
     /// anything else, and a blank token, before sending.
     pub fn new(
         token: impl Into<Secret>,
@@ -1867,7 +1872,7 @@ impl<'de> Deserialize<'de> for ReceiptWithFile {
 
 #[derive(Deserialize)]
 pub(crate) struct FiscalChecks {
-    #[serde(default, deserialize_with = "crate::answer::null_as_default")]
+    #[serde(deserialize_with = "crate::answer::null_as_default")]
     checks: Vec<FiscalCheck>,
 }
 
