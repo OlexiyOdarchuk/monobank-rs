@@ -41,9 +41,7 @@ const PAGE: &str = r#"{"clientType":"jar","name":"Тепловізійний п�
 fn order() -> PaymentRequest {
     PaymentRequest::new(
         ExternalId::new("order-2026-000123"),
-        Payee::Card {
-            card: Secret::new("4441111111111112"),
-        },
+        Payee::card(Secret::new("4441111111111112")),
         Money::new(15000, Currency::UAH),
         "Оплата за послуги",
     )
@@ -519,9 +517,7 @@ fn assert_refused<T: std::fmt::Debug>(result: monobank_personal::Result<T>, fiel
 fn order_with(external_id: &str) -> PaymentRequest {
     PaymentRequest::new(
         ExternalId::new(external_id),
-        Payee::Card {
-            card: Secret::new("4441111111111112"),
-        },
+        Payee::card(Secret::new("4441111111111112")),
         Money::new(15000, Currency::UAH),
         "Оплата за послуги",
     )

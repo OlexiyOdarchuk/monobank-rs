@@ -69,9 +69,11 @@ openssl ecparam -name secp256k1 -genkey -noout -out private.pem
 <Example example="monobank/corporate_access#status" />
 
 `access_status` повертає `AuthStatus::Pending`, доки клієнт не підтвердить, і
-`AuthStatus::Granted` після цього. Його `valid_until` — це `AccessEnd::At(time)`,
-`AccessEnd::Never` для безстрокового доступу або `AccessEnd::Unknown(text)`, якщо SDK не може
-прочитати надісланий банком строк: не вважайте такий доступ безстроковим. Коли клієнт відмовляє чи відкликає доступ, банк нічого
+`AuthStatus::Granted` після цього. Його `valid_until` — це `AccessEnd::At(time)` або
+`AccessEnd::Never` для безстрокового доступу. Цей час уже міг минути: порівняйте його з
+поточним (після нього банк відповідає HTTP 401). Статус, поля якого SDK не може прочитати, є
+помилкою. `AccessEnd::Unknown(text)` буває лише в списку доступів (`GrantInfo::expires_at`):
+не вважайте такий доступ безстроковим. Коли клієнт відмовляє чи відкликає доступ, банк нічого
 не надсилає: наступний виклик завершується HTTP 401 (404 для `NotFound`), а
 `AccessDenied::of(&error)` каже, що сталося:
 

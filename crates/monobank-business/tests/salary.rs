@@ -523,7 +523,7 @@ async fn create_registry_checks_before_sending() {
     // Not hryvnias.
     let usd = SalaryRecipient::new(
         Inn::new("3096889974").into(),
-        Iban::new("UA21"),
+        Iban::new("UA213223130000026007233566001"),
         Money::new(100, Currency::USD),
     )
     .full_name("Петренко Петро");
@@ -737,7 +737,11 @@ async fn batch_upload_and_finalize() {
         .submit_salary_registry_batch(
             &batch(vec![
                 recipient(),
-                SalaryRecipient::new(document.into(), Iban::new("UA21"), uah(50_000)),
+                SalaryRecipient::new(
+                    document.into(),
+                    Iban::new("UA213223130000026007233566001"),
+                    uah(50_000),
+                ),
             ])
             .name("Аванс за вересень"),
             &key,
@@ -772,7 +776,7 @@ async fn batch_upload_and_finalize() {
             "to": "2026-09-30",
             "recipients": [
                 {"inn": "3096889974", "iban": "UA213223130000026007233566001", "amount": 1_100_000},
-                {"documentType": "ID_CARD", "documentNumber": "000123456", "iban": "UA21", "amount": 50000},
+                {"documentType": "ID_CARD", "documentNumber": "000123456", "iban": "UA213223130000026007233566001", "amount": 50000},
             ],
         })
     );

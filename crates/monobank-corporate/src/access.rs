@@ -11,7 +11,7 @@ use crate::check::{self, invalid};
 use crate::permission::{Permission, Permissions};
 use crate::prelude::*;
 use crate::redact::UrlOrigin;
-use crate::wire::not_blank;
+use crate::wire::{not_blank, readable};
 
 monobank_core::id_type! {
     #[no_debug]
@@ -229,12 +229,19 @@ pub enum AuthStatus {
     /// request not confirmed within 24 hours is deleted: then the call fails with 404
     /// ([`AccessDenied::NotFound`](crate::AccessDenied::NotFound)).
     Pending,
-    /// The client confirmed: the company may read their data.
+    /// The client confirmed the access.
+    ///
+    /// Its [`valid_until`](Grant::valid_until) may have passed: the SDK does not compare it
+    /// with a clock. Compare it with the current time before you rely on the access. The
+    /// spec promises HTTP 401 after the end
+    /// ([`AccessDenied::AccessPeriodExpired`](crate::AccessDenied::AccessPeriodExpired)).
     Granted(Grant),
 }
 
 impl AuthStatus {
-    /// Whether the client confirmed.
+    /// Whether the client confirmed. It does not say that the access is still in force:
+    /// compare [`Grant::valid_until`] with the current time. The spec promises HTTP 401 for
+    /// an access that has ended.
     #[must_use]
     pub fn is_granted(&self) -> bool {
         matches!(self, Self::Granted(_))
@@ -250,14 +257,21 @@ pub struct Grant {
     /// When the access ends (`validUntil`). A confirmed access lasts 90 days; a day
     /// before the end the bank offers the client to prolong it.
     ///
-    /// The spec only describes the missing field, for an access without an end, and says
-    /// nothing of `null`, which the SDK reads the same way, as in the grants list. For a
+    /// From [`Client::access_status`](crate::LinkClient::access_status) it is `At`, or
+    /// `Never` for the empty object the spec describes for an access without an end (a
+    /// `null` in place of a field too). Any other answer is an error there, so it is not
+    /// [`AccessEnd::Unknown`]. For a
     /// grant of that list ([`GrantInfo::expires_at`](crate::GrantInfo::expires_at)) a
     /// missing `expiresAt` is unknown instead.
     #[serde(default, skip_serializing_if = "AccessEnd::is_never")]
     pub valid_until: AccessEnd,
-    /// Whether the bank has offered the client to prolong it (`prolongStatus`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Whether the bank has offered the client to prolong it (`prolongStatus`); `None` if it
+    /// did not say so.
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub prolong_status: Option<ProlongStatus>,
 }
 
@@ -272,9 +286,10 @@ monobank_core::string_enum! {
 /// When an access ends: [`Grant::valid_until`] and
 /// [`GrantInfo::expires_at`](crate::GrantInfo::expires_at).
 ///
-/// An end the SDK cannot read is [`Unknown`](Self::Unknown), not
+/// In the grants list an end the SDK cannot read is [`Unknown`](Self::Unknown), not
 /// [`Never`](Self::Never), so an access that ends never looks permanent, and one odd
 /// value does not fail the whole answer.
+/// [`Client::access_status`](crate::LinkClient::access_status) returns an error instead.
 ///
 /// ```
 /// use monobank_corporate::{AccessEnd, Grant};
@@ -358,8 +373,8 @@ impl<'de> Deserialize<'de> for AccessEnd {
     }
 }
 
-/// The time of a grant: as [`lenient_time`], and a value that is there but unreadable
-/// is reported, as an access end is.
+/// The time of a grant, or `None`: a value that is there but unreadable is reported, as an
+/// access end is.
 pub(crate) fn grant_time<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> core::result::Result<Option<Timestamp>, D::Error> {
@@ -373,13 +388,20 @@ pub(crate) fn grant_time<'de, D: Deserializer<'de>>(
     }))
 }
 
-/// An RFC 3339 time, or `None` for a missing, empty or unreadable one, or a value that
-/// is not a text: one odd value does not fail the whole answer.
+/// An RFC 3339 time, or `None` for a missing, blank or unreadable one, or a value that
+/// is not a text: one odd value does not fail the whole answer. One that is not blank is
+/// reported by its JSON type.
 pub(crate) fn lenient_time<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> core::result::Result<Option<Timestamp>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|value| value.as_str()?.parse().ok()))
+    Ok(value.and_then(|value| {
+        let time = value.as_str().and_then(|text| text.parse().ok());
+        if time.is_none() && !value.as_str().is_some_and(monobank_core::is_blank) {
+            monobank_core::__private::note_misfit(&value);
+        }
+        time
+    }))
 }
 
 #[cfg(test)]

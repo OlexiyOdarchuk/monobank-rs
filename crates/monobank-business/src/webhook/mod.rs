@@ -230,7 +230,9 @@ pub struct Payment {
     pub amount: DecimalAmount,
     /// The currency as the bank writes it, three uppercase ISO letters in the spec
     /// (`UAH`). Kept as sent, in any form, so a new form never loses the event. Use
-    /// [`Currency::from_alpha3`](crate::Currency::from_alpha3) to look it up.
+    /// [`Currency::from_alpha3`](crate::Currency::from_alpha3) to look it up. Never blank:
+    /// such an event is [`WebhookEvent::Unparsed`].
+    #[serde(deserialize_with = "crate::common::not_blank")]
     pub currency_code: String,
     /// Receipt number.
     pub receipt_id: Option<ReceiptId>,

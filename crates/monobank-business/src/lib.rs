@@ -77,7 +77,7 @@
 //!
 //! IBANs, tax numbers, documents, people's names, card numbers, salaries, payment
 //! purposes and registry names are personal data: `Debug` hides them (an IBAN shows
-//! its country and last four characters, a card number its last four digits). The
+//! its country and last four characters, the rest is `***`). The
 //! token and the webhook secrets are [`Secret`]s. An error's `Display` and `Debug`
 //! never show a body, a query string or a value from the URL's path, so logging an
 //! error is safe: an IBAN in `/ext/v1/accounts/{iban}` or a tax number in a search
@@ -103,7 +103,11 @@
 //!   too (`rustls` or `native-tls`), or it cannot reach the bank. The build has no tokio
 //!   and no reqwest only with the default features off: `default-features = false,
 //!   features = ["blocking", "rustls"]`.
-//! - `axum`: mount a payment webhook with `webhook::Receiver::into_router`.
+//! - `axum`: mount a payment webhook with `webhook::Receiver::into_router` and the token
+//!   endpoint with `webhook::TokenEndpoint::into_router`.
+//! - `actix-web`: the same as actix-web resources, `into_actix_resource`.
+//! - `autoreport`: sends reports of undocumented API behaviour to the SDK's report
+//!   service, as described in the [crate root](https://docs.rs/monobank-core/latest/monobank_core/#features) of `monobank-core`.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. To drop rustls, turn off the
 //!   default features and name the client you use, since `tokio` goes with them:

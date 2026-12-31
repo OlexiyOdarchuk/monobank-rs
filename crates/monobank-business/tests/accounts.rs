@@ -472,7 +472,11 @@ async fn prepare_payment_refuses_bad_amounts_and_currencies_before_sending() {
     for amount in amounts {
         let request = PaymentRequest::new(
             Iban::new("UA293220010000026000000000001"),
-            PaymentReceiver::new(Iban::new("UA21"), "21133352", "ТОВ"),
+            PaymentReceiver::new(
+                Iban::new("UA213223130000026007233566001"),
+                "21133352",
+                "ТОВ",
+            ),
             "Оплата за рахунком",
             amount,
         );
