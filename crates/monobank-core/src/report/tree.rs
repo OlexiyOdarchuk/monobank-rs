@@ -37,6 +37,12 @@ pub(crate) fn reads() -> usize {
     READS.with(std::cell::Cell::get)
 }
 
+/// Whether `body` ends in the middle of a JSON value.
+pub(crate) fn broke_off(body: &[u8]) -> bool {
+    let body = body.trim_ascii();
+    !body.is_empty() && serde_json::from_slice::<de::IgnoredAny>(body).is_err_and(|e| e.is_eof())
+}
+
 impl Node {
     /// The tree of `body`, or `None` when it is not JSON. An empty body is `null`, as
     /// the transport decodes it.

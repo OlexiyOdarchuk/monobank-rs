@@ -479,6 +479,11 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         {
             return;
         }
+        // A body that ends in the middle of a value broke off on the way: that is the
+        // network, not the bank.
+        if matches!(outcome, Outcome::Failed(_)) && tree::broke_off(body) {
+            return;
+        }
         let too_long = body.len() > MAX_SCAN;
         let tree = if too_long { None } else { Node::read(body) };
         let Some(tree) = tree else {

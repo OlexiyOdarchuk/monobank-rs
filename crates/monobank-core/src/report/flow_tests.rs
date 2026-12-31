@@ -784,6 +784,40 @@ fn only_the_first_unknown_values_of_an_answer_are_looked_at() {
     assert_eq!(reports.len(), 256);
 }
 
+/// A body that ends in the middle of a value is the network's doing, not the bank's.
+#[test]
+fn a_body_that_breaks_off_gives_no_report() {
+    #[derive(serde::Deserialize)]
+    struct Model {
+        #[serde(rename = "amount")]
+        _amount: i64,
+    }
+    let call = |body: &[u8]| {
+        super::webhook::<Model>(
+            "webhook:corporate",
+            &super::Via::DIRECT,
+            &http::HeaderMap::new(),
+            body,
+            400,
+            Some(super::Action::Answered400),
+            false,
+        );
+    };
+    for body in [
+        &br#"{"amount":"#[..],
+        br#"{"amount":1"#,
+        br#"[{"a":"b"#,
+        b"  {",
+        br#""abc"#,
+    ] {
+        call(body);
+    }
+    assert!(noticed("webhook:corporate", "unparsed").is_empty());
+    // A whole body that is no JSON is the bank's.
+    call(b"<html></html>");
+    assert_eq!(noticed("webhook:corporate", "unparsed").len(), 1);
+}
+
 /// The key of "already seen" is the report's own, so another field that does not decode
 /// is heard of too.
 #[tokio::test]
