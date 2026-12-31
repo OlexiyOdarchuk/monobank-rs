@@ -18,9 +18,10 @@ use monobank_acquiring::invoice::{
     InvoiceRequest, PaymentResult, SyncCardData, SyncPaymentRequest, SyncPaymentSource,
 };
 use monobank_acquiring::merchant::StatementQuery;
-use monobank_acquiring::monopay::MonopayKeyImport;
+use monobank_acquiring::monopay::{MonopayKeyId, MonopayKeyImport};
 use monobank_acquiring::order::{BasketItem, MerchantPaymInfo};
 use monobank_acquiring::pos::{CancelRef, PosCancelRequest, Rrn};
+use monobank_acquiring::qr::QrId;
 use monobank_acquiring::subscription::{
     Interval, SubscriptionId, SubscriptionListQuery, SubscriptionPaymentsQuery,
     SubscriptionRequest, SubscriptionWebhooks,
@@ -532,4 +533,89 @@ fn a_wrong_basket_or_address_is_refused_before_sending() {
     assert!(calls::create_subscription(&subscription().redirect_url(page)).is_err());
     assert!(calls::create_invoice(&invoice().redirect_url("https://shop.ua/#/paid/7")).is_ok());
     assert!(calls::create_invoice(&invoice().redirect_url("myshop://paid")).is_ok());
+}
+
+fn answered<T>(call: Result<Call<T>>, status: u16, body: &str) -> Result<T> {
+    let headers = Headers::new();
+    let status = StatusCode::from_u16(status).unwrap();
+    call.unwrap()
+        .finish(&Answer::new(status, &headers, body.as_bytes()), None)
+}
+
+/// Every call that changes something and has no answer body, with a word of its note.
+fn without_an_answer() -> Vec<(Result<Call<()>>, &'static str)> {
+    let subscription = SubscriptionId::new("s2_x");
+    vec![
+        (calls::remove_invoice(&id()), "may be closed"),
+        (calls::remove_subscription(&subscription), "may be gone"),
+        (
+            calls::cancel_subscription(&subscription, Some(1)),
+            "may be cancelled",
+        ),
+        (calls::delete_card(&CardToken::new("t")), "may be deleted"),
+        (
+            calls::monopay_delete_key(&MonopayKeyId::new("k")),
+            "may be deleted",
+        ),
+        (calls::qr_reset_amount(&QrId::new("q")), "may be off the desk"),
+    ]
+}
+
+/// Item 15: a refusal in a 200 is an error, with its code; item 20: a 204 is a success.
+#[test]
+fn a_refusal_in_a_success_status_is_an_error_for_calls_without_an_answer() {
+    for (status, body) in [(200, ""), (200, "{}"), (200, " "), (200, "ok"), (204, "")] {
+        for (call, _) in without_an_answer() {
+            assert!(answered(call, status, body).is_ok(), "{status} {body}");
+        }
+    }
+    for body in [
+        r#"{"errCode":"NOT_FOUND","errText":"no such thing"}"#,
+        r#"{"errCode":"NOT_FOUND"}"#,
+        r#"{"errCode":"NOT_FOUND","other":1}"#,
+    ] {
+        for (call, note) in without_an_answer() {
+            let Err(Error::Api(error)) = answered(call, 200, body) else {
+                panic!("{body} is a success");
+            };
+            assert_eq!(error.code(), Some("NOT_FOUND"));
+            assert_eq!(error.status(), StatusCode::OK);
+            assert!(error.to_string().contains(note), "{error}");
+        }
+    }
+    for (call, _) in without_an_answer() {
+        assert!(matches!(answered(call, 201, ""), Err(Error::Api(_))));
+    }
+}
+
+/// The same body in place of an answer that is read: never an empty list, never a refund
+/// whose every field is missing. An answer that says more than the code keeps its data.
+#[test]
+fn a_refusal_in_place_of_an_answer_is_an_error() {
+    fn check<T: Debug>(call: Result<Call<T>>) {
+        let body = r#"{"errCode":"INTERNAL_ERROR","errText":"later"}"#;
+        match read(call, body) {
+            Err(Error::Api(error)) => assert_eq!(error.code(), Some("INTERNAL_ERROR")),
+            other => panic!("{other:?}"),
+        }
+    }
+    check(calls::statement(&StatementQuery::since(since())));
+    check(calls::submerchants());
+    check(calls::fiscal_checks(&id()));
+    check(calls::subscriptions(&SubscriptionListQuery::new(since())));
+    check(calls::pos_cancel_status(&CancelRef::new("c")));
+    check(calls::t2p_payment_status(&ExternalPaymentId::new("e")));
+    check(calls::pos_cancel(&PosCancelRequest::new(Rrn::new("1"), 1)));
+    check(calls::cancel_invoice(&CancelRequest::full(id())));
+    check(calls::send_receipt(&id(), &Email::new("a@b.c")));
+    check(create());
+    check(direct());
+
+    let failed = r#"{"invoiceId":"p2_x","status":"failure","amount":1,"ccy":980,
+        "errCode":"59","errText":"declined"}"#;
+    let invoice = read(calls::invoice_status(&id()), failed).unwrap();
+    assert_eq!(invoice.err_code.as_deref(), Some("59"));
+    // Something was made: its id counts more than the code.
+    let made = r#"{"invoiceId":"p2_x","errCode":"59","errText":"declined"}"#;
+    assert_eq!(refused(direct(), made).id(), Some("p2_x"));
 }
