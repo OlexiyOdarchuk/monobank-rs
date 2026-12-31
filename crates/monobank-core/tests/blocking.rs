@@ -1360,6 +1360,124 @@ async fn a_refusal_in_a_complete_answer_is_told_although_the_end_is_lost() {
     }
 }
 
+/// The requests that may change something, with the words their errors end with: any class
+/// but `Safe`, a marked `Safe` one, and one with words of its own.
+#[allow(clippy::unwrap_used)] // a test helper, outside a `#[test]` fn
+fn writes() -> Vec<(ApiRequest, &'static str)> {
+    let keyed = ApiRequest::post("/x").idempotency_key("abc".parse().unwrap());
+    vec![
+        (ApiRequest::post("/x"), "may have been done"),
+        (ApiRequest::delete("/x"), "may have been done"),
+        (
+            ApiRequest::delete("/x")
+                .retry(RetryClass::Safe)
+                .changes_state(None),
+            "may have been done",
+        ),
+        (keyed, "same idempotency key"),
+        (
+            ApiRequest::post("/x").changes_state("read the order"),
+            "read the order",
+        ),
+    ]
+}
+
+// The bank got the request and no answer came: it may have done the work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_without_any_answer_says_that_it_may_have_been_done() {
+    let silent = Script::Stall(Vec::new(), Duration::from_secs(2));
+    for (script, timed_out) in [(Script::Close, false), (silent, true)] {
+        for (request, words) in writes() {
+            let call = move || json_call(request.clone());
+            for (result, _) in on_broken(vec![script.clone()], call).await {
+                let Err(Error::Transport(e)) = result else {
+                    panic!("{result:?}");
+                };
+                assert!(e.to_string().contains(words), "{e}");
+                // Unlike a success whose body is late: whether it arrived is not known.
+                assert_eq!(e.is_timeout(), timed_out, "{e:?}");
+                assert!(!e.is_connect() && !e.is_body(), "{e:?}");
+            }
+        }
+        for read in [
+            ApiRequest::get("/x"),
+            ApiRequest::post("/x").retry(RetryClass::Safe),
+        ] {
+            let call = move || json_call(read.clone());
+            for (result, _) in on_broken(vec![script.clone()], call).await {
+                let text = result.unwrap_err().to_string();
+                assert!(!text.contains("may have been done"), "{text}");
+            }
+        }
+    }
+}
+
+/// A server that takes one connection, reads the request, closes without an answer and
+/// listens no more.
+#[allow(clippy::unwrap_used)] // a test helper, outside a `#[test]` fn
+fn answers_nobody_once() -> String {
+    use std::io::Read as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        drop(listener);
+        let _ = stream.read(&mut [0; 1024]);
+    });
+    url
+}
+
+// A refused connection says nothing was sent, but an earlier attempt of the call may have
+// arrived, so the call's outcome is still unknown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_repeat_does_not_hide_that_an_earlier_attempt_was_sent() {
+    let request = || {
+        ApiRequest::delete("/x")
+            .retry(RetryClass::Safe)
+            .changes_state(None)
+    };
+    let timeout = Duration::from_secs(20);
+    let (async_client, _) = both_on(&answers_nobody_once(), fast_retries(), timeout);
+    let in_async = async_client
+        .execute_call(json_call(request()), &NoAuth)
+        .await;
+    let (_, blocking_client) = both_on(&answers_nobody_once(), fast_retries(), timeout);
+    let in_blocking =
+        off_runtime(move || blocking_client.execute_call(json_call(request()), &NoAuth)).await;
+    for result in [in_async, in_blocking] {
+        let Err(Error::Transport(e)) = result else {
+            panic!("{result:?}");
+        };
+        // `is_connect` promises that nothing was sent.
+        assert!(!e.is_connect() && e.is_request(), "{e:?}");
+        assert!(e.to_string().contains("may have been done"), "{e}");
+    }
+}
+
+// Nothing was sent by any attempt: no note, whatever the request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_connection_leaves_no_doubt_about_a_write() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    for (request, words) in writes() {
+        let timeout = Duration::from_secs(20);
+        let (async_client, blocking_client) = both_on(&url, RetryPolicy::none(), timeout);
+        let in_async = async_client
+            .execute_call(json_call(request.clone()), &NoAuth)
+            .await;
+        let in_blocking =
+            off_runtime(move || blocking_client.execute_call(json_call(request), &NoAuth)).await;
+        for result in [in_async, in_blocking] {
+            let Err(Error::Transport(e)) = result else {
+                panic!("{result:?}");
+            };
+            assert!(e.is_connect(), "{e:?}");
+            assert!(!e.to_string().contains(words), "{e}");
+        }
+    }
+}
+
 // `12` can be the start of `123`: a value without an end of its own is not complete.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_number_is_not_a_complete_answer() {

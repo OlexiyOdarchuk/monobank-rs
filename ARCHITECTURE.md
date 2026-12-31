@@ -567,10 +567,14 @@ size, and the limit also counts what a user's HTTP client decompresses.
   error says that the operation may have been done.
 - A success to a write whose body is lost must not look like an ordinary failure to a retry
   loop around the SDK: its text names the status and says that the operation may have been
-  done, and `is_timeout()` is false for it even when the time ran out. A write here is any
-  request but a `RetryClass::Safe` one; one with a key counts too, as the loop may make a
-  new key. A timeout before the status stays `is_timeout()`: whether the bank got the
-  request is then not known.
+  done, and `is_timeout()` is false for it even when the time ran out. A timeout before the status stays
+  `is_timeout()`: whether the bank got the request is then not known.
+- A write without any answer (a connection that broke, or a timeout, after the request may
+  have been sent) says so in its text too (`front::transport_failure`). A failed connect does
+  not, as nothing was sent, unless an earlier attempt of the call may have arrived; then
+  `is_connect()` is false as well, since it promises that nothing was sent. In the blocking
+  client only the errors of ureq's resolver and connector count as a failed connect, never
+  the kind of an I/O error alone.
 - Every retry class, including `Never`, can retry a connection failure before sending
   (DNS, connection refused, TLS handshake). This requires `is_connect()` and excludes
   `is_timeout()`. The usual attempt limit and backoff apply.
@@ -595,7 +599,7 @@ size, and the limit also counts what a user's HTTP client decompresses.
   `Safe`, or marked with `ApiRequest::changes_state`, when the answer breaks off, times
   out, is past the size limit or cannot be read, and on 408, 429, 5xx or a success the
   request does not expect. With an idempotency key it says to repeat with the same key.
-  A connection lost before any answer says nothing yet (#453).
+  So does a connection lost before any answer, after the request may have been sent.
 - Backoff: exponential with full jitter (base 500 ms), honours `Retry-After` and
   corp-api's `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default
   3 attempts. A wait the bank names is at least 50 ms (`0`, or a date in the past, would
@@ -1775,7 +1779,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `ultimateDebit.name` 3–240; #193). An empty or
   `{}` 200 answer to a call that returns an id is a decode error, and so is a blank id,
   payment state or registry status; for a call that changes something the error's text
+<<<<<<< Updated upstream
   says it may have been done (core does it for every call that is not a read). Ids that the spec
+=======
+  says it may have been done (`ApiRequest::changes_state` in core). Ids that the spec
+>>>>>>> Stashed changes
   types as UUIDs are checked, so a value like `search` cannot turn
   `/salary-contacts/{id}` into another endpoint. A statement row needs only `id`,
   `time` and `amount`; an unknown or missing `currencyCode` or `status` is `None`, so

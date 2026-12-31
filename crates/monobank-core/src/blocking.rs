@@ -165,7 +165,6 @@ impl Transport {
         let query_string = request.query_string();
         let method = *request.method();
         let headers = request_headers(request, &inner.user_agent)?;
-        let replay_safe = request.is_replay_safe();
         let slot = RateLimitContext::new(&method, request.route(), request.limiter_key_str());
         let admit = || match &inner.limiter {
             Some(limiter) => limiter.acquire_blocking(slot),
@@ -212,9 +211,9 @@ impl Transport {
             let response = match sent {
                 Ok(Ok(response)) => response,
                 Ok(Err(e)) => {
-                    let error = TransportError::from_ureq(e, replay_safe);
-                    went_out |= !error.is_connect();
-                    return transport_failure(error, replay_safe);
+                    let error = TransportError::from_ureq(e);
+                    went_out |= error.may_have_arrived();
+                    return transport_failure(request, error, went_out);
                 }
                 Err(_) => {
                     return Attempt::Done(Err(Error::invalid("the request could not be built")));

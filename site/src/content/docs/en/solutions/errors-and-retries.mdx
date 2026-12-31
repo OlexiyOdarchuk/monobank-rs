@@ -63,9 +63,9 @@ error, with the details (an OS error, a TLS alert), is its `source()`, for logs.
 
 | Method | Meaning |
 |---|---|
-| `is_connect()` | No connection: the name did not resolve, the host refused or did not answer, the TLS handshake failed. The request was not sent. |
-| `is_timeout()` | The time ran out, while connecting (`is_connect()` too) or later. False for a call that changes something if the bank had already answered success: see `is_body()`. |
-| `is_request()` | It failed before an answer began: connecting, sending, waiting for the status. |
+| `is_connect()` | No connection: the name did not resolve, the host refused or did not answer, the TLS handshake failed. The request was not sent, by an earlier attempt of the call either. |
+| `is_timeout()` | The time ran out, while connecting (`is_connect()` too) or later. For a call that changes something the bank may have done the work, and the text says so. False for such a call if the bank had already answered success: see `is_body()`. |
+| `is_request()` | It failed before an answer began: connecting, sending, waiting for the status. Without `is_connect()` a payment may have reached the bank: read its state first. |
 | `is_body()` | The bank answered success, but the body broke off or did not come in time. A payment **may have been made**: read its state, do not send it again. The text names the status. |
 
 The SDK repeats a read (`GET`) whose answer broke off by the usual rule, and never a call

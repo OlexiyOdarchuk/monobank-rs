@@ -4,8 +4,14 @@
   before a complete JSON value came, it is an error all the same: what is lost may be a refusal.
 - **Changed behaviour:** when a call that changes something was answered with success and the
   body was lost, `TransportError::is_timeout()` is false, and the error's text names the
-  status and says that the operation may have been done. If what came is a complete JSON
-  answer, the call succeeds, or is `Error::Api` if it is a refusal (`errCode`). The text of `ResponseTooLarge` says the same for such a call.
+  status and says that the action may have been done. If what came is a complete JSON
+  answer, the call succeeds, or is `Error::Api` if it is a refusal (`errCode`).
+- The error of a call that changes something also says that the action may have been done when
+  no answer came at all: the connection broke, or the time ran out, after the request may have
+  been sent. A refused connection says nothing of the kind.
+- **Changed behaviour:** `TransportError::is_connect()` is false if an earlier attempt of a
+  call that changes something may have reached the bank, although the last one could not
+  connect.
 - **Changed behaviour:** a read (`GET`, `HEAD`) whose answer broke off is repeated by the
   usual rule. A call that changes something never is.
 - New `max_response_size(bytes)` on the builder of every client: the largest successful

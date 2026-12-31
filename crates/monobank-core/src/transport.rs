@@ -342,7 +342,6 @@ impl Transport {
         let query: Vec<&'static str> = request.query_pairs().map(|(name, _)| name).collect();
         let (query, body_shape, options) = (&query, &request.body_shape, &inner.options);
         let headers = request_headers(request, &inner.user_agent)?;
-        let replay_safe = request.is_replay_safe();
         let limiter = inner.limiter.as_deref();
         let slot = RateLimitContext::new(&method, route, request.limiter_key_str());
         let admit = || async move {
@@ -392,12 +391,13 @@ impl Transport {
                 Ok(response) => response,
                 Err(e) => {
                     let error = TransportError::from_reqwest(e);
-                    went_out.fetch_or(!error.is_connect(), Ordering::Relaxed);
-                    return transport_failure(error, replay_safe);
+                    let arrived = error.may_have_arrived();
+                    let went_out = went_out.fetch_or(arrived, Ordering::Relaxed) || arrived;
+                    return transport_failure(request, error, went_out);
                 }
             };
             if let Err(e) = same_url(url, response.url()) {
-                return Attempt::Done(Err(Error::Transport(e)));
+                return transport_failure(request, e, true);
             }
             let http_status = response.status();
             let status = StatusCode::from(http_status);

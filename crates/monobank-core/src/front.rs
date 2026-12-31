@@ -340,9 +340,18 @@ pub(crate) fn check_max_response_size(bytes: usize) -> Result<()> {
     Ok(())
 }
 
-/// A transport failure: repeated if the failure is temporary and the request allows it.
-pub(crate) fn transport_failure<T>(error: TransportError, replay_safe: bool) -> Attempt<T> {
-    let retryable = error.is_retryable(replay_safe);
+/// A failure without an answer: repeated if it is temporary and the request allows it.
+/// `went_out` if this attempt or an earlier one may have reached the bank: a change may
+/// then have been made, and the error says so.
+pub(crate) fn transport_failure<T>(
+    request: &ApiRequest,
+    mut error: TransportError,
+    went_out: bool,
+) -> Attempt<T> {
+    let retryable = error.is_retryable(request.is_replay_safe());
+    if went_out && let Some(note) = request.unknown_note() {
+        error = error.with_note(note);
+    }
     let error = Error::Transport(error);
     if retryable {
         Attempt::Retry {
@@ -1052,7 +1061,7 @@ mod tests {
     fn a_transport_failure_is_retried_only_when_it_may_be() {
         let timeout = || TransportError::timeout_for_tests();
         assert!(matches!(
-            transport_failure::<()>(timeout(), true),
+            transport_failure::<()>(&ApiRequest::get("/x"), timeout(), true),
             Attempt::Retry {
                 status: None,
                 hint: None,
@@ -1060,7 +1069,7 @@ mod tests {
             }
         ));
         assert!(matches!(
-            transport_failure::<()>(timeout(), false),
+            transport_failure::<()>(&ApiRequest::post("/x"), timeout(), true),
             Attempt::Done(Err(Error::Transport(_)))
         ));
     }
