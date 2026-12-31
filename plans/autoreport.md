@@ -109,8 +109,13 @@ of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of i
   which also covers receivers with no client of their own); a client whose base URL is overridden (`base-url`,
   `insecure-base-url`: a mock server); a client whose HTTP client the app adjusts
   (`http-client`: its hook may hold a proxy the SDK cannot see). A webhook receiver
-  sends through its client's proxy; the business receiver has no client and sends
-  direct.
+  sends through its client's proxy. Only the bank's own events are reported (#456): personal,
+  corporate and acquiring fetch the bank's key themselves (`GET /bank/sync`,
+  `/api/merchant/pubkey`; there is no other way to give them one, and a relay that forwards
+  events does not change it), so an unchanged client is enough and a changed one is held as
+  above. The business and installment receivers check with a secret the application gives:
+  whoever has it can sign a test event, so their reports are held, with that reason, and
+  logged like any held report.
 
 **How a surprise is noticed.** The fast path does not change: `Transport::execute` still
 decodes with `serde_json::from_slice`. `string_enum!`'s `Deserialize` sets a
@@ -132,7 +137,11 @@ uses native names: `base-url`, `insecure-base-url`, `rate-limiter`, `retry`,
 **Webhooks.** `webhook:statement` (the personal receiver), `webhook:acquiring`,
 `webhook:installment` and `webhook:business` (its receiver came with #153 while this was
 in review). `request` and `status` are `null`; `webhook` is
-`{"signature":"valid","answer":200|400|500}`. Only signed bodies are reported. The
+`{"signature":"valid","answer":200|400|500}`. Only signed bodies are reported, and only
+once the answer is known: after the handler, or at `Pending::confirm`. No report for a stale
+event, a repeat without a handler run or a 503. A panic in a handler of the ready routes is
+a 500 like any failure and is reported; nothing for a direct `handle` whose future panicked
+or was dropped (ARCHITECTURE.md, the bullet on reports). The
 personal receiver keeps its existing lines for `Unparsed` (the event passed on, and the
 handler that ignored it): they are about the app's handling, the report is about the
 bank's format.

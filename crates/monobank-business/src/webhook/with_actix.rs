@@ -1,18 +1,17 @@
 //! The ready actix-web resource (feature `actix-web`): the same answers, limits and
 //! reports as the axum router.
 
-use actix_web::web::{self, Payload};
-use actix_web::{HttpRequest, ResponseError as _};
-use monobank_core::webhook::__actix::{
-    BodyError, accepted, malformed_headers, not_allowed, read_body, request_headers,
-};
+use actix_web::HttpRequest;
+use actix_web::web::{self, Bytes, Payload};
+use monobank_core::webhook::__actix::{BodyError, read_body, request_headers, response};
 
-use super::{BoxError, Receiver, WebhookEvent};
+use super::{BoxError, Receiver, SignatureError, WebhookEvent, token};
 
 impl Receiver {
     /// A ready [`actix_web::Resource`] for the registered hook URL at `path`: POST runs
-    /// [`handle`](Self::handle) with `handler`; other methods get 405. It answers as
-    /// `into_router` (feature `axum`) does.
+    /// [`handle`](Self::handle) with `handler`; other methods get 405. It checks and
+    /// answers as `into_router` (feature `axum`) does: the token and the form of the
+    /// headers before the body is read, a refusal with a JSON body, `{"error":"..."}`.
     ///
     /// Bodies over [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are
     /// refused with 413 while they are read (by their `Content-Length` before any of
@@ -81,28 +80,33 @@ impl Receiver {
             let receiver = self.clone();
             let handler = handler.clone();
             async move {
-                let Some(headers) = request_headers(&request) else {
-                    return malformed_headers();
-                };
-                let body =
-                    match read_body(&request, payload, limit, receiver.inner.body_timeout).await {
+                let done = async {
+                    let Some(headers) = request_headers(&request) else {
+                        // A header actix-web took and `http` 1 refuses.
+                        let error = SignatureError::Malformed.into();
+                        receiver.rejected(&error);
+                        return Err(error);
+                    };
+                    let head = receiver.check_head_detached(&headers).await?;
+                    let timeout = receiver.inner.body_timeout;
+                    let body = match read_body(&request, payload, limit, timeout).await {
                         Ok(body) => body,
-                        // Refused before `handle` sees it, so reported here.
-                        Err(BodyError::TooLarge) => {
-                            return receiver.refuse_too_large().error_response();
-                        }
+                        // Refused before the rest of `handle` sees it, so reported here.
+                        Err(BodyError::TooLarge) => return Err(receiver.refuse_too_large()),
                         Err(BodyError::Incomplete) => {
-                            return receiver.refuse_incomplete_body().error_response();
+                            return Err(receiver.refuse_incomplete_body());
                         }
                     };
-                match receiver.deliver(headers, body, handler).await {
-                    Ok(()) => accepted(),
-                    Err(error) => error.error_response(),
+                    receiver.deliver(head, headers, body, handler).await
                 }
+                .await;
+                response(token::answered(done).map(Bytes::from))
             }
         };
         web::resource(path)
             .route(web::post().to(post))
-            .default_service(not_allowed("POST"))
+            .default_service(web::to(|| async {
+                response(token::method_not_allowed().map(Bytes::from))
+            }))
     }
 }

@@ -280,9 +280,9 @@ impl fmt::Debug for Omitted {
 /// SDK. The call itself went through, so do not repeat a payment.
 ///
 /// `Display` and `Debug` give the call (method and path template), the status, what
-/// kind of mismatch it was and where in the body, never a value from the body:
-/// `serde_json`'s own message quotes the offending value, which may be an IBAN or a
-/// name. That message is only behind [`serde_error`](Self::serde_error), and the body
+/// kind of mismatch it was and where in the body, never a value from the body but the
+/// bank's own id of what was made ([`id`](Self::id)): `serde_json`'s own message quotes
+/// the offending value, which may be an IBAN or a name. That message is only behind [`serde_error`](Self::serde_error), and the body
 /// behind [`body`](Self::body); neither is part of the error chain
 /// (`std::error::Error::source` returns `None`).
 pub struct DecodeError(Box<DecodeErrorInner>);
@@ -294,6 +294,9 @@ struct DecodeErrorInner {
     source: serde_json::Error,
     body: String,
     note: Option<&'static str>,
+    id: Option<(&'static str, String)>,
+    /// The bank's `errCode` beside that id.
+    code: Option<String>,
     /// The list item that did not decode, counting from 1.
     item: Option<usize>,
 }
@@ -316,8 +319,50 @@ impl DecodeError {
             source,
             body: truncated_text(body),
             note: None,
+            id: None,
+            code: None,
             item: None,
         }))
+    }
+
+    /// Keeps the id of what the call made or changed, for [`id`](Self::id) and the
+    /// error's text: `field` of the answer's top level, if it is there and looks like an
+    /// id (ASCII letters, digits, `-`, `_` and `.`, at most 64; a whole number is taken as
+    /// its digits). Only for the bank's own ids, never for a credential or personal data.
+    /// An `errCode` beside the id goes into the text too.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_id_from(mut self, field: &'static str, body: &[u8]) -> Self {
+        let is_id = |text: &str| {
+            (1..=64).contains(&text.len())
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        };
+        let mut answer: serde_json::Map<String, serde_json::Value> =
+            read_json(body).unwrap_or_default();
+        self.0.id = answer
+            .remove(field)
+            .and_then(|id| match id {
+                serde_json::Value::String(id) => Some(id),
+                serde_json::Value::Number(id) if id.is_i64() || id.is_u64() => Some(id.to_string()),
+                _ => None,
+            })
+            .filter(|id| is_id(id))
+            .map(|id| (field, id));
+        self.0.code = answer
+            .get("errCode")
+            .filter(|_| self.0.id.is_some())
+            .and_then(code_text);
+        self
+    }
+
+    /// The bank's id of what the call made or changed (an invoice, say), when the answer
+    /// had it although the rest could not be read: read its state by this id before you
+    /// repeat the call. Only calls that create something fill it in.
+    #[must_use]
+    pub fn id(&self) -> Option<&str> {
+        self.0.id.as_ref().map(|(_, id)| id.as_str())
     }
 
     /// Adds which item of the answer's list did not decode, counting from 1, to the
@@ -420,6 +465,13 @@ impl fmt::Display for DecodeError {
         if let Some(note) = e.note {
             write!(f, "; {note}")?;
         }
+        if let Some((field, id)) = &e.id {
+            f.write_str("; the answer has ")?;
+            if let Some(code) = &e.code {
+                write!(f, "errCode {} and ", Escaped(code))?;
+            }
+            write!(f, "{field} {id}")?;
+        }
         Ok(())
     }
 }
@@ -437,6 +489,7 @@ impl fmt::Debug for DecodeError {
             .field("item", &e.item)
             .field("body", &Omitted(e.body.len()))
             .field("note", &e.note)
+            .field("id", &self.id())
             .finish()
     }
 }
@@ -1228,6 +1281,61 @@ mod tests {
             &map,
             body.as_bytes(),
         )
+    }
+
+    #[test]
+    fn a_decode_error_names_the_id_of_what_was_made() {
+        let error = |body: &str| {
+            let source = serde_json::from_str::<u8>("{}").unwrap_err();
+            DecodeError::new(Method::POST, "/x", StatusCode::OK, source, body.as_bytes())
+                .with_note("it may have been done")
+                .with_id_from("invoiceId", body.as_bytes())
+        };
+        let e = error(r#"{"invoiceId":"p2_9Zgp-1","name":"Петро"}"#);
+        assert_eq!(e.id(), Some("p2_9Zgp-1"));
+        assert!(
+            e.to_string()
+                .ends_with("; it may have been done; the answer has invoiceId p2_9Zgp-1"),
+            "{e}"
+        );
+        assert!(!format!("{e} {e:?}").contains("Петро"), "{e:?}");
+        for (body, id) in [
+            (r#"{"invoiceId":5}"#, "5"),
+            (r#"{"invoiceId":"p2.x"}"#, "p2.x"),
+            // Half of a surrogate pair elsewhere.
+            (r#"{"invoiceId":"p2","name":"\ud83d"}"#, "p2"),
+        ] {
+            assert_eq!(error(body).id(), Some(id), "{body}");
+        }
+        // The bank's code beside the id, escaped as in `ApiError`.
+        let e = error(r#"{"invoiceId":"p2","errCode":"5\n9\u202e","errText":"Петро"}"#);
+        assert_eq!(e.id(), Some("p2"));
+        let text = e.to_string();
+        assert!(
+            text.ends_with("; the answer has errCode 5\\n9\\u{202e} and invoiceId p2"),
+            "{text}"
+        );
+        assert!(!format!("{e} {e:?}").contains("Петро"), "{e:?}");
+        let e = error(r#"{"invoiceId":"p2","errCode":59}"#);
+        assert!(e.to_string().contains("errCode 59 and"), "{e}");
+        for none in ["null", r#""""#] {
+            let e = error(&format!(r#"{{"invoiceId":"p2","errCode":{none}}}"#));
+            assert!(!e.to_string().contains("errCode"), "{e}");
+        }
+        let long = format!(r#"{{"invoiceId":"{}"}}"#, "a".repeat(65));
+        for body in [
+            "",
+            "[]",
+            "{}",
+            r#"{"invoiceId":""}"#,
+            r#"{"invoiceId":1.5}"#,
+            r#"{"invoiceId":"a b"}"#,
+            r#"{"invoiceId":"a\nb"}"#,
+            r#"{"other":"p2"}"#,
+            long.as_str(),
+        ] {
+            assert_eq!(error(body).id(), None, "{body}");
+        }
     }
 
     #[test]

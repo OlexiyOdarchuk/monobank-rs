@@ -4,7 +4,7 @@
 
 use core::time::Duration;
 
-use monobank_core::{Error, Result};
+use monobank_core::{Error, Result, StatusCode};
 
 #[cfg(feature = "tokio")]
 use crate::client::Client;
@@ -180,8 +180,8 @@ impl InvoicePoll {
     /// # Errors
     ///
     /// The read's error when waiting will not help: [`Error::Api`] with a 4xx other
-    /// than 429, [`Error::Decode`], [`Error::InvalidRequest`] and the like. A 429, a
-    /// 5xx and [`Error::Transport`] are waited out instead.
+    /// than 408 and 429, [`Error::Decode`], [`Error::InvalidRequest`] and the like. A
+    /// 408, a 429, a 5xx and [`Error::Transport`] are waited out instead.
     pub fn take(&mut self, read: Result<Invoice>, elapsed: Duration) -> Result<PollStep> {
         let interval = self.options.interval;
         let pause = match read {
@@ -194,10 +194,14 @@ impl InvoicePoll {
             }
             // The bank asked for a pause: at least the interval, twice it when it did
             // not say how long.
-            Err(Error::Api(e)) if e.is_rate_limited() => e
-                .retry_after()
-                .unwrap_or_else(|| interval.saturating_mul(2))
-                .max(interval),
+            // A 408 is the bank asking for a later request too.
+            Err(Error::Api(e))
+                if e.is_rate_limited() || e.status() == StatusCode::REQUEST_TIMEOUT =>
+            {
+                e.retry_after()
+                    .unwrap_or_else(|| interval.saturating_mul(2))
+                    .max(interval)
+            }
             Err(Error::Api(e)) if e.status().is_server_error() => interval,
             Err(Error::Transport(_)) => interval,
             Err(e) => return Err(e),
@@ -234,7 +238,7 @@ impl Client {
     /// alone never learns that an unpaid invoice is dead.
     ///
     /// Every read goes through the client's rate limiter and retries; waiting for them
-    /// counts against the timeout. A 429 the retries did not get past is waited out
+    /// counts against the timeout. A 408 or 429 the retries did not get past is waited out
     /// (its `Retry-After`, or twice the interval) and the poll goes on; so does a
     /// transport error or a 5xx, after one interval. The poll returns
     /// as soon as no further read fits before the deadline, and drops a read still
@@ -248,9 +252,9 @@ impl Client {
     /// # Errors
     ///
     /// The first error of [`invoice_status`](Self::invoice_status) that will not pass by
-    /// waiting ends the poll: [`Error::Api`] with a 4xx other than 429 (an unknown
+    /// waiting ends the poll: [`Error::Api`] with a 4xx other than 408 and 429 (an unknown
     /// invoice, a bad token), [`Error::Decode`] and the like. [`Error::InvalidRequest`]
-    /// if `invoice` is blank, before anything is sent. A 429, a 5xx or
+    /// if `invoice` is blank, before anything is sent. A 408, a 429, a 5xx or
     /// [`Error::Transport`] is not returned: the poll reads again, and if the time runs
     /// out first the answer is [`PollOutcome::TimedOut`] with the last state read.
     ///
@@ -355,7 +359,7 @@ impl crate::blocking::Client {
     ///
     /// As [`Client::poll_invoice`](crate::Client::poll_invoice): the first error of
     /// `invoice_status` that will not pass by waiting, or
-    /// [`Error::InvalidRequest`] for a blank `invoice`. A 429, a 5xx or
+    /// [`Error::InvalidRequest`] for a blank `invoice`. A 408, a 429, a 5xx or
     /// [`Error::Transport`] is read again, and if the time runs out first the answer is
     /// [`PollOutcome::TimedOut`] with the last state read.
     #[doc(alias = "/api/merchant/invoice/status")]
@@ -516,7 +520,7 @@ mod tests {
             map.insert(*name, *value);
         }
         let call = crate::calls::invoice_status(&InvoiceId::new("i")).unwrap();
-        let status = monobank_core::StatusCode::from_u16(status).unwrap();
+        let status = StatusCode::from_u16(status).unwrap();
         call.finish(
             &monobank_core::Answer::new(status, &map, body.as_bytes()),
             None,
@@ -597,12 +601,17 @@ mod tests {
     }
 
     #[test]
-    fn a_429_is_waited_out() {
+    fn a_429_and_a_408_are_waited_out() {
+        waits_out(429, r#"{"errCode":"TMR"}"#);
+        waits_out(408, "");
+    }
+
+    fn waits_out(status: u16, body: &str) {
         let mut poll = InvoicePoll::new(ten_seconds());
         let limited = |after: Option<&'static str>| {
             let headers: Vec<(&'static str, &'static str)> =
                 after.map(|a| ("retry-after", a)).into_iter().collect();
-            answered(429, &headers, r#"{"errCode":"TMR"}"#)
+            answered(status, &headers, body)
         };
         let step = poll.take(limited(Some("5")), secs(0)).unwrap();
         assert_eq!(step, PollStep::Wait(secs(5)));

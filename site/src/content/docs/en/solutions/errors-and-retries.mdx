@@ -79,9 +79,9 @@ succeeds with an empty body, but not when the body broke off before a complete J
 what is lost may be a refusal, so the error is `Transport` with `is_body()`.
 
 The bank can also refuse with a success status and an `errCode`. That is `Error::Api` with
-that status, whatever else the answer has. Only acquiring's invoices and its direct and
-wallet payments may have an `errCode` beside their data: a failed invoice says so why it
-failed.
+that status, whatever else the answer has. Only acquiring's invoices and the answers to
+its calls that create something or move money may have an `errCode` beside their data: a
+failed invoice says so why it failed.
 
 Timeouts and the proxy are settings of the client builder: `timeout` (one attempt, 60 s by
 default), `connect_timeout` (10 s), `proxy("http://host:port")` (without it the

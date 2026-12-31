@@ -193,7 +193,7 @@ async fn pay_and_read_receipt(
         .receipt(id)
         .await
         .map_err(|err| format!("the receipt call failed: {err}"))?;
-    if receipt.file.is_empty() {
+    if receipt.file.is_none() {
         return Err("the receipt came back empty".to_owned());
     }
     Ok(())

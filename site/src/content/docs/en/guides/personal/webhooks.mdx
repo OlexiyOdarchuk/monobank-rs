@@ -50,8 +50,9 @@ observation, not a promise of the bank.
 
 <Example example="monobank/personal_webhook#handler" />
 
-An event the bank signed but the SDK cannot read arrives as `WebhookEvent::Unparsed`: keep
-the bytes and look at them. A failing handler answers 500 and releases the event for a possible retry.
+The final state of a payment made without a `callback_url` comes to the same address as
+`WebhookEvent::Payment`. An event the bank signed but the SDK cannot read arrives as
+`WebhookEvent::Unparsed`: keep the bytes and look at them. A failing handler answers 500 and releases the event for a possible retry.
 
 ## 4. The server
 

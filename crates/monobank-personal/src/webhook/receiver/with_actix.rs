@@ -84,6 +84,7 @@ impl Receiver {
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
     {
         let limit = self.inner.max_body;
+        let corporate = self.inner.corporate;
         let post = move |request: HttpRequest, payload: Payload| {
             let receiver = self.clone();
             let handler = handler.clone();
@@ -109,6 +110,11 @@ impl Receiver {
                 }
             }
         };
+        if corporate {
+            return web::resource(path)
+                .route(web::post().to(post))
+                .default_service(not_allowed("POST"));
+        }
         web::resource(path)
             .route(web::get().to(async || accepted()))
             .route(web::head().to(async || accepted()))

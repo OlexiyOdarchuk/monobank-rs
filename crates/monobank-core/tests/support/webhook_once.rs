@@ -1,10 +1,14 @@
 //! One delivery, one run of the handler (#456): what the ready route of every receiver
-//! promises, on axum and actix-web alike. Each API crate's `tests/webhook_once.rs`
+//! promises, on axum and actix-web alike. Each API crate's `tests/support/webhook_subject.rs`
 //! includes this file by its path and says how its bank signs ([`Subject`]).
 //!
 //! The routes run in process, so the tests use tokio's paused clock, and dropping the
 //! future of a request is a sender that hung up.
 
+#![allow(
+    dead_code,
+    reason = "each test binary that includes this file uses a part of it"
+)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -21,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use http::HeaderMap;
-use monobank_core::webhook::{Claim, ClaimToken, Deduper, MemoryDeduper};
+use monobank_core::webhook::{Claim, ClaimToken, Deduper, MemoryDeduper, WebhookNotice};
 use monobank_core::{BoxFuture, Error, Result};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout};
@@ -32,10 +36,13 @@ const PAST_THE_LEASE: Duration = Duration::from_secs(61);
 
 type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Framework {
     Axum,
     Actix,
+    /// actix-web behind a real socket, on the real clock: what its HTTP parser and its
+    /// own extractors do to a request, which a request made in process skips.
+    ActixSocket,
 }
 
 /// The signed deliveries a test sends.
@@ -58,27 +65,106 @@ pub(crate) struct Setup {
     pub(crate) store: Arc<Store>,
     pub(crate) handler_timeout: Option<Duration>,
     pub(crate) script: Arc<Script>,
+    pub(crate) notices: Arc<Notices>,
+}
+
+/// The variants the receiver's `on_notice` hook got.
+#[derive(Default)]
+pub(crate) struct Notices(Mutex<Vec<&'static str>>);
+
+impl Notices {
+    /// The hook to give the receiver.
+    pub(crate) fn hook(self: Arc<Self>) -> impl Fn(&WebhookNotice) + Send + Sync + 'static {
+        move |notice| {
+            self.0.lock().unwrap().push(match notice {
+                WebhookNotice::NotRecorded(_) => "NotRecorded",
+                WebhookNotice::NotReleased(_) => "NotReleased",
+                WebhookNotice::Stale { .. } => "Stale",
+                _ => "another",
+            });
+        }
+    }
+
+    fn seen(&self) -> Vec<&'static str> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// Whose signature a delivery carries.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Signer {
+    Bank,
+    /// Made as the bank makes it, with a key or secret that is not the bank's.
+    Stranger,
+    /// None at all.
+    Nobody,
+}
+
+/// What a receiver does with a signed body that is no whole event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // each API's test uses one of the two
+pub(crate) enum Odd {
+    /// Hands it on as unparsed, answered 200.
+    Unparsed,
+    /// Has no such event: 400.
+    Refused,
 }
 
 pub(crate) trait Subject {
+    /// The API's name, which begins the key of each of its events in a store.
+    const API: &'static str;
     /// Whether two states of one payment, order or invoice are handled in turn.
     const IN_TURN: bool;
+    /// Whether `GET` and `HEAD` are answered 200: the personal webhook alone.
+    const ANSWERS_GET: bool = false;
+    /// What becomes of [`odd_bodies`](Self::odd_bodies).
+    const ODD: Odd;
 
     /// The ready route of a receiver whose bank's key, if it has one, is fetched
     /// already: the clock is paused from here on.
     fn route(setup: Setup) -> impl Future<Output = Route>;
 
-    /// The body of `event` and its signed headers.
-    fn signed(event: Event) -> (HeaderMap, String);
+    fn body(event: Event) -> String;
+
+    fn sign(signer: Signer, body: &str) -> HeaderMap;
+
+    /// Bodies that are no whole event: not JSON, a field of another type, one that is
+    /// needed and missing or empty, a key that came twice.
+    fn odd_bodies() -> Vec<String>;
+
+    /// The body of `First` with `value` in the place of a field of another JSON type.
+    fn misread(value: &str) -> String;
+
+    /// `event` as the bank sends it.
+    fn signed(event: Event) -> (HeaderMap, String) {
+        genuine::<Self>(Self::body(event))
+    }
 
     /// `event`'s body with no signature, with a genuine one of another body, and with
     /// one made by a key that is not the bank's.
-    fn forged(event: Event) -> [(HeaderMap, String); 3];
+    fn forged(event: Event) -> [(HeaderMap, String); 3] {
+        forgeries::<Self>(&Self::body(event))
+    }
 }
+
+fn genuine<S: Subject + ?Sized>(body: String) -> (HeaderMap, String) {
+    (S::sign(Signer::Bank, &body), body)
+}
+
+fn forgeries<S: Subject + ?Sized>(body: &str) -> [(HeaderMap, String); 3] {
+    [
+        (S::sign(Signer::Nobody, body), body.to_owned()),
+        (S::sign(Signer::Bank, "another body"), body.to_owned()),
+        (S::sign(Signer::Stranger, body), body.to_owned()),
+    ]
+}
+
+/// Sends a request and gives the status and the `Allow` header.
+type Call = Box<dyn Fn(http::Method, HeaderMap, String) -> LocalFuture<(u16, Option<String>)>>;
 
 /// A ready route in process.
 pub(crate) struct Route {
-    post: Box<dyn Fn(HeaderMap, String) -> LocalFuture<u16>>,
+    call: Call,
     wait: Box<dyn Fn(Duration) -> LocalFuture<usize>>,
     // Whatever the receiver needs alive: a mock bank.
     _keep: Box<dyn std::any::Any>,
@@ -93,13 +179,20 @@ impl Route {
         use tower::ServiceExt as _;
         let app = axum::Router::new().nest(PATH, router);
         Self {
-            post: Box::new(move |headers, body| {
-                let mut request = http::Request::post(PATH)
+            call: Box::new(move |method, headers, body| {
+                let mut request = http::Request::builder()
+                    .method(method)
+                    .uri(PATH)
                     .body(axum::body::Body::from(body))
                     .unwrap();
                 *request.headers_mut() = headers;
                 let app = app.clone();
-                Box::pin(async move { app.oneshot(request).await.unwrap().status().as_u16() })
+                Box::pin(async move {
+                    let answer = app.oneshot(request).await.unwrap();
+                    let allow = answer.headers().get("allow");
+                    let allow = allow.map(|allow| allow.to_str().unwrap().to_owned());
+                    (answer.status().as_u16(), allow)
+                })
             }),
             wait: Box::new(wait),
             _keep: Box::new(keep),
@@ -114,30 +207,96 @@ impl Route {
         use actix_web::test::{TestRequest, call_service, init_service};
         let app = Rc::new(init_service(actix_web::App::new().service(resource)).await);
         Self {
-            post: Box::new(move |headers, body| {
+            call: Box::new(move |method, headers, body| {
+                let method = actix_web::http::Method::from_bytes(method.as_str().as_bytes());
+                let request = TestRequest::default().method(method.unwrap()).uri(PATH);
                 let request = headers
                     .iter()
-                    .fold(TestRequest::post().uri(PATH), |request, (name, value)| {
+                    .fold(request, |request, (name, value)| {
                         request.append_header((name.as_str(), value.as_bytes()))
                     })
                     .set_payload(body)
                     .to_request();
                 let app = Rc::clone(&app);
-                Box::pin(async move { call_service(&*app, request).await.status().as_u16() })
+                Box::pin(async move {
+                    let answer = call_service(&*app, request).await;
+                    let allow = answer.headers().get("allow");
+                    let allow = allow.map(|allow| allow.to_str().unwrap().to_owned());
+                    (answer.status().as_u16(), allow)
+                })
             }),
             wait: Box::new(wait),
             _keep: Box::new(keep),
         }
     }
 
-    fn send(&self, (headers, body): (HeaderMap, String)) -> LocalFuture<u16> {
-        (self.post)(headers, body)
+    /// The resource on a server of its own, spoken to in bytes.
+    pub(crate) fn actix_socket(
+        resource: impl Fn() -> actix_web::Resource + Clone + Send + 'static,
+        wait: impl Fn(Duration) -> LocalFuture<usize> + 'static,
+        keep: impl std::any::Any,
+    ) -> Self {
+        tokio::time::resume();
+        let server = actix_web::HttpServer::new(move || actix_web::App::new().service(resource()))
+            .workers(1)
+            .disable_signals()
+            .bind(("127.0.0.1", 0))
+            .unwrap();
+        let address = *server.addrs().first().unwrap();
+        let running = tokio::spawn(server.run());
+        Self {
+            call: Box::new(move |method, headers, body| {
+                Box::pin(async move { over_the_socket(address, &method, &headers, &body).await })
+            }),
+            wait: Box::new(wait),
+            _keep: Box::new((running, keep)),
+        }
     }
+
+    fn send(&self, (headers, body): (HeaderMap, String)) -> LocalFuture<u16> {
+        let answer = (self.call)(http::Method::POST, headers, body);
+        Box::pin(async move { answer.await.0 })
+    }
+}
+
+async fn over_the_socket(
+    address: std::net::SocketAddr,
+    method: &http::Method,
+    headers: &HeaderMap,
+    body: &str,
+) -> (u16, Option<String>) {
+    use std::fmt::Write as _;
+    use std::io::{Read as _, Write as _};
+
+    let mut request = format!(
+        "{method} {PATH} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\ncontent-length: {}\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        write!(request, "{name}: {}\r\n", value.to_str().unwrap()).unwrap();
+    }
+    let request = format!("{request}\r\n{body}");
+    let exchange = move || {
+        let mut socket = std::net::TcpStream::connect(address).unwrap();
+        socket.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let answer = tokio::task::spawn_blocking(exchange).await.unwrap();
+    let status = answer.split(' ').nth(1).unwrap().parse().unwrap();
+    let allow = answer.lines().find_map(|line| {
+        let (name, value) = line.split_once(": ")?;
+        name.eq_ignore_ascii_case("allow").then(|| value.to_owned())
+    });
+    (status, allow)
 }
 
 /// What the handler does: counts its runs, waits when told to, fails when told to.
 pub(crate) struct Script {
     runs: AtomicUsize,
+    /// Runs whose event was a whole one, not an unparsed body.
+    whole: AtomicUsize,
     active: AtomicUsize,
     most_active: AtomicUsize,
     held: AtomicBool,
@@ -157,6 +316,7 @@ impl Script {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             runs: AtomicUsize::new(0),
+            whole: AtomicUsize::new(0),
             active: AtomicUsize::new(0),
             most_active: AtomicUsize::new(0),
             held: AtomicBool::new(false),
@@ -165,9 +325,10 @@ impl Script {
         })
     }
 
-    /// The handler of the route.
-    pub(crate) async fn run(self: Arc<Self>) -> std::result::Result<(), &'static str> {
+    /// The handler of the route; `whole` is false for a body handed on as unparsed.
+    pub(crate) async fn run(self: Arc<Self>, whole: bool) -> std::result::Result<(), &'static str> {
         self.runs.fetch_add(1, Ordering::SeqCst);
+        self.whole.fetch_add(usize::from(whole), Ordering::SeqCst);
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         let _active = Active(&self);
         self.most_active.fetch_max(active, Ordering::SeqCst);
@@ -208,12 +369,14 @@ enum Fault {
     ConfirmHangs,
     ClaimHangs,
     ReleaseHangs,
+    ReleaseFails,
 }
 
 /// A deduper that counts what it is asked and breaks when told to.
 pub(crate) struct Store {
     memory: MemoryDeduper,
     asked: AtomicUsize,
+    claimed: Mutex<Vec<String>>,
     fault: Mutex<Fault>,
 }
 
@@ -222,6 +385,7 @@ impl Store {
         Arc::new(Self {
             memory: MemoryDeduper::new(),
             asked: AtomicUsize::new(0),
+            claimed: Mutex::default(),
             fault: Mutex::new(fault),
         })
     }
@@ -245,6 +409,7 @@ impl Store {
 impl Deduper for Store {
     fn claim<'a>(&'a self, key: &'a str, lease: Duration) -> BoxFuture<'a, Result<Claim>> {
         Box::pin(async move {
+            self.claimed.lock().unwrap().push(key.to_owned());
             self.call(Fault::ClaimHangs).await;
             self.memory.claim(key, lease).await
         })
@@ -263,6 +428,9 @@ impl Deduper for Store {
     fn release<'a>(&'a self, key: &'a str, token: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             self.call(Fault::ReleaseHangs).await;
+            if self.fault() == Fault::ReleaseFails {
+                return Err(Error::Deduper("the store is down".into()));
+            }
             self.memory.release(key, token).await
         })
     }
@@ -272,24 +440,30 @@ struct Bench {
     route: Route,
     store: Arc<Store>,
     script: Arc<Script>,
+    notices: Arc<Notices>,
 }
 
 async fn bench<S: Subject>(framework: Framework, fault: Fault, limit: Option<Duration>) -> Bench {
     let (store, script) = (Store::new(fault), Script::new());
+    let notices = Arc::new(Notices::default());
     let route = S::route(Setup {
         framework,
         store: Arc::clone(&store),
         handler_timeout: limit,
         script: Arc::clone(&script),
+        notices: Arc::clone(&notices),
     })
     .await;
     // What fetching the key asked for is not part of a test.
     store.asked.store(0, Ordering::SeqCst);
+    store.claimed.lock().unwrap().clear();
     script.runs.store(0, Ordering::SeqCst);
+    script.whole.store(0, Ordering::SeqCst);
     Bench {
         route,
         store,
         script,
+        notices,
     }
 }
 
@@ -462,6 +636,7 @@ pub(crate) async fn a_forged_delivery_leaves_no_trace<S: Subject>(on: Framework)
         route,
         store,
         script,
+        ..
     } = bench::<S>(on, Fault::None, None).await;
     for forged in S::forged(Event::First) {
         assert_refused(route.send(forged).await);
@@ -486,6 +661,275 @@ pub(crate) async fn a_forged_delivery_leaves_no_trace<S: Subject>(on: Framework)
     // The genuine one that a forgery named is new.
     assert_eq!(route.send(S::signed(Event::Other)).await, 200);
     assert_eq!(script.runs(), 2);
+}
+
+/// A signed body that is no whole event is handed on as unparsed, once, or refused where
+/// the API has no such event; it never reaches the handler as a payment. Forged, it is
+/// refused like any other delivery and leaves no trace.
+pub(crate) async fn an_odd_body_is_no_payment<S: Subject>(on: Framework) {
+    let bodies = S::odd_bodies();
+    assert!(bodies.len() >= 5, "the usual ways to be odd");
+    let Bench {
+        route,
+        store,
+        script,
+        ..
+    } = bench::<S>(on, Fault::None, None).await;
+    for body in &bodies {
+        for forged in forgeries::<S>(body) {
+            assert_refused(route.send(forged).await);
+        }
+    }
+    assert_eq!(
+        (store.asked(), script.runs()),
+        (0, 0),
+        "a forged body left a trace"
+    );
+    assert_eq!((route.wait)(Duration::ZERO).await, 0);
+    for body in &bodies {
+        let before = script.runs();
+        for _ in 0..2 {
+            let status = route.send(genuine::<S>(body.clone())).await;
+            match S::ODD {
+                Odd::Unparsed => assert_eq!(status, 200, "{body}"),
+                Odd::Refused => assert_eq!(status, 400, "{body}"),
+            }
+        }
+        let runs = usize::from(S::ODD == Odd::Unparsed);
+        assert_eq!(script.runs() - before, runs, "{body}");
+    }
+    assert_eq!(script.whole.load(Ordering::SeqCst), 0);
+    // Whole events are told from them.
+    assert_eq!(route.send(S::signed(Event::First)).await, 200);
+    assert_eq!(script.whole.load(Ordering::SeqCst), 1);
+}
+
+/// The reports of undocumented behaviour logged on this thread, or for it.
+#[derive(Clone, Default)]
+pub(crate) struct Reports {
+    given: Arc<Mutex<Vec<String>>>,
+    /// How many events had something to report, given or not.
+    kept: Arc<AtomicUsize>,
+}
+
+impl tracing::Subscriber for Reports {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "monobank::report"
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if *event.metadata().level() == tracing::Level::TRACE {
+            self.kept.fetch_add(1, Ordering::SeqCst);
+            return;
+        }
+        struct Text(String);
+        impl tracing::field::Visit for Text {
+            fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                use std::fmt::Write as _;
+                write!(self.0, "{value:?} ").unwrap();
+            }
+        }
+        let mut text = Text(String::new());
+        event.record(&mut text);
+        self.given.lock().unwrap().push(text.0);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+impl Reports {
+    /// Those given so far, once `count` came or 5 s passed, and a moment more for one too
+    /// many. In real time: the clock of the test is paused.
+    pub(crate) async fn after(&self, count: usize) -> Vec<String> {
+        let reports = Arc::clone(&self.given);
+        let wait = move || {
+            for _ in 0..250 {
+                if reports.lock().unwrap().len() >= count {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            reports.lock().unwrap().clone()
+        };
+        tokio::task::spawn_blocking(wait).await.unwrap()
+    }
+}
+
+/// A report says what the bank was answered, so it is given once that is known: not while
+/// the handler runs, not for a repeat, and never for a delivery the bank did not sign.
+pub(crate) async fn a_report_names_the_answer_the_bank_got<S: Subject>(on: Framework) {
+    // A report is given once in a process: a type for each framework, and none that
+    // another test sends.
+    let body = S::misread(if on == Framework::Axum { "true" } else { "[1]" });
+    let reports = Reports::default();
+    let _guard = tracing::subscriber::set_default(reports.clone());
+    let Bench { route, script, .. } = bench::<S>(on, Fault::None, None).await;
+    for forged in forgeries::<S>(&body) {
+        assert_refused(route.send(forged).await);
+    }
+    assert_eq!(reports.after(0).await, [""; 0]);
+    let kept = || reports.kept.load(Ordering::SeqCst);
+    assert_eq!(kept(), 0, "something was kept of a forged body");
+    let send = || route.send(genuine::<S>(body.clone()));
+    if S::ODD == Odd::Refused {
+        for _ in 0..2 {
+            assert_eq!(send().await, 400);
+        }
+        let given = reports.after(1).await;
+        assert_eq!(kept(), 2);
+        assert!(
+            matches!(&given[..], [one] if one.contains("answered 400")),
+            "{given:?}"
+        );
+        return;
+    }
+    script.hold();
+    script.fails.store(true, Ordering::SeqCst);
+    let mut first = pin!(send());
+    assert!(timeout(SECOND, &mut first).await.is_err());
+    assert_eq!((script.active(), kept()), (1, 1));
+    assert_eq!(reports.after(0).await, [""; 0], "the answer is not known");
+    script.open();
+    assert_eq!(first.await, 500);
+    let given = reports.after(1).await;
+    assert!(
+        matches!(&given[..], [one] if one.contains("answered 500")),
+        "{given:?}"
+    );
+    assert_eq!(send().await, 200);
+    // A repeat, without a run.
+    assert_eq!(send().await, 200);
+    let given = reports.after(2).await;
+    assert!(
+        matches!(&given[..], [_, two] if two.contains("answered 200 and passed the event")),
+        "{given:?}"
+    );
+}
+
+/// Every key begins with the API's name, so receivers of several APIs can share a store.
+pub(crate) async fn keys_begin_with_the_name_of_the_api<S: Subject>(on: Framework) {
+    let Bench { route, store, .. } = bench::<S>(on, Fault::None, None).await;
+    let mut sent = 0;
+    for event in [Event::First, Event::NextState, Event::Other] {
+        assert_eq!(route.send(S::signed(event)).await, 200);
+        sent += 1;
+    }
+    if S::ODD == Odd::Unparsed {
+        for body in S::odd_bodies() {
+            assert_eq!(route.send(genuine::<S>(body)).await, 200);
+            sent += 1;
+        }
+    }
+    let claimed = store.claimed.lock().unwrap().clone();
+    assert_eq!(claimed.len(), sent);
+    for key in &claimed {
+        let own = key
+            .strip_prefix(S::API)
+            .and_then(|key| key.strip_prefix('|'));
+        assert!(own.is_some_and(|own| !own.is_empty()), "{key}");
+    }
+    let distinct: std::collections::HashSet<_> = claimed.iter().collect();
+    assert_eq!(distinct.len(), claimed.len(), "every event has its own key");
+}
+
+/// `GET` and `HEAD` are answered 200 on the personal webhook alone, as its spec describes
+/// a `GET` before the URL is accepted; every other method, and those elsewhere, 405 with
+/// the methods that are served.
+pub(crate) async fn only_the_personal_webhook_answers_get<S: Subject>(on: Framework) {
+    use http::Method;
+    let Bench {
+        route,
+        store,
+        script,
+        ..
+    } = bench::<S>(on, Fault::None, None).await;
+    for method in [Method::GET, Method::HEAD, Method::PUT, Method::DELETE] {
+        let (headers, _) = S::signed(Event::First);
+        let (status, allow) = (route.call)(method.clone(), headers, String::new()).await;
+        if S::ANSWERS_GET && matches!(method, Method::GET | Method::HEAD) {
+            assert_eq!(status, 200, "{method}");
+        } else {
+            let served = if S::ANSWERS_GET {
+                "GET,HEAD,POST"
+            } else {
+                "POST"
+            };
+            assert_eq!((status, allow.as_deref()), (405, Some(served)), "{method}");
+        }
+    }
+    assert_eq!((store.asked(), script.runs()), (0, 0));
+}
+
+/// The signature says whose the body is, not its `Content-Type`: a delivery with two is
+/// handled like any other, and a forged one refused. actix-web's own parser refuses such a
+/// request on a real socket (400, actix-http), before the receiver can see it.
+pub(crate) async fn two_content_types_are_accepted<S: Subject>(on: Framework) {
+    let on = [
+        Some(on),
+        matches!(on, Framework::Actix).then_some(Framework::ActixSocket),
+    ];
+    for on in on.into_iter().flatten() {
+        let Bench { route, script, .. } = bench::<S>(on, Fault::None, None).await;
+        let twice = |(mut headers, body): (HeaderMap, String)| {
+            headers.insert("content-type", "application/json".parse().unwrap());
+            headers.append("content-type", "text/plain".parse().unwrap());
+            (headers, body)
+        };
+        if on == Framework::ActixSocket {
+            let status = route.send(twice(S::signed(Event::First))).await;
+            assert_eq!((status, script.runs()), (400, 0));
+            assert_eq!(route.send(S::signed(Event::First)).await, 200);
+            // Its clock runs already.
+            continue;
+        }
+        for forged in S::forged(Event::First) {
+            assert_refused(route.send(twice(forged)).await);
+        }
+        assert_eq!(script.runs(), 0, "{on:?}");
+        assert_eq!(
+            route.send(twice(S::signed(Event::First))).await,
+            200,
+            "{on:?}"
+        );
+        assert_eq!(script.runs(), 1, "{on:?}");
+        tokio::time::resume();
+    }
+}
+
+/// What went wrong and refused nothing reaches `on_notice`; a forged delivery causes
+/// nothing there.
+pub(crate) async fn a_store_that_fails_after_the_handler_is_noticed<S: Subject>(on: Framework) {
+    for (fault, fails, status, notice) in [
+        (Fault::None, true, 500, None),
+        (Fault::ConfirmFails, false, 200, Some("NotRecorded")),
+        (Fault::ConfirmHangs, false, 200, Some("NotRecorded")),
+        (Fault::ReleaseFails, true, 500, Some("NotReleased")),
+        (Fault::ReleaseHangs, true, 500, Some("NotReleased")),
+    ] {
+        let Bench {
+            route,
+            script,
+            notices,
+            ..
+        } = bench::<S>(on, fault, None).await;
+        for forged in S::forged(Event::First) {
+            assert_refused(route.send(forged).await);
+        }
+        assert!(notices.seen().is_empty(), "{fault:?}: a forged delivery");
+        script.fails.store(fails, Ordering::SeqCst);
+        assert_eq!(
+            route.send(S::signed(Event::First)).await,
+            status,
+            "{fault:?}"
+        );
+        assert_eq!(notices.seen(), Vec::from_iter(notice), "{fault:?}");
+        tokio::time::resume();
+    }
 }
 
 /// 401; or 503 where the receiver cannot fetch a newer key of the bank to be sure.
@@ -521,6 +965,11 @@ macro_rules! on_each_framework {
             states_of_one_object_run_in_turn,
             the_handler_limit_is_opt_in,
             a_forged_delivery_leaves_no_trace,
+            an_odd_body_is_no_payment,
+            keys_begin_with_the_name_of_the_api,
+            only_the_personal_webhook_answers_get,
+            two_content_types_are_accepted,
+            a_store_that_fails_after_the_handler_is_noticed,
         );
     };
 }

@@ -64,24 +64,32 @@ impl PersonalWebhook {
     }
 }
 
-/// A verified acquiring webhook, the invoice as it is now, from
+/// A verified acquiring webhook, the invoice as it is now or a body the SDK could not
+/// read, from
 /// [`webhook::acquiring`](crate::webhook::acquiring).
 ///
 /// Before acting on a webhook, match its `invoiceId`, amount, currency and `reference`
 /// to an invoice your app created. The bank may deliver the states of one invoice out of
-/// order; compare `invoice.modified_date` with what you stored before acting on one.
+/// order; compare the invoice's `modified_date` with what you stored before acting on one.
 ///
 /// ```no_run
 /// use laravel::event::{Event, listener};
 /// use monobank::acquiring::invoice::InvoiceStatus;
+/// use monobank::acquiring::webhook::WebhookEvent;
 /// use monobank_laravel::AcquiringWebhook;
 ///
 /// // Queued: the bank gets its answer as soon as the job is on the queue.
 /// #[listener(queued)]
 /// pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
-///     if event.invoice.status == InvoiceStatus::Success {
-///         // Find the order by `invoice_id`, check the amount and currency, then mark it
-///         // paid.
+///     match &event.event {
+///         WebhookEvent::Invoice(invoice) if invoice.status == InvoiceStatus::Success => {
+///             // Find the order by `invoice_id`, check the amount and currency, then mark
+///             // it paid.
+///         }
+///         // A signed event the SDK could not read, never a payment: store
+///         // `unparsed.body()`.
+///         WebhookEvent::Unparsed(unparsed) => eprintln!("{}", unparsed.report()),
+///         _ => {}
 ///     }
 ///     Ok(())
 /// }
@@ -90,16 +98,16 @@ impl PersonalWebhook {
 #[derive(Debug, Clone, Event, Queueable)]
 #[non_exhaustive]
 pub struct AcquiringWebhook {
-    /// The invoice the bank sent.
-    pub invoice: monobank::acquiring::invoice::Invoice,
+    /// The event as the bank sent it.
+    pub event: monobank::acquiring::webhook::WebhookEvent,
 }
 
 #[cfg(feature = "acquiring")]
 impl AcquiringWebhook {
-    /// Wraps an invoice, for tests of your listeners.
+    /// Wraps an event, for tests of your listeners.
     #[must_use]
-    pub fn new(invoice: monobank::acquiring::invoice::Invoice) -> Self {
-        Self { invoice }
+    pub fn new(event: monobank::acquiring::webhook::WebhookEvent) -> Self {
+        Self { event }
     }
 }
 

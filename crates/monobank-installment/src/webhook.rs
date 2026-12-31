@@ -228,7 +228,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use monobank_core::Result;
-use monobank_core::webhook::{Deliveries, Origin, check_lease, within_limit};
+use monobank_core::webhook::{Deliveries, NoticeHook, Origin, check_lease, within_limit};
 use tracing::Level;
 
 use crate::client::Client;
@@ -239,7 +239,7 @@ pub use http::HeaderMap;
 pub use monobank_core::SignatureError;
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DedupKey, Deduper, Delivery,
-    InvalidBody, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
+    InvalidBody, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError, WebhookNotice,
 };
 
 /// What [`ReceiverBuilder::on_rejected`] keeps.
@@ -423,6 +423,7 @@ impl Receiver {
             max_body: DEFAULT_MAX_BODY_BYTES,
             body_timeout: monobank_core::webhook::DEFAULT_BODY_TIMEOUT,
             on_rejected: None,
+            on_notice: None,
         }
     }
 
@@ -433,7 +434,7 @@ impl Receiver {
         Self {
             inner: Arc::new(Inner {
                 client: builder.client,
-                deliveries: Deliveries::new(dedup, builder.lease),
+                deliveries: Deliveries::new(dedup, builder.lease, "installment", builder.on_notice),
                 handler_timeout: builder.handler_timeout,
                 max_body: builder.max_body,
                 body_timeout: builder.body_timeout,
@@ -528,7 +529,8 @@ impl Receiver {
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
         let result: std::result::Result<(), WebhookError> = async {
-            let state = self.verified_state(headers, body)?;
+            let (state, seen) = self.verified_state(headers, body)?;
+            let origin = origin.with_sighting(seen);
             self.inner.deliveries.handle(state, origin, handler).await
         }
         .await;
@@ -542,7 +544,8 @@ impl Receiver {
     ///   claimed it for the [lease](ReceiverBuilder::dedup_lease). When your processing
     ///   succeeded, call [`pending.confirm()`](Pending::confirm), so later deliveries
     ///   are duplicates; when it failed, call [`pending.release()`](Pending::release)
-    ///   before answering with an error, so a redelivery is processed.
+    ///   before answering with an error, so a redelivery is processed. A value the SDK
+    ///   does not know is reported by `confirm` ([`monobank_core::report`]).
     /// - [`Delivery::Duplicate`]: a redelivery of a state already processed.
     ///
     /// Answer both with 200. A `Pending` dropped without confirm or release is safe:
@@ -604,7 +607,8 @@ impl Receiver {
     ) -> std::result::Result<Delivery<Pending<OrderStateInfo>>, WebhookError> {
         let origin = self.inner.deliveries.direct();
         let result: std::result::Result<_, WebhookError> = async {
-            let state = self.verified_state(headers, body)?;
+            let (state, seen) = self.verified_state(headers, body)?;
+            let origin = origin.with_sighting(seen);
             self.inner.deliveries.receive(state, origin).await
         }
         .await;
@@ -729,12 +733,14 @@ impl Receiver {
         }
     }
 
-    /// Size, signature and parsing: everything but the deduper.
+    /// Size, signature and parsing: everything but the deduper. And what is to be reported
+    /// of the state once the bank is answered.
     fn verified_state(
         &self,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> std::result::Result<OrderStateInfo, WebhookError> {
+    ) -> std::result::Result<(OrderStateInfo, Option<monobank_core::report::Sighting>), WebhookError>
+    {
         self.inner
             .client
             .receive_callback_within(headers, body, self.inner.max_body)
@@ -751,6 +757,7 @@ pub struct ReceiverBuilder {
     max_body: usize,
     body_timeout: Duration,
     on_rejected: Option<RejectionHook>,
+    on_notice: Option<NoticeHook>,
 }
 
 impl fmt::Debug for ReceiverBuilder {
@@ -875,6 +882,18 @@ impl ReceiverBuilder {
     /// ```
     pub fn on_rejected(mut self, hook: impl Fn(&WebhookError) + Send + Sync + 'static) -> Self {
         self.on_rejected = Some(Arc::new(hook));
+        self
+    }
+
+    /// Calls `hook` with what the receiver did not refuse a delivery for and that still
+    /// asks for a look: a handled event the deduper could not record
+    /// ([`WebhookNotice::NotRecorded`]), a claim it could not free
+    /// ([`WebhookNotice::NotReleased`]). Unset by default; they are logged either way.
+    ///
+    /// It runs inside the delivery, as [`on_rejected`](Self::on_rejected): keep it quick
+    /// and do not block in it. A panic in it is caught and logged.
+    pub fn on_notice(mut self, hook: impl Fn(&WebhookNotice) + Send + Sync + 'static) -> Self {
+        self.on_notice = Some(Arc::new(hook));
         self
     }
 
@@ -1005,7 +1024,7 @@ mod with_axum {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
-                    let body = match read_axum(request, receiver.inner.body_timeout).await {
+                    let body = match read_axum(request, limit, receiver.inner.body_timeout).await {
                         Ok(body) => body,
                         // `DefaultBodyLimit` refuses it before `handle` sees it; it is
                         // reported here, so the hook sees every failure.

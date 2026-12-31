@@ -88,7 +88,10 @@ fn assert_spec_invoice(invoice: &Invoice) {
     assert_eq!(cancel.status, CancelStatus::Processing);
     assert_eq!(cancel.amount, Some(4200));
     assert_eq!(cancel.ccy, Some(Currency::UAH));
-    assert_eq!((cancel.created_date, cancel.modified_date), (at(), at()));
+    assert_eq!(
+        (cancel.created_date, cancel.modified_date),
+        (Some(at()), Some(at()))
+    );
     assert_eq!(cancel.approval_code.as_deref(), Some("662476"));
     assert_eq!(cancel.rrn, Some(Rrn::new("060189181768")));
     assert_eq!(
@@ -131,9 +134,12 @@ fn assert_spec_payment(payment: &PaymentResult) {
         payment.failure_reason.as_deref(),
         Some("Неправильний CVV код")
     );
-    assert_eq!(payment.amount, 4200);
-    assert_eq!(payment.ccy, Currency::UAH);
-    assert_eq!((payment.created_date, payment.modified_date), (at(), at()));
+    assert_eq!(payment.amount, Some(4200));
+    assert_eq!(payment.ccy, Some(Currency::UAH));
+    assert_eq!(
+        (payment.created_date, payment.modified_date),
+        (Some(at()), Some(at()))
+    );
 }
 
 #[tokio::test]
@@ -187,7 +193,10 @@ async fn cancel_invoice_decodes_the_spec_example() {
         .unwrap();
 
     assert_eq!(cancel.status, CancelStatus::Processing);
-    assert_eq!((cancel.created_date, cancel.modified_date), (at(), at()));
+    assert_eq!(
+        (cancel.created_date, cancel.modified_date),
+        (Some(at()), Some(at()))
+    );
     assert_reads_all::<CancelResult>(CANCEL);
 }
 
@@ -269,20 +278,24 @@ async fn receipt_and_fiscal_checks_decode_the_spec_examples() {
     let receipt = client.receipt(&invoice).await.unwrap();
     let checks = client.fiscal_checks(&invoice).await.unwrap();
 
-    assert_eq!(receipt.file, FILE);
+    assert_eq!(receipt.file.as_deref(), Some(FILE));
     assert_reads_all::<Receipt>(RECEIPT);
     assert_eq!(checks.len(), 1);
     let check = &checks[0];
     assert_eq!(check.id, "a2fd4aef-cdb8-4e25-9b36-b6d4672c554d");
     assert_eq!(check.kind, FiscalCheckType::Sale);
     assert_eq!(check.status, FiscalCheckStatus::Done);
-    assert_eq!(check.status_description.as_deref(), Some(""));
+    // `""` in the example: an empty text is no data.
+    assert_eq!(check.status_description, None);
     assert_eq!(
         check.tax_url.as_deref(),
         Some("https://cabinet.tax.gov.ua/cashregs/check")
     );
     assert_eq!(check.file.as_deref(), Some(FILE));
-    assert_eq!(check.fiscalization_source, FiscalizationSource::Monopay);
+    assert_eq!(
+        check.fiscalization_source,
+        Some(FiscalizationSource::Monopay)
+    );
     assert_eq!(
         check.split_receiver_id,
         Some(SplitReceiverId::new("a1b2c3d4"))
@@ -346,7 +359,7 @@ async fn statement_decodes_the_spec_example() {
     assert_eq!(item.invoice_id, InvoiceId::new("2205175v4MfatvmUL2oR"));
     assert_eq!(item.status, InvoiceStatus::Success);
     assert_eq!(item.masked_pan, Some(MaskedPan::new("444403******1902")));
-    assert_eq!(item.date, at());
+    assert_eq!(item.date, Some(at()));
     assert_eq!(item.payment_scheme, Some(PaymentScheme::BnplLater30));
     assert_eq!(item.amount, 4200);
     assert_eq!(item.profit_amount, Some(4100));
@@ -364,7 +377,7 @@ async fn statement_decodes_the_spec_example() {
     let refund = &item.cancel_list[0];
     assert_eq!(refund.amount, 4200);
     assert_eq!(refund.ccy, Currency::UAH);
-    assert_eq!(refund.date, at());
+    assert_eq!(refund.date, Some(at()));
     assert_eq!(refund.approval_code.as_deref(), Some("662476"));
     assert_eq!(refund.rrn, Some(Rrn::new("060189181768")));
     assert_eq!(refund.masked_pan, Some(MaskedPan::new("444403******1902")));

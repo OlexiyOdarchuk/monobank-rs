@@ -19,8 +19,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use monobank_acquiring::invoice::Invoice;
-use monobank_acquiring::webhook::{HeaderMap, Receiver, WebhookError, WebhookKey};
+use monobank_acquiring::webhook::{HeaderMap, Receiver, WebhookError, WebhookEvent, WebhookKey};
 use monobank_acquiring::{IntervalLimiter, RetryPolicy};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey};
@@ -91,9 +90,10 @@ async fn the_key_is_fetched_with_the_merchants_token_once() {
             .handle(
                 &signed(&signer, &body),
                 body.as_bytes(),
-                |invoice: Invoice| {
+                |event: WebhookEvent| {
                     runs.fetch_add(1, Ordering::SeqCst);
                     async move {
+                        let invoice = event.as_invoice().unwrap();
                         assert_eq!(invoice.invoice_id.as_str(), "p2_9ZgpZVsl3");
                         Ok::<_, std::convert::Infallible>(())
                     }
@@ -135,7 +135,7 @@ async fn the_key_is_fetched_past_the_rate_limiter_of_the_client() {
         .handle(
             &signed(&signer, &body),
             body.as_bytes(),
-            |_: Invoice| async { Ok::<_, std::convert::Infallible>(()) },
+            |_: WebhookEvent| async { Ok::<_, std::convert::Infallible>(()) },
         )
         .await
         .unwrap();
@@ -309,7 +309,7 @@ mod router {
     /// or resource; returns its URL.
     async fn serve<F, Fut, E>(framework: Framework, ready: Ready<F>) -> String
     where
-        F: Fn(Invoice) -> Fut + Clone + Send + Sync + 'static,
+        F: Fn(WebhookEvent) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = std::result::Result<(), E>> + Send + 'static,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
     {
@@ -394,7 +394,8 @@ mod router {
             })
             .build()
             .unwrap()
-            .ready(move |invoice: Invoice| {
+            .ready(move |event: WebhookEvent| {
+                let invoice = event.into_invoice().unwrap();
                 let seen = Arc::clone(&seen);
                 async move {
                     if invoice.status == InvoiceStatus::Failure {
@@ -487,11 +488,12 @@ mod router {
         gate: &Arc<Gate>,
     ) -> (
         MockServer,
-        Ready<impl Fn(Invoice) -> GatedRun + Clone + Send + Sync + 'static>,
+        Ready<impl Fn(WebhookEvent) -> GatedRun + Clone + Send + Sync + 'static>,
     ) {
         let (server, receiver) = bank_with_deduper(&bank_key(), Arc::clone(gate)).await;
         let gate = Arc::clone(gate);
-        let router = receiver.ready(move |invoice: Invoice| -> GatedRun {
+        let router = receiver.ready(move |event: WebhookEvent| -> GatedRun {
+            let invoice = event.into_invoice().unwrap();
             let gate = Arc::clone(&gate);
             Box::pin(async move {
                 let first = gate.started.fetch_add(1, Ordering::SeqCst) == 0;
@@ -631,7 +633,7 @@ mod router {
             })
             .build()
             .unwrap()
-            .ready(|_: Invoice| async { Ok::<_, std::convert::Infallible>(()) });
+            .ready(|_: WebhookEvent| async { Ok::<_, std::convert::Infallible>(()) });
         let url = serve(framework, router).await;
         let unsigned = reqwest::Client::new()
             .post(&url)
@@ -678,7 +680,7 @@ mod router {
             })
             .build()
             .unwrap()
-            .ready(move |_: Invoice| {
+            .ready(move |_: WebhookEvent| {
                 handler_runs.fetch_add(1, Ordering::SeqCst);
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
@@ -730,7 +732,7 @@ mod router {
             })
             .build()
             .unwrap()
-            .ready(move |_: Invoice| {
+            .ready(move |_: WebhookEvent| {
                 handler_runs.fetch_add(1, Ordering::SeqCst);
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
@@ -785,7 +787,7 @@ mod router {
             })
             .build()
             .unwrap()
-            .ready(move |_: Invoice| {
+            .ready(move |_: WebhookEvent| {
                 handler_runs.fetch_add(1, Ordering::SeqCst);
                 async { Ok::<_, std::convert::Infallible>(()) }
             });

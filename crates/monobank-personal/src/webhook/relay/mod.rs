@@ -1241,10 +1241,12 @@ impl Relay {
         // Recorded so that a redelivery after a failed handler is not relayed again.
         // Claimed outside the gate: the record's store may hang, and `shutdown` must not
         // wait for it past its timeout.
-        // An event the SDK could not parse keeps the record key it had before it reached
-        // the handler: one store may already hold it.
+        // An event the SDK could not parse, or could not when the relay was made (the state
+        // of a payment), keeps the record key it had then: one store may already hold it.
         let key = match event {
-            Some(WebhookEvent::Unparsed(_)) | None => Relayed::Unparsed(body),
+            Some(WebhookEvent::Payment(_) | WebhookEvent::Unparsed(_)) | None => {
+                Relayed::Unparsed(body)
+            }
             Some(event) => Relayed::Event(event),
         };
         let record = match claim(&*self.record, key, lease).await {

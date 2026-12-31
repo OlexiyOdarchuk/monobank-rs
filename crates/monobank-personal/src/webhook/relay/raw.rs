@@ -99,7 +99,7 @@ impl<'a> RawEvent<'a> {
     pub(crate) fn from_event(event: &'a WebhookEvent) -> Self {
         match event {
             WebhookEvent::StatementItem(event) => Self::from_statement(event),
-            WebhookEvent::Unknown(_) => Self::default(),
+            WebhookEvent::Payment(_) | WebhookEvent::Unknown(_) => Self::default(),
             // Read from the body, as when the relay forwards it.
             WebhookEvent::Unparsed(event) => RawEvent::from_body(event.unseen_body()),
         }
