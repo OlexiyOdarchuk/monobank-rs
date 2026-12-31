@@ -155,10 +155,17 @@ fn a_numeric_tin_of_a_signer_is_read_as_text() {
     };
     for tin in [json!("1234567890"), json!(1_234_567_890)] {
         let read: SignatureStatus = read(&status(tin));
-        assert_eq!(read.documents[0].signers[0].tin.as_str(), "1234567890");
+        assert_eq!(
+            read.documents[0].signers[0].tin.as_ref().unwrap().as_str(),
+            "1234567890"
+        );
     }
+    // One signer without a number does not lose the whole status (it failed before), but
+    // the document is not a signed one then.
     for bad in [Value::Null, json!(-1), json!(1.5), json!([])] {
-        assert!(fails::<SignatureStatus>(&status(bad.clone())), "{bad}");
+        let read: SignatureStatus = read(&status(bad.clone()));
+        assert_eq!(read.documents[0].signers[0].tin, None, "{bad}");
+        assert!(!read.is_signed(), "{bad}");
     }
 }
 

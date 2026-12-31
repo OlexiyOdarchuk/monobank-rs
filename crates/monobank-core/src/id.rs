@@ -156,13 +156,25 @@ fn hex_digit(nibble: u8) -> char {
     char::from_digit(u32::from(nibble), 16).unwrap_or('0')
 }
 
-#[cfg(test)]
-fn is_uuid(s: &str) -> bool {
-    s.len() == 36
-        && s.char_indices().all(|(i, c)| match i {
-            8 | 13 | 18 | 23 => c == '-',
-            _ => c.is_ascii_hexdigit(),
+/// Whether `text` has the form of a UUID (`format: uuid`, RFC 9562): 8-4-4-4-12
+/// hexadecimal digits, in either case; no braces, no `urn:uuid:` prefix.
+#[doc(hidden)]
+#[must_use]
+pub fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
         })
+}
+
+/// Whether an answer about `answered` is about the `asked` id. Two UUIDs are compared
+/// without letter case, which RFC 9562 gives no meaning; any other id as it is written.
+#[doc(hidden)]
+#[must_use]
+pub fn is_same_id(asked: &str, answered: &str) -> bool {
+    asked == answered
+        || (is_uuid(asked) && is_uuid(answered) && asked.eq_ignore_ascii_case(answered))
 }
 
 #[cfg(test)]
@@ -195,6 +207,30 @@ mod tests {
         assert_eq!(s, s.to_ascii_lowercase());
         assert_eq!(s.as_bytes()[14], b'4');
         assert!(matches!(s.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+    }
+
+    #[test]
+    fn letter_case_matters_only_outside_a_uuid() {
+        let uuid = "fa4a8249-336e-4e6d-9b85-79bc8be62377";
+        let capitals = uuid.to_ascii_uppercase();
+        assert!(is_same_id(uuid, uuid) && is_same_id("Order-1", "Order-1"));
+        assert!(is_same_id(uuid, &capitals) && is_same_id(&capitals, uuid));
+        for (asked, answered) in [
+            ("Order-1", "order-1"),
+            (uuid, "fa4a8249-336e-4e6d-9b85-79bc8be62378"),
+            (uuid, ""),
+            // 36 characters, no hyphens where a UUID has them.
+            (
+                "a000000000000000000000000000000000-1",
+                "A000000000000000000000000000000000-1",
+            ),
+            (
+                "a00000000000000000000000000000000001",
+                "A00000000000000000000000000000000001",
+            ),
+        ] {
+            assert!(!is_same_id(asked, answered), "{asked} {answered}");
+        }
     }
 
     #[test]

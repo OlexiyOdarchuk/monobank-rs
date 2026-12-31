@@ -103,6 +103,8 @@ impl ShortJarId {
     /// `None` if `link` is not a jar link of `send.monobank.ua`: another host, another
     /// page of the site (`/terms`), or an id that is not letters and digits. An older
     /// link without `/jar/` counts only when its id has 9 or 10 characters, as jar ids do.
+    /// So another page of the site whose name is 9 or 10 letters or digits
+    /// (`/documents`) is read as an id too: only the bank's answer says that it is no jar.
     ///
     /// ```
     /// use monobank_personal::jar::ShortJarId;
@@ -796,6 +798,9 @@ mod tests {
         ] {
             assert_eq!(id(link).as_deref(), Some("3KnuZcZuK"), "{link}");
         }
+        // Another page of the site with 9 or 10 letters cannot be told from an older link.
+        let page = "https://send.monobank.ua/documents";
+        assert_eq!(id(page).as_deref(), Some("documents"));
         for link in [
             "",
             "3KnuZcZuKz",

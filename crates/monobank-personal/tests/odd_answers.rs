@@ -36,9 +36,7 @@ fn finish<T>(call: Call<T>, body: &str) -> Result<T> {
 fn order(purpose: &str) -> PaymentRequest {
     PaymentRequest::new(
         ExternalId::new("order-2026-000123"),
-        Payee::Phone {
-            phone: Secret::new("380501234567"),
-        },
+        Payee::phone(Secret::new("380501234567")),
         Money::new(15_000, Currency::UAH),
         purpose,
     )

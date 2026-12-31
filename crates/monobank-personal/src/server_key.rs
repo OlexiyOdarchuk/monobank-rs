@@ -87,7 +87,7 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
 
-    /// The example of the spec (`SyncInfo`, `v250818`).
+    /// The example of the spec (`SyncInfo`, `v261218`).
     const SPEC_EXAMPLE: &str = r#"{
         "serverKeyId": "2626ff34473bb66260b930af946fa9641a06bcd4",
         "serverPubKey": "BNDZP+AGoRC+ER1plDSUCHOw2/aBNIocmD2gS/v34/b0iQ1HBo+oS3/f402e3OXA5uCxakSjuxGMP6X0XP9VIUk=",

@@ -346,41 +346,29 @@ pub struct ClientDocuments {
 
 impl ClientDocuments {
     /// Series, number, issuer and date of issue as the signed string takes them: the
-    /// first document present, in the order the docs list the series (passport,
+    /// first document with any of these, in the order the docs list the series (passport,
     /// residence permit, passport for abroad, then the ID card, whose "series" is its
     /// register number). A passport for abroad has no issuer: empty.
     fn signed_fields(&self) -> [Option<&str>; 4] {
-        if let Some(p) = &self.passport {
-            [
-                p.series.as_deref(),
-                p.number.as_deref(),
-                p.issued.as_deref(),
-                p.date_of_issue.as_deref(),
-            ]
-        } else if let Some(p) = &self.residence_permit {
-            [
-                p.series.as_deref(),
-                p.number.as_deref(),
-                p.issued.as_deref(),
-                p.date_of_issue.as_deref(),
-            ]
-        } else if let Some(p) = &self.international_passport {
-            [
-                p.series.as_deref(),
-                p.number.as_deref(),
-                None,
-                p.date_of_issue.as_deref(),
-            ]
-        } else if let Some(p) = &self.id_card {
-            [
-                p.registry_number.as_deref(),
-                p.number.as_deref(),
-                p.issued.as_deref(),
-                p.date_of_issue.as_deref(),
-            ]
-        } else {
-            [None; 4]
+        fn old_form(p: &PassportDocument) -> [&Option<String>; 4] {
+            [&p.series, &p.number, &p.issued, &p.date_of_issue]
         }
+        let documents = [
+            self.passport.as_ref().map(old_form),
+            self.residence_permit.as_ref().map(old_form),
+            self.international_passport
+                .as_ref()
+                .map(|p| [&p.series, &p.number, &None, &p.date_of_issue]),
+            self.id_card
+                .as_ref()
+                .map(|p| [&p.registry_number, &p.number, &p.issued, &p.date_of_issue]),
+        ];
+        let filled = documents.into_iter().flatten().find(|fields| {
+            fields
+                .iter()
+                .any(|field| field.as_ref().is_some_and(|text| !text.trim().is_empty()))
+        });
+        filled.map_or([None; 4], |fields| fields.map(Option::as_deref))
     }
 }
 
@@ -683,7 +671,8 @@ impl GuaranteeLetter {
     ///
     /// 1. `customer`: `last_name`, `first_name`, `middle_name`, the document's series
     ///    (the ID card's `registry_number`), `number`, `issued` (empty for a passport
-    ///    for abroad), `date_of_issue`, then `inn`;
+    ///    for abroad), `date_of_issue`, then `inn`; a document with all of these blank is
+    ///    passed over;
     /// 2. `invoice`: `invoice_number`, `invoice_date`, `invoice_amount`;
     /// 3. `payment_destination`: `dest_id`, `dest_name`, `dest_mfo`, `dest_bank_name`,
     ///    `dest_acc_number`;
@@ -739,6 +728,42 @@ impl GuaranteeLetter {
     }
 }
 
+/// The answer of the letter's data: one without any field of a letter (`{}`, a shape that
+/// changed) is refused rather than read as an empty letter.
+struct Answered(GuaranteeLetter);
+
+impl<'de> Deserialize<'de> for Answered {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
+        fn says_something(value: &serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::Null => false,
+                serde_json::Value::Bool(_) | serde_json::Value::Number(_) => true,
+                serde_json::Value::String(text) => !text.trim().is_empty(),
+                serde_json::Value::Array(items) => items.iter().any(says_something),
+                serde_json::Value::Object(map) => map.values().any(says_something),
+            }
+        }
+        let letter = GuaranteeLetter::deserialize(deserializer)?;
+        // Through its own `Serialize`, so that a new field cannot be forgotten here.
+        let written = serde_json::to_value(&letter).map_err(serde::de::Error::custom)?;
+        if says_something(&written) {
+            Ok(Self(letter))
+        } else {
+            Err(serde::de::Error::custom("no field of a guarantee letter"))
+        }
+    }
+}
+
+/// A call that reads the letter's data.
+fn letter(request: ApiRequest) -> Call<GuaranteeLetter> {
+    Call::json(request)
+        .with_decode_note(
+            "no guarantee letter could be read from the answer (one without any field of a \
+             letter is refused)",
+        )
+        .map(|Answered(letter)| letter)
+}
+
 monobank_core::endpoints! {
     pub(crate) mod guarantee_calls;
     #[cfg(feature = "tokio")]
@@ -759,13 +784,14 @@ monobank_core::endpoints! {
     /// - [`Error::Api`](crate::Error::Api): 400 (no letter for this order); 401; 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the order id or a
     ///   given invoice number is blank; nothing sent.
+    /// - [`Error::Decode`](crate::Error::Decode): also an answer without any field of a
+    ///   letter.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/v2/order/data/for/guarantee/letter")]
     #[doc(alias = "getOrderData_v2")]
     pub fn guarantee_letter(&self, request: &GuaranteeLetterRequest) -> GuaranteeLetter {
-        request.api(DATA_V2)?
+        letter(request.api(DATA_V2)?)
     }
 
     /// The guarantee letter as data, without the store's contract in the header: the
@@ -785,7 +811,7 @@ monobank_core::endpoints! {
     #[allow(deprecated)]
     #[doc(alias = "getOrderData")]
     pub fn guarantee_letter_v1(&self, request: &GuaranteeLetterRequest) -> GuaranteeLetter {
-        request.api(DATA_V1)?
+        letter(request.api(DATA_V1)?)
     }
 }
 

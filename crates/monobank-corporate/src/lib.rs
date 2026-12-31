@@ -93,8 +93,9 @@
 //! the next call fails with 401 `X-Request-Id rejected`. [`AccessDenied::of`] reads
 //! these answers.
 //!
-//! [`Grant::valid_until`] says when an access ends. An end the SDK cannot read is
-//! [`AccessEnd::Unknown`], so it does not look like an access without an end.
+//! [`Grant::valid_until`] says when an access ends: compare it with the current time. A
+//! status whose fields the SDK cannot read is an error, and in the list of grants such an
+//! end is [`AccessEnd::Unknown`], so neither looks like an access without an end.
 //!
 //! # The accesses in force
 //!

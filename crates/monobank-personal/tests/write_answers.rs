@@ -7,7 +7,7 @@ use std::path::Path;
 
 use monobank_core::write_answers::{Bank, Repeat::Never, Table};
 use monobank_personal::payment::{ExternalId, Payee, PaymentId, PaymentRequest};
-use monobank_personal::{Client, Currency, Money, Secret, blocking};
+use monobank_personal::{Client, Currency, Money, blocking};
 
 #[tokio::test]
 async fn every_write_says_whether_it_may_have_been_done() {
@@ -16,9 +16,7 @@ async fn every_write_says_whether_it_may_have_been_done() {
     let blocking = monobank_core::__client_of!(bank, blocking::Client::builder("token"));
     let payment = PaymentRequest::new(
         ExternalId::new("order-1"),
-        Payee::Card {
-            card: Secret::new("4441111111111112"),
-        },
+        Payee::card("4441111111111112"),
         Money::new(15_000, Currency::UAH),
         "Оплата",
     );

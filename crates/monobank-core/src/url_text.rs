@@ -3,9 +3,8 @@
 use alloc::format;
 #[cfg(feature = "__url-check")]
 use alloc::string::String;
-use core::net::IpAddr;
-#[cfg(feature = "__url-check")]
-use core::net::Ipv4Addr;
+use alloc::vec::Vec;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::error::{Error, Result};
 #[cfg(feature = "__url-check")]
@@ -82,6 +81,138 @@ pub fn ensure_url_text_as_written(url: &str, what: &str) -> Result<()> {
         return refuse("`.` or `..` in the path");
     }
     Ok(())
+}
+
+/// An `http` or `https` URL read from its text by [`web_url_of_text`].
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct WebUrl<'a> {
+    /// Whether it is plain `http`.
+    pub plain: bool,
+    /// The host, an IPv6 address without its brackets.
+    pub host: &'a str,
+    /// The host and the port, as written.
+    pub authority: &'a str,
+}
+
+/// Reads an absolute `http` or `https` URL without a URL parser (`url` does not build for
+/// every chip), for the crates that check callback URLs without `std`: never looser than the
+/// parser. [`ensure_url_text_as_written`], and the host is letters, digits, `-` and `.` in
+/// labels that are not empty and do not start or end with `-`, four decimal numbers of 255 or
+/// less, or an IPv6 literal in brackets; an internationalized host (a label starting `xn--`)
+/// is refused, as its punycode cannot be checked here. The caller decides on plain `http`.
+///
+/// # Errors
+///
+/// [`Error::InvalidRequest`], which never quotes the URL.
+#[doc(hidden)]
+pub fn web_url_of_text<'a>(url: &'a str, what: &str) -> Result<WebUrl<'a>> {
+    let not_a_url = || Error::invalid(format!("{what} is not a valid absolute URL"));
+    let not_https = || Error::invalid(format!("{what} must be https, with a host"));
+    ensure_url_text_as_written(url, what)?;
+    let (scheme, rest) = url.split_once("://").ok_or_else(not_a_url)?;
+    let plain = if scheme.eq_ignore_ascii_case("https") {
+        false
+    } else if scheme.eq_ignore_ascii_case("http") {
+        true
+    } else {
+        return Err(not_https());
+    };
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let authority = rest.get(..end).unwrap_or_default();
+    let (host, literal) = host_of(authority).ok_or_else(not_a_url)?;
+    if host.is_empty() {
+        return Err(not_https());
+    }
+    if !host_is_valid(host, literal) {
+        let punycode = !literal
+            && host.split('.').any(|label| {
+                label
+                    .get(..4)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("xn--"))
+            });
+        if punycode {
+            return Err(Error::invalid(format!(
+                "{what} has an internationalized (punycode) host, which cannot be checked \
+                 without the std feature"
+            )));
+        }
+        // Characters a host may have that this check does not verify: the URL may well
+        // be valid, so say what is refused rather than call it invalid.
+        if !literal
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        {
+            return Err(Error::invalid(format!(
+                "{what} has a host this check cannot verify without the std feature (only \
+                 ASCII letters, digits and - in labels, or four decimal numbers)"
+            )));
+        }
+        return Err(not_a_url());
+    }
+    Ok(WebUrl {
+        plain,
+        host,
+        authority,
+    })
+}
+
+/// The host of `host[:port]` or `[v6][:port]`, and whether it was in brackets; `None`
+/// when the port is not a number up to 65535 or the brackets do not close.
+fn host_of(authority: &str) -> Option<(&str, bool)> {
+    let (host, port, literal) = if let Some(v6) = authority.strip_prefix('[') {
+        let (inside, after) = v6.split_once(']')?;
+        let port = match after {
+            "" => None,
+            after => Some(after.strip_prefix(':')?),
+        };
+        (inside, port, true)
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port), false),
+            None => (authority, None, false),
+        }
+    };
+    // An empty port is allowed, as the URL standard allows it (`host:` is `host`).
+    if let Some(port) = port
+        && !port.is_empty()
+        && !(port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok())
+    {
+        return None;
+    }
+    Some((host, literal))
+}
+
+/// Whether `host` is one the parser takes as it is written: an IPv6 address (in
+/// brackets), four decimal numbers of 255 or less, or a name of ASCII letters, digits
+/// and `-` in dot-separated labels. Narrower than the parser on purpose: it also
+/// takes other characters, hexadecimal or octal IPv4 forms and punycode, which this
+/// check cannot verify.
+fn host_is_valid(host: &str, literal: bool) -> bool {
+    if literal {
+        return host.parse::<Ipv6Addr>().is_ok();
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    // The parser reads a host whose last label is a number as an IPv4 address.
+    let last_is_number = labels.last().is_some_and(|label| {
+        !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit())
+            || label.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("0x"))
+    });
+    if last_is_number {
+        return host.parse::<Ipv4Addr>().is_ok();
+    }
+    labels.iter().all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && !label
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case("xn--"))
+    })
 }
 
 /// The check of a URL the SDK sends on as written, such as a webhook address: the bank

@@ -8,10 +8,13 @@
 //!    `IN_PROCESS/WAITING_FOR_STORE_CONFIRM`: the bank posts a callback to
 //!    `result_callback` ([`Client::receive_callback`]), or you poll
 //!    [`Client::order_state`].
-//! 3. You call [`Client::confirm_order`]; when it answers `SUCCESS/ACTIVE`, hand over
-//!    the goods (the order of the docs' sequence diagram; the prose says "hand over and
-//!    call confirm"). If you cannot sell, [`Client::reject_order`]:
-//!    `FAIL/REJECTED_BY_STORE`.
+//! 3. In that state the goods may be handed over: the docs say to hand them over and call
+//!    [`Client::confirm_order`], which makes the order `SUCCESS/ACTIVE`. Their sequence
+//!    diagram and the examples here confirm first and hand over right after
+//!    ([`OrderStateInfo::is_paid`]). Do not wait for `SUCCESS` without confirming: it does
+//!    not come. When the answer to confirm is lost, read [`Client::order_state`]: paid, it
+//!    was confirmed; still waiting, confirm again. If you cannot sell,
+//!    [`Client::reject_order`]: `FAIL/REJECTED_BY_STORE`.
 //! 4. Later: [`Client::return_order`] for goods brought back,
 //!    [`Client::order_data`] for the details, [`Client::check_paid`] to see whether the
 //!    buyer has paid everything.
@@ -37,7 +40,10 @@
 use core::fmt;
 
 use jiff::civil::{Date, DateTime};
-use monobank_core::{ApiRequest, Call, InvalidRequest, Result, RetryClass, StatusCode};
+use monobank_core::{
+    Answer, ApiRequest, Call, Error, InvalidRequest, Object, Result, RetryClass, StatusCode,
+    decode_json,
+};
 use monobank_types::{Currency, Money};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -53,7 +59,8 @@ use crate::client::Client;
 use crate::LinkClient as Client;
 use crate::common::{
     BankTime, Iban, MaskedCard, OrderId, Phone, Redacted, StoreOrderId, StoreReturnId, UrlOrigin,
-    lenient_civil_time, lenient_date, not_blank, null_as_default, redact_opt, require_id,
+    check_callback_url, lenient_civil_time, lenient_date, not_blank, null_as_default, only_text,
+    redact_opt, require_id, with_rows,
 };
 use crate::money::{uah, uah_option};
 use crate::prelude::*;
@@ -98,7 +105,9 @@ impl OrderState {
         matches!(self, Self::Success | Self::Fail)
     }
 
-    /// Whether it is `SUCCESS`.
+    /// Whether it is `SUCCESS`, whatever the sub-state: a returned order
+    /// (`SUCCESS/RETURNED`) passes too. To hand over goods, ask
+    /// [`OrderStateInfo::is_paid`].
     #[must_use]
     pub fn is_success(&self) -> bool {
         matches!(self, Self::Success)
@@ -118,8 +127,8 @@ monobank_core::string_enum! {
         Returned = "RETURNED",
         /// `IN_PROCESS`: waiting for the buyer to accept in the app.
         WaitingForClient = "WAITING_FOR_CLIENT",
-        /// `IN_PROCESS`: the buyer accepted; call [`Client::confirm_order`], and hand
-        /// over the goods when it answers `SUCCESS`.
+        /// `IN_PROCESS`: the buyer accepted; the goods may be handed over;
+        /// call [`Client::confirm_order`].
         WaitingForStoreConfirm = "WAITING_FOR_STORE_CONFIRM",
         /// `FAIL`: no monobank client with this phone; check its form.
         ClientNotFound = "CLIENT_NOT_FOUND",
@@ -160,11 +169,19 @@ pub struct OrderStateInfo {
     /// The overall state (`state`).
     #[serde(deserialize_with = "not_blank")]
     pub state: OrderState,
-    /// The detailed state (`order_sub_state`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The detailed state (`order_sub_state`); `None` for a value that is no text.
+    #[serde(
+        default,
+        deserialize_with = "only_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub order_sub_state: Option<OrderSubState>,
-    /// More about the state, for people (`message`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// More about the state, for people (`message`); `None` for a value that is no text.
+    #[serde(
+        default,
+        deserialize_with = "only_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub message: Option<String>,
 }
 
@@ -175,6 +192,27 @@ impl OrderStateInfo {
     pub fn is_waiting_for_store_confirm(&self) -> bool {
         self.state == OrderState::InProcess
             && self.order_sub_state == Some(OrderSubState::WaitingForStoreConfirm)
+    }
+
+    /// Whether the sale took place and stands: `SUCCESS/ACTIVE` (the installments run) or
+    /// `SUCCESS/DONE` (the buyer has paid everything, for a store that looks late). The goods
+    /// may be handed over, once per order.
+    ///
+    /// No for `SUCCESS/RETURNED`, and for a `SUCCESS` whose sub-state is missing, cannot be
+    /// read or is not known to this version. No too for
+    /// [`is_waiting_for_store_confirm`](Self::is_waiting_for_store_confirm), the state in
+    /// which the docs have the goods of an ordinary order handed over: such an order is paid
+    /// once you confirm it.
+    ///
+    /// Not whether the buyer has paid every part: that is
+    /// [`PaidStatus::fully_paid`].
+    #[must_use]
+    pub fn is_paid(&self) -> bool {
+        self.state == OrderState::Success
+            && matches!(
+                self.order_sub_state,
+                Some(OrderSubState::Active | OrderSubState::Done)
+            )
     }
 }
 
@@ -403,6 +441,8 @@ pub struct CreateOrderRequest {
     products: Vec<Product>,
     #[serde(skip_serializing_if = "Option::is_none")]
     result_callback: Option<String>,
+    #[serde(skip)]
+    allow_insecure_callback: bool,
     #[serde(skip_serializing_if = "CreateAdditionalParams::is_empty")]
     additional_params: CreateAdditionalParams,
     #[serde(skip_serializing_if = "FinancialCompanyMerchantInfo::is_empty")]
@@ -422,6 +462,7 @@ impl fmt::Debug for CreateOrderRequest {
                 "result_callback",
                 &self.result_callback.as_deref().map(UrlOrigin),
             )
+            .field("allow_insecure_callback", &self.allow_insecure_callback)
             .field("additional_params", &self.additional_params)
             .field(
                 "financial_company_merchant_info",
@@ -458,14 +499,16 @@ impl CreateOrderRequest {
             }],
             products: products.into_iter().collect(),
             result_callback: None,
+            allow_insecure_callback: false,
             additional_params: CreateAdditionalParams::default(),
             financial_company_merchant_info: FinancialCompanyMerchantInfo::default(),
         }
     }
 
     /// Where the bank posts the order's state when the buyer accepts or the order
-    /// fails (`result_callback`); see [`Client::receive_callback`]. An empty string is
-    /// not sent, here and in the merchant's name and IBAN.
+    /// fails (`result_callback`); see [`Client::receive_callback`]. An `https` URL (plain
+    /// `http` only to this machine), sent as written. An empty string is not sent, here
+    /// and in the merchant's name and IBAN.
     ///
     #[cfg_attr(
         feature = "tokio",
@@ -481,6 +524,18 @@ impl CreateOrderRequest {
     )]
     pub fn result_callback(mut self, url: impl Into<String>) -> Self {
         self.result_callback = non_empty(url.into());
+        self
+    }
+
+    /// Lets [`result_callback`](Self::result_callback) be plain `http` to another machine, such as
+    /// `http://dev.lan:8080/callback`. Default: `false`, `https` only; this machine
+    /// (`localhost`, a loopback IP) needs no permission. Every other check of the URL stays.
+    ///
+    /// For development only. The bank's callbacks then cross the network unencrypted: the
+    /// order's id and state, the message about it and the `signature` header can be read on
+    /// the way. The choice is not sent to the bank.
+    pub fn allow_insecure_result_callback(mut self, allow: bool) -> Self {
+        self.allow_insecure_callback = allow;
         self
     }
 
@@ -551,6 +606,9 @@ impl CreateOrderRequest {
             && (point.trim().is_empty() || point.chars().count() > 50)
         {
             return Err(InvalidRequest::new("the point id must have 1 to 50 characters").into());
+        }
+        if let Some(url) = &self.result_callback {
+            check_callback_url(url, self.allow_insecure_callback)?;
         }
         let [program] = &self.available_programs;
         if program.available_parts_count.is_empty()
@@ -692,19 +750,20 @@ impl ReturnRequest {
 }
 
 monobank_core::string_enum! {
-    /// The answer of [`Client::return_order`] (`status`).
+    /// The status in the answer of [`Client::return_order`] (`status`). Another one than
+    /// `OK` is an error of the call.
     pub enum ReturnStatus {
         /// The return was accepted.
         Ok = "OK",
     }
 }
 
-/// What [`Client::return_order`] returns.
+/// What [`Client::return_order`] returns: only for an accepted return.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "ReturnResponse")]
 pub struct ReturnResult {
-    /// `OK`: the return was accepted (`status`).
+    /// Always `OK`: the return was accepted (`status`).
     #[serde(deserialize_with = "not_blank")]
     pub status: ReturnStatus,
 }
@@ -836,7 +895,7 @@ impl<'de> Deserialize<'de> for Answered {
 /// A call that only reads [`OrderDetails`].
 fn details(route: &'static str, order: &OrderId) -> Result<Call<OrderDetails>> {
     let request = read_only(by_order(route, order)?);
-    Ok(Call::json(request)
+    Ok(with_rows::<Answered, Reversal>(request, "reverse_list")
         .with_decode_note(
             "no details of the order could be read from the answer (one without any \
              field of an order is refused)",
@@ -851,6 +910,42 @@ pub(crate) fn acting<T: DeserializeOwned + 'static>(
     note: &'static str,
 ) -> Call<T> {
     Call::json(request.changes_state(note))
+}
+
+/// [`acting`] on `order`, whose new state the answer has: one about another order is
+/// refused, as it says nothing of this one.
+fn acting_on(request: ApiRequest, order: &OrderId, note: &'static str) -> Call<OrderStateInfo> {
+    state_of(request.changes_state(note), order)
+}
+
+/// A call that answers with the state of `order`.
+fn state_of(request: ApiRequest, order: &OrderId) -> Call<OrderStateInfo> {
+    Call::json_about(
+        request,
+        order.as_str(),
+        |info: &OrderStateInfo| info.order_id.as_str(),
+        "the state of another order",
+    )
+}
+
+/// The call of a return. The spec knows one status, `OK`; any other is the bank's error,
+/// with the status as its code, since a refund that was not made must not look done.
+fn returning(request: ApiRequest) -> Call<ReturnResult> {
+    let request = request.changes_state(
+        "the return may have been accepted: read the order with order_data (its \
+         reverse_list) before sending it again",
+    );
+    let sent = request.clone();
+    Call::new_at(request, move |answer: &Answer<'_>, now| {
+        let Object(result) =
+            decode_json::<Object<ReturnResult>>(*sent.method(), sent.route(), answer)?;
+        if result.status == ReturnStatus::Ok {
+            return Ok(result);
+        }
+        let error = sent.error(answer, now).or_code(result.status.as_str());
+        Err(Error::Api(error))
+    })
+    .with_model_on::<ReturnResult>(StatusCode::OK)
 }
 
 /// Whether an order is paid off: the answer of [`Client::check_paid`].
@@ -930,8 +1025,11 @@ monobank_core::endpoints! {
     ///   hryvnias, a VAT or initial payment that is negative or not in hryvnias (0 is
     ///   sent: the spec gives them no minimum), no products or no numbers of parts, a
     ///   number of parts outside 3 to 25, a source other than `INTERNET` or `STORE`, a
-    ///   product with an empty name, count 0 or count over `i32::MAX`, or credentials
-    ///   that cannot be sent.
+    ///   product with an empty name, count 0 or count over `i32::MAX`, a callback URL
+    ///   that is not `https` with a host (plain `http` to another machine needs
+    ///   [`allow_insecure_result_callback`](CreateOrderRequest::allow_insecure_result_callback))
+    ///   or that a URL parser would not read as written, or
+    ///   credentials that cannot be sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the order may exist.
     /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
@@ -991,12 +1089,12 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::Decode`](crate::Error::Decode) (also an answer about another order),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/order/state")]
     #[doc(alias = "getOrderState")]
     pub fn order_state(&self, order: &OrderId) -> OrderStateInfo {
-        read_only(by_order(STATE, order)?)
+        state_of(read_only(by_order(STATE, order)?), order)
     }
 
     /// Confirms the sale: the installments start (`SUCCESS/ACTIVE`).
@@ -1005,11 +1103,16 @@ monobank_core::endpoints! {
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--confirm).
     ///
     /// Call it only in `IN_PROCESS/WAITING_FOR_STORE_CONFIRM`
-    /// ([`OrderStateInfo::is_waiting_for_store_confirm`]); hand over the goods when
-    /// the answer's state is `SUCCESS`, not on a callback alone (a captured callback
-    /// can be posted again). Not needed for a QR cart. Sent once: after
-    /// [`Error::Transport`](crate::Error::Transport), read
-    /// [`order_state`](crate::LinkClient::order_state) before sending it again.
+    /// ([`OrderStateInfo::is_waiting_for_store_confirm`]), as
+    /// [`order_state`](crate::LinkClient::order_state) says it, not a callback alone (a
+    /// captured callback can be posted again). The docs say to hand over the goods in that
+    /// state and then confirm; you can also confirm first and hand over when the answer is
+    /// [`is_paid`](OrderStateInfo::is_paid), so that no goods leave without the bank's word.
+    /// Not needed for a QR cart.
+    ///
+    /// Sent once. After [`Error::Transport`](crate::Error::Transport) read
+    /// [`order_state`](crate::LinkClient::order_state): paid means it was confirmed; still
+    /// waiting means it was not, and it can be sent again.
     ///
     /// # Errors
     ///
@@ -1021,13 +1124,14 @@ monobank_core::endpoints! {
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be confirmed.
     /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
-    ///   it, though the answer cannot be read or has no id or state; read the state, do
-    ///   not repeat.
+    ///   it, though the answer cannot be read, has no id or state, or is about another
+    ///   order; read the state, do not repeat.
     #[doc(alias = "/api/order/confirm")]
     #[doc(alias = "confirm")]
     pub fn confirm_order(&self, order: &OrderId) -> OrderStateInfo {
-        acting(
+        acting_on(
             by_order(CONFIRM, order)?,
+            order,
             "the order may have been confirmed: read its state with order_state",
         )
     }
@@ -1051,13 +1155,14 @@ monobank_core::endpoints! {
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be cancelled.
     /// - [`Error::Decode`](crate::Error::Decode) (its text says so),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
-    ///   it, though the answer cannot be read or has no id or state; read the state, do
-    ///   not repeat.
+    ///   it, though the answer cannot be read, has no id or state, or is about another
+    ///   order; read the state, do not repeat.
     #[doc(alias = "/api/order/reject")]
     #[doc(alias = "reject")]
     pub fn reject_order(&self, order: &OrderId) -> OrderStateInfo {
-        acting(
+        acting_on(
             by_order(REJECT, order)?,
+            order,
             "the order may have been rejected: read its state with order_state",
         )
     }
@@ -1082,7 +1187,10 @@ monobank_core::endpoints! {
     ///   401; 404 (no such order); 500. After a 408, a 5xx, or a success other than
     ///   200, the money may have moved (the error's text says so): read
     ///   [`order_data`](crate::LinkClient::order_data) (its `reverse_list`) before
-    ///   sending it again.
+    ///   sending it again. The same holds for a 200 with a status other than `OK`, which is
+    ///   this error too: [`ApiError::code`](crate::ApiError::code) has that status, if the
+    ///   bank sent no code, and [`ApiError::description`](crate::ApiError::description) its
+    ///   message.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
     ///   order id or store return id, a sum below 1 UAH, or a VAT that is negative or
     ///   not in hryvnias.
@@ -1095,11 +1203,7 @@ monobank_core::endpoints! {
     #[doc(alias = "returnOrder")]
     pub fn return_order(&self, request: &ReturnRequest) -> ReturnResult {
         request.check()?;
-        acting(
-            ApiRequest::post(RETURN).json(request)?,
-            "the return may have been accepted: read the order with order_data (its \
-             reverse_list) before sending it again",
-        )
+        returning(ApiRequest::post(RETURN).json(request)?)
     }
 
     /// The order's details: total, invoice, buyer's card and IBAN, and every return.
@@ -1116,7 +1220,8 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
     /// - [`Error::Decode`](crate::Error::Decode): also an answer without any field of
-    ///   the order.
+    ///   the order, and a return without a readable sum, whose number in the list the text
+    ///   names.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/order/data")]

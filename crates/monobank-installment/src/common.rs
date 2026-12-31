@@ -1,12 +1,20 @@
 //! Identifiers and personal data more than one group of calls uses.
 
+use alloc::collections::BTreeMap;
 use core::fmt;
 
-use monobank_core::{InvalidRequest, Result, id_type};
+use monobank_core::__private::is_probing;
+use monobank_core::{
+    Answer, ApiRequest, Call, Error, InvalidRequest, Result, StatusCode, decode_json, id_type,
+    read_json,
+};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 #[cfg(feature = "std")]
 use url::Url;
 
+use crate::money::scalar_text;
 use crate::prelude::*;
 
 id_type! {
@@ -107,6 +115,42 @@ pub(crate) fn require_id(value: &str, what: &'static str) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Refuses a `result_callback` before anything is sent, by the rule of the other URLs the
+/// bank calls: `https`, plain `http` only to this machine (for local tests), a host, and
+/// nothing a parser would read another way than it is written, as the bank gets the text.
+/// `allow_insecure` lifts the rule about `https` only. The errors do not hold the URL.
+///
+/// Without `std` there is no URL parser (url does not build for every chip): the text is
+/// checked, more strictly.
+pub(crate) fn check_callback_url(url: &str, allow_insecure: bool) -> Result<()> {
+    const WHAT: &str = "the result callback URL (result_callback)";
+    #[cfg(feature = "std")]
+    let parsed = {
+        monobank_core::ensure_url_as_written(url, WHAT)?;
+        Url::parse(url)
+            .map_err(|_| InvalidRequest::new(format!("{WHAT} is not a valid absolute URL")))?
+    };
+    #[cfg(feature = "std")]
+    let (plain, host) = match (parsed.scheme(), parsed.host_str()) {
+        ("https", Some(host)) => (false, host),
+        ("http", Some(host)) => (true, host),
+        _ => return Err(InvalidRequest::new(format!("{WHAT} must be https, with a host")).into()),
+    };
+    #[cfg(not(feature = "std"))]
+    let (plain, host) = {
+        let url = monobank_core::web_url_of_text(url, WHAT)?;
+        (url.plain, url.host)
+    };
+    if !plain || allow_insecure || monobank_core::is_this_machine(host) {
+        return Ok(());
+    }
+    Err(InvalidRequest::new(format!(
+        "{WHAT} is plain http to another machine: the callbacks would travel unencrypted \
+         (use https, or allow it for development: allow_insecure_result_callback(true))"
+    ))
+    .into())
 }
 
 /// Stands in for personal data in `Debug`.
@@ -233,11 +277,12 @@ where
 /// fn day(value: &BankTime<Date>) -> String {
 ///     match value {
 ///         BankTime::Read(date) => date.to_string(),
-///         BankTime::Unread(text) => format!("as sent: {text}"),
+///         other => format!("as sent: {}", other.unread().unwrap_or_default()),
 ///     }
 /// }
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum BankTime<T> {
     /// The value, as the bank wrote it: no time zone is applied.
     Read(T),
@@ -318,7 +363,7 @@ where
 }
 
 /// A bank time without an offset (`2024-01-16T16:49:51`, Kyiv time). A value with an
-/// offset or `Z` (`...Z`, `...+02:00`) is kept as text rather than being read as Kyiv
+/// offset or `Z` (`...Z`, `...+02:00`), or without a time, is kept as text rather than being read as Kyiv
 /// time with the offset dropped: offsets are never interpreted.
 pub(crate) fn lenient_civil_time<'de, D>(
     deserializer: D,
@@ -327,11 +372,12 @@ where
     D: Deserializer<'de>,
 {
     lenient(deserializer, |text| {
-        // jiff ignores a numeric offset when it parses a civil time; refuse it here.
-        let has_offset = text
-            .split_once(['T', 't', ' '])
-            .is_some_and(|(_, time)| time.contains(['Z', 'z', '+', '-', '[']));
-        (!has_offset).then(|| text.parse().ok()).flatten()
+        // jiff ignores a numeric offset when it parses a civil time, and takes a date, or
+        // an hour alone, for a whole time; refuse all of them here.
+        let is_time = text.split_once(['T', 't', ' ']).is_some_and(|(_, time)| {
+            time.contains(':') && !time.contains(['Z', 'z', '+', '-', '['])
+        });
+        is_time.then(|| text.parse().ok()).flatten()
     })
 }
 
@@ -346,6 +392,95 @@ where
     lenient(deserializer, |text| {
         (text.len() == 10).then(|| text.parse().ok()).flatten()
     })
+}
+
+/// A field of an answer that is neither money nor an id, or `None` for one that is missing,
+/// `null` or cannot be read, so that one odd field does not lose a report. A number may
+/// come in a string.
+pub(crate) fn lenient_number<'de, D, T>(
+    deserializer: D,
+) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + core::str::FromStr,
+{
+    if is_probing() {
+        return Option::<T>::deserialize(deserializer);
+    }
+    Ok(scalar(deserializer)?.and_then(|text| text.trim().parse().ok()))
+}
+
+/// [`lenient_number`] for a text (an invoice's number): a JSON number is kept as its
+/// digits, all of them.
+pub(crate) fn lenient_text<'de, D>(
+    deserializer: D,
+) -> core::result::Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    if is_probing() {
+        return Option::<String>::deserialize(deserializer);
+    }
+    scalar(deserializer)
+}
+
+/// The text of a JSON string or number, `None` for anything else.
+fn scalar<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> core::result::Result<Option<String>, D::Error> {
+    let raw = Option::<Box<RawValue>>::deserialize(deserializer)?;
+    Ok(raw
+        .filter(|raw| {
+            raw.get()
+                .starts_with(|c: char| c == '"' || c == '-' || c.is_ascii_digit())
+        })
+        .and_then(|raw| scalar_text(&raw).ok()))
+}
+
+/// A text a callback or an answer can do without: `None` for one that is missing or no text,
+/// so that it does not cost the state it stands beside.
+pub(crate) fn only_text<'de, D, T>(deserializer: D) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    if is_probing() {
+        return Option::<T>::deserialize(deserializer);
+    }
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value
+        .filter(serde_json::Value::is_string)
+        .and_then(|text| T::deserialize(text).ok()))
+}
+
+/// A call whose answer `T` has rows of money, each an `R`, in the list `field`: the decode
+/// error of a row that cannot be read names its number.
+pub(crate) fn with_rows<T, R>(request: ApiRequest, field: &'static str) -> Call<T>
+where
+    T: DeserializeOwned + 'static,
+    R: DeserializeOwned,
+{
+    let (method, route) = (*request.method(), request.route());
+    Call::new(request, move |answer: &Answer<'_>| {
+        decode_json::<T>(method, route, answer).map_err(|error| match error {
+            Error::Decode(error) => Error::Decode(match odd_row::<R>(field, answer.body()) {
+                Some(number) => error.with_item(number),
+                None => error,
+            }),
+            other => other,
+        })
+    })
+    .with_model_on::<T>(StatusCode::OK)
+}
+
+/// The number, from 1, of the first row of the list `field` that is no `R`.
+fn odd_row<R: DeserializeOwned>(field: &str, body: &[u8]) -> Option<usize> {
+    let mut answer: BTreeMap<String, Box<RawValue>> = read_json(body).ok()?;
+    let rows: Vec<Box<RawValue>> = serde_json::from_str(answer.remove(field)?.get()).ok()?;
+    let odd = rows
+        .iter()
+        .position(|row| read_json::<R>(row.get().as_bytes()).is_err())?;
+    Some(odd + 1)
 }
 
 /// An id or a state of an answer, which is no use empty or blank: a decode error then,

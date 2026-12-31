@@ -196,9 +196,11 @@ impl Client {
     /// An error is the iterator's last item; the rows before it are correct, so a new
     /// iterator can go on from the time of the last row. The errors are those of
     /// [`Client::statement_stream`](crate::Client::statement_stream):
-    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest),
-    /// [`Error::PageOverflow`](crate::Error::PageOverflow) (500 or more rows in one
-    /// second), and those of [`statement`](Self::statement).
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) (a `from` at or before
+    /// 1970-01-01T00:00:00Z too), [`Error::PageOverflow`](crate::Error::PageOverflow) (500
+    /// or more rows in one second), and those of [`statement`](Self::statement). A 400
+    /// `Value field 'to' out of bounds` after the rows means that the walk reached the time
+    /// before the account was opened, so all its rows were given.
     ///
     /// ```no_run
     /// use jiff::{SignedDuration, Timestamp};

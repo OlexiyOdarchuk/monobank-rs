@@ -100,6 +100,8 @@ struct State {
     /// Above zero while the model reads a field that may be of any form: what does not
     /// fit there does not fail the body.
     lenient: u32,
+    /// What does not fit a field read so is recorded as an unknown value there.
+    misfits: bool,
     /// `string_enum!` is about to read the next leaf.
     next_is_enum: bool,
     /// The last leaf read was made up: an `Unknown` made of it is not the body's.
@@ -180,10 +182,24 @@ pub(crate) fn probing() -> bool {
 /// for unknown values and new fields, but does not take what does not fit for the reason
 /// that the body does not decode.
 pub(crate) fn leniently<R>(read: impl FnOnce() -> R) -> R {
-    let _ = with(|state| state.lenient += 1);
+    read_leniently(false, read)
+}
+
+/// [`leniently`], and what does not fit is recorded at its place as an unknown value of
+/// which only the JSON type is told ([`note_misfit`]).
+pub(crate) fn leniently_noted<R>(read: impl FnOnce() -> R) -> R {
+    read_leniently(true, read)
+}
+
+fn read_leniently<R>(misfits: bool, read: impl FnOnce() -> R) -> R {
+    let outer = with(|state| {
+        state.lenient += 1;
+        std::mem::replace(&mut state.misfits, misfits)
+    });
     let out = read();
     let _ = with(|state| {
         state.lenient = state.lenient.saturating_sub(1);
+        state.misfits = outer.unwrap_or_default();
         state.next_is_enum = false;
     });
     out
@@ -454,13 +470,26 @@ pub(crate) fn note_mistyped(expected: JsonType, got: JsonType) {
 
 /// Records the first mismatch at the current place.
 fn record(expected: JsonType, got: JsonType) {
-    let _ = with(|state| {
+    let misfit = with(|state| {
         let is_enum = std::mem::take(&mut state.next_is_enum);
         if state.synthetic > 0 || state.lenient > 0 || state.found.mismatch.is_some() {
-            return;
+            return state.lenient > 0 && state.misfits;
         }
         state.found.mismatch = Some(mismatch(&state.path, expected, got, is_enum));
+        false
     });
+    if misfit == Some(true) {
+        // The value is the body's, whatever is made up for the model to go on with.
+        let made_up = with(|state| std::mem::take(&mut state.made_up));
+        note_misfit(got);
+        let _ = with(|state| state.made_up = made_up.unwrap_or_default());
+    }
+}
+
+/// A value of the JSON type `got` that a lenient decoder read as missing: noted as an
+/// empty text of that type, so that neither its class nor its length is told.
+pub(crate) fn note_misfit(got: JsonType) {
+    note_unknown_as("", false, got);
 }
 
 /// An error that came out of the model at this place: recorded here unless a deeper

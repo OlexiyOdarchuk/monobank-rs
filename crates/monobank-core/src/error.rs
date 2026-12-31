@@ -806,6 +806,15 @@ impl ApiError {
         self
     }
 
+    /// Takes `code` for [`code`](Self::code) if the bank sent none: for an answer that says
+    /// by a status of its own (`"status": "ERROR"`) that a call did not work out.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn or_code(mut self, code: &str) -> Self {
+        self.0.code.get_or_insert_with(|| cut_code(code));
+        self
+    }
+
     /// Keeps the id of what the call made or changed, for [`id`](Self::id) and the error's
     /// text: the `field` of the answer, by the rules of [`bank_id`]. Also the bank's code, if
     /// the answer broke off after it.
@@ -1419,6 +1428,18 @@ mod tests {
             &map,
             body.as_bytes(),
         )
+    }
+
+    #[test]
+    fn a_status_stands_in_for_a_code_the_bank_did_not_send() {
+        let e = api_error(200, &[], r#"{"message":"no"}"#).or_code("ERR\n1");
+        assert_eq!(e.code(), Some("ERR\n1"));
+        assert!(e.to_string().ends_with(": ERR\\n1: no"), "{e}");
+        let e = api_error(200, &[], r#"{"errorCode":"E1"}"#).or_code("ERROR");
+        assert_eq!(e.code(), Some("E1"));
+        // Cut as any code.
+        let e = api_error(200, &[], "{}").or_code(&"я".repeat(600));
+        assert_eq!(e.code().map(|code| code.chars().count()), Some(512));
     }
 
     #[test]

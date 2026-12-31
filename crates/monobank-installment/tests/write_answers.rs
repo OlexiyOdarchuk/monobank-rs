@@ -46,8 +46,8 @@ async fn every_write_says_whether_it_may_have_been_done() {
     let mut table = Table::default();
     monobank_core::__every_write_answers!(table, bank, client, blocking;
         create_order(&order) => Never, 201, r#"{"order_id":"o"}"#;
-        confirm_order(&id) => Never, 200, r#"{"order_id":"o","state":"SUCCESS"}"#;
-        reject_order(&id) => Never, 200, r#"{"order_id":"o","state":"FAIL"}"#;
+        confirm_order(&id) => Never, 200, r#"{"order_id":"fa4a8249-336e-4e6d-9b85-79bc8be62377","state":"SUCCESS"}"#;
+        reject_order(&id) => Never, 200, r#"{"order_id":"fa4a8249-336e-4e6d-9b85-79bc8be62377","state":"FAIL"}"#;
         return_order(&refund) => Never, 200, r#"{"status":"OK"}"#;
         create_qr_cart(&cart) => Never, 201, r#"{"id":"o"}"#;
         cancel_qr_cart(&qr) => Never, 200;

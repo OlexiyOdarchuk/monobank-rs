@@ -774,6 +774,55 @@ mod tests {
         rows: Vec<Leaf>,
     }
 
+    /// What a lenient field does not take is noted at its own place, once; the plain lenient
+    /// reader inside it stays silent, and the rest is read on.
+    #[test]
+    fn a_misfit_of_a_lenient_field_is_an_unknown_value_at_its_place() {
+        use crate::__private::{leniently, leniently_noted};
+
+        fn noted<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+            T: Deserialize<'de>,
+        {
+            Ok(leniently_noted(|| T::deserialize(deserializer)).ok())
+        }
+        fn silent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+            let _ = leniently(|| String::deserialize(deserializer));
+            Ok(())
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Inner {
+            #[serde(deserialize_with = "silent")]
+            quiet: (),
+            leaf: bool,
+        }
+        #[derive(Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Outer {
+            #[serde(deserialize_with = "noted")]
+            inner: Option<Inner>,
+            #[serde(deserialize_with = "noted")]
+            text: Option<String>,
+            #[serde(deserialize_with = "silent")]
+            last: (),
+        }
+        let misread = |body: &str| __misread_by::<Outer>(body.as_bytes());
+        assert_eq!(
+            misread(r#"{"inner":{"quiet":5,"leaf":"x"},"text":[1],"last":5}"#),
+            [
+                "unknown value, not shown: inner.leaf",
+                "unknown value, not shown: text"
+            ]
+        );
+        assert_eq!(
+            misread(r#"{"inner":7,"text":"t","last":"l"}"#),
+            ["unknown value, not shown: inner"]
+        );
+        assert!(misread(r#"{"inner":{"quiet":"q","leaf":true},"text":"t","last":"l"}"#).is_empty());
+    }
+
     /// `__misread_by` lists what a body has that the model does not read, the enum
     /// values it keeps as `Unknown`, and the first field that does not fit.
     #[test]

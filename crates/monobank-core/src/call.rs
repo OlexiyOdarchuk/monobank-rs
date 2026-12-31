@@ -5,10 +5,14 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
+use core::marker::PhantomData;
 
-use serde::de::DeserializeOwned;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{DeserializeOwned, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::error::{ApiError, DecodeError, Error, Result};
+use crate::id::is_same_id;
 use crate::request::ApiRequest;
 use crate::wire::{Headers, Method, StatusCode};
 
@@ -459,6 +463,64 @@ impl<T: DeserializeOwned + 'static> Call<T> {
         #[cfg(not(feature = "tokio"))]
         let _ = &mut call;
         call
+    }
+}
+
+/// `T` read from a JSON object only: a derived struct would be read from an array too,
+/// field by field.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Object<T>(pub T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> core::result::Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+impl<T: DeserializeOwned + 'static> Call<T> {
+    /// [`json`](Self::json) of a call about the id `asked`, whose answer names it too
+    /// (`id`): an answer about another one says nothing of what was asked, so it is a decode
+    /// error. `what` says what the answer is then ("the state of another order").
+    #[doc(hidden)]
+    pub fn json_about(
+        request: ApiRequest,
+        asked: &str,
+        id: fn(&T) -> &str,
+        what: &'static str,
+    ) -> Self {
+        let (method, route, asked) = (*request.method(), request.route(), String::from(asked));
+        Self::new(request, move |answer: &Answer<'_>| {
+            let Object(read) = decode_json::<Object<T>>(method, route, answer)?;
+            if is_same_id(&asked, id(&read)) {
+                return Ok(read);
+            }
+            Err(Error::Decode(DecodeError::new(
+                method,
+                route,
+                answer.status(),
+                serde::de::Error::custom(what),
+                answer.body(),
+            )))
+        })
+        .with_model_on::<T>(StatusCode::OK)
     }
 }
 
