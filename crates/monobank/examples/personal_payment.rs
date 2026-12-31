@@ -84,7 +84,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     println!("externalId {}", external_id.as_str());
     let request = PaymentRequest::new(
         external_id,
-        Payee::Iban(IbanPayee::new(Iban::new(iban))),
+        Payee::iban(IbanPayee::new(Iban::new(iban))),
         Money::new(100, Currency::UAH),
         "Тестовий платіж",
     );

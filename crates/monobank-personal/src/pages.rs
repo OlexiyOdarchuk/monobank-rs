@@ -325,6 +325,9 @@ impl RowLoop {
 /// answer comes again: put the rows of an answer away for good only after
 /// [`end_answer`](Self::end_answer).
 ///
+/// A 400 `Value field 'to' out of bounds` to a later call means that the walk reached the
+/// time before the account was opened: there are no older rows, so stop.
+///
 /// ```
 /// use monobank_personal::{AccountId, Timestamp, calls::StatementPager};
 ///
@@ -363,9 +366,10 @@ impl StatementPager {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] when `to` is before `from`; when `to = None` and
-    /// `from` is after `now`; or when `from` is more than an hour after `now` (the end
-    /// of the walk is cut to that hour, so nothing would be left to read).
+    /// [`Error::InvalidRequest`] when `from` is at or before 1970-01-01T00:00:00Z; when
+    /// `to` is before `from`; when `to = None` and `from` is after `now`; or when `from`
+    /// is more than an hour after `now` (the end of the walk is cut to that hour, so
+    /// nothing would be left to read).
     pub fn new(
         account: &AccountId,
         from: Timestamp,
@@ -532,6 +536,12 @@ impl Walk {
     ///
     /// As [`StatementPager::new`].
     pub fn new(from: i64, to: Option<i64>, now: i64) -> Result<Self> {
+        // A time nobody set: the walk would make a call for each month since 1970.
+        if from <= 0 {
+            return Err(Error::InvalidRequest(InvalidRequest::new(
+                "the statement range must start after 1970-01-01T00:00:00Z",
+            )));
+        }
         Ok(Self {
             from,
             range_to: walk_end(from, to, now)?,
@@ -1132,7 +1142,7 @@ mod tests {
         ]
         .into_iter();
         let fetch = move |_, _| std::future::ready(answers.next().unwrap());
-        let got: Vec<_> = statement_rows(0, Some(1000), Duration::ZERO, fetch)
+        let got: Vec<_> = statement_rows(1, Some(1000), Duration::ZERO, fetch)
             .collect()
             .await;
         assert_eq!(got.len(), 501);
@@ -1369,7 +1379,7 @@ mod tests {
 
         #[test]
         fn the_next_call_repeats_until_it_is_answered() {
-            let mut p = pager(0, Some(2 * WINDOW_SECONDS + 5), NOW).unwrap();
+            let mut p = pager(1, Some(2 * WINDOW_SECONDS + 5), NOW).unwrap();
             let first = asked(&mut p);
             assert_eq!(asked(&mut p), first);
             assert_eq!(p.take(Vec::new()), Vec::<StatementItem>::new());
@@ -1378,7 +1388,7 @@ mod tests {
 
         #[test]
         fn windows_go_newest_first_to_the_start() {
-            let mut p = pager(0, Some(2 * WINDOW_SECONDS + 5), NOW).unwrap();
+            let mut p = pager(1, Some(2 * WINDOW_SECONDS + 5), NOW).unwrap();
             let mut calls = Vec::new();
             while let Some(call) = asked(&mut p) {
                 calls.push(call);
@@ -1389,7 +1399,7 @@ mod tests {
                 [
                     (WINDOW_SECONDS + 5, 2 * WINDOW_SECONDS + 5),
                     (4, WINDOW_SECONDS + 4),
-                    (0, 3),
+                    (1, 3),
                 ]
             );
             assert!(p.next_call().is_none());
@@ -1511,12 +1521,12 @@ mod tests {
         /// The rows of `[0, 2000]`, whole answers and row by row, checked to be the same.
         async fn walk(rows: Vec<StatementItem>, oldest_first: bool) -> Vec<StatementItem> {
             let bank = Bank::new(rows, oldest_first);
-            let whole: Vec<StatementItem> = collect(&bank, 0, 2000)
+            let whole: Vec<StatementItem> = collect(&bank, 1, 2000)
                 .await
                 .into_iter()
                 .map(Result::unwrap)
                 .collect();
-            let mut machine = Walk::new(0, Some(2000), NOW).unwrap();
+            let mut machine = Walk::new(1, Some(2000), NOW).unwrap();
             let mut single = Vec::new();
             while let Some((from, to)) = machine.next_call().map(Result::unwrap) {
                 let answer = bank.fetch()(from, to).await.unwrap();
@@ -1578,10 +1588,10 @@ mod tests {
                 ..with_amount("X", 900, -5)
             });
             let next = [with_amount("X", 900, 5), with_amount("X", 900, -5)];
-            let mut walk = Walk::new(0, Some(2000), NOW).unwrap();
-            assert_eq!(walk.next_call().unwrap().unwrap(), (0, 2000));
+            let mut walk = Walk::new(1, Some(2000), NOW).unwrap();
+            assert_eq!(walk.next_call().unwrap().unwrap(), (1, 2000));
             assert_eq!(walk.take(first).len(), 500);
-            assert_eq!(walk.next_call().unwrap().unwrap(), (0, 900));
+            assert_eq!(walk.next_call().unwrap().unwrap(), (1, 900));
             let given = walk.take(next.to_vec());
             assert_eq!(given, [with_amount("X", 900, 5)]);
         }
@@ -1622,10 +1632,10 @@ mod tests {
                 for one_by_one in [false, true] {
                     let mut first = newer(500 - i64::try_from(given.len()).unwrap(), 901);
                     first.extend(given.clone());
-                    let mut walk = Walk::new(0, Some(2000), NOW).unwrap();
+                    let mut walk = Walk::new(1, Some(2000), NOW).unwrap();
                     walk.next_call();
                     walk.take(first);
-                    assert_eq!(walk.next_call().unwrap().unwrap(), (0, 900));
+                    assert_eq!(walk.next_call().unwrap().unwrap(), (1, 900));
                     let got = if one_by_one {
                         let mut got: Vec<_> =
                             second.iter().filter(|r| walk.row(r)).cloned().collect();
@@ -1648,7 +1658,7 @@ mod tests {
             };
             let mut first = newer(499, 901);
             first.push(named("a"));
-            let mut walk = Walk::new(0, Some(2000), NOW).unwrap();
+            let mut walk = Walk::new(1, Some(2000), NOW).unwrap();
             walk.next_call();
             walk.take(first);
             walk.next_call();
@@ -1659,7 +1669,7 @@ mod tests {
         /// A page of rows without an id, changed in every answer: the walk still ends.
         #[test]
         fn a_crowded_second_that_changes_all_the_time_ends_the_walk() {
-            let mut walk = Walk::new(0, Some(2000), NOW).unwrap();
+            let mut walk = Walk::new(1, Some(2000), NOW).unwrap();
             let mut calls = 0;
             let error = loop {
                 if let Err(error) = walk.next_call().unwrap() {
@@ -1678,11 +1688,11 @@ mod tests {
         fn an_answer_that_broke_off_does_not_use_up_the_rows_given() {
             let mut first = newer(499, 901);
             first.push(with_amount("X", 900, 1));
-            let mut walk = Walk::new(0, Some(2000), NOW).unwrap();
+            let mut walk = Walk::new(1, Some(2000), NOW).unwrap();
             walk.next_call();
             walk.take(first);
             for _ in 0..2 {
-                assert_eq!(walk.next_call().unwrap().unwrap(), (0, 900));
+                assert_eq!(walk.next_call().unwrap().unwrap(), (1, 900));
                 assert!(!walk.row(&with_amount("X", 900, 1)));
                 assert!(walk.row(&with_amount("X", 900, 1)));
             }

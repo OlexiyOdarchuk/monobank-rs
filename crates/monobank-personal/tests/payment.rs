@@ -16,9 +16,7 @@ const CALLBACK: &str = "https://example.com/payment-callback";
 const CARD: &str = "4441111111111112";
 
 fn card() -> Payee {
-    Payee::Card {
-        card: Secret::new(CARD),
-    }
+    Payee::card(Secret::new(CARD))
 }
 
 fn order() -> PaymentRequest {
@@ -49,9 +47,7 @@ async fn create_sends_only_the_selected_receiver_fields() {
     for (receiver, wire, callback) in [
         (card(), json!({"type":"card","card":CARD}), true),
         (
-            Payee::Phone {
-                phone: Secret::new("380501234567"),
-            },
+            Payee::phone(Secret::new("380501234567")),
             json!({"type":"phone","phone":"380501234567"}),
             false,
         ),
@@ -472,12 +468,8 @@ async fn malformed_receivers_are_rejected_before_io() {
         Payee::Iban(
             IbanPayee::new(Iban::new("UA213223130000026007233566001")).code("1".repeat(21)),
         ),
-        Payee::Card {
-            card: Secret::new("4441111111111111"),
-        },
-        Payee::Phone {
-            phone: Secret::new("+380501234567"),
-        },
+        Payee::card(Secret::new("4441111111111111")),
+        Payee::phone(Secret::new("+380501234567")),
     ] {
         let request = PaymentRequest::new(
             ExternalId::new(EXTERNAL),

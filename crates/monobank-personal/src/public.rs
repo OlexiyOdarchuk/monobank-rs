@@ -74,7 +74,7 @@ monobank_core::endpoints! {
     /// their `X-Key-Id` header. The signature format is documented for corporate
     /// webhooks by the corporate spec v261113 (`/bank/sync`): `X-Sign` is base64 of 64
     /// bytes, raw `r‖s` of an ECDSA secp256k1 signature over the SHA-256 of the body.
-    /// The personal spec `v250818` does not document webhook signatures; the personal
+    /// The personal spec `v261218` does not document webhook signatures; the personal
     /// API's events were observed to be signed the same way. The key changes rarely: keep it, and fetch it again when a webhook
     /// names another [`key_id`](ServerKey::key_id). Retried after a temporary failure
     /// (it only reads).

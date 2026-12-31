@@ -10,10 +10,10 @@ use monobank_personal::{Currency, Error, PublicClient, RetryPolicy};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-/// The example of `CurrencyInfo` in the spec (`v250818`), as one row.
+/// The example of `CurrencyInfo` in the spec (`v261218`), as one row.
 const RATES_EXAMPLE: &str = r#"[{"currencyCodeA":840,"currencyCodeB":980,"date":1552392228,"rateSell":27,"rateBuy":27.2,"rateCross":27.1}]"#;
 
-/// The example of `SyncInfo` in the spec (`v250818`).
+/// The example of `SyncInfo` in the spec (`v261218`).
 const SYNC_EXAMPLE: &str = r#"{"serverKeyId":"2626ff34473bb66260b930af946fa9641a06bcd4","serverPubKey":"BNDZP+AGoRC+ER1plDSUCHOw2/aBNIocmD2gS/v34/b0iQ1HBo+oS3/f402e3OXA5uCxakSjuxGMP6X0XP9VIUk=","serverTimeMsec":1755509467397}"#;
 
 fn client(server: &MockServer) -> PublicClient {

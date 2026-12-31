@@ -356,6 +356,26 @@ pub mod __private {
         return read();
     }
 
+    /// [`leniently`], for a decoder that calls [`note_misfit`] when no report reads the
+    /// body: a report then names the place of what does not fit.
+    #[inline]
+    pub fn leniently_noted<R>(read: impl FnOnce() -> R) -> R {
+        #[cfg(feature = "tokio")]
+        return crate::report::__leniently_noted(read);
+        #[cfg(not(feature = "tokio"))]
+        return read();
+    }
+
+    /// For a value of another form than its field's, which the model reads as missing:
+    /// reported with its JSON type only, neither its class nor its length.
+    #[inline]
+    pub fn note_misfit(value: &serde_json::Value) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_misfit(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
+
     /// As [`note_unknown`], for an enum whose values a report leaves out.
     #[inline]
     pub fn note_unknown_unshown(value: &str) {
