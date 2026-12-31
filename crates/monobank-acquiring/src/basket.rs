@@ -27,7 +27,7 @@ use crate::prelude::*;
 ///   `sum=2100`, `total=4200`, `amount=4200`), unless a line or the whole basket has a
 ///   discount or extra charge, whose effect on the amount the docs leave open.
 ///
-/// All of it in integers: quantities are thousandths ([`Decimal`](crate::Decimal)) and
+/// All of it in integers: quantities are thousandths ([`Decimal`]) and
 /// products are computed in 128 bits, so nothing is rounded twice or overflows.
 ///
 /// ```
