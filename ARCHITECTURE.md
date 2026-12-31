@@ -567,20 +567,27 @@ size, and the limit also counts what a user's HTTP client decompresses.
   error says that the operation may have been done.
 - A refusal the bank sends with a success status (`ApiError::is_refusal`; one rule for reads
   and writes, whole bodies and ones that broke off after it, #453, 2026-12-31): an object
-  with an `errCode` that is not empty is an `ApiError` with that status if no other key holds
-  something. `errText`, a trace id, `null`, an empty text, list or object hold nothing; a
-  number or a bool does. If another key holds something, the model reads the answer (an
-  acquiring invoice has an `errCode` of its own: why its payment failed); if it cannot, it is
-  the `ApiError` too, not a decode error. A call that reads no answer has no model, so there
-  any `errCode` is a refusal. It is never repeated. The front-ends and `Call::finish` ask the
+  with an `errCode` that is not empty is an `ApiError` with that status, whatever stands
+  beside it. The rule is the default, so no new call can forget it: a model whose fields may
+  all be missing would read `{"errCode":"X","message":"no"}` as an empty answer, such as an
+  access without an end. Only a call whose answer has an `errCode` of its own opts out with
+  `Call::with_code_in_data`: acquiring's invoice (why its payment failed) and the answers to
+  a direct and a wallet payment, whose id must not be lost. There it is a refusal if no other
+  key holds something (`errText`, a trace id, `null`, an empty text, list or object hold
+  nothing; a number or a bool does) or if the model cannot read the answer. The strict rule is
+  for success statuses: the 401 that `access_status` expects goes to its step. Each API
+  crate's `tests/refusals.rs` gives that body to every pure call and finds the calls in the
+  source, so a new one must join the table. A refusal is never repeated. The front-ends and
+  `Call::finish` ask the
   same function, and all of core reads the bank's JSON through `read_json`, which puts U+FFFD
-  for a broken character, so one cannot hide a refusal. The jars of `send.monobank.ua` keep a
-  stricter rule of their own.
+  for a broken character, so one cannot hide a refusal. The jars of `send.monobank.ua` have a
+  check of their own, as strict.
 - Only a closed connection ends a body that has no length. ureq takes a reset or aborted one,
   and TLS closed without `close_notify`, for that end; the blocking client's connector
   (`blocking::ConnectErrors`) wraps the connection so that they are errors, as in reqwest. The
   one difference left: ureq takes a chunked body that ends after `0\r\n`, without the last
-  empty line, as whole, and reqwest does not. The data is complete there.
+  empty line, as whole, and reqwest does not. The data is complete there. On Windows with
+  `native-tls` neither client can tell: both take TLS closed without `close_notify` for the end.
 - A success to a write whose body is lost must not look like an ordinary failure to a retry
   loop around the SDK: its text names the status and says that the operation may have been
   done, and `is_timeout()` is false for it even when the time ran out. A timeout before the status stays
@@ -2374,8 +2381,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
 | A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (next row). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
-| A 2xx whose body is a refusal: an `errCode` beside no data, or one in an answer the call's model cannot read | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any `errCode` is one, and any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
-| The connection is reset, or TLS closed without `close_notify`, in a body | As a body that breaks off, in both clients, also when the body has no length. |
+| A 2xx whose body is a refusal: a non-empty `errCode`, whatever stands beside it; for an invoice or a payment (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
+| The connection is reset, or TLS closed without `close_notify`, in a body | As a body that breaks off, in both clients, also when the body has no length. Except on Windows with `native-tls`: there both take TLS closed without `close_notify` for the end of a body without a length. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |
 | 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. A refusal: the bank did not carry the request out, so a write's error does not say that it may have been done, unless an earlier attempt may have reached the bank. |

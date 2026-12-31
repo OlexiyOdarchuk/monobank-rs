@@ -1,14 +1,18 @@
 - **Changed behaviour:** once the bank's status is known, it is told although the body of the
   answer broke off or timed out: an error status is `Error::Api` (it was `Error::Transport`).
 - **Changed behaviour:** when the bank refuses with a success status, that is, sends an
-  `errCode` that is not empty and no data beside it, the call is `Error::Api` with that
-  status, in every API. It was a success with empty fields, or `Error::Decode`. An answer with
-  data and an `errCode` of its own (a failed invoice) is read as before; one the call cannot
-  read is `Error::Api`. For a call that returns nothing (a delete, a cancel, a webhook
-  setting) any `errCode` is a refusal, and any other body is a success.
+  `errCode` that is not empty, the call is `Error::Api` with that status, in every API,
+  whatever stands beside the code. It was a success with empty fields, or `Error::Decode`: an
+  access status with an `errCode` in it is an error, and so is a refused POS refund. An
+  invoice, and the answer to a direct or a wallet payment, with data and an `errCode` of its
+  own (why the payment failed) is read as before. For a call that returns nothing (a delete, a
+  cancel, a webhook setting) any other body is a success.
+- New `Call::with_code_in_data`, for a call of your own whose answer has an `errCode` beside
+  its data.
 - Blocking client: a connection reset in the middle of an answer that has no length, or TLS
   closed without its goodbye, is an error, as in the async client. It was taken for the end
-  of the answer.
+  of the answer. On Windows with `native-tls` both clients still take TLS closed so for the
+  end of an answer without a length.
 - New `Call::empty` makes a call that reads no answer. If the body of its success breaks off
   before a complete JSON value came, it is an error all the same: what is lost may be a refusal.
 - **Changed behaviour:** when a call that changes something was answered with success and the

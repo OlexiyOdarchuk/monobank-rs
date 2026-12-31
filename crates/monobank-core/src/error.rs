@@ -600,17 +600,19 @@ struct ApiErrorInner {
 }
 
 impl ApiError {
-    /// Whether the `body` of a success status is a refusal: a JSON object with an `errCode`
-    /// that is not empty and nothing else that holds something (see [`holds_data`]).
-    /// `reads_answer` is `false` for a call without a model of its answer, and for one whose
-    /// model could not read this body: other keys then change nothing. With a model they do:
-    /// an acquiring invoice has an `errCode` of its own (why its payment failed).
+    /// Whether the `body` of an expected `status` is a refusal: a JSON object with an
+    /// `errCode` that is not empty, whatever stands beside it.
+    ///
+    /// With `data_beside_code` ([`Call::with_code_in_data`](crate::Call::with_code_in_data))
+    /// only if nothing else holds something (see [`holds_data`]): an acquiring invoice has an
+    /// `errCode` of its own (why its payment failed). The same for an error status a call
+    /// expects: what else it says is for the call's step to read.
     ///
     /// The one rule for every call: [`Call`](crate::Call) asks it about a body that came
     /// whole, a front-end about one that broke off.
     #[doc(hidden)]
     #[must_use]
-    pub fn is_refusal(body: &[u8], reads_answer: bool) -> bool {
+    pub fn is_refusal(status: StatusCode, body: &[u8], data_beside_code: bool) -> bool {
         const CODE: &[u8] = b"\"errCode\"";
         // Nearly every answer ends here: a good one is not parsed twice.
         if !body.trim_ascii_start().starts_with(b"{")
@@ -620,7 +622,7 @@ impl ApiError {
         }
         read_json::<serde_json::Map<String, serde_json::Value>>(body).is_ok_and(|map| {
             map.get("errCode").and_then(code_text).is_some()
-                && !(reads_answer
+                && !((data_beside_code || !status.is_success())
                     && map
                         .iter()
                         .any(|(key, value)| !describes_error(key) && holds_data(value)))
@@ -1902,13 +1904,19 @@ mod tests {
         ];
         for (body, with_model, without) in cases {
             assert_eq!(
-                ApiError::is_refusal(body.as_bytes(), true),
+                ApiError::is_refusal(StatusCode::OK, body.as_bytes(), true),
                 with_model,
                 "{body}"
             );
             assert_eq!(
-                ApiError::is_refusal(body.as_bytes(), false),
+                ApiError::is_refusal(StatusCode::OK, body.as_bytes(), false),
                 without,
+                "{body}"
+            );
+            // An expected error status is not a success, whatever the call.
+            assert_eq!(
+                ApiError::is_refusal(StatusCode::UNAUTHORIZED, body.as_bytes(), false),
+                with_model,
                 "{body}"
             );
         }

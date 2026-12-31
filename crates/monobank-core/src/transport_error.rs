@@ -504,6 +504,25 @@ mod tests {
 
     use super::*;
 
+    /// The kinds that ureq takes for the end of a body without a length.
+    #[cfg(feature = "blocking")]
+    #[test]
+    fn a_broken_connection_has_no_kind_that_ends_a_body() {
+        use std::io::{Error, ErrorKind};
+        let ends = [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::UnexpectedEof,
+        ];
+        for kind in ends {
+            let error = not_an_end(Error::new(kind, "cut"));
+            assert!(!ends.contains(&error.kind()), "{kind:?}");
+            assert_eq!(error.to_string(), "cut");
+        }
+        let timeout = not_an_end(Error::new(ErrorKind::TimedOut, "late"));
+        assert_eq!(timeout.kind(), ErrorKind::TimedOut);
+    }
+
     // A refused or unreachable error may come after the request was written (a soft
     // ICMP error when the retransmission timer runs out). Only one that the connector
     // marked is a connect error.

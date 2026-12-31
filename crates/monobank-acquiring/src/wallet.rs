@@ -316,6 +316,8 @@ monobank_core::endpoints! {
             webhook_url: request.webhook_url.as_deref(),
             payment_type: request.payment_type.as_ref(),
         };
-        ApiRequest::post(PAYMENT).json(&body)?
+        let api = ApiRequest::post(PAYMENT).json(&body)?;
+        // The payment may have been made: its id beside an `errCode` is not to be lost.
+        Call::<PaymentResult>::json(api).with_code_in_data()
     }
 }

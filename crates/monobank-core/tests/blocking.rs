@@ -1252,15 +1252,30 @@ async fn a_refusal_in_a_success_is_one_whatever_the_model() {
     let alone = r#"{"errCode":"X","errText":"no","id":null,"list":[]}"#;
     let with_data = r#"{"errCode":"59","errText":"no","id":"i"}"#;
     let unreadable = r#"{"errCode":"X","id":7}"#;
+    let unknown = r#"{"errCode":"X","message":"no"}"#;
+    let coded = r#"{"errCode":"X","errText":"no","id":"i"}"#;
     for request in [ApiRequest::get("/x"), ApiRequest::post("/x")] {
         for lost in [0, 100] {
             let script =
                 |body: &str| vec![raw_answer("200 OK", body.as_bytes(), body.len() + lost)];
             let strict = {
                 let request = request.clone();
-                move || Call::<Paid>::json(request.clone()).map(|paid| Some(paid.id))
+                move || {
+                    Call::<Paid>::json(request.clone())
+                        .with_code_in_data()
+                        .map(|paid| Some(paid.id))
+                }
             };
             let loose = {
+                let request = request.clone();
+                move || {
+                    Call::<Loose>::json(request.clone())
+                        .with_code_in_data()
+                        .map(|loose| loose.id)
+                }
+            };
+            // Without the opt-out data beside the code changes nothing.
+            let plain = {
                 let request = request.clone();
                 move || Call::<Loose>::json(request.clone()).map(|loose| loose.id)
             };
@@ -1272,6 +1287,9 @@ async fn a_refusal_in_a_success_is_one_whatever_the_model() {
                 }
             };
             let mut refused = Vec::from(on_broken(script(alone), strict.clone()).await);
+            for body in [alone, unknown, coded] {
+                refused.extend(on_broken(script(body), plain.clone()).await);
+            }
             refused.extend(on_broken(script(alone), loose.clone()).await);
             refused.extend(on_broken(script(alone), rows).await);
             // A read asks again for the rest of an answer that is not known to be a refusal.
@@ -1466,7 +1484,7 @@ async fn a_complete_error_body_before_the_break_is_an_api_error() {
         (r#"{"errCode":"","errText":""}"#, ""),
     ] {
         let script = broken_answer("200 OK", body, false);
-        let call = || Call::<Loose>::json(ApiRequest::post("/pay"));
+        let call = || Call::<Loose>::json(ApiRequest::post("/pay")).with_code_in_data();
         for (result, _) in on_broken(vec![script], call).await {
             assert_eq!(result.unwrap().code.as_deref(), Some(code), "{body}");
         }

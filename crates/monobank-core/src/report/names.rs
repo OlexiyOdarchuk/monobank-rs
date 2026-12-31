@@ -84,7 +84,17 @@ pub fn __names_outside_vocabulary<T: DeserializeOwned>() -> Vec<String> {
 #[doc(hidden)]
 #[must_use]
 pub fn __deserialize_models_in(src: &Path) -> Vec<String> {
-    let mut models = Vec::new();
+    let mut models: Vec<String> = sources(src)
+        .iter()
+        .flat_map(|t| derived_models(t))
+        .collect();
+    models.sort();
+    models
+}
+
+/// The texts of the `.rs` files under `src`, without the tests.
+fn sources(src: &Path) -> Vec<String> {
+    let mut texts = Vec::new();
     let mut files = vec![src.to_path_buf()];
     while let Some(path) = files.pop() {
         if path.is_dir() {
@@ -104,17 +114,138 @@ pub fn __deserialize_models_in(src: &Path) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        models.extend(derived_models(&text));
+        texts.push(without_tests(&text));
     }
-    models.sort();
-    models
+    texts
+}
+
+/// `text` up to its inline test module; `mod tests;` (a file) does not end it.
+fn without_tests(text: &str) -> String {
+    // A checkout on Windows may have CRLF line ends.
+    let text = text.replace("\r\n", "\n");
+    let code = text.split("#[cfg(test)]\nmod tests {").next();
+    code.unwrap_or("").to_owned()
+}
+
+/// A refusal whose shape no model rules out: next to the `errCode` stands a key no model
+/// knows.
+const REFUSAL: &str = r#"{"errCode":"X","message":"no"}"#;
+
+/// What `call` makes of a success whose body is [`REFUSAL`]: `None` if it is the bank's
+/// error, as it must be, or else what it was taken for. Internal to the SDK's crates, for
+/// their tests ([`__every_call_refuses`](crate::__every_call_refuses)).
+#[doc(hidden)]
+#[must_use]
+pub fn __takes_a_refusal_for<T>(call: crate::Result<crate::Call<T>>) -> Option<String> {
+    let call = match call {
+        Ok(call) => call,
+        Err(error) => return Some(format!("no call: {error}")),
+    };
+    let expected = (200..300)
+        .filter_map(|status| crate::StatusCode::from_u16(status).ok())
+        .find(|status| call.request().expects(*status));
+    let Some(status) = expected else {
+        return Some("a call that expects no success".into());
+    };
+    let headers = crate::Headers::new();
+    let answer = crate::Answer::new(status, &headers, REFUSAL.as_bytes());
+    match call.finish(&answer, None) {
+        Err(crate::Error::Api(error)) if error.code() == Some("X") => None,
+        Err(error) => Some(format!("another error: {error}")),
+        Ok(_) => Some("an answer".into()),
+    }
+}
+
+/// The names of the pure calls under `src` (tests left out): the public functions of
+/// `endpoints!` lists and those that return a [`Call`](crate::Call) without taking one, so
+/// a crate's test can check that its table has them all. A pager's `next_call` is not
+/// listed. Internal to the SDK's crates, for their tests.
+#[doc(hidden)]
+#[must_use]
+pub fn __calls_in(src: &Path) -> Vec<String> {
+    let mut calls: Vec<String> = sources(src).iter().flat_map(|t| public_calls(t)).collect();
+    calls.sort();
+    calls.dedup();
+    calls
+}
+
+fn public_calls(text: &str) -> Vec<String> {
+    let mut calls = Vec::new();
+    // The indent of the `endpoints!` list the line is in.
+    let mut list: Option<usize> = None;
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let at = start;
+        start += line.len();
+        let code = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        if list.is_none() && !code.starts_with("//") && code.ends_with("endpoints! {") {
+            list = Some(indent);
+        } else if code == "}" && list == Some(indent) {
+            list = None;
+        }
+        let Some(rest) = code.strip_prefix("pub fn ") else {
+            continue;
+        };
+        let signature = text
+            .get(at..)
+            .and_then(|text| text.split('{').next())
+            .unwrap_or("");
+        let (arguments, answer) = signature.split_once("->").unwrap_or((signature, ""));
+        let is_call = if arguments.contains("self") {
+            list.is_some()
+        } else {
+            answer.contains("Call<") && !arguments.contains("Call<")
+        };
+        if is_call {
+            calls.push(
+                rest.chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect(),
+            );
+        }
+    }
+    calls
+}
+
+/// Checks each pure call of a crate against a refusal sent with a success status
+/// ([`__takes_a_refusal_for`](crate::report::__takes_a_refusal_for)), and that the table
+/// has every call the crate's source has. The first argument is the crate's `calls` module.
+///
+/// ```ignore
+/// monobank_core::__every_call_refuses!(calls;
+///     settings(),
+///     client_info(&RequestId::new("r")),
+/// );
+/// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __every_call_refuses {
+    ($calls:ident; $($name:ident($($arg:expr),* $(,)?)),* $(,)?) => {{
+        let table = [$((
+            ::core::stringify!($name),
+            $crate::report::__takes_a_refusal_for($calls::$name($($arg),*)),
+        )),*];
+        let src = ::std::path::Path::new(::core::env!("CARGO_MANIFEST_DIR")).join("src");
+        let calls = $crate::report::__calls_in(&src);
+        ::std::assert!(!calls.is_empty(), "no calls found in {}", src.display());
+        let missing: ::std::vec::Vec<_> = calls
+            .iter()
+            .filter(|call| !table.iter().any(|(name, _)| name == call))
+            .collect();
+        ::std::assert!(missing.is_empty(), "add these calls to the table: {missing:#?}");
+        let misread: ::std::vec::Vec<_> = table
+            .iter()
+            .filter_map(|(name, read)| read.as_ref().map(|read| (name, read)))
+            .collect();
+        ::std::assert!(
+            misread.is_empty(),
+            "a refusal was not taken for one (is `Call::with_code_in_data` right there?): {misread:#?}"
+        );
+    }};
 }
 
 fn derived_models(text: &str) -> Vec<String> {
-    // A checkout on Windows may have CRLF line ends.
-    let text = text.replace("\r\n", "\n");
-    // An inline test module ends what is looked at; `mod tests;` (a file) does not.
-    let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap_or("");
     let mut models = Vec::new();
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
@@ -767,6 +898,42 @@ mod tests {
     }
 
     #[test]
+    fn the_pure_calls_are_found_and_other_functions_left_out() {
+        let text = "/// pub fn in_a_comment() -> Call<()> {}
+mod inner {
+    monobank_core::endpoints! {
+        pub mod calls;
+        impl Client via send;
+
+        #[doc(alias = \"/x\")]
+        pub fn listed(&self) -> Info {
+            ApiRequest::get(X)
+        }
+
+        pub fn on_lines(
+            &self,
+            id: &Id,
+        ) -> () {
+            Call::empty(x)
+        }
+    }
+}
+impl Client {
+    pub fn a_method(&self) -> Info {}
+    pub fn next_call(&mut self) -> Option<Result<Call<Info>>> {}
+}
+pub fn on_its_own(
+    id: &Id,
+) -> Result<Call<Vec<Info>>> {
+}
+pub fn wraps<T>(call: Call<T>) -> Call<Wrapped<T>> {}
+pub(crate) fn private() -> Call<()> {}
+pub fn other() -> Headers {}
+";
+        assert_eq!(public_calls(text), ["listed", "on_lines", "on_its_own"]);
+    }
+
+    #[test]
     fn top_level_derived_models_are_found_and_local_ones_left_out() {
         let text = "#[derive(Debug, Deserialize)]\n\
             #[serde(\n    rename_all = \"camelCase\"\n)]\n\
@@ -797,7 +964,7 @@ mod tests {
                 + "#[derive(Deserialize)]"
                 + end
                 + "struct OnlyInTests {}";
-            assert_eq!(derived_models(&text), ["Page"], "{end:?}");
+            assert_eq!(derived_models(&without_tests(&text)), ["Page"], "{end:?}");
         }
     }
 
