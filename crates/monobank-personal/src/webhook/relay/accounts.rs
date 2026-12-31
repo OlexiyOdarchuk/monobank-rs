@@ -4,6 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use monobank_core::RetryClass;
 use tokio::runtime::Handle;
 use tokio::sync::OwnedMutexGuard;
 use tokio::task::JoinHandle;
@@ -102,12 +103,9 @@ struct Known {
     /// Ids a read did not list although it started after their event arrived: an id
     /// never changes owner, so they are not read for again.
     not_owner: Recent,
-    /// When the last read that succeeded started.
+    /// When the last read that told about accounts started.
     read_at: Option<Instant>,
 }
-
-/// Why a read of client-info told nothing: the error, or no answer in time.
-type ReadFailure = Option<monobank_core::Error>;
 
 impl OwnerAccounts {
     pub(crate) fn new(client: Client) -> Self {
@@ -134,13 +132,14 @@ impl OwnerAccounts {
             return None;
         }
         let runtime = Handle::try_current().ok()?;
-        let read = self.read(&runtime, last, |_failure| {
+        let read = self.read(&runtime, last, || {
             tracing::warn!(
                 "monobank relay: the owner's clientId could not be read from client-info; \
                  account tokens cannot be checked until a later read"
             );
         });
-        read.await.ok()?.ok()?;
+        // Also when it told nothing about accounts.
+        let _ = read.await;
         known()
     }
 
@@ -175,7 +174,7 @@ impl OwnerAccounts {
         }
         // The warning about the event says why the read failed. When the event stopped
         // waiting before that, its warning says so.
-        let read = self.read(&runtime, last, |_failure| {});
+        let read = self.read(&runtime, last, || {});
         let read = timeout_at(deadline, read).await;
         if let Some(whose) = known() {
             return whose;
@@ -183,7 +182,7 @@ impl OwnerAccounts {
         Whose::Untold(match read {
             Err(_elapsed) => Untold::TimeOver,
             Ok(Ok(Ok(()))) => Untold::JustRead,
-            Ok(Ok(Err(failure))) => Untold::ReadFailed(failure),
+            Ok(Ok(Err(why))) => why,
             Ok(Err(_ended)) => Untold::ReadFailed(None),
         })
     }
@@ -191,31 +190,48 @@ impl OwnerAccounts {
     /// Reads client-info in a task of its own, which gives up after [`READ_TIMEOUT`]: a
     /// caller that stops waiting does not stop it, because the next read is a minute away
     /// and its answer decides about the events and tokens that come until then. `last` is
-    /// free again once what it told is known. `failed` runs in the task.
+    /// free again once what it told is known. `failed` runs in the task when there was no
+    /// answer to read. One request, never repeated: the bank allows one a minute.
     fn read(
         &self,
         runtime: &Handle,
         mut last: OwnedMutexGuard<Option<Instant>>,
-        failed: impl FnOnce(&ReadFailure) + Send + 'static,
-    ) -> JoinHandle<Result<(), ReadFailure>> {
+        failed: impl FnOnce() + Send + 'static,
+    ) -> JoinHandle<Result<(), Untold>> {
         let started = Instant::now();
         *last = Some(started);
         let client = self.client.clone();
         let known = Arc::clone(&self.known);
         runtime.spawn(async move {
             let _one_at_a_time = last;
-            let failure = match timeout(READ_TIMEOUT, client.client_info()).await {
+            let failure = match timeout(READ_TIMEOUT, client_info(&client)).await {
                 Ok(Ok(info)) => {
-                    lock(&known).remember(&info, started);
-                    return Ok(());
+                    let told = lock(&known).remember(&info, started);
+                    return if told {
+                        Ok(())
+                    } else {
+                        Err(Untold::NoAccounts)
+                    };
                 }
                 Ok(Err(error)) => Some(error),
                 Err(_elapsed) => None,
             };
-            failed(&failure);
-            Err(failure)
+            failed();
+            Err(Untold::ReadFailed(failure))
         })
     }
+}
+
+/// Client-info in one request, whatever the client's retry policy.
+async fn client_info(client: &Client) -> monobank_core::Result<ClientInfo> {
+    let call = crate::calls::client_info()?.map_request(|request| {
+        // A call that is never repeated counts as one that changes something: its error
+        // would say that the action may have been done.
+        request
+            .retry(RetryClass::Never)
+            .changes_state("the call only reads")
+    });
+    client.send(call).await
 }
 
 /// Whether a read at `now` would come within the bank's minute after the `last` one.
@@ -250,12 +266,19 @@ impl Known {
     /// Keeps what a read of client-info that started at `started` told. Ids are only
     /// added: one that an answer leaves out (it was incomplete, a jar was closed) is
     /// still the owner's, and its events must not stop without a word.
-    fn remember(&mut self, info: &ClientInfo, started: Instant) {
+    ///
+    /// Returns whether it told about accounts. An answer without any (each client has
+    /// one) proves of no id that it is someone else's.
+    fn remember(&mut self, info: &ClientInfo, started: Instant) -> bool {
         let accounts = info.accounts.iter().map(|a| a.id.as_str());
         let jars = info.jars.iter().map(|j| j.id.as_str());
         self.ids.extend(accounts.chain(jars).map(str::to_owned));
         self.client_id = Some(info.client_id.as_str().to_owned());
-        self.read_at = Some(started);
+        let told = !info.accounts.is_empty();
+        if told {
+            self.read_at = Some(started);
+        }
+        told
     }
 }
 

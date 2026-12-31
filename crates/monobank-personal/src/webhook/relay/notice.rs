@@ -25,6 +25,8 @@ pub(crate) enum Untold {
     TimeOver,
     /// Reading client-info failed, with the error unless the read got no answer in time.
     ReadFailed(Option<monobank_core::Error>),
+    /// Client-info was answered without a single account, which cannot be right.
+    NoAccounts,
     /// The last read, which did not tell, was less than a minute ago.
     JustRead,
 }
@@ -98,6 +100,7 @@ impl Notice {
                         "client-info could not be read",
                         error.as_ref().map(tracing::field::display),
                     ),
+                    Untold::NoAccounts => ("client-info listed no accounts", None),
                     Untold::JustRead => ("client-info was last read under a minute ago", None),
                 };
                 tracing::warn!(

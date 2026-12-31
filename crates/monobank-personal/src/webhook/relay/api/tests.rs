@@ -1470,14 +1470,46 @@ fn debug_shows_no_secret() {
 
 // ---------------------------------------------------------------- key changes and the state file
 
-fn temp_file(name: &str) -> PathBuf {
+/// A state file in a directory of its own, removed when the test ends, also by a failed
+/// assertion.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.parent() {
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+}
+
+impl std::ops::Deref for TempFile {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempFile {
+    fn as_ref(&self) -> &Path {
+        self
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TempFile {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+
+fn temp_file(name: &str) -> TempFile {
     let dir = std::env::temp_dir().join(format!(
         "monobank-relay-{}-{name}-{}",
         std::process::id(),
         jiff::Timestamp::now().as_nanosecond()
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    dir.join("state.json")
+    TempFile(dir.join("state.json"))
 }
 
 fn with_writer(mut api: Api, writer: Writer) -> Api {
@@ -1524,7 +1556,6 @@ async fn the_state_file_keeps_digests_only_across_restarts() {
             .status,
         403
     );
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[tokio::test]
@@ -1580,7 +1611,6 @@ async fn load_tidies_and_refuses_what_it_cannot_read() {
         let error = build(&path).unwrap_err().to_string();
         assert!(!error.contains(dir.to_str().unwrap()), "{error}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -1599,7 +1629,6 @@ async fn expired_keys_are_dropped_at_load() {
     clock.advance(10);
     let api = api_with(config(), None, &clock);
     assert_eq!(api.keys.list().len(), 1);
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[tokio::test]
@@ -1639,7 +1668,6 @@ async fn a_failed_write_changes_nothing_and_is_500() {
         200,
         "the revoked key is back"
     );
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 /// A writer that waits at `gate` until the test lets it go, and fails while `fail` is
@@ -1752,7 +1780,6 @@ async fn a_revocation_takes_effect_before_the_file_is_written_and_checks_do_not_
     writer.open_once();
     revoke.await.unwrap().unwrap();
     assert_eq!(writer.saved_ids(), Vec::<String>::new());
-    std::fs::remove_dir_all(path.parent().unwrap()).ok();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1814,7 +1841,6 @@ async fn a_failed_update_leaves_nothing_to_the_next_change() {
             .name,
         "old"
     );
-    std::fs::remove_dir_all(path.parent().unwrap()).ok();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1857,7 +1883,6 @@ async fn a_revocation_during_an_update_of_its_key_is_saved_after_it() {
     revoke.await.unwrap().unwrap();
     assert_eq!(writer.saved_ids(), Vec::<String>::new());
     assert_eq!(writer.writes.load(Ordering::SeqCst), 3);
-    std::fs::remove_dir_all(path.parent().unwrap()).ok();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1883,7 +1908,6 @@ async fn a_revocation_finishes_when_its_caller_stops_waiting() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(writer.writes.load(Ordering::SeqCst), 2);
     assert_eq!(writer.saved_ids(), Vec::<String>::new());
-    std::fs::remove_dir_all(path.parent().unwrap()).ok();
 }
 
 #[tokio::test]
@@ -4905,7 +4929,8 @@ struct Held {
     relay: Arc<Relay>,
     keys: Arc<super::keys::KeyStore>,
     writer: Arc<SlowWriter>,
-    path: PathBuf,
+    /// Keeps its directory while the test runs.
+    _path: TempFile,
     key: String,
     id: KeyId,
     target: String,
@@ -4957,7 +4982,7 @@ async fn held_with(record: Arc<dyn monobank_core::webhook::Deduper>) -> Held {
         relay,
         keys,
         writer,
-        path,
+        _path: path,
         key,
         id,
         target,
@@ -4997,10 +5022,6 @@ impl Held {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         self.posted()
-    }
-
-    fn remove_dir(&self) {
-        std::fs::remove_dir_all(self.path.parent().unwrap()).ok();
     }
 
     /// The key's target as the relay holds it.
@@ -5091,7 +5112,6 @@ async fn events_during_a_revocation_whose_save_fails_are_delivered_after_it() {
         format!("{epoch}.1"),
         "no gap: the next number"
     );
-    held.remove_dir();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5121,7 +5141,6 @@ async fn events_during_a_revocation_that_is_saved_are_dropped() {
         held.keys.mailboxes().keys().is_empty(),
         "the mailbox went too"
     );
-    held.remove_dir();
 }
 
 /// The key replaces its target while the write of that change hangs; its revocation
@@ -5163,16 +5182,12 @@ async fn a_target_added_while_its_key_waits_to_be_revoked(fail: bool) -> Held {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_target_added_while_its_key_waits_for_a_failed_revocation_is_held_then_released() {
-    a_target_added_while_its_key_waits_to_be_revoked(true)
-        .await
-        .remove_dir();
+    a_target_added_while_its_key_waits_to_be_revoked(true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_target_added_while_its_key_waits_for_a_saved_revocation_is_held_then_dropped() {
-    a_target_added_while_its_key_waits_to_be_revoked(false)
-        .await
-        .remove_dir();
+    a_target_added_while_its_key_waits_to_be_revoked(false).await;
 }
 
 // One thread, so what a task did in one poll is done when another task looks: a change
@@ -5224,7 +5239,6 @@ async fn a_revocation_saved_by_another_changes_write() {
     assert!(held.posted().is_empty());
     assert_eq!(target.counters().3, 1, "queued, then dropped and counted");
     assert!(held.relay.targets().is_empty());
-    held.remove_dir();
 }
 
 /// While the removal of the key's target by `remove` (a call of the key) is written and
@@ -5244,7 +5258,6 @@ async fn a_removal_whose_save_fails(method: Method, path: &str, body: &str) {
     held.finish_write(true);
     assert_eq!(remove.await.unwrap(), 500);
     assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
-    held.remove_dir();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5275,7 +5288,6 @@ async fn a_replaced_slot(fail: bool) {
     assert_eq!(held.wait_for_posts(2).await, [one, two], "each once");
     let second = if fail { old.as_str() } else { NEW };
     assert_eq!(*held.urls.lock().unwrap(), [old.as_str(), second]);
-    held.remove_dir();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5309,7 +5321,6 @@ async fn events_during_a_removal_for_failing_whose_save_fails_are_delivered_afte
     held.finish_write(true);
     remove.await.unwrap();
     assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
-    held.remove_dir();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5343,7 +5354,6 @@ async fn a_held_target_keeps_its_queue_bound() {
     let (epoch, _) = held.start.split_once('.').unwrap();
     assert_eq!(pulled.status, 200);
     assert_eq!(pulled.cursor(), format!("{epoch}.2"), "event 1 was dropped");
-    held.remove_dir();
 }
 
 /// A pull that waits `wait` seconds when the revocation of its key begins; the write is
@@ -5387,7 +5397,6 @@ async fn a_waiting_pull_is_refused_once_the_revocation_is_saved() {
     let answer = tokio::time::timeout(Duration::from_secs(5), waiting).await;
     let answer = answer.expect("woken by the commit").unwrap();
     assert_eq!(answer.status, 403);
-    held.remove_dir();
 }
 
 #[tokio::test]
@@ -5400,7 +5409,6 @@ async fn a_waiting_pull_gets_the_event_that_came_during_a_revocation_not_saved()
     let answer = tokio::time::timeout(Duration::from_secs(5), waiting).await;
     let answer = answer.expect("woken by the release").unwrap();
     assert_eq!((answer.status, answer.body), (200, one.into_bytes()));
-    held.remove_dir();
 }
 
 #[tokio::test]
@@ -5420,7 +5428,6 @@ async fn a_pull_whose_wait_ends_during_a_revocation_ends_with_204_before_the_eve
     )
     .await;
     assert_eq!((next.status, next.body), (200, one.into_bytes()));
-    held.remove_dir();
 }
 
 #[tokio::test]
@@ -5440,7 +5447,6 @@ async fn a_pull_waiting_during_a_revocation_ends_with_503_at_shutdown() {
     held.finish_write(false);
     revoke.await.unwrap().unwrap();
     shutdown.await.unwrap();
-    held.remove_dir();
 }
 
 // ------------------------------------------- the targets change under an event (#434)
@@ -5521,7 +5527,6 @@ async fn an_event_waiting_for_its_record_while_a_url_is_replaced_goes_to_the_new
     assert_eq!(held.wait_for_posts(1).await, [one]);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(*held.urls.lock().unwrap(), [NEW_URL], "to one address only");
-    held.remove_dir();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5538,7 +5543,6 @@ async fn an_event_only_a_mailbox_wanted_goes_to_a_target_added_before_it_is_queu
     assert_eq!(held.wait_for_posts(1).await, std::slice::from_ref(&one));
     let pulled = pull(&held.relay, &held.key, &format!("after={}", held.start)).await;
     assert_eq!((pulled.status, pulled.body), (200, one));
-    held.remove_dir();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5559,7 +5563,6 @@ async fn an_event_nobody_wants_any_more_is_relayed_when_it_is_delivered_again() 
     record.open.add_permits(1);
     let one = bank_sends(&held.relay, "jar", "1").await.into_bytes();
     assert_eq!(held.wait_for_posts(1).await, [one]);
-    held.remove_dir();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5602,7 +5605,6 @@ async fn a_change_of_the_targets_waits_until_the_event_is_queued() {
     change.await.unwrap().unwrap();
     assert_eq!(early, 0, "the change began before the event was queued");
     assert!(old.lock().removed, "and is made after");
-    held.remove_dir();
 }
 
 /// Puts a new target with its own URL and `sender` in the place of the only one: the
@@ -5670,7 +5672,6 @@ async fn events_racing_replaced_urls_are_each_queued_for_one_address() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(settled(), events, "over {n} replacements");
-    held.remove_dir();
 }
 
 // ------------------------------------------- what is logged about dropped deliveries
@@ -6082,7 +6083,6 @@ async fn a_new_expiry_being_saved_when_the_old_one_passes_wins_over_the_removal(
         } else {
             assert_eq!(held.wait_for_posts(1).await, [one]);
         }
-        held.remove_dir();
     }
 }
 
@@ -6346,7 +6346,6 @@ async fn a_removed_target_is_dropped_with_its_task() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(target.strong_count(), 0, "nothing keeps it");
-    held.remove_dir();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -6375,7 +6374,6 @@ async fn events_during_a_target_removal_whose_save_fails_are_delivered_after_it(
     held.writer.open_once();
     assert_eq!(remove.await.unwrap(), 500);
     assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
-    held.remove_dir();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -6391,7 +6389,6 @@ async fn a_target_whose_removal_panics_while_saved_is_released() {
     held.writer.panic.store(false, Ordering::SeqCst);
     let one = bank_sends(&held.relay, "jar", "1").await;
     assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
-    held.remove_dir();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -6408,7 +6405,6 @@ async fn a_key_whose_revocation_panics_while_saved_works_again_and_its_target_is
     // And it can be revoked again.
     held.keys.revoke(held.id.clone()).await.unwrap();
     assert!(held.relay.targets().is_empty());
-    held.remove_dir();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -6437,7 +6433,6 @@ async fn events_during_a_target_removal_that_is_saved_are_dropped() {
     // The key's mailbox is not touched by a target's removal.
     let pulled = pull(&held.relay, &held.key, &format!("after={}", held.start)).await;
     assert_eq!(pulled.status, 200);
-    held.remove_dir();
 }
 
 #[tokio::test(start_paused = true)]

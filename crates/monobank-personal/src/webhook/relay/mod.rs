@@ -78,12 +78,14 @@
 //! [`relay_any_account`](super::ReceiverBuilder::relay_any_account) relays all of them.
 //! A receiver with targets and none of the three does not build.
 //!
-//! An event of an account the relay knows already is always relayed, however late it
-//! came. For any other, the list is read or a read in progress waited for, until 3 s
-//! after the delivery arrived; with no time left, no read is started. When it cannot be
-//! told in time whose the account is (the time was over, the read failed, or the last
-//! read was under a minute ago), the event is not relayed, and a `warn` event says so:
-//! one for each event, with the reason and without the account. It is still answered 200
+//! An event of an account the relay knows already is relayed however late it came in,
+//! as long as the relay is not stopping, and the event is neither at the hop limit nor
+//! older than `max_event_age` (see "Events relayed once"). For any other, the list is
+//! read or a read in progress waited for, until 3 s after the delivery arrived; with no
+//! time left, no read is started. When it cannot be told in time whose the account is
+//! (the time was over, the read failed or listed no accounts, or the last read was under
+//! a minute ago), the event is not relayed, and a `warn` event says so: one for each
+//! event, with the reason and without the account. It is still answered 200
 //! (an error answer could make the bank switch the webhook off), so the bank never
 //! delivers it again. Only while the relay is stopping is the answer 503, with no
 //! warning: a redelivery may reach the next process.
@@ -91,7 +93,8 @@
 //! An account a read has listed stays known until the process ends, also when a later
 //! answer leaves it out.
 //!
-//! Reads share the token's limit of one client-info call a minute:
+//! A read is one request, never repeated, whatever the client's retry policy. Reads
+//! share the token's limit of one client-info call a minute:
 //! if your app read client-info less than a minute ago, the relay's first read gets 429,
 //! the list stays empty, and for up to a minute **no** event is relayed, the owner's
 //! included. Later, the first events of a brand-new account or jar can be missed the
@@ -225,9 +228,10 @@
 //! `xn--` form), and nothing in the URL may be read otherwise than it is written: a space,
 //! a backslash or a `..` segment is `400 BAD_REQUEST`.
 //! [`allow_private_targets`](RelayApi::allow_private_targets) lifts the address rule
-//! for the account and the admin. A target with no success for longer than
-//! [`failure_ttl`](RelayApi::failure_ttl) (24 h), and at least three different events
-//! given up in that time, is removed; the relay holds at most
+//! for the account and the admin. A target is removed once it has been failing for
+//! longer than [`failure_ttl`](RelayApi::failure_ttl) (24 h), counted from the first
+//! failure after its last success, and at least three different events were given up in
+//! that time; the relay holds at most
 //! [`max_targets`](RelayApi::max_targets) (256, static targets included). Static
 //! targets are listed too and can be paused or deleted until the process restarts.
 //! With a [`state_file`](RelayApi::state_file) the targets are saved with the keys; a
@@ -870,14 +874,15 @@ impl Target {
     }
 
     /// Records what an attempt says about it at `now` (unix seconds): whether it began
-    /// to fail or stopped failing.
+    /// to fail or stopped failing. A failure that ends after it was paused says nothing:
+    /// failures count anew after the pause.
     pub(crate) fn note_health(&self, ok: bool, now: i64) -> bool {
         let mut state = self.lock();
         let was_ok = state.failing_since.is_none();
         if ok {
             state.last_success = Some(now);
             state.recover();
-        } else if was_ok {
+        } else if was_ok && !state.paused && !state.removed {
             state.failing_since = Some(now);
         }
         state.failing_since.is_none() != was_ok
@@ -885,11 +890,12 @@ impl Target {
 
     /// Whether it is to be removed at `now` (unix seconds): no attempt succeeded for
     /// more than `ttl` since one failed, and at least [`MIN_FAILED_EVENTS`] different
-    /// events were given up since.
+    /// events were given up since. Not while it is paused: failures count anew after that.
     pub(crate) fn failed_for_good(&self, ttl: Duration, now: i64) -> bool {
         let ttl = i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX);
         let state = self.lock();
-        state.given_up.len() >= MIN_FAILED_EVENTS
+        !state.paused
+            && state.given_up.len() >= MIN_FAILED_EVENTS
             && state
                 .failing_since
                 .is_some_and(|since| now.saturating_sub(since) > ttl)

@@ -6,6 +6,7 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicU16;
 use std::sync::mpsc;
 
+use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -26,11 +27,33 @@ impl StillClock {
     }
 }
 
+/// The bank's client-info: `None` for `accounts` missing, then `accounts` and `jars`.
+struct Listed {
+    accounts: Option<Value>,
+    jars: Vec<&'static str>,
+}
+
+impl Listed {
+    fn accounts(ids: &[&str]) -> Self {
+        let accounts = ids.iter().map(|id| {
+            json!({
+                "id": id, "sendId": "s", "balance": 0, "creditLimit": 0,
+                "type": "black", "currencyCode": 980, "cashbackType": "UAH",
+                "maskedPan": [], "iban": "UA733220010000026201234567890"
+            })
+        });
+        Self {
+            accounts: Some(accounts.collect()),
+            jars: Vec::new(),
+        }
+    }
+}
+
 /// Client-info with `accounts`; an answer waits while `gate` is taken.
 struct Bank {
     calls: Arc<AtomicUsize>,
     status: Arc<AtomicU16>,
-    accounts: Arc<StdMutex<Vec<&'static str>>>,
+    accounts: Arc<StdMutex<Listed>>,
     gate: Arc<Semaphore>,
 }
 
@@ -40,34 +63,32 @@ impl Respond for Bank {
         while self.gate.available_permits() == 0 {
             std::thread::sleep(Duration::from_millis(1));
         }
-        let accounts: Vec<_> = self
-            .accounts
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|id| {
-                serde_json::json!({
-                    "id": id, "sendId": "s", "balance": 0, "creditLimit": 0,
-                    "type": "black", "currencyCode": 980, "cashbackType": "UAH",
-                    "maskedPan": [], "iban": "UA733220010000026201234567890"
-                })
+        let listed = self.accounts.lock().unwrap();
+        let jars = listed.jars.iter().map(|id| {
+            json!({
+                "id": id, "sendId": "s", "title": "t", "description": "d",
+                "currencyCode": 980, "balance": 0, "goal": 0
             })
-            .collect();
-        ResponseTemplate::new(self.status.load(Ordering::SeqCst)).set_body_json(serde_json::json!({
+        });
+        let mut body = json!({
             "clientId": "c1", "name": "N", "permissions": "psfj",
-            "accounts": accounts,
-            "jars": []
-        }))
+            "jars": jars.collect::<Value>()
+        });
+        if let Some(accounts) = &listed.accounts {
+            body["accounts"] = accounts.clone();
+        }
+        ResponseTemplate::new(self.status.load(Ordering::SeqCst)).set_body_json(body)
     }
 }
 
 struct World {
     relay: Arc<Relay>,
+    owner: Arc<OwnerAccounts>,
     script: Arc<Script>,
     lines: Lines,
     calls: Arc<AtomicUsize>,
     status: Arc<AtomicU16>,
-    accounts: Arc<StdMutex<Vec<&'static str>>>,
+    accounts: Arc<StdMutex<Listed>>,
     gate: Arc<Semaphore>,
     _logs: tracing::subscriber::DefaultGuard,
     _clock: StillClock,
@@ -89,7 +110,7 @@ impl World {
             Arc::new(AtomicU16::new(200)),
             Arc::new(Semaphore::new(1)),
         );
-        let accounts = Arc::new(StdMutex::new(vec!["mine"]));
+        let accounts = Arc::new(StdMutex::new(Listed::accounts(&["mine"])));
         Mock::given(method("GET"))
             .and(path("/personal/client-info"))
             .respond_with(Bank {
@@ -102,7 +123,6 @@ impl World {
             .await;
         let client = Client::builder("token")
             .base_url(server.uri())
-            .retry(monobank_core::RetryPolicy::none())
             .build()
             .unwrap();
         let script = Script::new(Outcome::Delivered);
@@ -111,11 +131,12 @@ impl World {
             vec![target("https://t.example/a", Filter::default())],
             &script,
         )
-        .with_accounts(Accounts::listed(&[], Some(owner)));
+        .with_accounts(Accounts::listed(&[], Some(Arc::clone(&owner))));
         let lines = Lines::default();
         let logs = tracing::subscriber::set_default(lines.clone());
         Self {
             relay: Arc::new(relay),
+            owner,
             script,
             lines,
             calls,
@@ -169,6 +190,17 @@ impl World {
     /// [`send`](Self::send) an event that came just now, and wait for its answer.
     async fn sent(&self, account: &str, id: &str) {
         soon(self.send(account, id, Instant::now())).await;
+    }
+
+    fn lists(&self, listed: Listed) {
+        *self.accounts.lock().unwrap() = listed;
+    }
+
+    async fn client_id(&self) -> Option<String> {
+        let owner = Arc::clone(&self.owner);
+        let read = tokio::spawn(async move { owner.client_id().await });
+        until("the clientId", || read.is_finished()).await;
+        read.await.unwrap()
     }
 
     fn reads(&self) -> usize {
@@ -375,7 +407,7 @@ async fn shutdown_does_not_wait_for_a_read() {
 async fn an_account_a_later_answer_leaves_out_stays_known() {
     let world = World::new().await;
     world.sent("mine", "1").await;
-    *world.accounts.lock().unwrap() = vec!["mine-too"];
+    world.lists(Listed::accounts(&["mine-too"]));
     tokio::time::advance(Duration::from_secs(61)).await;
     world.sent("mine-too", "2").await;
     assert_eq!(world.reads(), 2);
@@ -387,10 +419,10 @@ async fn an_account_a_later_answer_leaves_out_stays_known() {
 #[tokio::test(start_paused = true)]
 async fn an_account_a_later_answer_lists_is_no_longer_someone_elses() {
     let world = World::new().await;
-    world.accounts.lock().unwrap().clear();
+    world.lists(Listed::accounts(&["another"]));
     world.sent("mine", "1").await;
     assert_eq!((world.reads(), world.untold()), (1, 0), "someone else's");
-    *world.accounts.lock().unwrap() = vec!["mine"];
+    world.lists(Listed::accounts(&["mine"]));
     tokio::time::advance(Duration::from_secs(61)).await;
     world.sent("stranger", "2").await;
     assert_eq!(world.reads(), 2);
@@ -425,4 +457,59 @@ async fn someone_elses_event_while_the_relay_stops_is_answered_200() {
     world.relay.shutdown(Duration::ZERO).await;
     world.sent("stranger", "2").await;
     assert_eq!(world.untold(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_without_accounts_tells_nothing_about_others() {
+    for accounts in [None, Some(Value::Null), Some(json!([]))] {
+        let world = World::new().await;
+        let case = format!("{accounts:?}");
+        world.lists(Listed {
+            accounts,
+            jars: vec!["mine-jar"],
+        });
+        world.sent("mine", "1").await;
+        assert_eq!((world.reads(), world.untold()), (1, 1), "{case}");
+        // What it does tell counts.
+        world.sent("mine-jar", "2").await;
+        world.delivers(1).await;
+        assert_eq!(world.client_id().await.as_deref(), Some("c1"));
+        assert_eq!((world.reads(), world.untold()), (1, 1), "{case}");
+        world.lists(Listed::accounts(&["mine"]));
+        tokio::time::advance(Duration::from_secs(61)).await;
+        world.sent("mine", "3").await;
+        world.delivers(2).await;
+        assert_eq!((world.reads(), world.untold()), (2, 1), "{case}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_is_one_request() {
+    for status in [429, 500, 503] {
+        let world = World::new().await;
+        world.status.store(status, Ordering::SeqCst);
+        world.sent("mine", "1").await;
+        assert_eq!((world.reads(), world.untold()), (1, 1), "{status}");
+        let lines = world.lines.0.lock().unwrap().join("\n");
+        assert!(
+            !lines.contains("may have been done"),
+            "it only reads: {lines}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owners_client_id_is_asked_for_once_a_minute() {
+    let world = World::new().await;
+    world.status.store(500, Ordering::SeqCst);
+    for _ in 0..2 {
+        assert_eq!(world.client_id().await, None);
+        assert_eq!(world.reads(), 1);
+    }
+    world.status.store(200, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_secs(59)).await;
+    assert_eq!(world.client_id().await, None);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(world.client_id().await.as_deref(), Some("c1"));
+    assert_eq!(world.reads(), 2);
 }

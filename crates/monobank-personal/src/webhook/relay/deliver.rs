@@ -543,8 +543,10 @@ fn finish(
             "monobank relay: an event was dropped for a target"
         );
     }
-    let remove = registered
-        .is_some_and(|registry| target.failed_for_good(registry.failure_ttl(), registry.now()));
+    // One that was paused meanwhile stays: its owner is seeing to it.
+    let remove = !gone
+        && registered
+            .is_some_and(|registry| target.failed_for_good(registry.failure_ttl(), registry.now()));
     after(target, registered, remove, health_changed);
     gone
 }

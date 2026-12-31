@@ -43,6 +43,8 @@ struct World {
     key: String,
     clock: TestClock,
     answer: Arc<Mutex<Sent>>,
+    /// An attempt ends once it is open.
+    gate: Arc<tokio::sync::Semaphore>,
 }
 
 impl World {
@@ -53,11 +55,16 @@ impl World {
     /// `key`: the key of a target in the state file; without one, both are made.
     async fn with(config: RelayApi, clock: &TestClock, key: Option<String>) -> Self {
         let answer = Arc::new(Mutex::new(REFUSED));
-        let now = Arc::clone(&answer);
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let (now, open) = (Arc::clone(&answer), Arc::clone(&gate));
         let sender = Sender::Fake(Arc::new(
             move |_url: &Url, _forward: &super::super::super::Forward| {
                 let answer = *now.lock().unwrap();
-                Box::pin(async move { answer })
+                let open = Arc::clone(&open);
+                Box::pin(async move {
+                    let _open = open.acquire().await.unwrap();
+                    answer
+                })
             },
         ));
         let mut api = api_with(config, None, clock);
@@ -88,7 +95,12 @@ impl World {
             key,
             clock: clock.clone(),
             answer,
+            gate,
         }
+    }
+
+    fn target(&self) -> Arc<Target> {
+        Arc::clone(&self.relay.registrations(true)[0].target)
     }
 
     fn answers(&self, answer: Sent) {
@@ -194,11 +206,11 @@ async fn what_a_pause_drops_does_not_count() {
     for id in ["1", "2", "3"] {
         world.event(id).await;
     }
-    let target = Arc::clone(&world.relay.registrations(true)[0].target);
+    let target = world.target();
     world.pause(true).await;
     world.clock.advance(DAY + 1);
     assert_eq!(target.counters(), (0, 0, 0, 3), "dropped");
-    assert!(!target.failed_for_good(Duration::from_secs(1), world.clock.get()));
+    assert!(target.lock().given_up.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -282,5 +294,78 @@ async fn after_a_restart_the_time_goes_on_and_the_count_starts_again() {
     world.event("5").await;
     assert!(!world.kept());
     world.relay.shutdown(Duration::from_secs(1)).await;
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// The attempt of event `id` is in progress when the target is paused, and fails then.
+async fn paused_during(world: &World, id: &str) {
+    world.gate.forget_permits(1);
+    world.event(id).await;
+    assert_eq!(world.target().counters().1, 1, "in progress");
+    world.pause(true).await;
+    world.gate.add_permits(1);
+    rest().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_target_paused_during_an_attempt_is_not_removed_when_it_fails() {
+    let world = World::new().await;
+    for id in ["1", "2", "3"] {
+        world.event(id).await;
+    }
+    world.clock.advance(DAY + 1);
+    paused_during(&world, "4").await;
+    assert!(world.kept());
+    world.pause(false).await;
+    for id in ["5", "6", "7"] {
+        world.event(id).await;
+    }
+    assert!(world.kept(), "the time starts after the pause");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_target_paused_before_its_removal_is_kept() {
+    let world = World::new().await;
+    for id in ["1", "2", "3"] {
+        world.event(id).await;
+    }
+    world.clock.advance(DAY + 1);
+    world.pause(true).await;
+    let keys = Arc::clone(&world.relay.api.as_ref().unwrap().keys);
+    keys.remove_failing(world.target()).await;
+    assert!(world.kept());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_that_ends_in_a_pause_adds_nothing() {
+    let world = World::new().await;
+    world.event("1").await;
+    world.event("2").await;
+    paused_during(&world, "3").await;
+    assert_eq!(world.target().lock().given_up.len(), 2, "the count");
+
+    let world = World::new().await;
+    paused_during(&world, "1").await;
+    assert_eq!(world.target().health(), (None, None), "the time");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_target_that_recovered_before_its_removal_is_kept() {
+    let world = World::new().await;
+    for id in ["1", "2", "3"] {
+        world.event(id).await;
+    }
+    world.clock.advance(DAY + 1);
+    let keys = Arc::clone(&world.relay.api.as_ref().unwrap().keys);
+    let target = world.target();
+    // A delivery succeeded after another had asked for the removal.
+    target.note_health(true, world.clock.get());
+    Arc::clone(&keys).remove_failing(Arc::clone(&target)).await;
+    assert!(world.kept());
+    // Failing as long, but for two events only.
+    target.note_health(false, world.clock.get());
+    world.event("4").await;
+    world.event("5").await;
+    world.clock.advance(DAY + 1);
+    keys.remove_failing(target).await;
+    assert!(world.kept());
 }
