@@ -3,6 +3,8 @@
 use alloc::boxed::Box;
 use core::fmt;
 
+use crate::wire::StatusCode;
+
 /// The error of the HTTP library, kept for the `source()` chain only.
 type Source = Box<dyn core::error::Error + Send + Sync + 'static>;
 
@@ -27,15 +29,31 @@ type Source = Box<dyn core::error::Error + Send + Sync + 'static>;
 /// it is [`is_request`](Self::is_request), not [`is_connect`](Self::is_connect), and a
 /// request that is not safe to repeat is not repeated after it.
 ///
-/// Whether the request reached the bank is not known: a payment that failed here may
-/// still have gone through, so check its status before sending it again. The SDK has
-/// already repeated the requests that are safe to repeat (see
-/// [`RetryPolicy`](crate::RetryPolicy)).
+/// # Before you repeat a payment
+///
+/// - [`is_connect`](Self::is_connect): nothing was sent.
+/// - [`is_body`](Self::is_body): the bank answered with a success status, and only its
+///   answer was lost. A payment most likely **went through**. The text says so and names
+///   the status.
+/// - Anything else, a timeout too: whether the request reached the bank is not known, and
+///   the text says that the action may have been done.
+///
+/// So after anything but `is_connect` read the state of a payment before you send it
+/// again. The SDK has already repeated the requests that are safe to repeat (see
+/// [`RetryPolicy`](crate::RetryPolicy)). An error status is not here: it is
+/// [`Error::Api`](crate::Error::Api), also when its body was lost.
 #[non_exhaustive]
 pub struct TransportError {
     kind: Kind,
+    /// The expected status that arrived before the body broke off.
+    status: Option<StatusCode>,
+    /// The outcome of a call that changes something is unknown: what to say about it.
+    /// Boxed, as `Error` stays small.
+    note: Option<Box<Note>>,
     source: Option<Source>,
 }
+
+struct Note(&'static str);
 
 /// What failed. Flags rather than one value: a connect that timed out is both.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -44,8 +62,6 @@ struct Kind {
     connect: bool,
     request: bool,
     body: bool,
-    /// The answer to a change was not read: what to say about it.
-    note: Option<&'static str>,
     /// The SDK's own HTTP client could not be built; nothing was sent.
     setup: bool,
     /// The answer came from another URL than the request: not read.
@@ -57,21 +73,43 @@ struct Kind {
 
 impl TransportError {
     /// The request, or connecting for it, took longer than the timeout.
+    ///
+    /// False for a call that changes something at the bank when the bank answered it with
+    /// a success status and only the body did not come in time: the operation may have
+    /// been done, so it is no case for sending it again. That is
+    /// [`is_body`](Self::is_body), and the text says that the time ran out. A read whose
+    /// body did not come in time is both.
+    ///
+    /// True for such a call means that no status came: the bank may still have done the
+    /// work, and the text says so, unless [`is_connect`](Self::is_connect) is true too.
     #[must_use]
     pub fn is_timeout(&self) -> bool {
-        self.kind.timeout
+        self.kind.timeout && !self.answered_write()
+    }
+
+    /// A success status to a write came, its body did not.
+    fn answered_write(&self) -> bool {
+        self.kind.body && self.note.is_some()
     }
 
     /// No connection was made: the name did not resolve, the host refused or did not
     /// answer, or the TLS handshake failed. The request was not sent.
     ///
-    /// In the blocking client a refused connection or an unreachable host or network
-    /// is reported so only for a request that is safe to repeat: the HTTP library does
-    /// not say whether the request was already written when the error came, so for a
-    /// `POST` it is [`is_request`](Self::is_request) alone, and not repeated.
+    /// When that is not certain it is false, and [`is_request`](Self::is_request) alone is
+    /// true: for an "unreachable" or "refused" that comes on a connection already made, and
+    /// for a call that changes something if an earlier attempt of it may have reached the
+    /// bank.
     #[must_use]
     pub fn is_connect(&self) -> bool {
-        self.kind.connect
+        // A note on a failed connect is about an earlier attempt.
+        self.kind.connect && self.note.is_none()
+    }
+
+    /// Whether the attempt that failed so may have reached the bank: not if no connection
+    /// was made, or no request built.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn may_have_arrived(&self) -> bool {
+        !self.kind.connect && !self.kind.setup
     }
 
     /// The request failed before an answer began: while connecting (then
@@ -82,18 +120,26 @@ impl TransportError {
         self.kind.request
     }
 
-    /// The answer began (its status arrived), but its body could not be read to the
-    /// end: the connection broke or the time ran out. The request reached the host.
+    /// The bank answered with a success status, but the body could
+    /// not be read to the end: the connection broke or the time ran out. The bank handled
+    /// the request, so for a payment, or another call that changes something, **the
+    /// operation may have been done**: read its state, do not send it again. The text
+    /// names the status.
+    ///
+    /// An error status whose body was lost is [`Error::Api`](crate::Error::Api), and a
+    /// call that changes something succeeds if what came is a complete JSON answer that is
+    /// no refusal and, for a call that returns something, that it reads: only the end of the
+    /// transfer is missing.
     #[must_use]
     pub fn is_body(&self) -> bool {
         self.kind.body
     }
 
-    /// Marks the answer to a change, which [`Display`](fmt::Display) then says may have
-    /// been done.
+    /// Marks a call that changes something and whose outcome is unknown: `note` ends the
+    /// text.
     #[cfg(any(feature = "tokio", feature = "blocking"))]
     pub(crate) fn with_note(mut self, note: &'static str) -> Self {
-        self.kind.note = Some(note);
+        self.note = Some(Box::new(Note(note)));
         self
     }
 
@@ -122,7 +168,6 @@ impl TransportError {
             // reqwest's `is_body` here is about the request's body: still sending.
             request: error.is_request() || error.is_body(),
             body: false,
-            note: None,
             setup: error.is_builder(),
             redirected: error.is_redirect(),
             // Building the request or the client, a redirect, a status turned into an
@@ -135,14 +180,22 @@ impl TransportError {
         };
         Self {
             kind,
+            status: None,
+            note: None,
             source: Some(Box::new(error.without_url())),
         }
     }
 
+    /// The status that arrived before the body broke off.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn after_status(mut self, status: StatusCode) -> Self {
+        self.status = Some(status);
+        self
+    }
+
     /// From reqwest, for a failure while the answer's body was read. reqwest reports
     /// it as a decode error around the I/O error, so its own flags do not say "body".
-    /// Never repeated: the request reached the host, and only failures before an
-    /// answer are (ARCHITECTURE.md, "Retries and rate limits").
+    /// Whether it is repeated is `front::judge`'s decision (only a read is).
     #[cfg(feature = "tokio")]
     pub(crate) fn from_reqwest_body(error: reqwest::Error) -> Self {
         Self {
@@ -151,33 +204,26 @@ impl TransportError {
                 body: true,
                 ..Kind::default()
             },
+            status: None,
+            note: None,
             source: Some(Box::new(error.without_url())),
         }
     }
 
     /// From ureq (the blocking front-end), for a failure before the answer's status
-    /// arrived; `replay_safe` is the request's
-    /// [`is_replay_safe`](crate::ApiRequest::is_replay_safe). ureq's errors that can
-    /// hold a URL (`BadUri`, `RequireHttpsOnly`) or a proxy's text are not kept as the
-    /// source.
+    /// arrived. ureq's errors that can hold a URL (`BadUri`, `RequireHttpsOnly`) or a
+    /// proxy's text are not kept as the source.
     #[cfg(feature = "blocking")]
-    pub(crate) fn from_ureq(error: ureq::Error, replay_safe: bool) -> Self {
-        use std::io::ErrorKind as Io;
+    pub(crate) fn from_ureq(error: ureq::Error) -> Self {
         use ureq::Error as E;
         use ureq::Timeout as T;
-        // Refused, host or network unreachable: usually `connect()` failing, but they
-        // can also come after the request was written. Linux returns a soft ICMP error
-        // stored on the socket when the retransmission timer runs out, and with a
-        // lowered `tcp_retries2` that is within the timeout. ureq does not say which
-        // phase failed, so they count as connecting (repeated whatever the method) only
-        // for a request that is safe to repeat. For a POST that costs at most a retry
-        // it would have had; repeating it might pay twice. `AddrNotAvailable` comes only
-        // from `connect()`.
-        let connect_kind = |e: &std::io::Error| match e.kind() {
-            Io::AddrNotAvailable => true,
-            Io::ConnectionRefused | Io::HostUnreachable | Io::NetworkUnreachable => replay_safe,
-            _ => false,
-        };
+        // The resolver's and the connector's own errors are marked `NotSent`. Refused, host
+        // or network unreachable without that mark come from a connection already made,
+        // maybe after the request was written (Linux returns a soft ICMP error stored on the
+        // socket when the retransmission timer runs out), so they are not connect errors.
+        // `AddrNotAvailable` comes only from `connect()`.
+        let not_sent =
+            |e: &std::io::Error| NotSent::is(e) || e.kind() == std::io::ErrorKind::AddrNotAvailable;
         // Retried (by the policy's rules): no answer arrived and a new attempt may get
         // one. Not retried: what fails the same way again (a setting, a bad URL, a
         // header the host refuses to read) and what the SDK turns off (redirects,
@@ -211,7 +257,7 @@ impl TransportError {
             E::ConnectProxyFailed(_) => (Self::connect_kind(), false),
             // Not `InvalidData`: rustls reports a failed handshake so, but also a TLS
             // error in the middle of an answer, after which a POST must not be repeated.
-            E::Io(e) if connect_kind(e) => (Self::connect_kind(), true),
+            E::Io(e) if not_sent(e) => (Self::connect_kind(), true),
             E::Io(_) | E::Protocol(_) => (
                 Kind {
                     request: true,
@@ -250,7 +296,12 @@ impl TransportError {
             ),
         };
         let source: Option<Source> = if keep { Some(Box::new(error)) } else { None };
-        Self { kind, source }
+        Self {
+            kind,
+            status: None,
+            note: None,
+            source,
+        }
     }
 
     #[cfg(feature = "blocking")]
@@ -263,8 +314,8 @@ impl TransportError {
         }
     }
 
-    /// From reading the answer's body in the blocking front-end. Never repeated: the
-    /// request reached the host.
+    /// From reading the answer's body in the blocking front-end. Whether it is repeated is
+    /// `front::judge`'s decision (only a read is).
     #[cfg(feature = "blocking")]
     pub(crate) fn from_ureq_body(error: std::io::Error) -> Self {
         // ureq's body reader wraps its own errors: a timeout comes as
@@ -282,6 +333,8 @@ impl TransportError {
                 body: true,
                 ..Kind::default()
             },
+            status: None,
+            note: None,
             source: Some(Box::new(error)),
         }
     }
@@ -295,6 +348,8 @@ impl TransportError {
                 redirected: true,
                 ..Kind::default()
             },
+            status: None,
+            note: None,
             source: None,
         }
     }
@@ -309,8 +364,20 @@ impl TransportError {
                 retryable: true,
                 ..Kind::default()
             },
+            status: None,
+            note: None,
             source: None,
         }
+    }
+
+    /// The text for an answer whose status came and whose body did not.
+    fn fmt_answered(&self, status: StatusCode, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the bank answered HTTP {status}, but ")?;
+        f.write_str(if self.kind.timeout {
+            "reading the body of the answer timed out"
+        } else {
+            "the connection broke while the body of the answer was read"
+        })
     }
 
     fn message(&self) -> &'static str {
@@ -340,9 +407,12 @@ impl TransportError {
 
 impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message())?;
-        if let Some(note) = self.kind.note {
-            write!(f, "; {note}")?;
+        match self.status {
+            Some(status) => self.fmt_answered(status, f)?,
+            None => f.write_str(self.message())?,
+        }
+        if let Some(note) = &self.note {
+            write!(f, "; {}", note.0)?;
         }
         Ok(())
     }
@@ -352,10 +422,11 @@ impl fmt::Debug for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let k = self.kind;
         f.debug_struct("TransportError")
-            .field("timeout", &k.timeout)
-            .field("connect", &k.connect)
+            .field("timeout", &self.is_timeout())
+            .field("connect", &self.is_connect())
             .field("request", &k.request)
             .field("body", &k.body)
+            .field("status", &self.status)
             .field("setup", &k.setup)
             .field("redirected", &k.redirected)
             // The library's error without its URL (see `from_reqwest`).
@@ -371,39 +442,115 @@ impl core::error::Error for TransportError {
     }
 }
 
+/// The error of looking up a host name or of connecting, inside the `io::Error` ureq
+/// carries it in, so [`TransportError::from_ureq`] knows that nothing was sent.
+#[cfg(feature = "blocking")]
+#[derive(Debug)]
+pub(crate) struct NotSent {
+    what: &'static str,
+    source: std::io::Error,
+}
+
+#[cfg(feature = "blocking")]
+impl NotSent {
+    pub(crate) fn lookup(source: std::io::Error) -> std::io::Error {
+        Self::wrap("could not look up the host name", source)
+    }
+
+    pub(crate) fn connect(source: std::io::Error) -> std::io::Error {
+        Self::wrap("could not connect", source)
+    }
+
+    fn wrap(what: &'static str, source: std::io::Error) -> std::io::Error {
+        std::io::Error::new(source.kind(), Self { what, source })
+    }
+
+    pub(crate) fn is(error: &std::io::Error) -> bool {
+        matches!(error.get_ref(), Some(inner) if inner.is::<Self>())
+    }
+}
+
+/// The error of a connection already made that ureq would take for the end of a body that
+/// has no length (a reset or aborted connection, TLS closed without `close_notify`), under a
+/// kind it does not. The error itself is inside.
+#[cfg(feature = "blocking")]
+pub(crate) fn not_an_end(error: std::io::Error) -> std::io::Error {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof => {
+            std::io::Error::other(error)
+        }
+        _ => error,
+    }
+}
+
+#[cfg(feature = "blocking")]
+impl fmt::Display for NotSent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.what)
+    }
+}
+
+#[cfg(feature = "blocking")]
+impl std::error::Error for NotSent {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
 
     use super::*;
 
-    // A refused or unreachable error may come after the request was written (a soft
-    // ICMP error when the retransmission timer runs out), and ureq does not say which.
+    /// The kinds that ureq takes for the end of a body without a length.
     #[cfg(feature = "blocking")]
     #[test]
-    fn a_phase_blind_connect_error_is_connect_only_for_a_safe_request() {
+    fn a_broken_connection_has_no_kind_that_ends_a_body() {
+        use std::io::{Error, ErrorKind};
+        let ends = [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::UnexpectedEof,
+        ];
+        for kind in ends {
+            let error = not_an_end(Error::new(kind, "cut"));
+            assert!(!ends.contains(&error.kind()), "{kind:?}");
+            assert_eq!(error.to_string(), "cut");
+        }
+        let timeout = not_an_end(Error::new(ErrorKind::TimedOut, "late"));
+        assert_eq!(timeout.kind(), ErrorKind::TimedOut);
+    }
+
+    // A refused or unreachable error may come after the request was written (a soft
+    // ICMP error when the retransmission timer runs out). Only one that the connector
+    // marked is a connect error.
+    #[cfg(feature = "blocking")]
+    #[test]
+    fn a_connect_error_is_one_only_from_the_connector() {
         use std::io::{Error as IoError, ErrorKind};
+        let of = |error| TransportError::from_ureq(ureq::Error::Io(error));
         for kind in [
             ErrorKind::ConnectionRefused,
             ErrorKind::HostUnreachable,
             ErrorKind::NetworkUnreachable,
         ] {
-            let safe = TransportError::from_ureq(ureq::Error::Io(IoError::from(kind)), true);
-            assert!(safe.is_connect() && safe.is_request(), "{kind:?}");
-            assert!(safe.is_retryable(true), "{kind:?}");
-            let post = TransportError::from_ureq(ureq::Error::Io(IoError::from(kind)), false);
-            assert!(!post.is_connect() && post.is_request(), "{kind:?}");
-            assert!(!post.is_retryable(false), "{kind:?}");
+            let later = of(IoError::from(kind));
+            assert!(!later.is_connect() && later.is_request(), "{kind:?}");
+            assert!(later.may_have_arrived(), "{kind:?}");
+            assert!(later.is_retryable(true) && !later.is_retryable(false));
+            let marked = of(NotSent::connect(IoError::from(kind)));
+            assert!(marked.is_connect() && marked.is_request(), "{kind:?}");
+            assert!(!marked.may_have_arrived(), "{kind:?}");
+            assert!(marked.is_retryable(false), "{kind:?}");
         }
-        // Only `connect()` returns this one: a connect error for any request.
-        let post = TransportError::from_ureq(
-            ureq::Error::Io(IoError::from(ErrorKind::AddrNotAvailable)),
-            false,
-        );
-        assert!(post.is_connect() && post.is_retryable(false));
+        // Only `connect()` returns this one.
+        let error = of(IoError::from(ErrorKind::AddrNotAvailable));
+        assert!(error.is_connect() && error.is_retryable(false));
         // ureq's own connect failures name their phase.
-        let post = TransportError::from_ureq(ureq::Error::ConnectionFailed, false);
-        assert!(post.is_connect() && post.is_retryable(false));
+        let error = TransportError::from_ureq(ureq::Error::ConnectionFailed);
+        assert!(error.is_connect() && error.is_retryable(false));
     }
 
     #[tokio::test]
@@ -441,6 +588,8 @@ mod tests {
                 retryable: true,
                 ..Kind::default()
             },
+            status: None,
+            note: None,
             source: None,
         };
         assert!(!error.is_retryable(false));

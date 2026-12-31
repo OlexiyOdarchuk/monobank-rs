@@ -186,6 +186,21 @@ async fn server_named(ca: &Ca, client_ca: &Ca, name: Option<&str>) -> (u16, Seen
                     }
                 }
                 let body = r#"{"consentStatus":"valid"}"#;
+                // The consent "ended" is answered without a length and ended as TLS does;
+                // at "cut" the connection closes without that.
+                let asked = |id: &str| {
+                    let path = format!("/{id}/");
+                    request.windows(path.len()).any(|w| w == path.as_bytes())
+                };
+                if asked("cut") || asked("ended") {
+                    let head = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
+                    let _ = tls.write_all(format!("{head}{body}").as_bytes()).await;
+                    let _ = tls.flush().await;
+                    if asked("ended") {
+                        let _ = tls.shutdown().await;
+                    }
+                    return;
+                }
                 let response = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -238,6 +253,51 @@ async fn the_certificate_is_presented() {
     assert_eq!(ask(&client).await.unwrap(), ConsentStatus::Valid);
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen, [client_leaf.der]);
+}
+
+// Without a length only TLS's own goodbye says that a body came whole: whoever cuts the
+// connection can cut the answer too. Both clients read it so.
+#[cfg(all(feature = "tokio", feature = "blocking", feature = "rustls"))]
+#[tokio::test]
+async fn a_tls_connection_closed_without_a_goodbye_is_not_the_end_of_a_body() {
+    let ca = Ca::new("monobank-sdk test CA");
+    let leaf = ca.issue(
+        params("monobank-sdk test TPP"),
+        ExtendedKeyUsagePurpose::ClientAuth,
+    );
+    let (port, _) = server(&ca, &ca).await;
+    let (cert, key) = (format!("{}{}", leaf.pem, ca.pem()), leaf.key_pem);
+    let client = Client::builder(Environment::Stage)
+        .base_url(base_url(port))
+        .identity(cert.clone(), key.clone())
+        .trust_only_root_certificate(ca.pem())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let pem = ca.pem();
+    let in_blocking = tokio::task::spawn_blocking(move || {
+        let client = blocking::Client::builder(Environment::Stage)
+            .base_url(base_url(port))
+            .identity(cert, key)
+            .trust_only_root_certificate(pem)
+            .retry(RetryPolicy::none())
+            .build()
+            .unwrap();
+        ["ended", "cut"].map(|id| client.consent_status(&ConsentId::new(id)))
+    })
+    .await
+    .unwrap();
+    let in_async = [
+        client.consent_status(&ConsentId::new("ended")).await,
+        client.consent_status(&ConsentId::new("cut")).await,
+    ];
+    for [ended, cut] in [in_async, in_blocking] {
+        assert_eq!(ended.unwrap(), ConsentStatus::Valid);
+        assert!(
+            matches!(&cut, Err(Error::Transport(e)) if e.is_body()),
+            "{cut:?}"
+        );
+    }
 }
 
 #[cfg(feature = "reqwest-0_13")]

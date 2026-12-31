@@ -31,7 +31,7 @@ Rules that are easy to get wrong:
 - `revoke_consent` and `cancel_payment` are repeated after a lost connection, 429 and 5xx; a
   404 on a repeat is success.
 - Nothing that creates is repeated: the API has no idempotency key, so a repeated
-  `create_payment` registers a second payment. After `Error::Transport`, a 408, 429 or 5xx, or `Error::Decode` (such as a `201` without an
+  `create_payment` registers a second payment. After `Error::Transport`, a 408 or 5xx, or `Error::Decode` (such as a `201` without an
   id), do not send it again without finding out: there is no id to look it up by (after
   `Error::Decode`, `DecodeError::body()` may still hold it), and the API
   lists neither payments nor consents. For a payment, check the payer's statement if you hold

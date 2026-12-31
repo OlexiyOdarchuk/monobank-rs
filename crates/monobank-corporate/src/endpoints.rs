@@ -5,6 +5,7 @@
 
 use monobank_core::{
     Answer, ApiError, ApiRequest, Call, DecodeError, Error, Method, Result, RetryClass, StatusCode,
+    decode_json, read_json,
 };
 use monobank_personal::__private::{StatementWalk, check_window};
 use monobank_personal::{AccountId, StatementItem};
@@ -505,7 +506,7 @@ monobank_core::endpoints! {
     pub fn cancel_signature(&self, request_id: &SignatureRequestId) -> () {
         check_id(request_id.as_str(), "the signing request id")?;
         let request = ApiRequest::delete(SIGNATURE_CANCEL).query("requestId", request_id.as_str());
-        Call::new(request, |_: &Answer<'_>| Ok(()))
+        Call::empty(request)
     }
 }
 
@@ -525,12 +526,12 @@ fn grants_request(limit: Option<u8>, cursor: Option<&GrantCursor>) -> Result<Api
 /// A struct also reads from a list, field by field: an answer whose fields may all be
 /// missing, such as `[]`, would read as an empty one.
 fn require_object(answer: &Answer<'_>, route: &'static str) -> Result<()> {
-    decode::<serde_json::Map<String, serde_json::Value>>(Method::GET, route, answer).map(drop)
+    decode_json::<serde_json::Map<String, serde_json::Value>>(Method::GET, route, answer).map(drop)
 }
 
 fn read_grants_answer(answer: &Answer<'_>) -> Result<GrantsAnswer> {
     require_object(answer, GRANTS)?;
-    decode(Method::GET, GRANTS, answer)
+    decode_json(Method::GET, GRANTS, answer)
 }
 
 /// The answer of `GET /personal/corp/grants` as one page: a row that is not a grant
@@ -568,7 +569,7 @@ fn webhook(url: &str) -> Result<Call<()>> {
         web_hook_url: &'a str,
     }
     let request = ApiRequest::post(WEBHOOK).json(&Body { web_hook_url: url })?;
-    Ok(Call::new(request, |_: &Answer<'_>| Ok(())))
+    Ok(Call::empty(request))
 }
 
 /// The answer to `GET /personal/auth/request`: 200 is the grant, the documented 401
@@ -578,7 +579,7 @@ fn read_access_status(answer: &Answer<'_>, now: Option<Timestamp>) -> Result<Aut
         // A struct also reads from a list, field by field, and every field of a grant
         // may be missing: `[]` would be an access without an end.
         require_object(answer, AUTH_REQUEST)?;
-        let grant: Grant = decode(Method::GET, AUTH_REQUEST, answer)?;
+        let grant: Grant = decode_json(Method::GET, AUTH_REQUEST, answer)?;
         return Ok(AuthStatus::Granted(grant));
     }
     let error = ApiError::from_answer(Method::GET, AUTH_REQUEST, AUTH_REQUEST, answer, now);
@@ -610,47 +611,24 @@ fn read_client_info(answer: &Answer<'_>) -> Result<ClientInfo> {
         "phoneNumber",
     ];
     require_object(answer, CLIENT_INFO)?;
-    let info: ClientInfo = decode(Method::GET, CLIENT_INFO, answer)?;
+    let info: ClientInfo = decode_json(Method::GET, CLIENT_INFO, answer)?;
     let empty = info.name.is_empty()
         && info.accounts.is_empty()
         && info.jars.is_empty()
         && info.managed_clients.is_empty();
     let identity_only = empty
-        && serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(answer.body())
-            .is_ok_and(|fields| {
+        && read_json::<serde_json::Map<String, serde_json::Value>>(answer.body()).is_ok_and(
+            |fields| {
                 let has = |name| fields.get(name).is_some_and(|value| !value.is_null());
                 !has("permissions") && IDENTITY.into_iter().any(has)
-            });
+            },
+        );
     if identity_only {
         return Err(Error::MissingData(
             "a monoID answer (permission `d`) has no client data: read it with mono_id",
         ));
     }
     Ok(info)
-}
-
-/// One JSON value of an answer to `method route`; an empty body is `null`, as
-/// [`Call::json`] reads it.
-fn decode<T: serde::de::DeserializeOwned>(
-    method: Method,
-    route: &'static str,
-    answer: &Answer<'_>,
-) -> Result<T> {
-    let raw = answer.body().trim_ascii();
-    let json = if raw.is_empty() {
-        b"null".as_slice()
-    } else {
-        raw
-    };
-    serde_json::from_slice(json).map_err(|source| {
-        Error::Decode(DecodeError::new(
-            method,
-            route,
-            answer.status(),
-            source,
-            answer.body(),
-        ))
-    })
 }
 
 // ---- Written by hand: the key, the clock, the walk ---------------------------------
@@ -680,7 +658,7 @@ pub fn register(
     registration.check()?;
     let request = ApiRequest::post(REGISTRATION).json(&registration.body(key.pubkey_field()))?;
     Ok(Call::new_at(request, |answer: &Answer<'_>, now| {
-        let status = decode::<StatusOnly>(Method::POST, REGISTRATION, answer)?.status;
+        let status = decode_json::<StatusOnly>(Method::POST, REGISTRATION, answer)?.status;
         if status == RegistrationStatus::Failed {
             // HTTP 200 with a refusal: an error, not a state (go-audit C9).
             return Err(ApiError::from_answer(

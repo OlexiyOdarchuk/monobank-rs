@@ -44,7 +44,10 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "htt
 tokio = { version = "1", default-features = false }
 # The blocking front-end (`monobank-core`'s `blocking` feature). No default features, for
 # the same reason as reqwest: the TLS backend is the crate's choice; and no gzip.
-ureq = { version = "3.6", default-features = false }
+# `~3.6`, not `3.6`: core uses ureq's `unversioned` modules (blocking.rs, tls.rs), which any
+# minor may break, and a published SDK must not stop compiling when ureq 3.7 comes out. A new
+# minor needs a check and a release of ours (ARCHITECTURE.md, "Dependencies").
+ureq = { version = "~3.6", default-features = false }
 # No default features: `monobank-types` builds `no_std` + `alloc`, and a crate cannot turn
 # off what is set here. A crate that needs `std` turns it on.
 serde = { version = "1", default-features = false, features = ["derive"] }

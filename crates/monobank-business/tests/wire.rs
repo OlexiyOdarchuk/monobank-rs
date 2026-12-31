@@ -262,13 +262,44 @@ async fn an_announced_body_that_never_comes_is_not_an_empty_one() {
     }
 }
 
+/// The bank refuses with a 200: a call that returns nothing must not report success.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_with_a_success_status_is_an_error() {
+    let server = MockServer::start().await;
+    let refusal = r#"{"errCode":"FORBIDDEN","errText":"no"}"#;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_raw(refusal, "application/json"))
+        .mount(&server)
+        .await;
+    let client = Client::builder(TOKEN)
+        .base_url(server.uri())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let reference = RegistryReference::new("salary-2026-09-acme-001");
+    let in_async = client.finalize_salary_registry(&reference).await;
+    let url = server.uri();
+    let in_blocking =
+        tokio::task::spawn_blocking(move || blocking_on(url).finalize_salary_registry(&reference))
+            .await
+            .unwrap();
+    for result in [in_async, in_blocking] {
+        let error = result.unwrap_err();
+        let api = error.api_error().unwrap_or_else(|| panic!("{error:?}"));
+        assert_eq!(
+            (api.status().as_u16(), api.code()),
+            (200, Some("FORBIDDEN"))
+        );
+    }
+}
+
 /// Every change of corp-api answered with a status that leaves the outcome unknown says
 /// so, marked or not. A `POST` that only reads does not.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_that_leaves_a_change_unknown_says_so() {
     for (status, unknown) in [
         (408, true),
-        (429, true),
+        (429, false),
         (500, true),
         (202, true),
         (400, false),

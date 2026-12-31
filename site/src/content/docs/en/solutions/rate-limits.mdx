@@ -82,10 +82,10 @@ How the limiter behaves:
   the key with your client but without its limiter: after a failed fetch the repeat would
   wait out the interval while deliveries get `503`. A receiver fetches the key at most once
   in 30 seconds by default.
-- **Waiting calls go out in the order they asked.** A dropped call leaves its slot taken,
-  so the limit errs on the slow side.
-- **Memory stays bounded.** A key quiet for a whole interval is forgotten when the limiter
-  is next used; there is no background task.
+- **Waiting calls go out in the order they asked.** A dropped call gives its place
+  up: the calls behind it move up, and the interval between the requests sent stays.
+- **Memory stays bounded.** Once an interval, when it is next used, the limiter forgets the keys
+  that have been quiet that long; there is no background task.
 - **It never fails.** A limiter of your own can: before the first request the call returns
   `Error::RateLimiter` and nothing is sent; before a repeat it returns the failure that
   caused the repeat, and the SDK writes a `warn` to the log.

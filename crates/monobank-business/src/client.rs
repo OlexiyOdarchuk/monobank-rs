@@ -166,11 +166,13 @@ impl ClientBuilder {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
     ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
     ///   ASCII and spaces.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the token is empty or blank,
+    ///   has whitespace at its start or end, or has characters a header cannot carry.
     pub fn build(self) -> Result<Client> {
         Ok(Client {
             inner: Arc::new(Inner {
                 transport: self.transport.build()?,
-                auth: TokenAuth::new(self.token),
+                auth: TokenAuth::checked(self.token)?,
             }),
         })
     }

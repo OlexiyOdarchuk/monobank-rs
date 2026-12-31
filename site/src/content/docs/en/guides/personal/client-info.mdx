@@ -30,8 +30,9 @@ whose `Debug` prints `***`.
 
 ## The client
 
-`Client::new` never fails and does no I/O. An empty token, or one an HTTP header cannot
-carry, is reported by the first call as `Error::InvalidRequest`. The client is cheap to
+`Client::new` never fails and does no I/O. An empty token, one with a space or
+line break at an end, or one an HTTP header cannot carry gives `Error::InvalidRequest` on the
+first call, and with a builder already in `build()`. The client is cheap to
 clone (clones share the connection pool and the rate limiter): make one when the program
 starts and share it.
 

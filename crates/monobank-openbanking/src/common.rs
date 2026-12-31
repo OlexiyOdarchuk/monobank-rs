@@ -657,7 +657,8 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 /// ```
 #[must_use]
 pub fn client_messages(error: &ApiError) -> Vec<ClientMessage> {
-    let Ok(serde_json::Value::Object(body)) = serde_json::from_str(error.__whole_body()) else {
+    let body = error.__whole_body().as_bytes();
+    let Ok(serde_json::Value::Object(body)) = monobank_core::read_json(body) else {
         return Vec::new();
     };
     // Each entry is read on its own: one that is not an object carries no message and
@@ -1114,6 +1115,9 @@ mod tests {
         assert_eq!(messages[0].code, CURRENCY_MISMATCH);
         assert_eq!(messages[1].text, None);
         assert_eq!(error.code(), Some(CURRENCY_MISMATCH));
+        let broken = br#"{"apiClientMessages":[{"code":"BAD_REQUEST","text":"no \ud83d"}]}"#;
+        let broken = client_messages(&api_error("/v2/accounts", "/v2/accounts", 400, broken));
+        assert_eq!(broken[0].text.as_deref(), Some("no \u{fffd}"));
         let html = api_error("/v2/accounts", "/v2/accounts", 502, b"<html></html>");
         assert!(client_messages(&html).is_empty());
     }
