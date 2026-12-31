@@ -352,6 +352,35 @@ async fn hops_go_up_by_one_and_stop_at_the_limit() {
     assert_eq!(incoming_hops(&headers), None);
 }
 
+/// One warning for each event, without its account or content, and nothing in the log of a
+/// relay nobody of which wants the event.
+#[tokio::test(start_paused = true)]
+async fn an_event_not_relayed_for_its_hops_is_logged_once() {
+    let script = Script::new(Outcome::Delivered);
+    let credit = Filter::default().direction(Direction::Credit);
+    let relay = relay(vec![target("https://t.example/a", credit)], &script);
+    let lines = super::deliver::tests::Lines::default();
+    let _logs = tracing::subscriber::set_default(lines.clone());
+    for (amount, warnings) in [(500, 1), (-500, 0)] {
+        let body = body_with("acc-secret", "tx-secret", amount, 980, 5411, false);
+        let event = parse(body.as_bytes()).unwrap();
+        for hops in ["4", "x", "7"] {
+            let mut headers = signed_headers();
+            headers.insert(HOPS_HEADER, HeaderValue::from_str(hops).unwrap());
+            let (body, event) = (body.as_bytes(), Some(&event));
+            relay
+                .relay(&headers, body, event, LEASE, Instant::now())
+                .await
+                .unwrap();
+        }
+        let lines = std::mem::take(&mut *lines.0.lock().unwrap());
+        let warned = lines.iter().filter(|line| line.starts_with("WARN"));
+        assert_eq!(warned.count(), warnings, "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("secret")));
+    }
+    assert_eq!(script.attempts(), 0);
+}
+
 #[test]
 fn a_hop_count_has_at_most_nine_digits() {
     for (value, want) in [

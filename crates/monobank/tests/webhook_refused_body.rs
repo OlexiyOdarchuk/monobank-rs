@@ -110,13 +110,11 @@ impl Refusal {
         }
     }
 
-    /// The business receiver checks the token and the form of the headers before the body,
-    /// so for it they are right, and the signature has the right form.
+    /// Every receiver checks the form of the signature header before the body (the
+    /// business one its token and other headers too), so here they have the right form.
     fn headers(self, business: bool) -> Vec<(&'static str, String)> {
         let mut headers: Vec<_> = [
-            "x-sign",
             "x-key-id",
-            "signature",
             "authorization",
             "x-bank-event-id",
             "x-bank-signature",
@@ -126,6 +124,10 @@ impl Refusal {
         ]
         .map(|name| (name, MARKER.to_owned()))
         .into();
+        // DER with r = s = 1, which the personal and acquiring receivers both read, and
+        // 32 bytes for the installment one.
+        headers.push(("x-sign", "MAYCAQECAQE=".to_owned()));
+        headers.push(("signature", format!("{}=", "A".repeat(43))));
         if business {
             headers.retain(|(name, _)| !name.starts_with("x-bank-") && *name != "authorization");
             let now = std::time::SystemTime::now()

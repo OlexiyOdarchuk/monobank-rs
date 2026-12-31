@@ -1364,6 +1364,18 @@ impl Relay {
         Ok(())
     }
 
+    #[allow(dead_code, clippy::unused_async)]
+    pub(crate) async fn relay_skipped(
+        &self,
+        _: &HeaderMap,
+        _: &[u8],
+        _: &WebhookEvent,
+        _: Duration,
+        _: Instant,
+    ) -> std::result::Result<(), WebhookError> {
+        Ok(())
+    }
+
     /// Queues `forward` for `target`; whether it did.
     fn enqueue(
         &self,
