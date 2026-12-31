@@ -223,8 +223,9 @@ impl Client {
     ///
     /// Each page is one call, made when the iterator needs it; dropping it stops. An
     /// error ends it after the rows before it. A page whose next cursor was already
-    /// read (the bank looping) ends it, after that page's rows, with
-    /// [`Error::Decode`](crate::Error::Decode). Each page gets its own `X-Request-ID`.
+    /// read (the bank looping), or whose next link has no `pageId`, ends it, after
+    /// that page's rows, with [`Error::Decode`](crate::Error::Decode). Each page gets
+    /// its own `X-Request-ID`.
     ///
     /// # Errors
     ///
@@ -294,7 +295,7 @@ impl fmt::Debug for ClientBuilder {
 }
 
 impl ClientBuilder {
-    monobank_core::transport_builder_methods!(blocking transport);
+    monobank_core::transport_builder_methods!(blocking only_roots transport);
 
     /// Sends the requests to `environment`; as the async builder's `environment`.
     pub fn environment(mut self, environment: Environment) -> Self {
@@ -410,7 +411,7 @@ pub struct CertificateDeskBuilder {
 }
 
 impl CertificateDeskBuilder {
-    monobank_core::transport_builder_methods!(blocking transport);
+    monobank_core::transport_builder_methods!(blocking only_roots transport);
 
     /// Makes the client.
     ///

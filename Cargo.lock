@@ -3176,6 +3176,7 @@ dependencies = [
  "jiff",
  "monobank-core",
  "monobank-types",
+ "proptest",
  "rcgen",
  "reqwest",
  "serde",

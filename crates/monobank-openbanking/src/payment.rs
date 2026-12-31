@@ -20,6 +20,7 @@
 
 use core::fmt;
 
+use monobank_core::RetryClass;
 use monobank_core::{ApiRequest, Call, InvalidRequest, Result, StatusCode};
 use monobank_types::Money;
 use serde::de::IgnoredAny;
@@ -33,8 +34,8 @@ use crate::LinkClient as Client;
 #[cfg(feature = "blocking")]
 use crate::blocking;
 use crate::common::{
-    Amount, AuthorisationId, Href, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
-    UrlOrigin, header_text, max_chars, redact_opt, require,
+    Amount, AuthorisationId, Href, Iban, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
+    UrlOrigin, header_text, max_chars, not_blank, null_as_default, redact_opt, require,
 };
 use crate::consent::{
     ASPSP_SCA_APPROACH, AccountReference, Authorisation, authorisation, with_redirect,
@@ -382,10 +383,12 @@ impl CreatePaymentRequest {
             return Err(InvalidRequest::new("the payment amount must be more than zero").into());
         }
         let instructed_amount = Amount::from_money(self.amount)?;
-        self.debtor_account
-            .check("the debtor account has no IBAN")?;
-        self.creditor_account
-            .check("the creditor account has no IBAN")?;
+        self.debtor_account.check()?;
+        require(
+            self.creditor_account.iban.as_ref().map_or("", Iban::as_str),
+            "the creditor account has no IBAN",
+        )?;
+        self.creditor_account.check()?;
         self.creditor.check()?;
         if let Some(text) = &self.remittance {
             require(text, "the remittance information is empty")?;
@@ -440,13 +443,13 @@ pub struct PaymentLinks {
 #[non_exhaustive]
 pub struct CreatedPayment {
     /// Its state, [`TransactionStatus::Received`] for a new one (`transactionStatus`).
-    #[serde(rename = "transactionStatus")]
+    #[serde(rename = "transactionStatus", deserialize_with = "not_blank")]
     pub transaction_status: TransactionStatus,
     /// Its id (`paymentId`).
-    #[serde(rename = "paymentId")]
+    #[serde(rename = "paymentId", deserialize_with = "not_blank")]
     pub payment_id: PaymentId,
     /// Its links (`_links`).
-    #[serde(rename = "_links", default)]
+    #[serde(rename = "_links", default, deserialize_with = "null_as_default")]
     pub links: PaymentLinks,
     /// How the customer will confirm, as the bank chose (the `ASPSP-SCA-Approach`
     /// header).
@@ -498,7 +501,7 @@ pub(crate) struct StatusBody {
 
 #[derive(Deserialize)]
 pub(crate) struct AuthorisationsBody {
-    #[serde(rename = "authorisationIds")]
+    #[serde(rename = "authorisationIds", deserialize_with = "null_as_default")]
     authorisation_ids: Vec<AuthorisationId>,
 }
 
@@ -531,6 +534,10 @@ monobank_core::endpoints! {
     /// Sent once, never repeated by the SDK: the API has no idempotency key, and a
     /// repeat registers a second payment.
     ///
+    /// When the answer is lost there is no id to look the payment up by, and the API
+    /// lists no payments. Without the id you cannot start its confirmation; what is
+    /// left to check is the payer's statement, if you hold a consent of theirs.
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 (a wrong request; with
@@ -539,8 +546,8 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: an
     ///   amount of zero or less, a currency without an alpha-3 code, an amount the
     ///   spec's pattern does not allow (more than 14 digits before the dot, or a
-    ///   currency with more than 3 decimals, such as `CLF`), an account without an
-    ///   IBAN or with a currency that is not three capital letters, an IBAN (of an
+    ///   currency with more than 3 decimals, such as `CLF`), a payee's account without
+    ///   an IBAN, an account with a currency that is not three capital letters, an IBAN (of an
     ///   account or the PSU) that does not fit the spec's pattern, a creditor without
     ///   a name or with a name over 140 characters, a creditor id type the spec does
     ///   not list ([`CreditorIdType::Unknown`]), a creditor id not of the form its type
@@ -548,8 +555,8 @@ monobank_core::endpoints! {
     ///   URI (see
     ///   [`CreateConsentRequest::redirect_uri`](crate::consent::CreateConsentRequest::redirect_uri)),
     ///   a header value that cannot be sent.
-    /// - [`Error::Transport`](crate::Error::Transport): no answer; the payment may be
-    ///   registered.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer, or one that broke
+    ///   off or timed out; the payment may be registered.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): registered, but
     ///   the answer (its id) cannot be read.
@@ -601,7 +608,11 @@ monobank_core::endpoints! {
         let call = ApiRequest::post(PAYMENTS)
             .param("paymentProduct", product.as_str())
             .json(&body)?
-            .expect(CREATED);
+            .expect(CREATED)
+            .changes_state(
+                "the payment may have been registered: do not send it again without checking; \
+                 no call lists payments, so look at the payer's statement",
+            );
         let call = request.psu.apply(call)?;
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
         Call::<CreatedPayment>::json(call).map_with_headers(|mut created, headers| {
@@ -663,10 +674,13 @@ monobank_core::endpoints! {
     /// `DELETE /v2/payments/{paymentProduct}/{paymentId}`, answered `204 No Content`.
     /// [Official docs](https://ob.mono.bank/#tag/Platizhni-poslugi/paths/~1v2~1payments~1{paymentProduct}~1{paymentId}/delete).
     ///
-    /// The spec states no condition; read the state afterwards. Sent once: if a proxy
-    /// answered 502 after the bank cancelled it, a repeat would fail although the
-    /// cancel worked. After [`Error::Transport`](crate::Error::Transport) or a 5xx,
-    /// read [`payment_status`](Self::payment_status).
+    /// The spec states no condition; read the state afterwards.
+    ///
+    /// Repeated after a lost connection, 429 and 5xx, as the client's
+    /// [`RetryPolicy`](crate::RetryPolicy) says. A 404 on a repeat that follows an
+    /// attempt which may have reached the bank is success; a 404 at once is an error.
+    /// After any error, read [`payment_status`](Self::payment_status): a 400 does not
+    /// prove that it was too late to cancel.
     ///
     /// # Errors
     ///
@@ -681,7 +695,12 @@ monobank_core::endpoints! {
         let call = ApiRequest::delete(PAYMENT)
             .param("paymentProduct", product.as_str())
             .param("paymentId", payment.as_str())
-            .expect(NO_CONTENT);
+            .expect(NO_CONTENT)
+            // Cancelling twice ends the same way; a 404 on a repeat means the first
+            // attempt cancelled it.
+            .retry(RetryClass::Safe)
+            .changes_state("the payment may have been cancelled: read its status")
+            .gone_if_repeated();
         Call::<IgnoredAny>::json(call).map(drop)
     }
 
@@ -705,9 +724,10 @@ monobank_core::endpoints! {
     ///   `payment` is blank (the pure form refuses it when the path is built), or
     ///   `preference` is neither [`ScaApproach::Redirect`] nor
     ///   [`ScaApproach::Decoupled`] (the only values the spec allows).
-    /// - [`Error::Transport`](crate::Error::Transport): no answer; list the payment's
-    ///   authorisations ([`payment_authorisations`](Self::payment_authorisations))
-    ///   before starting another.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer, or one that broke
+    ///   off or timed out; list the payment's authorisations
+    ///   ([`payment_authorisations`](Self::payment_authorisations)) before starting
+    ///   another.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/authorisations")]
@@ -721,7 +741,11 @@ monobank_core::endpoints! {
         let call = ApiRequest::post(AUTHORISATIONS)
             .param("paymentProduct", product.as_str())
             .param("paymentId", payment.as_str())
-            .expect(CREATED);
+            .expect(CREATED)
+            .changes_state(
+                "an authorisation may have been started: list the payment's authorisations \
+                 before you try again",
+            );
         let call = match &preference {
             Some(approach @ (ScaApproach::Redirect | ScaApproach::Decoupled)) => {
                 call.try_header("TPP-SCA-Approach-Preference", approach.as_str())?

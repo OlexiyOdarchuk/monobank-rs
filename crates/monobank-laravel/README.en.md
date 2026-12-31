@@ -69,7 +69,7 @@ starts, with no call to the bank.
   or neither. There is no token: the bank knows the app by its certificate.
 - `MONOBANK_OPENBANKING_ENVIRONMENT`: `production` (when unset) or `stage`, for a test
   certificate from the desk. `MONOBANK_OPENBANKING_ROOT_CERT_FILE`: a PEM file with a
-  private CA to trust too, for a test host; production needs none. Neither is a client
+  private CA to trust instead of the system's roots, for a test host; production needs none. Neither is a client
   of its own: set without the certificate and key, they stop the start.
 - A file that is missing, unreadable or not a usable key or certificate stops the start.
   The message names the variable and the path, never the file's content.

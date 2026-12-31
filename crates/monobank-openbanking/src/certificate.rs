@@ -19,7 +19,7 @@ use core::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use monobank_core::{ApiRequest, Call, Result, RetryClass, StatusCode};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, RetryClass, StatusCode};
 #[cfg(feature = "tokio")]
 use monobank_core::{Transport, TransportBuilder};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::blocking;
 use crate::prelude::*;
 
-use crate::common::{Initial, Redacted, max_chars, redact_opt, require};
+use crate::common::{Initial, Redacted, blank_as_none, max_chars, redact_opt, require};
 
 /// The desk's host, `/ext` included: the third server of the spec.
 pub const CERTIFICATE_DESK_URL: &str = "https://ob-ext.mono.st4g3.com/ext";
@@ -38,6 +38,11 @@ const CERT_REQUEST_STATUS: &str = "/test-integration/cert-request/status";
 
 /// A certificate signing request as the desk takes it (`csrPem`): the PEM text,
 /// base64-encoded once more.
+///
+/// Only a certificate signing request is accepted: exactly one PEM block of the type
+/// `CERTIFICATE REQUEST` (or `NEW CERTIFICATE REQUEST`, which older tools write) with
+/// base64 inside and nothing but whitespace around it. What is accepted goes out
+/// exactly as given.
 ///
 /// The desk finds an application by this exact text, so keep it.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -53,15 +58,29 @@ impl fmt::Debug for Csr {
 impl Csr {
     /// The CSR from its PEM text (`-----BEGIN CERTIFICATE REQUEST-----...`), as
     /// `openssl req -new` writes it: the SDK base64-encodes it.
-    #[must_use]
-    pub fn from_pem(pem: &str) -> Self {
-        Self(STANDARD.encode(pem.as_bytes()))
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): the text is not one PEM
+    /// block labelled as a certificate signing request, with base64 inside. The error
+    /// never quotes the text.
+    pub fn from_pem(pem: &str) -> Result<Self> {
+        check_request(pem.as_bytes())?;
+        Ok(Self(STANDARD.encode(pem.as_bytes())))
     }
 
-    /// The CSR as the desk takes it: PEM text already base64-encoded (`LS0tLS1CRUdJTi...`).
-    #[must_use]
-    pub fn from_base64(text: impl Into<String>) -> Self {
-        Self(text.into())
+    /// The CSR as the desk takes it: PEM text already base64-encoded
+    /// (`LS0tLS1CRUdJTi...`), which may be wrapped into lines.
+    ///
+    /// # Errors
+    ///
+    /// As [`from_pem`](Self::from_pem), for the PEM text inside; also for text that is
+    /// not base64.
+    pub fn from_base64(text: impl Into<String>) -> Result<Self> {
+        let text = text.into();
+        let pem = decode_base64(text.as_bytes()).ok_or_else(not_a_request)?;
+        check_request(&pem)?;
+        Ok(Self(text))
     }
 
     /// The text sent as `csrPem`.
@@ -69,6 +88,45 @@ impl Csr {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// The base64 `text` decoded, ASCII whitespace ignored.
+fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
+    let compact: Vec<u8> = text
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    STANDARD.decode(compact).ok()
+}
+
+const NOT_A_REQUEST: &str =
+    "the text is not one PEM block labelled as a certificate signing request, with base64 inside";
+
+fn not_a_request() -> monobank_core::Error {
+    InvalidRequest::new(NOT_A_REQUEST).into()
+}
+
+/// Refuses all but one PEM block of a certificate signing request.
+fn check_request(pem: &[u8]) -> Result<()> {
+    const LABELS: [&str; 2] = ["CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST"];
+    let inside = |label: &str| {
+        pem.trim_ascii()
+            .strip_prefix(format!("-----BEGIN {label}-----").as_bytes())?
+            .strip_suffix(format!("-----END {label}-----").as_bytes())
+    };
+    let body = LABELS
+        .iter()
+        .find_map(|label| inside(label))
+        .ok_or_else(not_a_request)?;
+    // The lines of the block: the body starts and ends at a line break, and another
+    // block's lines are not base64.
+    let lines = body.starts_with(b"\n") || body.starts_with(b"\r\n");
+    if !(lines && body.ends_with(b"\n")) || !decode_base64(body).is_some_and(|der| !der.is_empty())
+    {
+        return Err(not_a_request());
+    }
+    Ok(())
 }
 
 /// An application for a test certificate: what
@@ -171,7 +229,7 @@ impl CertificateRequest {
             require(value, empty)?;
             max_chars(value, max, long)?;
         }
-        require(&self.csr, "the CSR is empty")
+        Ok(())
     }
 }
 
@@ -190,7 +248,7 @@ monobank_core::string_enum! {
 
 #[derive(Deserialize)]
 pub(crate) struct CreatedBody {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "blank_as_none")]
     status: Option<ApplicationStatus>,
 }
 
@@ -255,7 +313,7 @@ impl CertificateStatus {
 /// use monobank_openbanking::{CertificateDesk, CertificateRequest, Csr};
 ///
 /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-/// let csr = Csr::from_pem(&std::fs::read_to_string("qwac.csr")?);
+/// let csr = Csr::from_pem(&std::fs::read_to_string("qwac.csr")?)?;
 /// let desk = CertificateDesk::new();
 /// desk.request_certificate(&CertificateRequest::new(
 ///     "ТОВ \"Фінтех Сервіс\"",
@@ -373,8 +431,6 @@ monobank_core::endpoints! {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 404 (no application with this CSR),
     ///   500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `csr` is empty;
-    ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
@@ -385,7 +441,6 @@ monobank_core::endpoints! {
             #[serde(rename = "csrPem")]
             csr: &'a str,
         }
-        require(csr.as_str(), "the CSR is empty")?;
         ApiRequest::post(CERT_REQUEST_STATUS)
             .json(&Body { csr: csr.as_str() })?
             .retry(RetryClass::Safe)
@@ -402,7 +457,7 @@ pub struct CertificateDeskBuilder {
 
 #[cfg(feature = "tokio")]
 impl CertificateDeskBuilder {
-    monobank_core::transport_builder_methods!(transport);
+    monobank_core::transport_builder_methods!(only_roots transport);
 
     /// Makes the client.
     ///
@@ -426,6 +481,8 @@ impl CertificateDeskBuilder {
 
 #[cfg(test)]
 mod tests {
+    use monobank_core::Error;
+
     use super::*;
 
     #[test]
@@ -453,15 +510,83 @@ mod tests {
         assert_eq!(status(None).certificate_pem(), None);
     }
 
+    /// A block of `label` with `body` between its lines.
+    fn block(label: &str, body: &str) -> String {
+        format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
+    }
+
+    fn request_block() -> String {
+        block("CERTIFICATE REQUEST", "MIIB")
+    }
+
     #[test]
-    fn csr_is_base64_of_the_pem() {
-        let csr = Csr::from_pem("-----BEGIN CERTIFICATE REQUEST-----");
-        assert!(csr.as_str().starts_with("LS0tLS1CRUdJTi"));
-        assert_eq!(Csr::from_base64("abc").as_str(), "abc");
+    fn a_signing_request_goes_out_exactly_as_given() {
+        for label in ["CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST"] {
+            for pem in [
+                block(label, "MIIB"),
+                format!("\n  {}\n\n", block(label, "MIIB\nMIIB")),
+                block(label, "MIIB").replace('\n', "\r\n"),
+            ] {
+                let encoded = STANDARD.encode(&pem);
+                let from_pem = Csr::from_pem(&pem).unwrap();
+                assert_eq!(from_pem.as_str(), encoded, "{pem}");
+                let from_base64 = Csr::from_base64(encoded.clone()).unwrap();
+                assert_eq!(from_base64.as_str(), encoded, "{pem}");
+                // Base64 wrapped into lines, as the `base64` tool writes it.
+                let wrapped = format!("{}\n{}\n", &encoded[..20], &encoded[20..]);
+                let from_base64 = Csr::from_base64(wrapped.clone()).unwrap();
+                assert_eq!(from_base64.as_str(), wrapped, "{pem}");
+            }
+        }
+        let csr = Csr::from_pem(&request_block()).unwrap();
         assert_eq!(
-            format!("{:?}", Csr::from_base64("abc")),
-            "Csr(<3 characters>)"
+            format!("{csr:?}"),
+            format!("Csr(<{} characters>)", csr.as_str().len())
         );
+    }
+
+    #[test]
+    fn only_a_certificate_signing_request_is_accepted() {
+        let request = request_block();
+        let key = block("PRIVATE KEY", "SECRETKEY");
+        let certificate = block("CERTIFICATE", "MIIC");
+        for text in [
+            String::new(),
+            "not PEM".to_owned(),
+            key.clone(),
+            certificate,
+            format!("{request}{key}"),
+            format!("{key}{request}"),
+            format!("{request}{request}"),
+            format!("Subject: x\n{request}"),
+            format!("{request}trailing"),
+            // Broken blocks.
+            "-----BEGIN CERTIFICATE REQUEST-----".to_owned(),
+            "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n".to_owned(),
+            "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE-----\n".to_owned(),
+            request.replace("REQUEST-----\nMIIB", "REQUEST-----MIIB"),
+            block("CERTIFICATE REQUEST", ""),
+            block("CERTIFICATE REQUEST", "not base64!"),
+            block(
+                "CERTIFICATE REQUEST",
+                "MIIB\n-----BEGIN PRIVATE KEY-----\nAAAA",
+            ),
+        ] {
+            for result in [
+                Csr::from_pem(&text),
+                Csr::from_base64(STANDARD.encode(&text)),
+            ] {
+                let Err(Error::InvalidRequest(error)) = result else {
+                    panic!("accepted: {text}");
+                };
+                let expected = NOT_A_REQUEST;
+                assert_eq!(error.to_string(), InvalidRequest::new(expected).to_string());
+            }
+        }
+        // Text that is not base64 at all.
+        for text in ["abc", "***", ""] {
+            assert!(Csr::from_base64(text).is_err(), "{text}");
+        }
     }
 
     #[test]
@@ -473,7 +598,7 @@ mod tests {
             "ivan@example.com",
             "Опис",
             "12345678",
-            &Csr::from_base64("abc"),
+            &Csr::from_pem(&request_block()).unwrap(),
         );
         let debug = format!("{request:?}");
         for hidden in ["Іваненко", "380501234567", "ivan@example.com"] {
@@ -487,7 +612,7 @@ mod tests {
             "e",
             "d",
             "12345678901",
-            &Csr::from_base64("x"),
+            &Csr::from_pem(&request_block()).unwrap(),
         );
         assert!(long.check().is_err());
     }

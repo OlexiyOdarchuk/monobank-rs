@@ -102,6 +102,10 @@ jobs:
       # Open Banking's client certificate over real TLS with the default features
       # (rustls), as most users build it.
       - run: cargo test -p monobank-openbanking --locked
+      # Any crate of an application can turn this on, and it changes how serde_json
+      # hands numbers over.
+      - run: cargo test -p monobank-openbanking --features serde_json/arbitrary_precision --test amounts --locked
+        if: runner.os == 'Linux'
       # The runs above build every feature. An API crate with a build without tokio also
       # runs its tests there: with no features, with `std`, and with the blocking client
       # alone (its doc tests must not name the async client).
