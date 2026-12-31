@@ -358,9 +358,17 @@ impl Drop for Running {
 /// A delivery in a task of its own, kept by that task. Dropped before
 /// [`finished`](Self::finished), the delivery was cut.
 #[cfg(any(test, feature = "axum", feature = "actix-web"))]
+#[cfg_attr(
+    not(any(feature = "axum", feature = "actix-web")),
+    allow(dead_code, reason = "a test of core alone only holds it")
+)]
 pub(super) struct Detached(Running);
 
 #[cfg(any(test, feature = "axum", feature = "actix-web"))]
+#[cfg_attr(
+    not(any(feature = "axum", feature = "actix-web")),
+    allow(dead_code, reason = "a test of core alone only holds it")
+)]
 impl Detached {
     /// The delivery came to its end, unless its handler's task was cut on the way.
     pub(super) fn finished(mut self, handler_was_cut: bool) {

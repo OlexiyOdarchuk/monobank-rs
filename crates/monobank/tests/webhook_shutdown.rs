@@ -8,6 +8,7 @@
 )]
 
 use std::convert::Infallible;
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,7 +60,7 @@ async fn send_and_reset(to: SocketAddr, work: &Work) {
         body.len()
     );
     for (name, value) in &signed.headers {
-        request.push_str(&format!("{name}: {}\r\n", value.to_str().unwrap()));
+        write!(request, "{name}: {}\r\n", value.to_str().unwrap()).unwrap();
     }
     request.push_str("\r\n");
     request.push_str(body);
