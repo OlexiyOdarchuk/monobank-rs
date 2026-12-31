@@ -1,0 +1,142 @@
+// Redeliveries of the personal API (guides/personal/webhooks). The bank waits 5 s for the
+// answer; without one it sends the event again after 60 s and once more 600 s after that.
+// Here the first two answers are lost, so the same event comes three times. Every time
+// Ferris checks the signature first and then looks the event up in his book:
+//   not there: he writes it down, and the gopher, your code, gets it;
+//   there: it goes into the basket, and only the answer is sent.
+// The line below is the bank's time, to scale: 0, 60 and 660 s; one turn of the clock is a
+// minute. The still is the outcome: three deliveries, one line in the book, one event
+// handled.
+import { Scene, at, bare, bolt, dial, envelope, floor, hand, ln, ok, screen, solid } from '../lib.mjs';
+
+const FLOOR = 414;
+const BOOK = [506, 268];
+const BASKET = 648;
+const APP = [1000, 318];
+const TIME = 510;
+const START = 132;
+const second = (sec) => START + (sec / 660) * 900;
+
+export default function dedup() {
+  const s = new Scene({ name: 'dedup', viewBox: [0, 84, 1112, 474], duration: 18 });
+  s.add(floor(8, 1104, FLOOR));
+
+  const event = envelope();
+  const bk = s.bank(92, FLOOR, event, event, event);
+  s.add(bk.back, bk.front);
+
+  // The book of handled events, on its stand.
+  s.add(
+    at(BOOK[0], BOOK[1],
+      `<path d="M0 40V${FLOOR - BOOK[1]}M-34 ${FLOOR - BOOK[1]}H34" ${bare({ 'stroke-width': 7 })}/>` +
+      `<path d="M0-40C-18-50-46-52-72-46V40C-46 34-18 36 0 46 18 36 46 34 72 40V-46C46-52 18-50 0-40Z" ${ln()}/><path d="M0-40V46" ${bare({ 'stroke-width': 4 })}/>` +
+      `<path d="M-58 0q24-5 44 1M-58 20q24-5 44 1M14-19q20-6 44-1M14 1q20-6 44-1M14 21q20-6 44-1" ${bare({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`),
+  );
+  const line = s.part({ x: -58 }, `<path d="M4 0q20-4 40 1" fill="none" stroke="var(--ink-lines)" stroke-width="9" stroke-linecap="round"/>`);
+  const found = s.part({ o: 0 }, `<rect x="-68" y="-36" width="62" height="29" rx="8" fill="none" stroke="var(--card-chip)" stroke-width="7"/>`);
+  s.add(at(BOOK[0], BOOK[1] - 21, line.svg), at(...BOOK, found.svg));
+
+  // The program, on a leg of its own.
+  const app = s.part({}, screen() + `<circle cx="-58" cy="-43" r="6" ${solid('ok')}/>`);
+  s.add(at(APP[0], FLOOR, `<path d="M0 0V-46M-40 0H40" ${bare({ 'stroke-width': 7 })}/>`), at(...APP, app.svg));
+
+  const f = s.ferris(306, FLOOR, 250);
+  const g = s.gopher(816, FLOOR, 232);
+  s.add(g.shadowSvg, f.back, g.back);
+  const rest = [
+    { x: APP[0], y: APP[1] + 13, s: 0.9 },
+    { x: BASKET - 14, y: FLOOR - 88, r: -16, s: 0.9 },
+    { x: BASKET + 12, y: FLOOR - 98, r: 12, s: 0.9 },
+  ];
+  const checks = rest.map(() => s.part({ x: 44, y: -30, o: 0, s: 0.4 }, ok()));
+  const events = rest.map((r, i) => s.part(r, event + checks[i].svg));
+  s.add(...events, f.front, g.front);
+  // The basket is in front of what fell into it.
+  const basket = s.part({}, `<path d="M-52-72H52L40 0H-40Z" ${ln()}/><path d="M-22-54l4 38M22-54l-4 38M0-54v38" ${bare({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`);
+  s.add(at(BASKET, FLOOR, basket.svg));
+
+  const handled = s.mover({ x: APP[0] + 72, y: APP[1] - 52 }, ok());
+  const answered = s.mover({ x: bk.sign[0], y: bk.sign[1] }, ok(18));
+  const answer = s.mover({ x: f.top[0] - 70, y: f.top[1] + 20, o: 0 }, ok(17));
+  const broken = s.mover({ x: 196, y: 170, o: 0, s: 0.4 }, bolt());
+
+  // The bank's time.
+  s.add(`<path d="M${START} ${TIME}H${second(660)}" ${bare({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`);
+  const tries = [0, 60, 660].map((sec) => {
+    s.add(`<circle cx="${second(sec)}" cy="${TIME}" r="13" ${ln({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`);
+    return s.mover({ x: second(sec), y: TIME }, `<circle r="13" ${solid()}/><circle r="5" ${solid('card-chip')}/>`);
+  });
+  const now = s.mover({ x: second(660), y: TIME - 24 }, `<path d="M0 0-10-15H10Z" ${solid()} stroke="var(--ink-lines)" stroke-width="4" stroke-linejoin="round"/>`);
+  s.add(at(62, TIME, dial(32)));
+  const minute = s.part({}, hand(32));
+  s.add(at(62, TIME, minute.svg));
+
+  // ---- The stage is cleared.
+  for (const p of [handled, answered]) p.to(0.35, 0.6, { s: 0.4, o: 0 }, 'in');
+  for (const p of [...events, ...tries, line]) p.to(0.35, 0.6, { o: 0 });
+  now.to(0.3, 0.8, { x: second(0) });
+  line.set(0.62, { sx: 0 });
+
+  // The event comes at `t` and lies in the book's light at the time returned.
+  const deliver = (i, t) => {
+    tries[i].set(t, { s: 1.5 }).to(t + 0.02, t + 0.25, { o: 1, s: 1 }, 'out');
+    const e = events[i];
+    const caught = bk.send(t, i, e, f.top, 78, 0.6);
+    f.receive(caught);
+    e.to(caught, caught + 0.1, { y: f.top[1] + 13 }, 'out').to(caught + 0.1, caught + 0.42, { y: f.top[1] }, 'back');
+    // First the signature, every time.
+    checks[i].to(caught + 0.4, caught + 0.65, { o: 1, s: 1 }, 'back');
+    const leaves = caught + (i ? 0.85 : 1.1);
+    f.pass(leaves - 0.3);
+    e.toss(leaves, leaves + 0.45, { x: BOOK[0] - 30, y: BOOK[1] - 86, r: -6 }, 60);
+    e.to(leaves + 0.45, leaves + 0.6, { y: BOOK[1] - 80 }, 'out');
+    checks[i].to(leaves + 0.5, leaves + 0.7, { o: 0, s: 0.4 }, 'in');
+    return leaves + 0.6;
+  };
+  // The answer goes back; `lost` ones do not arrive.
+  const reply = (t, lost) => {
+    const from = [f.top[0] - 70, f.top[1] + 20];
+    answer.set(t, { x: from[0], y: from[1], o: 1, s: 1, r: 0 });
+    if (!lost) {
+      answer.toss(t + 0.02, t + 0.6, { x: bk.sign[0], y: bk.sign[1] }, 60).set(t + 0.6, { o: 0 });
+      answered.set(t + 0.6, { o: 1, s: 1.3 }).to(t + 0.62, t + 0.9, { s: 1 });
+      return;
+    }
+    answer.to(t + 0.02, t + 0.3, { x: 196, y: 172 }, 'out').to(t + 0.4, t + 0.8, { y: 300, r: -70, o: 0 }, 'in');
+    broken.to(t + 0.26, t + 0.42, { o: 1, s: 1 }, 'back').to(t + 0.85, t + 1.05, { o: 0, s: 0.4 }, 'in');
+  };
+
+  // ---- 0 s: new. A line in the book, and the gopher gets it.
+  let t = deliver(0, 0.95);
+  line.to(t, t + 0.45, { sx: 1, o: 1 });
+  events[0].to(t + 0.45, t + 0.55, { y: BOOK[1] - 72 }).toss(t + 0.6, t + 1.15, { x: g.pawL[0] - 26, y: g.pawL[1] + 2, r: 4 }, 70);
+  g.look.to(t - 0.2, t + 0.1, { x: -7, y: -2 });
+  g.armL.to(t + 0.7, t + 1.0, { r: 24 });
+  g.hop(t + 1.45, 20);
+  events[0].to(t + 1.2, t + 1.45, { y: g.pawL[1] + 14 }).toss(t + 1.5, t + 1.95, { x: APP[0], y: APP[1] + 13, r: 0, s: 0.9 }, 70);
+  g.look.to(t + 1.4, t + 1.7, { x: 6, y: 0 });
+  g.armL.to(t + 1.5, t + 1.8, { r: 0 });
+  app.to(t + 1.95, t + 2.05, { y: 6 }, 'out').to(t + 2.05, t + 2.35, { y: 0 }, 'back');
+  handled.to(t + 2.05, t + 2.35, { o: 1, s: 1 }, 'back');
+  // Handled, but the bank does not hear of it.
+  reply(t + 2.35, true);
+  t += 3.3;
+
+  // ---- 60 s, then 600 s more: known. It goes no further.
+  for (const [i, sec, wait] of [[1, 60, 0.7], [2, 660, 1.9]]) {
+    now.to(t, t + wait, { x: second(sec) });
+    const turns = i === 1 ? 1 : 10;
+    minute.to(t, t + wait, { r: 360 * turns }).set(t + wait, { r: 0 });
+    t = deliver(i, t + wait - 0.1);
+    f.face.to(t - 0.3, t, { x: 24, y: -4 });
+    found.to(t, t + 0.12, { o: 1 }).to(t + 0.7, t + 0.9, { o: 0 });
+    events[i].to(t + 0.35, t + 0.45, { y: BOOK[1] - 86 }).toss(t + 0.45, t + 0.95, { ...rest[i], s: 0.9 }, 40);
+    basket.to(t + 0.93, t + 1.02, { sy: 0.92 }, 'out').to(t + 1.02, t + 1.3, { sy: 1 }, 'back');
+    reply(t + 0.75, i === 1);
+    f.face.to(t + 0.9, t + 1.2, { x: 0, y: 0 });
+    t += 1.65;
+  }
+  f.blink(t - 0.3);
+  g.look.to(t - 0.3, t, { x: 0, y: 0 });
+  return s;
+}

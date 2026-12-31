@@ -733,6 +733,21 @@ impl Receiver {
         }
     }
 
+    /// The check that needs no body, for the ready routes and the Laravel ones: whether
+    /// `signature` is there and can be a signature. Then the body is read and given to
+    /// [`handle`](Self::handle), which checks it. An error is the answer; it is logged and
+    /// given to `on_rejected` here.
+    ///
+    /// # Errors
+    /// [`WebhookError::Signature`].
+    #[doc(hidden)]
+    pub fn __check_head(&self, headers: &HeaderMap) -> std::result::Result<(), WebhookError> {
+        crate::callback::signature_of(headers)
+            .map(drop)
+            .map_err(WebhookError::from)
+            .inspect_err(|error| self.rejected(error))
+    }
+
     /// Size, signature and parsing: everything but the deduper. And what is to be reported
     /// of the state once the bank is answered.
     fn verified_state(
@@ -963,7 +978,8 @@ mod with_axum {
         /// [`handle`](Self::handle) with `handler`.
         ///
         /// The route is `/`: mount it where `result_callback` points with
-        /// [`Router::nest`]. Bodies over
+        /// [`Router::nest`]. A request whose `signature` is missing or cannot be a
+        /// signature is answered 401 without waiting for its body. Bodies over
         /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused with
         /// 413 while they are read. A handler error answers 500 and the state is
         /// released, allowing a later retry; other failures answer
@@ -1024,6 +1040,9 @@ mod with_axum {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
+                    if let Err(error) = receiver.__check_head(&headers) {
+                        return error.into_response();
+                    }
                     let body = match read_axum(request, limit, receiver.inner.body_timeout).await {
                         Ok(body) => body,
                         // `DefaultBodyLimit` refuses it before `handle` sees it; it is

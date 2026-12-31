@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicUsize;
 use std::task::{Context, Poll, Waker};
 
 use http::StatusCode;
-use monobank_core::webhook::MemoryDeduper;
+use monobank_core::webhook::{ClaimToken, MemoryDeduper};
 use monobank_types::{Category, Currency, Mcc};
 use proptest::prelude::*;
 use tokio::sync::Semaphore;
@@ -350,6 +350,107 @@ async fn hops_go_up_by_one_and_stop_at_the_limit() {
     headers.append(HOPS_HEADER, HeaderValue::from_static("1"));
     headers.append(HOPS_HEADER, HeaderValue::from_static("1"));
     assert_eq!(incoming_hops(&headers), None);
+}
+
+/// One warning for each event, without its account or content, and nothing in the log of a
+/// relay nobody of which wants the event.
+#[tokio::test(start_paused = true)]
+async fn an_event_not_relayed_for_its_hops_is_logged_once() {
+    let script = Script::new(Outcome::Delivered);
+    let credit = Filter::default().direction(Direction::Credit);
+    let relay = relay(vec![target("https://t.example/a", credit)], &script);
+    let lines = deliver::tests::Lines::default();
+    let _logs = tracing::subscriber::set_default(lines.clone());
+    for (amount, warnings) in [(500, 1), (-500, 0)] {
+        let body = body_with("acc-secret", "tx-secret", amount, 980, 5411, false);
+        let event = parse(body.as_bytes()).unwrap();
+        for hops in ["4", "x", "7"] {
+            let mut headers = signed_headers();
+            headers.insert(HOPS_HEADER, HeaderValue::from_str(hops).unwrap());
+            let (body, event) = (body.as_bytes(), Some(&event));
+            relay
+                .relay(&headers, body, event, LEASE, Instant::now())
+                .await
+                .unwrap();
+        }
+        let lines = std::mem::take(&mut *lines.0.lock().unwrap());
+        let warned = lines.iter().filter(|line| line.starts_with("WARN"));
+        assert_eq!(warned.count(), warnings, "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("secret")));
+    }
+    assert_eq!(script.attempts(), 0);
+}
+
+/// An event that was passed on, whose handler failed, comes again with too many hops:
+/// nothing is held back, so nothing is said.
+#[tokio::test(start_paused = true)]
+async fn an_event_already_passed_on_is_not_logged_for_its_hops() {
+    let script = Script::new(Outcome::Delivered);
+    let relay = relay(
+        vec![target("https://t.example/a", Filter::default())],
+        &script,
+    );
+    let lines = deliver::tests::Lines::default();
+    let _logs = tracing::subscriber::set_default(lines.clone());
+    for hops in ["0", "4"] {
+        let mut headers = signed_headers();
+        headers.insert(HOPS_HEADER, HeaderValue::from_str(hops).unwrap());
+        relay
+            .relay(
+                &headers,
+                body("tx1").as_bytes(),
+                Some(&event("tx1")),
+                LEASE,
+                Instant::now(),
+            )
+            .await
+            .unwrap();
+    }
+    let lines = lines.0.lock().unwrap().clone();
+    assert!(
+        !lines.iter().any(|line| line.starts_with("WARN")),
+        "{lines:?}"
+    );
+}
+
+/// Another delivery's claim on the entry of an event held back is a look: the event is kept
+/// all the same, and a look that finds one says that nothing was kept.
+#[tokio::test(start_paused = true)]
+async fn a_look_of_another_delivery_changes_nothing() {
+    let script = Script::new(Outcome::Delivered);
+    let record = Arc::new(MemoryDeduper::new());
+    let relay = Relay::new(
+        vec![target("https://t.example/a", Filter::default())],
+        Some(script.sender()),
+        Arc::<MemoryDeduper>::clone(&record),
+    );
+    let event = event("tx1");
+    let body = body("tx1");
+    let entry = format!("relay-hops|{}", event.dedup_key().unwrap());
+    let looking = record.claim(&entry, LEASE).await.unwrap();
+    assert!(matches!(looking, Claim::Claimed(_)));
+
+    relay
+        .relay_skipped(
+            &signed_headers(),
+            body.as_bytes(),
+            &event,
+            LEASE,
+            Instant::now(),
+            &StoreTime::new(Instant::now()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(record.len(), 1, "nothing was relayed");
+
+    let mut far = signed_headers();
+    far.insert(HOPS_HEADER, HeaderValue::from_static("4"));
+    relay
+        .relay(&far, body.as_bytes(), Some(&event), LEASE, Instant::now())
+        .await
+        .unwrap();
+    assert_eq!(record.claim(&entry, LEASE).await.unwrap(), Claim::Done);
+    assert_eq!(script.attempts(), 0);
 }
 
 #[test]
@@ -1667,7 +1768,7 @@ async fn a_shutdown_while_the_apps_choice_works_refuses_the_event_and_records_no
     // The record is free: the redelivery is new to the next instance.
     let key = format!("relay|{}", event("tx1").dedup_key().unwrap());
     let claim = record.claim(&key, LEASE).await.unwrap();
-    assert!(matches!(claim, monobank_core::webhook::Claim::Claimed(_)));
+    assert!(matches!(claim, Claim::Claimed(_)));
 }
 
 #[test]
@@ -1844,7 +1945,7 @@ impl Deduper for SlowRecord {
         &'a self,
         key: &'a str,
         lease: Duration,
-    ) -> monobank_core::BoxFuture<'a, Result<monobank_core::webhook::Claim>> {
+    ) -> monobank_core::BoxFuture<'a, Result<Claim>> {
         Box::pin(async move {
             tokio::time::sleep(self.1).await;
             self.0.claim(key, lease).await
@@ -1858,7 +1959,7 @@ impl Deduper for SlowRecord {
     fn release<'a>(
         &'a self,
         key: &'a str,
-        token: &'a monobank_core::webhook::ClaimToken,
+        token: &'a ClaimToken,
     ) -> monobank_core::BoxFuture<'a, Result<()>> {
         self.0.release(key, token)
     }
@@ -1901,10 +2002,7 @@ async fn a_hung_record_does_not_hold_shutdown_past_its_timeout() {
     assert!(matches!(err, WebhookError::ShuttingDown), "{err:?}");
     assert_eq!(script.attempts(), 0);
     let again = record.0.claim("relay|acc|tx1", LEASE).await.unwrap();
-    assert!(
-        matches!(again, monobank_core::webhook::Claim::Claimed(_)),
-        "{again:?}"
-    );
+    assert!(matches!(again, Claim::Claimed(_)), "{again:?}");
 }
 
 /// The plan's filter table, read straight from the filter's JSON, for comparison
@@ -2052,10 +2150,10 @@ impl Deduper for LateRecord {
         &'a self,
         key: &'a str,
         lease: Duration,
-    ) -> monobank_core::BoxFuture<'a, Result<monobank_core::webhook::Claim>> {
+    ) -> monobank_core::BoxFuture<'a, Result<Claim>> {
         Box::pin(async move {
             let claim = self.0.claim(key, lease).await?;
-            if matches!(claim, monobank_core::webhook::Claim::Claimed(_)) {
+            if matches!(claim, Claim::Claimed(_)) {
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
             Ok(claim)
@@ -2069,7 +2167,7 @@ impl Deduper for LateRecord {
     fn release<'a>(
         &'a self,
         key: &'a str,
-        token: &'a monobank_core::webhook::ClaimToken,
+        token: &'a ClaimToken,
     ) -> monobank_core::BoxFuture<'a, Result<()>> {
         self.0.release(key, token)
     }

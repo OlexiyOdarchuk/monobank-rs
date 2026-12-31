@@ -112,8 +112,9 @@ println!("payment page: {}", created.page_url);
 
 `Receiver` checks the `X-Sign` signature with the bank's key, which it fetches and keeps,
 answers 200 to a repeated delivery without calling your code again, and 401 to a forged
-one. Check that the invoice is yours (id, amount, currency, reference): the signature
-says who sent it, not what it is about. Keep the state with the later `modified_date`.
+one. Check that the invoice is yours: the `invoiceId` your own `create_invoice` returned,
+then the amount and the currency; a matching `reference` alone is never enough. The signature
+shows that the bank sent the event, not that it is about your shop. Keep the state with the later `modified_date`.
 
 <!-- example: monobank/acquiring_axum#webhook -->
 ```rust

@@ -1743,7 +1743,8 @@ mod router {
             .unwrap();
         let mut request = format!(
             "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
-             Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+             Transfer-Encoding: chunked\r\nConnection: close\r\nX-Sign: {}\r\n\r\n",
+            sign(&key_one(), "another body")
         )
         .into_bytes();
         for chunk in body.chunks(1000) {
@@ -1828,9 +1829,10 @@ mod router {
             .split_once('/')
             .unwrap();
         let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        let sign = sign(&key_one(), "another body");
         let request = format!(
             "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
-             Content-Length: 100\r\nConnection: close\r\n\r\n{{\"type\""
+             Content-Length: 100\r\nConnection: close\r\nX-Sign: {sign}\r\n\r\n{{\"type\""
         );
         stream.write_all(request.as_bytes()).await.unwrap();
         if disconnect {
@@ -2452,6 +2454,120 @@ mod router {
         assert_eq!(second.status(), StatusCode::OK);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
+    /// Sends `lines` as the headers of a POST, then `part` of its body, keeps the
+    /// connection open, and returns the answer's status.
+    async fn post_part(url: &str, lines: &str, part: &[u8]) -> u16 {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        let (host, path) = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        let head = format!("POST /{path} HTTP/1.1\r\nHost: {host}\r\n{lines}\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(part).await.unwrap();
+        let mut answer = String::new();
+        let read = async { BufReader::new(stream).read_line(&mut answer).await };
+        // The receivers of these tests wait an hour for a body: an answer in time did not.
+        tokio::time::timeout(Duration::from_secs(30), read)
+            .await
+            .expect("the answer must not wait for the body")
+            .unwrap();
+        answer.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+
+    /// The signature header is checked before the body: a request without one, or with one
+    /// that cannot be a signature, is 401 though its body never comes.
+    async fn a_request_without_a_signature_is_401_before_its_body(framework: Framework) {
+        let server = bank(&key_one(), ID_ONE).await;
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let deduper = Arc::new(MemoryDeduper::new());
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .deduper(Arc::clone(&deduper))
+            .body_timeout(Duration::from_secs(3600))
+            .on_rejected(move |error: &WebhookError| {
+                hook.lock()
+                    .unwrap()
+                    .push((error.log_name(), error.status().as_u16()));
+            })
+            .build()
+            .unwrap()
+            .ready(move |_: WebhookEvent| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        let signs = [
+            "",
+            "X-Sign: \r\n",
+            "X-Sign: not base64!\r\n",
+            "X-Sign: AAAA\r\n",
+        ];
+        let bodies: [(&str, &[u8]); 4] = [
+            ("Content-Length: 100", b""),
+            ("Content-Length: 100", b"{"),
+            ("Transfer-Encoding: chunked", b"1\r\n{\r\n"),
+            ("Transfer-Encoding: chunked", b""),
+        ];
+        for sign in signs {
+            for (length, part) in bodies {
+                let lines = format!("{length}\r\n{sign}");
+                assert_eq!(post_part(&url, &lines, part).await, 401, "{lines}");
+            }
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert!(deduper.is_empty());
+        let seen = std::mem::take(&mut *rejected.lock().unwrap());
+        assert_eq!(seen, vec![("Signature", 401); signs.len() * bodies.len()]);
+        assert_eq!(sync_calls(&server).await, 0);
+
+        // The bank's test of an address has no body, however it says so, and none of these
+        // is a rejected delivery. The end of a chunked one may come a little later.
+        let nothing: [(&str, &[u8]); 3] = [
+            ("Content-Length: 0", b""),
+            ("Transfer-Encoding: chunked", b"0\r\n\r\n"),
+            ("User-Agent: bank", b""),
+        ];
+        for sign in signs {
+            for (length, part) in nothing {
+                let lines = format!("{length}\r\n{sign}");
+                assert_eq!(post_part(&url, &lines, part).await, 200, "{lines}");
+            }
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(sync_calls(&server).await, 0);
+        assert!(deduper.is_empty() && rejected.lock().unwrap().is_empty());
+    }
+
+    /// With no signature and no length the body is waited for no longer than
+    /// `body_timeout`, when that is shorter than the second it has otherwise.
+    async fn an_empty_post_is_waited_for_no_longer_than_the_body_timeout(framework: Framework) {
+        let server = bank(&key_one(), ID_ONE).await;
+        let mut took = Vec::new();
+        for limit in [50, 3_600_000] {
+            let router = Receiver::builder()
+                .key_client(key_client(&server))
+                .body_timeout(Duration::from_millis(limit))
+                .build()
+                .unwrap()
+                .ready(|_: WebhookEvent| async { Ok::<_, std::convert::Infallible>(()) });
+            let url = serve(framework, router).await;
+            let start = std::time::Instant::now();
+            assert_eq!(
+                post_part(&url, "Transfer-Encoding: chunked\r\n", b"").await,
+                401
+            );
+            took.push(start.elapsed());
+        }
+        assert!(took[0] < Duration::from_millis(900), "{took:?}");
+        assert!(took[1] >= Duration::from_millis(900), "{took:?}");
+    }
+
     /// Runs each test above once with every framework that is on.
     macro_rules! on_each_framework {
         ($($name:ident),* $(,)?) => {
@@ -2477,6 +2593,8 @@ mod router {
     }
 
     on_each_framework!(
+        a_request_without_a_signature_is_401_before_its_body,
+        an_empty_post_is_waited_for_no_longer_than_the_body_timeout,
         the_router_answers_the_bank,
         a_panic_outside_the_handler_answers_500_and_is_reported_once,
         the_router_answers_the_banks_empty_test_post_200_without_the_handler,
@@ -2491,6 +2609,65 @@ mod router {
         a_panicking_handler_answers_500_and_the_redelivery_runs_it_again,
         a_handler_that_panics_before_returning_its_future_is_released,
     );
+}
+
+/// The check of the headers, on a body in pieces that come after some milliseconds.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+#[tokio::test(start_paused = true)]
+async fn the_look_for_an_empty_body_is_short_and_bounded() {
+    use futures_util::{StreamExt as _, stream};
+
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = |body_timeout| {
+        Receiver::builder()
+            .key_client(key_client(&server))
+            .body_timeout(body_timeout)
+            .build()
+            .unwrap()
+    };
+    let limited = receiver(Duration::from_secs(10));
+    let unlimited = receiver(Duration::ZERO);
+    let look = async |receiver: &Receiver, pieces: Vec<(u64, &'static [u8])>, end: u64| {
+        let body = stream::iter(pieces)
+            .then(|(after, piece)| async move {
+                tokio::time::sleep(Duration::from_millis(after)).await;
+                Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(piece))
+            })
+            .chain(
+                stream::once(tokio::time::sleep(Duration::from_millis(end)))
+                    .filter_map(|()| async { None }),
+            );
+        receiver.__check_head(&HeaderMap::new(), || body).await
+    };
+    let empty = |n: usize| vec![(0, &b""[..]); n];
+    // Empty pieces are not the end, and only a few are waited for.
+    for receiver in [&limited, &unlimited] {
+        assert!(!look(receiver, empty(0), 0).await.unwrap());
+        assert!(!look(receiver, empty(7), 0).await.unwrap());
+        assert!(look(receiver, empty(8), 0).await.is_err());
+        let mut late = empty(1);
+        late.push((0, b"{"));
+        assert!(look(receiver, late, 0).await.is_err());
+        // The end may come later than the headers, but within a second.
+        assert!(!look(receiver, empty(0), 900).await.unwrap());
+        let start = tokio::time::Instant::now();
+        assert!(look(receiver, empty(0), 60_000).await.is_err());
+        assert_eq!(start.elapsed().as_secs(), 1);
+    }
+
+    // A receiver that is shutting down says so before anything else, whatever comes.
+    limited.relay().shutdown(Duration::ZERO).await;
+    let mut signed = HeaderMap::new();
+    signed.insert("x-sign", HeaderValue::from_static("AAAA"));
+    for headers in [HeaderMap::new(), signed] {
+        let error = limited
+            .__check_head(&headers, || {
+                stream::pending::<Result<bytes::Bytes, std::convert::Infallible>>()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, WebhookError::ShuttingDown), "{error:?}");
+    }
 }
 
 #[tokio::test]

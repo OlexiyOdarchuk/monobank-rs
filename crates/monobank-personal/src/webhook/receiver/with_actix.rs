@@ -21,7 +21,10 @@ impl Receiver {
     ///
     /// Give `path` with a secret segment (see [the module docs](super::super#the-url)),
     /// such as `/webhooks/monobank/personal/<secret>`. It matches that path but not the
-    /// path with a trailing slash, so set the webhook's URL without one. Bodies over
+    /// path with a trailing slash, so set the webhook's URL without one. The headers are
+    /// checked first: a request whose `X-Sign` is missing or cannot be a signature is
+    /// answered 401 without waiting for its body (one with no body at all is the bank's
+    /// test, 200). Bodies over
     /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused with 413
     /// while they are read (by their `Content-Length` before any of it), whatever the
     /// app's `PayloadConfig`. A handler error answers 500 and the event is released, so
@@ -92,8 +95,14 @@ impl Receiver {
                 let Some(headers) = request_headers(&request) else {
                     return malformed_headers();
                 };
-                let body =
-                    match read_body(&request, payload, limit, receiver.inner.body_timeout).await {
+                let mut payload = payload;
+                let read = match receiver.__check_head(&headers, || &mut payload).await {
+                    Ok(read) => read,
+                    Err(error) => return error.error_response(),
+                };
+                let timeout = receiver.inner.body_timeout;
+                let body = if read {
+                    match read_body(&request, payload, limit, timeout).await {
                         Ok(body) => body,
                         // Refused before `handle` sees it, so reported here.
                         Err(BodyError::TooLarge) => {
@@ -103,7 +112,10 @@ impl Receiver {
                         Err(BodyError::Incomplete) => {
                             return receiver.refuse_incomplete_body().error_response();
                         }
-                    };
+                    }
+                } else {
+                    web::Bytes::new()
+                };
                 match deliver(receiver, headers, body, handler).await {
                     Ok(()) => accepted(),
                     Err(error) => error.error_response(),

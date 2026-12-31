@@ -34,7 +34,9 @@
 //! while the lease of such a claim holds is answered 503, allowing a later retry.
 //!
 //! Each call to the deduper has 2 s, measured with tokio's timer: claiming, confirming and
-//! releasing need a tokio runtime with time enabled.
+//! releasing need a tokio runtime with time enabled. In the personal receiver the
+//! claim and what the relay asks its record before the handler share a limit: until 4 s after
+//! the delivery arrived, or 2 s together if that is later.
 //!
 //! Receivers have two ways in, and the difference is step 5:
 //!
@@ -410,13 +412,79 @@ const STORE_TIMEOUT: Duration = Duration::from_secs(2);
 async fn in_store_time<T>(
     call: impl Future<Output = crate::error::Result<T>>,
 ) -> crate::error::Result<T> {
-    tokio::time::timeout(STORE_TIMEOUT, call)
-        .await
-        .unwrap_or_else(|_| {
-            Err(Error::Deduper(
-                "the store did not answer within 2 seconds".into(),
-            ))
-        })
+    StoreTime::new(Instant::now()).run(call).await
+}
+
+/// How long after its arrival a delivery's stores may still work, whatever they took.
+const STORES_UNTIL: Duration = Duration::from_secs(4);
+
+/// The time the stores of one delivery have before its handler: the claim in the deduper,
+/// and for the personal receiver the calls to the relay's record. A call may last until 4 s
+/// after the arrival, or until these calls have used 2 s together, whichever is later, and
+/// 2 s at most. So a slow store has 4 s when the bank's key was at hand, and after 3 s of
+/// waiting for the key the stores still have 2 s, within the 5 s the bank waits. Only the
+/// calls' own time counts for the 2 s. Clones share it.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct StoreTime {
+    arrived: Instant,
+    /// What is left of the 2 s together.
+    left: Arc<std::sync::Mutex<Duration>>,
+}
+
+impl StoreTime {
+    /// For a delivery that came at `arrived`.
+    #[must_use]
+    pub fn new(arrived: Instant) -> Self {
+        Self {
+            arrived,
+            left: Arc::new(std::sync::Mutex::new(STORE_TIMEOUT)),
+        }
+    }
+
+    /// `call`'s result, if it comes in time. A store that answers at once is heard even
+    /// when no time is left.
+    ///
+    /// # Errors
+    /// The call's own, or [`Error::Deduper`] when the time is over.
+    pub async fn run<T>(
+        &self,
+        call: impl Future<Output = crate::error::Result<T>>,
+    ) -> crate::error::Result<T> {
+        self.run_at_least(Duration::ZERO, call).await
+    }
+
+    /// [`run`](Self::run) with at least `least` for the call.
+    ///
+    /// # Errors
+    /// As [`run`](Self::run).
+    pub async fn run_at_least<T>(
+        &self,
+        least: Duration,
+        call: impl Future<Output = crate::error::Result<T>>,
+    ) -> crate::error::Result<T> {
+        let start = Instant::now();
+        let limit = self.limit(start).max(least);
+        let result = tokio::time::timeout(limit, call).await;
+        let mut left = self.lock();
+        *left = left.saturating_sub(start.elapsed());
+        drop(left);
+        result.unwrap_or_else(|_| Err(Error::Deduper("the store did not answer in time".into())))
+    }
+
+    /// The most a call that starts at `now` may take.
+    fn limit(&self, now: Instant) -> Duration {
+        let until_four = STORES_UNTIL.saturating_sub(now.duration_since(self.arrived));
+        let left = *self.lock();
+        until_four.max(left).min(STORE_TIMEOUT)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Duration> {
+        // A duration is never half written, so a poisoned lock holds a valid one.
+        self.left
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl<T, D: Deduper> Pending<T, D> {
@@ -669,7 +737,15 @@ where
     D: Deduper,
 {
     let key = key_of(&event).map(Cow::into_owned);
-    claim_held(dedup, event, key, lease, None).await
+    claim_held(
+        dedup,
+        event,
+        key,
+        lease,
+        None,
+        &StoreTime::new(Instant::now()),
+    )
+    .await
 }
 
 /// [`claim`] of an event whose key was read, with what the process holds for it.
@@ -679,6 +755,7 @@ async fn claim_held<T, D: Deduper>(
     key: Option<String>,
     lease: Duration,
     held: Option<Held>,
+    store_time: &StoreTime,
 ) -> Result<Delivery<Pending<T, D>>, WebhookError> {
     let Some(key) = key else {
         return Ok(Delivery::New(Pending {
@@ -689,7 +766,8 @@ async fn claim_held<T, D: Deduper>(
         }));
     };
     let since = Instant::now();
-    let found = in_store_time(dedup.claim(&key, lease))
+    let found = store_time
+        .run(dedup.claim(&key, lease))
         .await
         .map_err(WebhookError::Deduper)?;
     match found {

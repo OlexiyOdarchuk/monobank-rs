@@ -1407,6 +1407,111 @@ async fn a_confirm_cut_short_is_remembered() {
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
+/// When a store call before the handler ends: at the later of 4 s after the arrival and
+/// 2 s of such calls together, and after 2 s of its own at most.
+#[tokio::test(start_paused = true)]
+async fn the_stores_have_the_later_of_four_seconds_and_two_together() {
+    const HANGS: u64 = 3_600_000;
+    let ms = Duration::from_millis;
+    // The wait for the key, then what each call takes, and when the last one ended (after
+    // the arrival) and whether it answered.
+    for (key, calls, ended, answered) in [
+        (0, &[HANGS][..], 2_000, false),
+        (0, &[1_100, 1_100, 1_100], 3_300, true),
+        (0, &[1_900, 1_900], 3_800, true),
+        (0, &[1_900, 1_900, 1_900], 4_000, false),
+        (0, &[0, HANGS], 2_000, false),
+        (0, &[1_000, HANGS], 3_000, false),
+        (0, &[2_000, HANGS], 4_000, false),
+        (3_000, &[HANGS], 5_000, false),
+        (3_000, &[1_900], 4_900, true),
+        (3_000, &[900, HANGS], 5_000, false),
+        (3_000, &[0, HANGS], 5_000, false),
+        (2_500, &[900, HANGS], 4_500, false),
+        (60_000, &[900, 1_000, HANGS], 62_000, false),
+    ] {
+        let arrived = Instant::now();
+        let stores = StoreTime::new(arrived);
+        tokio::time::sleep(ms(key)).await;
+        let mut last = true;
+        for (n, call) in calls.iter().enumerate() {
+            let result = stores
+                .clone()
+                .run(async {
+                    tokio::time::sleep(ms(*call)).await;
+                    Ok(())
+                })
+                .await;
+            last = result.is_ok();
+            assert!(last || n + 1 == calls.len(), "{key} {calls:?}: call {n}");
+        }
+        let took = arrived.elapsed().as_millis();
+        assert!(
+            (ended..ended + 10).contains(&took),
+            "{key} {calls:?}: {took}"
+        );
+        assert_eq!(last, answered, "{key} {calls:?}");
+    }
+}
+
+/// Time between the calls is not the stores', and `least` is granted when none is left.
+#[tokio::test(start_paused = true)]
+async fn only_the_calls_use_up_the_time_of_the_stores() {
+    let second = Duration::from_secs(1);
+    let stores = StoreTime::new(Instant::now());
+    let call = |time| async move {
+        tokio::time::sleep(time).await;
+        Ok(())
+    };
+    tokio::time::sleep(second * 10).await;
+    stores.run(call(second)).await.unwrap();
+    tokio::time::sleep(second * 10).await;
+    let start = Instant::now();
+    assert!(stores.run(call(second * 9)).await.is_err());
+    assert_eq!(start.elapsed().as_secs(), 1);
+    // Nothing is left: only an answer that is there is taken.
+    stores.run(async { Ok(()) }).await.unwrap();
+    assert!(stores.run(call(second)).await.is_err());
+    let start = Instant::now();
+    assert!(stores.run_at_least(second, call(second * 9)).await.is_err());
+    assert_eq!(start.elapsed().as_secs(), 1);
+}
+
+/// The claim of a delivery that waited 3 s for the bank's key has 2 s all the same.
+#[tokio::test(start_paused = true)]
+async fn a_hung_claim_after_the_wait_for_the_key_is_503_within_five_seconds() {
+    struct Hung;
+    impl Deduper for Hung {
+        fn claim<'a>(
+            &'a self,
+            _: &'a str,
+            _: Duration,
+        ) -> crate::BoxFuture<'a, crate::Result<Claim>> {
+            Box::pin(std::future::pending())
+        }
+        fn confirm<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
+            Box::pin(std::future::pending())
+        }
+        fn release<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a ClaimToken,
+        ) -> crate::BoxFuture<'a, crate::Result<()>> {
+            Box::pin(std::future::pending())
+        }
+    }
+    let d = deliveries(Hung);
+    let mut origin = d.direct();
+    let arrived = Instant::now();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let Err(error) = d.claim(Event(Some("tx1")), &mut origin).await else {
+        panic!("claimed");
+    };
+    assert!(matches!(error, WebhookError::Deduper(_)), "{error:?}");
+    let took = arrived.elapsed().as_millis();
+    assert!((5_000..5_010).contains(&took), "{took}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_last_1024_unrecorded_events_are_remembered() {
     let d = deliveries(ClaimsOnly(MemoryDeduper::new()));

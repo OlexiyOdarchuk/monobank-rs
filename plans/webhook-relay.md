@@ -536,7 +536,10 @@ the ones the first draft left open decided by recommendation while the owner was
   it acknowledges everything issued so far.
 - **`409 PULL_IN_PROGRESS`** ("the key already has a pull waiting"), `Retry-After: 1`:
   the key has a pull waiting; the first one wins. A pull whose client goes away frees
-  the place (Rust: the request's future is dropped; Go: its context ends).
+  the place when the server notices it (Go: its context ends; Rust with axum: the request's
+  future is dropped, within half a second). actix-web does not drop the request of a client
+  that closes its side, so there the place is taken until the pull's `wait` is over (at
+  most 25 s), and a new pull gets the `409` until then.
 - A waiting pull wakes with `200` on a new event. A revocation wakes it once the state
   file is written: `403 FORBIDDEN` ("the credential is not accepted"). While it is being
   written the pull waits on and gets no event, and after a failed write it goes on as
@@ -613,7 +616,25 @@ the ones the first draft left open decided by recommendation while the owner was
 `X-Mono-Relay-Hops`: absent means 0; a relay sends the incoming value + 1. The value is
 one to nine decimal digits; anything else, or two values, is malformed. A malformed
 value, or one at or above the limit (4), means the event is processed locally and not
-relayed.
+relayed, with one `warn` for the event (no account, no content).
+
+Connect applications to one relay directly, not through a chain of relays.
+
+An event that was not passed on because of its hop count is passed on when it comes again
+with a lower one (2026-12-31): the relay keeps it in the record of relayed events, bounded in
+number and time like the rest of it, and a duplicate with fewer hops runs the relay step
+but not the user's handler. The record of what was relayed holds for it too, so it is passed
+on once and a loop still ends. A repeat of an event that is done, passed on by this process
+or found in the record as passed on by another, is `200` even while the record cannot be
+reached; one that is known to wait is `503`. A repeat of an event that another instance held
+back is `200` too when a shared record cannot be reached at that moment, with a `warn`, and it
+is passed on only if it comes once more. A call to the deduper or the record before
+the handler may last until 4 s after the arrival or until those calls have used 2 s together,
+whichever is later, and 2 s at most; the record's confirm of a queued event has at least 1 s. Rust: the key is `relay-hops|` and the dedup key. After a
+restart, or when another instance gets the second delivery, this works if the deduper and
+the record are both in a store that outlives the process or is shared. With both in memory
+a restart makes the event new, and the handler runs again. With only the deduper persistent
+the event is a duplicate nobody remembers, and it is not passed on.
 
 ### Target address rules
 
@@ -862,11 +883,13 @@ bodies, tokens, keys, key names or client addresses.
 | An old event replayed to the ingress | `200`, not processed, not relayed |
 | `adopt_existing` cannot reach the old URL | Error, the bank's webhook unchanged |
 | A revocation or target removal cannot be saved | `500`, the change undone; events that came meanwhile are delivered then |
-| Hop limit reached | Processed locally, not relayed |
+| Hop limit reached | Processed locally, not relayed; relayed if it comes again with a lower count |
 | Shutting down | `503 SHUTTING_DOWN`; queued deliveries drained up to the timeout |
 
 ## Tests (both languages)
 
+- An event over the hop limit that comes again below it: relayed once, the handler not run
+  again, also for two such deliveries at once and with a store that outlives the process.
 - Byte-exact relaying: the target verifies the bank's signature on the relayed body.
 - The key client always uses `api.monobank.ua`, even when the API client's base URL is a
   relay; `/bank/sync` on a relay is `404`.

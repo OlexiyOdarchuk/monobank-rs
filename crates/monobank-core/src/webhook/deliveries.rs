@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::dedup::Deduper;
-use super::{Delivery, Pending, WebhookError, WebhookNotice, claim_held, key_of};
+use super::{Delivery, Pending, StoreTime, WebhookError, WebhookNotice, claim_held, key_of};
 use crate::report::Sighting;
 use crate::webhook_body::DedupKey;
 
@@ -134,6 +134,7 @@ impl Deliveries {
             running: Some(self.start(false)),
             wait: Wait::Until(Instant::now() + DIRECT_WAIT),
             seen: None,
+            store_time: StoreTime::new(Instant::now()),
         }
     }
 
@@ -146,6 +147,7 @@ impl Deliveries {
             running: None,
             wait: Wait::WhileRequested(gone),
             seen: None,
+            store_time: StoreTime::new(Instant::now()),
         };
         (request, origin, Detached(self.start(true)))
     }
@@ -225,7 +227,8 @@ impl Deliveries {
             seen: origin.seen.take(),
         };
         let dedup = Arc::clone(&self.shared.dedup);
-        claim_held(dedup, event, key, self.shared.lease, Some(held)).await
+        let store_time = &origin.store_time;
+        claim_held(dedup, event, key, self.shared.lease, Some(held), store_time).await
     }
 
     /// [`claim`](Self::claim) for a caller that processes the event itself: the
@@ -328,6 +331,7 @@ pub struct Origin {
     wait: Wait,
     /// What is to be reported of the event, given to its [`Pending`] if it is new.
     seen: Option<Sighting>,
+    store_time: StoreTime,
 }
 
 enum Wait {
@@ -348,6 +352,13 @@ impl Origin {
     pub fn with_sighting(mut self, seen: Option<Sighting>) -> Self {
         self.seen = seen;
         self
+    }
+
+    /// The time the delivery's stores have before the handler, for a receiver that asks one
+    /// more besides the deduper.
+    #[must_use]
+    pub fn store_time(&self) -> StoreTime {
+        self.store_time.clone()
     }
 
     /// `wait`'s result, for a repeat, or `None` when it is not worth waiting any more.
