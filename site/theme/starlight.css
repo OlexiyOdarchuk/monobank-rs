@@ -218,6 +218,22 @@ site-search button[data-open-modal] {
   font-variant-numeric: tabular-nums;
 }
 
+/* The box of a table (tables.mjs): a table wider than the text scrolls in it. */
+.sl-markdown-content .mono-table {
+  overflow-x: auto;
+}
+
+.sl-markdown-content .mono-table:focus-visible {
+  outline: 2px solid var(--mono-accent-text);
+  outline-offset: 2px;
+}
+
+@media print {
+  .sl-markdown-content .mono-table {
+    overflow: visible;
+  }
+}
+
 .sl-markdown-content :is(th, td) {
   padding: 0.5rem 0.75rem;
   border: 0;

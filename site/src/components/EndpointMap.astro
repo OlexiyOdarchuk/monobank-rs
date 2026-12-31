@@ -11,6 +11,7 @@ const apis = [...new Set(rows.map(row => row.api))];
 <nav aria-label={en ? 'APIs' : 'Перелік API'}>
   {apis.map(api => <a href={`#${api}`}>{api}</a>)}
 </nav>
+<div class="mono-table" tabindex="0" role="region" aria-label={en ? 'Table: calls in Rust and Go' : 'Таблиця: виклики в Rust і Go'}>
 <table>
   <thead>
     <tr><th>HTTP · monobank</th><th>Rust</th><th>Go {goVersion}</th></tr>
@@ -38,6 +39,7 @@ const apis = [...new Set(rows.map(row => row.api))];
     </tbody>
   ))}
 </table>
+</div>
 
 <style>
   nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }

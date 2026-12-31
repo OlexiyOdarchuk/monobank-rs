@@ -2965,12 +2965,13 @@ work, by design. Every address the site writes comes from `site/theme/sites.mjs`
 inside the pages are written with the base (`/rust/...`) because the link validator wants
 absolute paths. The Worker is described under "Address and edge" below.
 
-npm packages (all build-time; the published site ships no JavaScript of its own beyond
-Starlight's):
+npm packages (all build-time; the few scripts the site adds of its own, such as the theme
+button, are written in `site/`):
 
 | Package | Why |
 |---|---|
 | `astro`, `@astrojs/starlight` | The site generator and the documentation theme: sidebar, search (Pagefind, in the browser), i18n, dark mode, code blocks. |
+| `@astrojs/markdown-satteri` | Astro's Markdown processor, named to add the plugin that puts every table in a box of its own (`site/theme/tables.mjs`). The version Astro uses. |
 | `starlight-links-validator` | Fails the build on a broken internal link or anchor. |
 
 The pictures are the SVGs of `assets/brand/` (credits in `assets/brand/CREDITS.md`, shown

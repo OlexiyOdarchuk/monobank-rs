@@ -189,6 +189,9 @@ English and Ukrainian from the start, through Starlight's i18n:
 - Header: a switch "Rust | Go" that goes to the same page in the other site when it
   exists (a `counterpart` field in a page's front matter), else to the other site's home.
 - Every guide that exists in both links to its twin; the endpoint map links both ways.
+- Tables stay Markdown tables. The build puts each in a box (`site/theme/tables.mjs`; the
+  build fails on a bare one) that scrolls a wide table instead of the page. The box is a
+  named region and a Tab stop only while it scrolls (`site/theme/MarkdownContent.astro`).
 
 ## Icon and look
 

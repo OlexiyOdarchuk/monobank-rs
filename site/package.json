@@ -13,12 +13,13 @@
     "dev": "astro dev",
     "prebuild": "node --test scripts/endpoints.test.mjs animations/timeline.test.mjs && node animations/build.mjs --check && node scripts/prepare.mjs",
     "build": "astro build",
-    "postbuild": "node scripts/check-jsonld.mjs",
+    "postbuild": "node scripts/check-jsonld.mjs && node scripts/check-tables.mjs",
     "preview": "astro preview",
     "check:contrast": "node theme/contrast.mjs",
     "make-og": "node scripts/make-og.mjs"
   },
   "dependencies": {
+    "@astrojs/markdown-satteri": "0.5.1",
     "@astrojs/starlight": "0.43.4",
     "astro": "7.5.3",
     "starlight-links-validator": "0.27.2"

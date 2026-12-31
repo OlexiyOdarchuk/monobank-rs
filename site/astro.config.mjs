@@ -1,9 +1,11 @@
 // @ts-check
+import { satteri } from '@astrojs/markdown-satteri';
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 import starlightLinksValidator from 'starlight-links-validator';
 import { defaultLocale, locales } from './theme/locales.mjs';
 import { other, sites } from './theme/sites.mjs';
+import { tables } from './theme/tables.mjs';
 
 const here = sites[sites.current];
 const there = sites[other];
@@ -12,6 +14,8 @@ export default defineConfig({
   site: here.origin,
   base: here.base,
   trailingSlash: 'always',
+  // Astro's own Markdown processor, with the box around tables.
+  markdown: { processor: satteri({ hastPlugins: [tables] }) },
   integrations: [
     starlight({
       title: here.title,
@@ -33,6 +37,7 @@ export default defineConfig({
       customCss: ['./theme/tokens.css', './theme/starlight.css'],
       routeMiddleware: './theme/route-data.ts',
       components: {
+        MarkdownContent: './theme/MarkdownContent.astro',
         SiteTitle: './theme/SiteTitle.astro',
         LanguageSelect: './theme/LanguageLink.astro',
         // One button, a sun or a moon, instead of the Auto / Light / Dark menu.
