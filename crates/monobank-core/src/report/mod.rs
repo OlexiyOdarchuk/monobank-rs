@@ -331,7 +331,14 @@ pub fn __note_missing() {
 /// as an integer, which the decoder's own type cannot tell. Not part of the API.
 #[doc(hidden)]
 pub fn __note_not_integer(value: &serde_json::Value) {
-    probe::note_not_integer(json_type(value));
+    probe::note_mistyped(vocab::JsonType::INTEGER, json_type(value));
+}
+
+/// As [`__note_not_integer`], for a field the spec types as a string. Not part of the
+/// API.
+#[doc(hidden)]
+pub fn __note_not_string(value: &serde_json::Value) {
+    probe::note_mistyped(vocab::JsonType::STRING, json_type(value));
 }
 
 /// Called by `string_enum!` when it kept a value as `Unknown`. Not part of the API.
@@ -437,6 +444,17 @@ fn first_look(place: Place<'_>, model: &'static str, now: u64) -> bool {
         .unwrap_or_else(|| state::first_look(&format!("{} {model}", place_name(place)), now))
 }
 
+/// Gives back the look [`first_look`] took for an answer that could not be looked at.
+fn give_back_look(place: Place<'_>, model: &'static str) {
+    let (method, path) = match place {
+        Place::Request { method, route } => (Some(method), route),
+        Place::Webhook(kind) => (None, kind),
+    };
+    if vocab::give_back_look(method, path, model).is_none() {
+        state::give_back_look(&format!("{} {model}", place_name(place)));
+    }
+}
+
 /// Seconds since the process first asked, for [`first_look`].
 fn process_seconds() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -462,8 +480,9 @@ fn place_name(place: Place<'_>) -> String {
 /// draft and a hash each, for every answer.
 const MAX_UNKNOWN_LOOKED_AT: usize = 256;
 
-/// How many unknown values not reported before one answer or delivery may report.
-const MAX_NEW_UNKNOWN: usize = 4;
+/// How many unknown values not reported before one answer or delivery may report; so
+/// many new fields too.
+const MAX_NEW_PER_ANSWER: usize = 4;
 
 /// Looks at a body decoded (or not) into `T` and reports what does not match: the
 /// first field that does not fit, enum values kept as `Unknown` (with `unknown_action`)
@@ -482,8 +501,10 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             Outcome::Decoded { unknown } => (true, unknown),
             Outcome::Failed(_) => (false, false),
         };
+        // A body too long to be looked at takes no look.
         let new_fields = cfg!(feature = "autoreport")
             && decoded
+            && body.len() <= MAX_SCAN
             && first_look(seen.place, std::any::type_name::<T>(), process_seconds());
         if decoded && !unknown && !new_fields {
             return;
@@ -513,6 +534,9 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         let too_long = body.len() > MAX_SCAN;
         let tree = if too_long { None } else { Node::read(body) };
         let Some(tree) = tree else {
+            if new_fields {
+                give_back_look(seen.place, std::any::type_name::<T>());
+            }
             if let Some(key) = &unplaced_key {
                 state::unplaced(key, now);
             }
@@ -552,7 +576,7 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         // stays the same are heard of the next times.
         let mut new = 0;
         for (path, value) in found.unknown.iter().take(MAX_UNKNOWN_LOOKED_AT) {
-            if new == MAX_NEW_UNKNOWN {
+            if new == MAX_NEW_PER_ANSWER {
                 break;
             }
             let shown = !found.unshown.contains(path);
@@ -573,9 +597,17 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             new += usize::from(notice_new(report, body));
         }
         if new_fields {
+            // Counted as the unknown values are: the rest are found at the next look.
+            let mut new = 0;
             for (path, got) in &found.new_fields {
+                if new == MAX_NEW_PER_ANSWER {
+                    break;
+                }
                 let (path, got) = (path.clone(), *got);
-                report(What::NewField { path, got }, Action::DecodedAsUnknown);
+                new += usize::from(report(
+                    What::NewField { path, got },
+                    Action::DecodedAsUnknown,
+                ));
             }
         }
     });
@@ -755,6 +787,13 @@ fn notice_new(draft: Behaviour, body: impl FnOnce() -> (Option<BodyShape>, bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_seconds_of_the_process_go_on() {
+        let before = process_seconds();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(process_seconds() > before);
+    }
 
     /// The link's query as names and decoded values, checked to be percent-encoded.
     fn params(url: &str) -> Vec<(String, String)> {

@@ -9,7 +9,9 @@
 use core::fmt;
 
 use jiff::Timestamp;
-use monobank_core::__private::{is_probing, note_missing, note_not_integer, note_unknown_unshown};
+use monobank_core::__private::{
+    is_probing, leniently, note_missing, note_not_integer, note_not_string, note_unknown_unshown,
+};
 use monobank_core::{ApiRequest, Call};
 use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -129,10 +131,19 @@ where
     D: Deserializer<'de>,
     T: From<String>,
 {
-    text(deserializer)?.ok_or_else(|| {
-        note_missing();
-        D::Error::custom("an id that is missing or not an id")
-    })
+    let value = Option::<Value>::deserialize(deserializer)?;
+    if is_probing() {
+        // Blank or `null` did not come, another type did.
+        match &value {
+            None => note_missing(),
+            Some(Value::String(text)) if monobank_core::is_blank(text) => note_missing(),
+            Some(value) if text_of(Some(value.clone())).is_none() => note_not_string(value),
+            Some(_) => {}
+        }
+    }
+    text_of(value)
+        .map(T::from)
+        .ok_or_else(|| D::Error::custom("an id that is missing or not an id"))
 }
 
 /// [`not_blank`] for a card's token.
@@ -201,12 +212,17 @@ where
     D: Deserializer<'de>,
     T: From<String>,
 {
-    Ok(match Option::<Value>::deserialize(deserializer)? {
-        Some(Value::String(text)) if !monobank_core::is_blank(&text) => Some(T::from(text)),
+    Ok(text_of(Option::<Value>::deserialize(deserializer)?).map(T::from))
+}
+
+/// The text [`text`] takes from `value`.
+fn text_of(value: Option<Value>) -> Option<String> {
+    match value {
+        Some(Value::String(text)) if !monobank_core::is_blank(&text) => Some(text),
         // A fraction, or a number past 64 bits, has already lost digits.
-        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(T::from(n.to_string())),
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(n.to_string()),
         _ => None,
-    })
+    }
 }
 
 /// A field of the type `T`, or `None` for a missing, `null` or blank one. An unreadable
@@ -245,7 +261,9 @@ pub(crate) fn lenient_currency<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Currency>, D::Error> {
     if is_probing() {
-        return probed_currency(deserializer, false);
+        return Ok(leniently(|| probed_currency(deserializer, false))
+            .ok()
+            .flatten());
     }
     let currency: Option<Currency> = lenient(deserializer)?;
     Ok(currency.filter(|currency| currency.numeric() != 0))
@@ -294,7 +312,10 @@ where
     T: DeserializeOwned,
 {
     if is_probing() {
-        return Option::<T>::deserialize(deserializer);
+        // What does not fit here does not fail the answer, so a report does not blame it.
+        return Ok(leniently(|| Option::<T>::deserialize(deserializer))
+            .ok()
+            .flatten());
     }
     let value = Option::<Value>::deserialize(deserializer)?;
     Ok(value
@@ -404,6 +425,56 @@ mod tests {
         // Digits would be lost.
         for json in ["18446744073709551616", "1.5", "true", "[]", "{}", "null"] {
             assert_eq!(rrn(json), None, "{json}");
+        }
+    }
+}
+
+#[cfg(all(test, feature = "tokio"))]
+mod report_tests {
+    use monobank_core::report::unread_reason;
+
+    use super::*;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Made {
+        #[serde(default, rename = "invoiceId", deserialize_with = "id")]
+        _invoice_id: String,
+    }
+
+    #[test]
+    fn an_id_of_another_type_did_come() {
+        for (value, reason) in [
+            ("true", "invoiceId: expected a string, got a boolean"),
+            ("1.5", "invoiceId: expected a string, got a number"),
+            ("[]", "invoiceId: expected a string, got an array"),
+            ("{}", "invoiceId: expected a string, got an object"),
+            ("null", "invoiceId: missing"),
+            (r#"" ""#, "invoiceId: missing"),
+        ] {
+            let body = format!(r#"{{"invoiceId":{value}}}"#);
+            assert_eq!(unread_reason::<Made>(body.as_bytes()), reason, "{value}");
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct Paid {
+        #[serde(default, rename = "amount", deserialize_with = "lenient")]
+        _amount: Option<i64>,
+        #[serde(default, rename = "ccy", deserialize_with = "lenient_currency")]
+        _ccy: Option<Currency>,
+        #[serde(rename = "status")]
+        _status: String,
+    }
+
+    #[test]
+    fn what_is_read_leniently_is_not_why_the_answer_failed() {
+        for body in [r#"{"amount":"x"}"#, r#"{"ccy":"zz"}"#, r#"{"ccy":true}"#] {
+            assert_eq!(
+                unread_reason::<Paid>(body.as_bytes()),
+                "status: missing",
+                "{body}"
+            );
         }
     }
 }

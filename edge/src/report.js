@@ -238,6 +238,8 @@ function path(text, kind) {
     let base = part;
     while (base.endsWith('[]')) base = base.slice(0, -2);
     const last = i === parts.length - 1;
+    // Nothing inside a hidden field is named.
+    if (!last && isHidden(base)) return false;
     if (base === '?') {
       if (!last || kind !== 'new-field' || base !== part) return false;
     } else if (base === '') {

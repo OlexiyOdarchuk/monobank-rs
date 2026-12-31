@@ -440,6 +440,13 @@ impl Looked {
         }
     }
 
+    /// Gives the look with `model` back, so that one is due again.
+    fn give_back(&self, model: &'static str) {
+        if let Some(slot) = self.0.iter().find(|slot| slot.model.get() == Some(&model)) {
+            slot.at.store(0, Ordering::Relaxed);
+        }
+    }
+
     /// Takes the look with `model` if one is due at `now`; `None` when the slots are
     /// taken by other models.
     fn look(&self, model: &'static str, now: u64) -> Option<bool> {
@@ -501,7 +508,18 @@ pub(crate) fn first_look(
     model: &'static str,
     now: u64,
 ) -> Option<bool> {
-    let looked = match method {
+    looks(method, place)?.look(model, now)
+}
+
+/// Gives a look of [`first_look`] back; `None` as there.
+pub(crate) fn give_back_look(method: Option<&str>, place: &str, model: &'static str) -> Option<()> {
+    looks(method, place)?.give_back(model);
+    Some(())
+}
+
+/// The looks of a listed route or webhook.
+fn looks(method: Option<&str>, place: &str) -> Option<&'static Looked> {
+    match method {
         None => webhook_looks(place),
         Some(method) => vocabulary()?
             .looked
@@ -509,8 +527,7 @@ pub(crate) fn first_look(
             .iter()
             .find(|(m, _)| m == method)
             .map(|(_, looked)| looked),
-    }?;
-    looked.look(model, now)
+    }
 }
 
 /// The route `where` (`GET /personal/client-info`), if the vocabulary has it.
@@ -687,6 +704,46 @@ mod tests {
         }
         assert!(checked > 80, "only {checked} endpoints found");
         assert!(missing.is_empty(), "not in vocabulary.json: {missing:?}");
+    }
+
+    #[test]
+    fn of_threads_that_find_a_look_due_one_takes_it() {
+        const THREADS: usize = 4;
+        const ROUNDS: usize = 20_000;
+        let looked = Looked::new();
+        let round = std::sync::atomic::AtomicUsize::new(0);
+        let done = std::sync::atomic::AtomicUsize::new(0);
+        let taken = std::sync::atomic::AtomicUsize::new(0);
+        let wait = |what: &std::sync::atomic::AtomicUsize, least: usize| {
+            let mut spins = 0_u32;
+            while what.load(Ordering::SeqCst) < least {
+                spins += 1;
+                if spins & 1023 == 0 {
+                    std::thread::yield_now();
+                }
+                std::hint::spin_loop();
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    for at in 1..=ROUNDS {
+                        wait(&round, at);
+                        if looked.look("A", at as u64 * LOOK_EVERY) == Some(true) {
+                            taken.fetch_add(1, Ordering::SeqCst);
+                        }
+                        done.fetch_add(1, Ordering::SeqCst);
+                    }
+                });
+            }
+            let mut twice = 0;
+            for at in 1..=ROUNDS {
+                round.store(at, Ordering::SeqCst);
+                wait(&done, at * THREADS);
+                twice += usize::from(taken.swap(0, Ordering::SeqCst) != 1);
+            }
+            assert_eq!(twice, 0);
+        });
     }
 
     #[test]

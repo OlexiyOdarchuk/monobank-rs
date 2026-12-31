@@ -238,6 +238,13 @@ pub(crate) fn first_look(place: &str, now: u64) -> bool {
     true
 }
 
+/// Gives a look of [`first_look`] back: the next one is due at once.
+pub(crate) fn give_back_look(place: &str) {
+    if let Some(probed) = lock().probed.as_mut() {
+        probed.remove(place);
+    }
+}
+
 /// Whether a send of the report with `signature` may start at `now`: not sent before in
 /// this process, the set not full, the hourly cap not reached. If so, it is counted.
 #[cfg_attr(not(feature = "autoreport"), allow(dead_code, reason = "the sender's"))]

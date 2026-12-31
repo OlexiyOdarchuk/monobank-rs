@@ -1270,7 +1270,8 @@ a known error format) and `new-field` (a key the model does not have).
   watch saw an unknown value, or (with `autoreport`) on the first success per endpoint and
   model, and again on the first one an hour or more after the last such look, so that a
   service which runs for weeks notices a field added later (lock-free slots per route: `client_info` and `mono_id` share an
-  endpoint and are each checked), the body is read again into a tree and the model's own `Deserialize` is
+  endpoint and are each checked; a body over 256 KiB, or one that cannot be read into the
+  tree, takes no look), the body is read again into a tree and the model's own `Deserialize` is
   driven over it by a probe deserializer, which records the field names the model asks
   for, the first mismatch (path of names, expected and found JSON type), unknown enum
   values and keys the model lacks. So the models need no list or derive of their own.
@@ -1279,6 +1280,9 @@ a known error format) and `new-field` (a key the model does not have).
   documents for another call, `MissingData`). A call may name top-level keys its
   endpoint documents and its model does not read, which are then not new: the other
   answer of `GET /personal/client-info`, what the jar page sends besides `JarPage`.
+  `errCode` and `errText` at the top of a body are never new, on any endpoint or webhook;
+  deeper they are keys like any other. One answer or delivery reports at most 4 new
+  fields, not counting those the process has already reported; the rest at the next look.
   An access end that is not a time (`AccessEnd::Unknown`) and an unreadable
   `GrantInfo::granted_at` are reported as `unknown-value` without the value; `got.type` is
   the JSON type it came as (`integer` for a number), with the class and length of its
