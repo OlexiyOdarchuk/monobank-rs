@@ -96,7 +96,9 @@ pub(super) fn read_invoice(body: &[u8]) -> Result<Invoice, InvalidBody> {
 pub(super) fn unread_reason(body: &[u8]) -> String {
     let reason = monobank_core::report::unread_reason::<Invoice>(body);
     let named = !reason.starts_with("body: a value") && reason.contains(": ");
-    if named {
+    // The probe has a blank id or status, and a currency of 0, as fields that did not
+    // come; what they were is said here.
+    if named && !reason.ends_with(": missing") {
         return reason;
     }
     if let Some(reason) = own_reason(body) {

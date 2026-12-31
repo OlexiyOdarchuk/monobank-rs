@@ -161,6 +161,10 @@ fn valid_path(path: &str, kind: Kind) -> bool {
         while let Some(rest) = base.strip_suffix("[]") {
             base = rest;
         }
+        // Nothing inside a hidden field is named.
+        if at != last && vocab::describes_a_person(base) {
+            return false;
+        }
         let ok = match base {
             "?" => at == last && kind == Kind::NewField && base == *part,
             "" => at == 0 && !part.is_empty(),
@@ -216,5 +220,18 @@ mod tests {
         assert!(!valid_path("accounts[].PRIVATE", Kind::Unparsed));
         assert!(!valid_path("accounts..type", Kind::Unparsed));
         assert!(!valid_path("?[]", Kind::NewField));
+    }
+
+    /// A report's path ends at a hidden field, with the lists right after it.
+    #[test]
+    fn a_path_does_not_go_on_inside_a_hidden_field() {
+        for kind in [Kind::Unparsed, Kind::UnknownValue] {
+            assert!(valid_path("gender", kind));
+            assert!(valid_path("accounts[].documentType[]", kind));
+            assert!(!valid_path("gender.type", kind));
+            assert!(!valid_path("documentType[].type", kind));
+            assert!(!valid_path("accounts.Gender.type", kind));
+        }
+        assert!(!valid_path("gender.?", Kind::NewField));
     }
 }
