@@ -93,7 +93,9 @@ counts when it names the item as code or shows an example region that does.
 | `Client::request_access` | pure, async, blocking | `POST /personal/auth/request` | guides/corporate/client-access, guides/laravel/corporate-and-openbanking | guides/corporate/client-access, guides/laravel/corporate-and-openbanking | corporate_access, providers_app | references/corporate.md |
 | `Client::client_info` | pure, async, blocking | `GET /personal/client-info` | guides/corporate/client-access, guides/laravel/corporate-and-openbanking, guides/laravel/monobank-laravel, start/testkit | guides/corporate/client-access, guides/laravel/corporate-and-openbanking, guides/laravel/monobank-laravel, start/testkit | corporate_access, providers_app | references/corporate.md |
 | `Client::mono_id` | pure, async, blocking | `GET /personal/client-info` | guides/corporate/client-access | guides/corporate/client-access | corporate_access | references/corporate.md |
-| `Client::grants` | pure, async, blocking | `GET /personal/corp/grants` | guides/corporate/client-access | guides/corporate/client-access | corporate_access | references/corporate.md |
+| `Client::grants` | pure, async, blocking | `GET /personal/corp/grants` | guides/corporate/client-access | guides/corporate/client-access | **none** | references/corporate.md |
+| `Client::grants_iter` | blocking | `GET /personal/corp/grants` | guides/corporate/client-access | guides/corporate/client-access | **none** | **none** |
+| `Client::grants_stream` | async | `GET /personal/corp/grants` | guides/corporate/client-access | guides/corporate/client-access | corporate_access | references/corporate.md |
 | `Client::revoke_grant` | pure, async, blocking | `POST /personal/corp/grants/revoke` | guides/corporate/client-access | guides/corporate/client-access | corporate_access | references/corporate.md |
 | `Client::rename` | pure, async, blocking | `POST /personal/corp/rename` | guides/corporate/provider | guides/corporate/provider | corporate_provider | references/corporate.md |
 | `Client::cancel_rename` | pure, async, blocking | `POST /personal/corp/rename/cancel` | guides/corporate/provider | guides/corporate/provider | corporate_provider | references/corporate.md |
@@ -162,14 +164,14 @@ counts when it names the item as code or shows an example region that does.
 | `Client::create_payment` | pure, async, blocking | `POST /personal/payment/create` | guides/personal/payments | guides/personal/payments | personal_payment | **none** |
 | `Client::payment_status` | pure, async, blocking | `POST /personal/payment/status` | guides/personal/payments | guides/personal/payments | personal_payment | **none** |
 | `Client::statement` | pure, async, blocking | `GET /personal/statement/{account}/{from}/{to}` | guides/personal/jar-payments, guides/personal/statements, guides/personal/webhook-relay | guides/personal/jar-payments, guides/personal/statements, guides/personal/webhook-relay | jar_payments, relay_pull | SKILL.md, references/personal.md, references/webhooks.md |
-| `Client::statement_iter` | blocking | `GET /personal/statement/{account}/{from}/{to}` | **none** | **none** | **none** | **none** |
+| `Client::statement_iter` | blocking | `GET /personal/statement/{account}/{from}/{to}` | solutions/blocking | solutions/blocking | **none** | SKILL.md |
 | `Client::statement_stream` | async | `GET /personal/statement/{account}/{from}/{to}` | guides/personal/jar-payments, guides/personal/month-by-mcc, guides/personal/statements, guides/personal/webhook-relay | guides/personal/jar-payments, guides/personal/month-by-mcc, guides/personal/statements, guides/personal/webhook-relay | jar_payments, relay_pull, statement_by_mcc, statement_csv, statements | SKILL.md, references/personal.md, references/webhooks.md |
 | `Client::delete_webhook` | pure, async, blocking | `POST /personal/webhook` | guides/personal/client-info, guides/personal/webhooks | guides/personal/client-info, guides/personal/webhooks | **none** | references/personal.md, references/webhooks.md |
 | `Client::set_webhook` | pure, async, blocking | `POST /personal/webhook` | guides/personal/client-info, guides/personal/jar-payments, solutions/webhooks-in-production, start/choosing-an-api | guides/personal/client-info, guides/personal/jar-payments, solutions/webhooks-in-production, start/choosing-an-api | jar_payments | references/personal.md, references/webhooks.md |
 | `JarClient::by_short_id` | pure, async, blocking | `POST /api/handler` | guides/personal/jars | guides/personal/jars | jar_progress | references/personal.md |
 | `JarClient::by_long_id` | pure, async, blocking | `/bank/jar`, `GET /bank/jar/{longJarId}` | guides/personal/jars | guides/personal/jars | jar_progress | SKILL.md, references/personal.md |
-| `PublicClient::rates` | pure, async, blocking | `GET /bank/currency` | guides/personal/rates, solutions/web-frameworks, start/quick-start | guides/personal/rates, solutions/web-frameworks, start/quick-start | errors, http_client, quick_start, rates, web_actix, web_axum | SKILL.md, references/personal.md |
-| `PublicClient::server_key` | pure, async, blocking | `GET /bank/sync` | **none** | **none** | **none** | references/personal.md, references/webhooks.md |
+| `PublicClient::rates` | pure, async, blocking | `GET /bank/currency` | guides/personal/rates, solutions/blocking, solutions/web-frameworks, start/quick-start | guides/personal/rates, solutions/blocking, solutions/web-frameworks, start/quick-start | blocking, errors, http_client, quick_start, rates, web_actix, web_axum | SKILL.md, references/personal.md |
+| `PublicClient::server_key` | pure, async, blocking | `GET /bank/sync` | solutions/blocking | solutions/blocking | blocking | references/personal.md, references/webhooks.md |
 | `Receiver::register` | async | `POST /personal/webhook` | guides/personal/webhooks | guides/personal/webhooks | personal_webhook | references/webhooks.md |
 | `Receiver::register_filtered` | async | `/personal/webhook` | guides/personal/webhook-relay | guides/personal/webhook-relay | webhook_relay | **none** |
 
@@ -179,18 +181,18 @@ counts when it names the item as code or shows an example region that does.
 |---|---|---|---|
 | monobank-acquiring | 37 | 37 | 36 |
 | monobank-business | 30 | 30 | 29 |
-| monobank-corporate | 21 | 20 | 20 |
+| monobank-corporate | 23 | 22 | 20 |
 | monobank-installment | 16 | 13 | 13 |
 | monobank-openbanking | 19 | 19 | 14 |
-| monobank-personal | 15 | 13 | 12 |
+| monobank-personal | 15 | 15 | 13 |
 
 ## Public modules
 
 | Crate | Module | Page (uk) | Page (en) | Example | Skill |
 |---|---|---|---|---|---|
 | monobank-acquiring | `basket` | **none** | **none** | acquiring_split_live | **none** |
-| monobank-acquiring | `blocking` | **none** | **none** | **none** | **none** |
-| monobank-acquiring | `calls` | **none** | **none** | **none** | **none** |
+| monobank-acquiring | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | **none** | SKILL.md |
+| monobank-acquiring | `calls` | start/introduction | start/introduction | **none** | SKILL.md |
 | monobank-acquiring | `error_code` | guides/acquiring/qr-desk, solutions/error-codes | guides/acquiring/qr-desk, solutions/error-codes | errors | references/errors-and-limits.md |
 | monobank-acquiring | `invoice` | guides/acquiring/accept-payment, guides/acquiring/split, guides/acquiring/testing, guides/acquiring/wait-for-status, guides/laravel/acquiring, guides/laravel/monobank-laravel, start/testkit | guides/acquiring/accept-payment, guides/acquiring/split, guides/acquiring/testing, guides/acquiring/wait-for-status, guides/laravel/acquiring, guides/laravel/monobank-laravel, start/testkit | acquiring_app, acquiring_axum, acquiring_by_hand, acquiring_direct, acquiring_hold, acquiring_poll, acquiring_qr, acquiring_reconcile, acquiring_refund, acquiring_split_live, acquiring_wallet, guide, offline, webhooks_actix | **none** |
 | monobank-acquiring | `merchant` | guides/acquiring/merchant, guides/acquiring/qr-desk | guides/acquiring/merchant, guides/acquiring/qr-desk | acquiring_qr, acquiring_reconcile, acquiring_wallet | **none** |
@@ -205,8 +207,8 @@ counts when it names the item as code or shows an example region that does.
 | monobank-acquiring | `t2p` | guides/acquiring/merchant | guides/acquiring/merchant | acquiring_merchant | **none** |
 | monobank-acquiring | `wallet` | guides/acquiring/saved-cards, guides/acquiring/testing, guides/acquiring/wait-for-status | guides/acquiring/saved-cards, guides/acquiring/testing, guides/acquiring/wait-for-status | acquiring_wallet | references/acquiring.md |
 | monobank-acquiring | `webhook` | guides/acquiring/accept-payment, guides/acquiring/merchant, guides/acquiring/testing, guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, start/testkit | guides/acquiring/accept-payment, guides/acquiring/merchant, guides/acquiring/testing, guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, start/testkit | acquiring_axum, acquiring_by_hand, guide, offline, webhooks_actix | SKILL.md, references/acquiring.md, references/laravel.md |
-| monobank-business | `blocking` | **none** | **none** | **none** | **none** |
-| monobank-business | `calls` | **none** | **none** | **none** | **none** |
+| monobank-business | `blocking` | start/introduction | start/introduction | **none** | **none** |
+| monobank-business | `calls` | start/introduction | start/introduction | **none** | **none** |
 | monobank-business | `error_code` | guides/business/salary, solutions/error-codes | guides/business/salary, solutions/error-codes | errors | references/business.md, references/errors-and-limits.md |
 | monobank-business | `payments` | guides/business/payments | guides/business/payments | business_payment, web_actix, web_axum | **none** |
 | monobank-business | `payslips` | guides/business/payslips | guides/business/payslips | business_payslips, business_salary | **none** |
@@ -214,7 +216,7 @@ counts when it names the item as code or shows an example region that does.
 | monobank-business | `statement` | guides/business/statement | guides/business/statement | business_app, business_statement | references/errors-and-limits.md |
 | monobank-business | `webhook` | guides/business/webhook, guides/laravel/monobank-laravel, guides/laravel/own-services, start/testkit | guides/business/webhook, guides/laravel/monobank-laravel, guides/laravel/own-services, start/testkit | business_app, business_webhook, offline, web_actix, web_axum, webhooks_actix | references/business.md, references/laravel.md |
 | monobank-business | `webhooks` | guides/business/webhook, guides/laravel/monobank-laravel | guides/business/webhook, guides/laravel/monobank-laravel | business_app | references/laravel.md |
-| monobank-core | `blocking` | **none** | **none** | **none** | **none** |
+| monobank-core | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | blocking | SKILL.md |
 | monobank-core | `report` | guides/business/webhook, guides/personal/client-info, guides/personal/jar-payments, solutions/errors-and-retries | guides/business/webhook, guides/personal/client-info, guides/personal/jar-payments, solutions/errors-and-retries | installment_guarantee, jar_payments | references/webhooks.md |
 | monobank-core | `serde_helpers` | **none** | **none** | **none** | **none** |
 | monobank-core | `serde_helpers::string_or_number` | **none** | **none** | **none** | **none** |
@@ -224,13 +226,13 @@ counts when it names the item as code or shows an example region that does.
 | monobank-core | `serde_helpers::unix_seconds` | **none** | **none** | **none** | **none** |
 | monobank-core | `serde_helpers::unix_seconds_option` | **none** | **none** | **none** | **none** |
 | monobank-core | `webhook` | guides/acquiring/accept-payment, guides/acquiring/merchant, guides/acquiring/testing, guides/business/webhook, guides/corporate/client-access, guides/corporate/provider, guides/installment/lifecycle, guides/installment/order, guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, guides/personal/webhook-relay, solutions/webhooks-in-production, start/testkit | guides/acquiring/accept-payment, guides/acquiring/merchant, guides/acquiring/testing, guides/business/webhook, guides/corporate/client-access, guides/corporate/provider, guides/installment/lifecycle, guides/installment/order, guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, guides/personal/webhook-relay, solutions/webhooks-in-production, start/testkit | acquiring_axum, acquiring_by_hand, business_app, business_webhook, corporate_provider, guide, installment_by_hand, installment_lifecycle, jar_payments, offline, own_services, personal_app, personal_by_hand, personal_webhook, relay_pull, web_actix, web_axum, webhook_dedup, webhook_relay, webhooks_actix | SKILL.md, references/acquiring.md, references/business.md, references/corporate.md, references/installment.md, references/laravel.md, references/personal.md, references/webhooks.md |
-| monobank-corporate | `blocking` | **none** | **none** | **none** | **none** |
-| monobank-corporate | `calls` | **none** | **none** | **none** | **none** |
+| monobank-corporate | `blocking` | start/introduction | start/introduction | **none** | **none** |
+| monobank-corporate | `calls` | start/introduction | start/introduction | **none** | **none** |
 | monobank-corporate | `signature` | guides/corporate/signature | guides/corporate/signature | corporate_signature | references/corporate.md |
 | monobank-corporate | `webhook` | guides/corporate/client-access, guides/corporate/provider, guides/laravel/monobank-laravel, guides/laravel/own-services, start/testkit | guides/corporate/client-access, guides/corporate/provider, guides/laravel/monobank-laravel, guides/laravel/own-services, start/testkit | corporate_provider, offline | references/corporate.md |
-| monobank-installment | `blocking` | **none** | **none** | **none** | **none** |
-| monobank-installment | `calls` | **none** | **none** | **none** | **none** |
-| monobank-installment | `guarantee` | guides/installment/guarantee | guides/installment/guarantee | installment_guarantee | **none** |
+| monobank-installment | `blocking` | start/introduction | start/introduction | **none** | **none** |
+| monobank-installment | `calls` | start/introduction | start/introduction | **none** | **none** |
+| monobank-installment | `guarantee` | guides/installment/guarantee | guides/installment/guarantee | installment_guarantee | references/installment.md |
 | monobank-installment | `order` | guides/laravel/installment | guides/laravel/installment | installment_app, installment_lifecycle, installment_order, installment_qr_cart, offline | **none** |
 | monobank-installment | `qr` | **none** | **none** | installment_qr_cart | **none** |
 | monobank-installment | `report` | guides/personal/client-info | guides/personal/client-info | installment_guarantee | **none** |
@@ -238,13 +240,13 @@ counts when it names the item as code or shows an example region that does.
 | monobank-installment | `webhook` | guides/installment/lifecycle, guides/installment/order, guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, start/testkit | guides/installment/lifecycle, guides/installment/order, guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, start/testkit | installment_by_hand, installment_lifecycle, offline, webhooks_actix | references/installment.md, references/laravel.md |
 | monobank-laravel | `webhook` | guides/laravel/monobank-laravel, guides/laravel/own-services | guides/laravel/monobank-laravel, guides/laravel/own-services | acquiring_by_hand, business_app, guide, installment_by_hand, own_services, personal_app, personal_by_hand | SKILL.md, references/laravel.md, references/webhooks.md |
 | monobank-openbanking | `account` | **none** | **none** | openbanking_accounts | references/openbanking.md |
-| monobank-openbanking | `blocking` | **none** | **none** | **none** | **none** |
-| monobank-openbanking | `calls` | **none** | **none** | **none** | **none** |
+| monobank-openbanking | `blocking` | start/introduction | start/introduction | **none** | **none** |
+| monobank-openbanking | `calls` | start/introduction | start/introduction | **none** | **none** |
 | monobank-openbanking | `certificate` | **none** | **none** | openbanking_accounts | **none** |
 | monobank-openbanking | `consent` | guides/openbanking/accounts | guides/openbanking/accounts | openbanking_accounts, openbanking_payment, providers_app | references/openbanking.md |
 | monobank-openbanking | `payment` | guides/openbanking/payment | guides/openbanking/payment | openbanking_payment | references/openbanking.md |
-| monobank-personal | `blocking` | **none** | **none** | **none** | **none** |
-| monobank-personal | `calls` | **none** | **none** | relay_pull | **none** |
+| monobank-personal | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | blocking | SKILL.md |
+| monobank-personal | `calls` | start/introduction | start/introduction | relay_pull | SKILL.md |
 | monobank-personal | `jar` | guides/laravel/monobank-laravel, guides/personal/client-info, guides/personal/jar-payments, guides/personal/jars, start/choosing-an-api | guides/laravel/monobank-laravel, guides/personal/client-info, guides/personal/jar-payments, guides/personal/jars, start/choosing-an-api | jar_payments, jar_progress | SKILL.md, references/personal.md |
 | monobank-personal | `payment` | solutions/webhooks-in-production | solutions/webhooks-in-production | personal_payment, web_actix, web_axum | references/webhooks.md |
 | monobank-personal | `webhook` | guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, guides/personal/webhook-relay, solutions/webhooks-in-production, start/testkit | guides/laravel/monobank-laravel, guides/laravel/own-services, guides/personal/client-info, guides/personal/webhook-relay, solutions/webhooks-in-production, start/testkit | guide, jar_payments, offline, own_services, personal_app, personal_by_hand, personal_webhook, relay_pull, web_actix, web_axum, webhook_dedup, webhook_relay, webhooks_actix | SKILL.md, references/personal.md, references/webhooks.md |
@@ -255,49 +257,49 @@ counts when it names the item as code or shows an example region that does.
 
 | Crate | Feature | Page (uk) | Page (en) | Skill |
 |---|---|---|---|---|
-| monobank-acquiring | `std` | **none** | **none** | **none** |
-| monobank-acquiring | `tokio` | **none** | **none** | SKILL.md |
-| monobank-acquiring | `blocking` | **none** | **none** | **none** |
+| monobank-acquiring | `std` | start/introduction | start/introduction | **none** |
+| monobank-acquiring | `tokio` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
+| monobank-acquiring | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
 | monobank-acquiring | `autoreport` | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | **none** |
-| monobank-acquiring | `rustls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | **none** |
-| monobank-acquiring | `native-tls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
+| monobank-acquiring | `rustls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | **none** |
+| monobank-acquiring | `native-tls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
 | monobank-acquiring | `reqwest-0_13` | solutions/http-and-tls | solutions/http-and-tls | **none** |
 | monobank-acquiring | `axum` | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | references/installment.md, references/webhooks.md |
 | monobank-acquiring | `actix-web` | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | references/webhooks.md |
-| monobank-business | `std` | **none** | **none** | **none** |
-| monobank-business | `tokio` | **none** | **none** | SKILL.md |
-| monobank-business | `blocking` | **none** | **none** | **none** |
+| monobank-business | `std` | start/introduction | start/introduction | **none** |
+| monobank-business | `tokio` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
+| monobank-business | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
 | monobank-business | `autoreport` | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | **none** |
-| monobank-business | `rustls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | **none** |
-| monobank-business | `native-tls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
+| monobank-business | `rustls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | **none** |
+| monobank-business | `native-tls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
 | monobank-business | `axum` | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | references/installment.md, references/webhooks.md |
 | monobank-business | `actix-web` | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | references/webhooks.md |
 | monobank-business | `reqwest-0_13` | solutions/http-and-tls | solutions/http-and-tls | **none** |
-| monobank-core | `std` | **none** | **none** | **none** |
-| monobank-core | `tokio` | **none** | **none** | SKILL.md |
-| monobank-core | `rustls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | **none** |
-| monobank-core | `native-tls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
+| monobank-core | `std` | start/introduction | start/introduction | **none** |
+| monobank-core | `tokio` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
+| monobank-core | `rustls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | **none** |
+| monobank-core | `native-tls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
 | monobank-core | `axum` | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | references/installment.md, references/webhooks.md |
 | monobank-core | `actix-web` | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | references/webhooks.md |
 | monobank-core | `autoreport` | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | **none** |
 | monobank-core | `reqwest-0_13` | solutions/http-and-tls | solutions/http-and-tls | **none** |
-| monobank-core | `blocking` | **none** | **none** | **none** |
-| monobank-corporate | `std` | **none** | **none** | **none** |
-| monobank-corporate | `tokio` | **none** | **none** | SKILL.md |
-| monobank-corporate | `blocking` | **none** | **none** | **none** |
+| monobank-core | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
+| monobank-corporate | `std` | start/introduction | start/introduction | **none** |
+| monobank-corporate | `tokio` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
+| monobank-corporate | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
 | monobank-corporate | `autoreport` | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | **none** |
-| monobank-corporate | `rustls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | **none** |
-| monobank-corporate | `native-tls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
+| monobank-corporate | `rustls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | **none** |
+| monobank-corporate | `native-tls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
 | monobank-corporate | `reqwest-0_13` | solutions/http-and-tls | solutions/http-and-tls | **none** |
 | monobank-corporate | `k256-0_14` | solutions/http-and-tls | solutions/http-and-tls | **none** |
 | monobank-corporate | `axum` | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | references/installment.md, references/webhooks.md |
 | monobank-corporate | `actix-web` | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | references/webhooks.md |
-| monobank-installment | `std` | **none** | **none** | **none** |
-| monobank-installment | `tokio` | **none** | **none** | SKILL.md |
-| monobank-installment | `blocking` | **none** | **none** | **none** |
+| monobank-installment | `std` | start/introduction | start/introduction | **none** |
+| monobank-installment | `tokio` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
+| monobank-installment | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
 | monobank-installment | `autoreport` | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | **none** |
-| monobank-installment | `rustls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | **none** |
-| monobank-installment | `native-tls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
+| monobank-installment | `rustls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | **none** |
+| monobank-installment | `native-tls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
 | monobank-installment | `reqwest-0_13` | solutions/http-and-tls | solutions/http-and-tls | **none** |
 | monobank-installment | `axum` | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | references/installment.md, references/webhooks.md |
 | monobank-installment | `actix-web` | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | references/webhooks.md |
@@ -308,36 +310,39 @@ counts when it names the item as code or shows an example region that does.
 | monobank-laravel | `corporate` | guides/corporate/client-access, guides/corporate/provider, guides/corporate/signature, guides/laravel/corporate-and-openbanking, guides/laravel/monobank-laravel, start/choosing-an-api, start/introduction | guides/corporate/client-access, guides/corporate/provider, guides/corporate/signature, guides/laravel/corporate-and-openbanking, guides/laravel/monobank-laravel, start/choosing-an-api, start/introduction | references/corporate.md |
 | monobank-laravel | `openbanking` | guides/laravel/corporate-and-openbanking, guides/laravel/monobank-laravel, guides/openbanking/accounts, guides/openbanking/payment, start/choosing-an-api, start/introduction | guides/laravel/corporate-and-openbanking, guides/laravel/monobank-laravel, guides/openbanking/accounts, guides/openbanking/payment, start/choosing-an-api, start/introduction | references/openbanking.md |
 | monobank-laravel | `autoreport` | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | **none** |
-| monobank-laravel | `rustls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | **none** |
-| monobank-laravel | `native-tls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
-| monobank-openbanking | `std` | **none** | **none** | **none** |
-| monobank-openbanking | `tokio` | **none** | **none** | SKILL.md |
-| monobank-openbanking | `blocking` | **none** | **none** | **none** |
+| monobank-laravel | `rustls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | **none** |
+| monobank-laravel | `native-tls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
+| monobank-openbanking | `std` | start/introduction | start/introduction | **none** |
+| monobank-openbanking | `tokio` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
+| monobank-openbanking | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
 | monobank-openbanking | `autoreport` | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | **none** |
-| monobank-openbanking | `rustls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | **none** |
-| monobank-openbanking | `native-tls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
+| monobank-openbanking | `rustls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | **none** |
+| monobank-openbanking | `native-tls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
 | monobank-openbanking | `reqwest-0_13` | solutions/http-and-tls | solutions/http-and-tls | **none** |
-| monobank-personal | `std` | **none** | **none** | **none** |
-| monobank-personal | `tokio` | **none** | **none** | SKILL.md |
-| monobank-personal | `blocking` | **none** | **none** | **none** |
+| monobank-personal | `std` | start/introduction | start/introduction | **none** |
+| monobank-personal | `tokio` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
+| monobank-personal | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
 | monobank-personal | `autoreport` | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | **none** |
-| monobank-personal | `rustls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | **none** |
-| monobank-personal | `native-tls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
+| monobank-personal | `rustls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | **none** |
+| monobank-personal | `native-tls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
 | monobank-personal | `reqwest-0_13` | solutions/http-and-tls | solutions/http-and-tls | **none** |
 | monobank-personal | `k256-0_14` | solutions/http-and-tls | solutions/http-and-tls | **none** |
 | monobank-personal | `axum` | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | references/installment.md, references/webhooks.md |
 | monobank-personal | `actix-web` | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | guides/acquiring/testing, guides/business/webhook, guides/personal/client-info, guides/personal/webhook-relay, solutions/web-frameworks, start/introduction | references/webhooks.md |
-| monobank-types | `std` | **none** | **none** | **none** |
+| monobank-types | `std` | start/introduction | start/introduction | **none** |
 | monobank-types | `serde` | **none** | **none** | **none** |
 | monobank | `autoreport` | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | guides/business/webhook, guides/laravel/monobank-laravel, guides/personal/client-info, solutions/errors-and-retries, solutions/security | **none** |
+| monobank | `std` | start/introduction | start/introduction | **none** |
+| monobank | `tokio` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
+| monobank | `blocking` | solutions/blocking, start/introduction | solutions/blocking, start/introduction | SKILL.md |
 | monobank | `personal` | guides/laravel/monobank-laravel, guides/laravel/personal, start/choosing-an-api, start/introduction | guides/laravel/monobank-laravel, guides/laravel/personal, start/choosing-an-api, start/introduction | SKILL.md, references/personal.md |
 | monobank | `corporate` | guides/corporate/client-access, guides/corporate/provider, guides/corporate/signature, guides/laravel/corporate-and-openbanking, guides/laravel/monobank-laravel, start/choosing-an-api, start/introduction | guides/corporate/client-access, guides/corporate/provider, guides/corporate/signature, guides/laravel/corporate-and-openbanking, guides/laravel/monobank-laravel, start/choosing-an-api, start/introduction | references/corporate.md |
 | monobank | `acquiring` | guides/laravel/acquiring, guides/laravel/monobank-laravel, guides/personal/jar-payments, start/choosing-an-api, start/introduction | guides/laravel/acquiring, guides/laravel/monobank-laravel, guides/personal/jar-payments, start/choosing-an-api, start/introduction | SKILL.md, references/acquiring.md |
 | monobank | `installment` | guides/installment/order, guides/laravel/installment, guides/laravel/monobank-laravel, start/choosing-an-api, start/introduction | guides/installment/order, guides/laravel/installment, guides/laravel/monobank-laravel, start/choosing-an-api, start/introduction | references/installment.md |
 | monobank | `business` | guides/business/payments, guides/business/payslips, guides/business/salary, guides/business/statement, guides/laravel/business, guides/laravel/monobank-laravel, start/choosing-an-api, start/introduction | guides/business/payments, guides/business/payslips, guides/business/salary, guides/business/statement, guides/laravel/business, guides/laravel/monobank-laravel, start/choosing-an-api, start/introduction | references/business.md |
 | monobank | `openbanking` | guides/laravel/corporate-and-openbanking, guides/laravel/monobank-laravel, guides/openbanking/accounts, guides/openbanking/payment, start/choosing-an-api, start/introduction | guides/laravel/corporate-and-openbanking, guides/laravel/monobank-laravel, guides/openbanking/accounts, guides/openbanking/payment, start/choosing-an-api, start/introduction | references/openbanking.md |
-| monobank | `rustls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction | **none** |
-| monobank | `native-tls` | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
+| monobank | `rustls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction | **none** |
+| monobank | `native-tls` | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | guides/laravel/monobank-laravel, solutions/blocking, solutions/http-and-tls, start/introduction, start/quick-start | **none** |
 | monobank | `reqwest-0_13` | solutions/http-and-tls | solutions/http-and-tls | **none** |
 | monobank | `k256-0_14` | solutions/http-and-tls | solutions/http-and-tls | **none** |
 | monobank | `axum` | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | guides/business/webhook, guides/installment/lifecycle, guides/installment/order, guides/personal/client-info, guides/personal/webhook-relay, guides/personal/webhooks, solutions/web-frameworks, start/introduction | references/installment.md, references/webhooks.md |

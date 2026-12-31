@@ -5,7 +5,7 @@ description: "Write correct Rust code for the monobank (Ukraine) APIs with the u
 
 # monobank-rs
 
-An unofficial async Rust SDK for the monobank APIs. Not made by monobank. Docs:
+An unofficial Rust SDK for the monobank APIs. Not made by monobank. Docs:
 <https://monobank.ishawyha.dev/rust/en/> (<https://monobank.ishawyha.dev/rust/llms.txt> has every page as text).
 The API reference of each item is `cargo doc` / docs.rs. **Do not guess names: look them up.**
 
@@ -15,6 +15,13 @@ Add **one** crate, `monobank`; each API is a module behind a feature:
 cargo add monobank                        # personal (default): rates, jars, accounts, statements
 cargo add monobank --features acquiring   # also acquiring
 ```
+
+The default `tokio` feature gives the async clients and the webhook receivers. For a program
+without tokio: `cargo add monobank --no-default-features --features personal,blocking,rustls`,
+then `monobank::personal::blocking::Client` (each API module has a `blocking` one; a statement
+stream is `statement_iter`). There are no ready receivers then: check the raw bytes with
+`monobank::personal::webhook::verify` before `parse`. With the defaults off, name `tokio` or
+`blocking`: a TLS or API feature alone builds no client, only `calls`.
 
 Write `use monobank::personal::...` / `use monobank::acquiring::...`. Items every API shares are at
 the root: `monobank::{Error, Result, Money, Currency, Mcc, Secret, RetryPolicy, IntervalLimiter}`,
@@ -31,7 +38,7 @@ plus `monobank::types` and `monobank::webhook` (the parts of a webhook receiver)
 | My accounts, balances, statements (personal token) | `personal` | `Client::client_info`, `Client::statement_stream` |
 | Take card payments (merchant token) | `acquiring` | `monobank::acquiring::Client::create_invoice`, `Client::invoice_status`; no reference file here, read the module docs: `cargo doc -p monobank --features acquiring --open` |
 | Money, currencies, merchant categories | always | `monobank::{Money, Currency, Mcc}`, `monobank::types` |
-| Errors, retries, limiter, secrets | always | `monobank::{Error, RetryPolicy, IntervalLimiter, Secret}` |
+| Errors, retries, limiter, secrets | always (`IntervalLimiter`: with a client) | `monobank::{Error, RetryPolicy, IntervalLimiter, Secret}` |
 
 The other four APIs have a reference each; read it before you write code for them:
 `references/business.md` (corp-api for companies), `references/corporate.md` (providers API,

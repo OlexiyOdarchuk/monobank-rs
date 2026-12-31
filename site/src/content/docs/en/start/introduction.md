@@ -33,6 +33,9 @@ cargo add monobank --features acquiring   # the same and acquiring
 | `acquiring` | `monobank::acquiring` | Acquiring: invoices, holds, refunds, receipts, saved cards, subscriptions and more. |
 | `corporate`, `business`, `installment` | `monobank::corporate`, `monobank::business`, `monobank::installment` | The providers API, corp-api for legal entities, Покупка частинами. |
 | `openbanking` | `monobank::openbanking` | Open Banking (PSD2, mutual TLS). |
+| `tokio` (default) | | The async clients, on Tokio and reqwest, and the webhook receivers. |
+| `blocking` | `blocking` in each API module | [Blocking clients](/rust/en/solutions/blocking/) without Tokio. |
+| `std` | | Comes with either client. Without the clients and without it, the models and `calls` (requests and answers without the network) remain, for `no_std` + `alloc`. |
 | `rustls` (default), `native-tls` | | The TLS library of the HTTP client. |
 | `axum` | | A ready webhook router for axum. |
 | `actix-web` | | A ready webhook resource for actix-web 4. |
