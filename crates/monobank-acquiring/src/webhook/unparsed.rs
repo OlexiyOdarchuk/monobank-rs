@@ -321,6 +321,20 @@ mod tests {
     }
 
     #[test]
+    fn a_refund_with_a_currency_that_cannot_be_is_no_whole_invoice() {
+        let read = |ccy: &str| {
+            let refund = format!(r#"{{"status":"success","amount":4200,"ccy":{ccy}}}"#);
+            let body = paid_but("980", &format!(r#"980,"cancelList":[{refund}]"#));
+            WebhookEvent::from_verified(body.as_bytes())
+                .as_invoice()
+                .is_some()
+        };
+        assert!(read("980"));
+        assert!(!read("-5"));
+        assert!(!read("3000000000"));
+    }
+
+    #[test]
     fn what_nobody_reads_does_not_lose_the_invoice() {
         let deep = format!("{}{}", "[".repeat(1000), "]".repeat(1000));
         for value in ["1e400", r#""\ud800""#, &deep, r#"[{"a":1},{"a":1}]"#] {
