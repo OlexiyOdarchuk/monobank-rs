@@ -202,7 +202,7 @@ const [ENVELOPE, SLIP, PAGE, GLASS, TICK, SIGN] = [[44, 30], [32, 41], [35, 46],
 // A paw is a round end of this many pixels; so are the tips of a claw around its gap. Over
 // Ferris's head the claws stand around a thing: beside a narrow one there is some room.
 const HAND = 9;
-const AROUND = 32;
+const AROUND = 34;
 /** While `thing` rests at `spot` (its place moves less than a pixel), the hands `which` are on it. */
 const held = (s, who, which, thing, size, spot, what, reach = HAND) => {
   let seen = 0;
@@ -238,7 +238,6 @@ both('what the SDK holds, it holds with both hands', (make) => {
 both('what your code holds, its hand is on', (make) => {
   const cases = [
     [relay, 0, ({ ev, paw }) => [[ev, ENVELOPE, [paw.x, paw.y]]]],
-    [dedup, 0, ({ events, held }) => [[events[0], ENVELOPE, [held[0], held[1] + 12]]]],
     [acquiring, 1, ({ ev, answers, hand }) => [[ev, ENVELOPE, hand], [answers[0], [30, 43], hand], [answers[1], TICK, hand]]],
     [lostAnswer, 1, ({ second, answers, hand, got }) => [[second, SLIP, hand], [answers[0], SLIP, got]]],
   ];

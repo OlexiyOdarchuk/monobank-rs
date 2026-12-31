@@ -1,5 +1,5 @@
-// The test mode (guides/acquiring/testing, "What Mode::Test does"). Ferris is a client
-// built with Mode::Test: the flask on the post says so. The gopher asks for three things:
+// The test mode (guides/acquiring/testing, "What Mode::Test does"). the SDK is a client
+// built with Mode::Test: the flask on the post says so. Your code asks for three things:
 //   an invoice: passed on to the bank as it is, and the answer comes back;
 //   a split between two receivers: refused before anything is sent. The board says why: a
 //     split may switch the token's split mode on for good (a switch that is on, and a lock).
@@ -28,7 +28,7 @@ export default function testMode(cast = CASTS.rust) {
   const s = new Scene({ name: 'test-mode', viewBox: [0, 0, 1112, 510], duration: 19.5 });
   s.add(floor(8, 1104, FLOOR));
 
-  // Two boards with the reasons, on strings over Ferris; the post with the flask beside him.
+  // Two boards with the reasons, on strings over the SDK; the post with the flask beside him.
   const reasons = [
     [422, split(), locked()],
     [666, receipt(), none()],

@@ -44,8 +44,7 @@ let scenes = 0;
 const made = new Set();
 for (const file of names) {
   const mod = await import(pathToFileURL(join(here, 'scenes', file)).href);
-  // A scene without roles is one file for both sets; the Rust one has it.
-  if (cast !== 'rust' && mod.ROLES === false) continue;
+  // The hero has no roles: it is the same picture in every set.
   const scene = mod.default(CASTS[cast]);
   scenes++;
   for (const theme of Object.keys(THEMES)) {

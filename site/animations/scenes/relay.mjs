@@ -1,14 +1,14 @@
 // The relay (guides/personal/webhook-relay). The bank sends one event, once. In the order
 // of `Receiver::handle`:
-//   Ferris checks its signature;
+//   the SDK checks its signature;
 //   he queues a copy for every target whose filter lets the event through: the trays are
 //     the queues. The first target has no filter; the second wants circles, and this event
 //     is a triangle, so nothing is queued for it (a neutral sign, its tray stays empty);
 //     the filter of the third lets it through;
-//   the gopher, your own handler, gets the event;
+//   your own handler gets the event;
 //   the bank has its answer when the handler is done. It does not wait for the targets.
 // Every target has a task of its own that starts as soon as something is queued for it, beside
-// the handler: the first copy arrives while the gopher still works. The third program is
+// the handler: the first copy arrives while your code still works. The third program is
 // down: the bank has its answer long before that copy is taken, 60 s later (one turn of
 // the clock).
 // The still is the outcome.

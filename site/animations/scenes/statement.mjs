@@ -5,7 +5,7 @@
 // one turn, a minute, then the frame moves on, and the next call is made.
 // The third window is busy: its page comes back full to the brim, so there may be more.
 // Only the newest rows of it are there; the frame closes in on the rest and asks again.
-// The gopher asks once, for the whole period; the calls are Ferris's, and the gopher gets
+// Your code asks once, for the whole period; the calls are the SDK's, and your code gets
 // one pile. The still is the outcome:
 // the whole band read, five calls for four windows.
 import { CASTS, COLOR, READY, Scene, at, bare, dial, floor, hand, ln, slip } from '../lib.mjs';
@@ -69,7 +69,7 @@ export default function statement(cast = CASTS.rust) {
   s.add(at(PILE, FLOOR, `<path d="M-58-6H58" ${bare({ 'stroke-width': 10 })}/>`));
   const pile = CALLS.map((_, i) => ({ x: PILE + [-7, 6, -3, 8, -2][i], y: FLOOR - 58 - i * 17, r: [-4, 3, -2, 4, -1][i] }));
   const pages = CALLS.map(({ rows }, i) => s.part(pile[i], page(rows)));
-  // What the gopher asks for: a period of the chart.
+  // What your code asks for: a period of the chart.
   const wish = s.part({ x: you.pawL[0] - 10, y: you.pawL[1] - 10, o: 0 }, slip(`<path d="M-20 26H20M-12 16V2M0 16V-8M12 16V6" ${bare({ 'stroke-width': 4 })}/>`));
   s.add(...pages, wish, sdk.front, you.front, bk.back, bk.front);
 
@@ -80,7 +80,7 @@ export default function statement(cast = CASTS.rust) {
   to.set(0.45, { x: x1 });
   const hold = sdk.hold(14);
 
-  // ---- One request of the gopher's, over Ferris to the bank.
+  // ---- One request of your code's, over the SDK to the bank.
   let t = READY;
   const [px, py] = [you.pawL[0] - 10, you.pawL[1] - 10];
   you.look.to(t - 0.3, t, { x: -8, y: 2 });

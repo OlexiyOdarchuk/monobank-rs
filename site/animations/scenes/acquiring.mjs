@@ -1,11 +1,11 @@
-// Acquiring from the invoice to the refund (guides/acquiring/accept-payment). The gopher
-// is the shop's code, Ferris the SDK, the phone the buyer's. Every call and every answer
-// goes over Ferris; the buyer has nothing to do with him. In order:
+// Acquiring from the invoice to the refund (guides/acquiring/accept-payment). Your code
+// is the shop's code, the SDK stands between it and the bank, the phone the buyer's. Every call and every answer
+// goes over the SDK; the buyer has nothing to do with him. In order:
 //   1 the invoice goes to the bank                         create_invoice
 //   2 the address of the payment page comes back to the
 //     gopher, and he sends the buyer there                 page_url
 //   3 the buyer pays by card, the money is at the bank
-//   4 the bank's event: Ferris checks its seal, the gopher
+//   4 the bank's event: the SDK checks its seal, your code
 //     gets it, and then the bank has its answer            webhook
 //   5 the status, asked at any time                        invoice_status
 //   6 the refund, only if one is needed: the money goes
@@ -88,7 +88,7 @@ export default function acquiring(cast = CASTS.rust) {
   step(0, READY - 0.2);
   let t = way.call(inv, READY, 32); // 4.35
 
-  // ---- 2: the address of its page comes back, and the gopher sends the buyer there.
+  // ---- 2: the address of its page comes back, and your code sends the buyer there.
   step(1, t + 0.1);
   t = way.answer(0, pg, t + 0.1, 30);
   t += 0.55;
@@ -110,7 +110,7 @@ export default function acquiring(cast = CASTS.rust) {
   money.set(t, { s: 0.6 }).to(t + 0.02, t + 0.25, { o: 1, s: 1, y: PHONE[1] - 150 }, 'out').toss(t + 0.25, t + 0.85, { x: BANK, y: 236 }, 60).to(t + 0.85, t + 1.0, { y: 340 }, 'in').set(t + 1.01, { o: 0 });
   bk.land(t + 0.93);
 
-  // ---- 4: the bank tells the shop: first the seal, then the gopher, then the answer.
+  // ---- 4: the bank tells the shop: first the seal, then your code, then the answer.
   step(3, t + 1.6);
   t = way.arrive(1, ev, t + 1.6);
   sdk.look.to(t - 0.5, t - 0.2, sdk.held(14));

@@ -1,9 +1,9 @@
 // Redeliveries of the personal API (guides/personal/webhooks). The bank waits 5 s for the
 // answer; without one it sends the event again after 60 s and once more 600 s after that.
 // Here the first two answers are lost, so the same event comes three times. Every time
-// Ferris checks the signature first and then looks the event up in his book:
-//   not there: he writes it down faintly (a claim), and the gopher, your code, gets it; the
-//     line is solid only when the gopher is done, for a failure would take it out again;
+// the SDK checks the signature first and then looks the event up in his book:
+//   not there: he writes it down faintly (a claim), and your code gets it; the
+//     line is solid only when your code is done, for a failure would take it out again;
 //   there: it goes into the basket, and only the answer is sent.
 // The line below is the bank's time, to scale: 0, 60 and 660 s; one turn of the clock is a
 // minute. The still is the outcome: three deliveries, one line in the book, one event
@@ -107,7 +107,7 @@ export default function dedup(cast = CASTS.rust) {
     loss.strike(t + 0.45);
   };
 
-  // ---- 0 s: new. A line in the book, and the gopher gets it.
+  // ---- 0 s: new. A line in the book, and your code gets it.
   let t = deliver(0, READY);
   // Only a claim so far.
   line.set(t - 0.01, { o: 0.4 }).to(t, t + 0.45, { sx: 1 });
@@ -146,6 +146,6 @@ export default function dedup(cast = CASTS.rust) {
   }
   sdk.blink(t - 0.3);
   you.look.to(t - 0.3, t, { x: 0, y: 0 });
-  s.cast = { you, sdk, held, line, handled, answered, loss, events };
+  s.cast = { you, sdk, line, handled, answered, loss, events };
   return s;
 }

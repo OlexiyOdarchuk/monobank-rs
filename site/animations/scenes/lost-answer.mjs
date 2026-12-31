@@ -1,8 +1,8 @@
 // A payment whose answer is lost (solutions/errors-and-retries, "Payments and calls that
 // must not be repeated"). In order:
-//   the gopher, your code, orders a payment; the bank pays, the coin is in the payee's box;
-//   its answer breaks off on the way: Ferris can only say "not known", a gold "?";
-//   the gopher takes the same order again and sees what it could do: the payee paid twice;
+//   your code orders a payment; the bank pays, the coin is in the payee's box;
+//   its answer breaks off on the way: the SDK can only say "not known", a gold "?";
+//   your code takes the same order again and sees what it could do: the payee paid twice;
 //   he puts the order down himself (the SDK does not stop a second call) and asks first;
 //   the first payment was made, so the order is not needed.
 // How he asks depends on the API, and in some he cannot (the caption says which): the
@@ -57,7 +57,7 @@ export default function lostAnswer(cast = CASTS.rust) {
   s.clear([paid, told, second]);
   s.clear([good, spare], { o: 0, s: 0.4 });
 
-  // ---- The order goes over Ferris to the bank.
+  // ---- The order goes over the SDK to the bank.
   you.look.to(READY - 0.2, READY, { x: 8, y: -4 });
   let t = way.call(first, READY, 32); // 4.35
 
@@ -73,7 +73,7 @@ export default function lostAnswer(cast = CASTS.rust) {
   loss.strike(t);
   sdk.look.to(t - 0.4, t - 0.1, { x: 24, y: -10 });
 
-  // ---- Ferris does not know, and says so to the gopher.
+  // ---- the SDK does not know, and says so to your code.
   t += 1.5;
   sdk.look.to(t - 0.2, t, sdk.held(10));
   sdk.raise(t - 0.1, t + 0.25, 32);
@@ -93,7 +93,7 @@ export default function lostAnswer(cast = CASTS.rust) {
   you.armR.to(t + 1.6, t + 2.0, { r: 34 }).to(t + 2.2, t + 2.5, { r: 0 });
   second.to(t + 1.6, t + 2.05, down, 'in').to(t + 2.05, t + 2.12, { sy: 0.92 }, 'out').to(t + 2.12, t + 2.35, { sy: 1 }, 'back');
 
-  // ---- He asks what became of the first one, over Ferris as everything.
+  // ---- He asks what became of the first one, over the SDK as everything.
   t += 3.3;
   you.look.to(t - 0.3, t, { x: 8, y: -4 });
   sdk.look.to(t, t + 0.3, sdk.held(8));

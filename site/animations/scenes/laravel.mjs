@@ -2,10 +2,10 @@
 // `#[listener(queued)]`. The app is a house with one door in its wall:
 //   a letter from somebody else, without the secret segment of the path (the key), comes to
 //     another address, the roof: no door there, 404;
-//   the bank's event carries the key, so it gets in; Ferris, the route, checks the seal;
+//   the bank's event carries the key, so it gets in; the SDK, the route, checks the seal;
 //   he puts the event on the queue, and the bank has its answer at once;
 //   later a worker takes the job, and the listener (the gears) runs.
-// Ferris is the package. No gopher: your code is the listener in the machine, and a Rust one. The still is the outcome.
+// The SDK is the package. Nobody plays your code: it is the listener in the machine. The still is the outcome.
 import { CASTS, READY, Scene, at, bare, dial, envelope, floor, hand, ln, no, ok, solid } from '../lib.mjs';
 
 const FLOOR = 440;
