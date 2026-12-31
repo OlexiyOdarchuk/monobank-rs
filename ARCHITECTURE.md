@@ -912,6 +912,16 @@ unchanged against the actix-web resource on a real server (business: in process,
 axum tests). Each receiver keeps a private `deliver` the two share, so only the reading of
 the request differs between them.
 
+**Headers before the body.** The ready routes, and the Laravel ones, check the signature
+header first and then read the body: one that is missing, or that cannot be a signature
+(`X-Sign` that is not base64 of a possible length, `signature` that is not base64 of 32
+bytes), is 401 at once, reported like any refusal, whatever the body is (so not 408 or 413).
+Each receiver has a hidden `__check_head` for it, from the same function `handle` uses.
+The empty POST of the personal API's address test has no signature and stays 200: without
+one, `Content-Length: 0` is that test, another length is 401, and with no length (chunked,
+or none given) the body is read up to its first byte, for 1 s at most. corp-api's receiver
+checks its headers and token there (its bullet under "Per-API notes").
+
 A request refused while its body is read (too large, broken off, too slow) is not verified,
 so nothing of it goes anywhere: the answer, the log and `on_rejected` hold the SDK's fixed
 texts only, never those of axum's or actix-web's error, which quote the error of the
@@ -1007,7 +1017,7 @@ the report: nothing kept of a forged body, and of a signed one the answer it got
 **Keys (#456).** `Deliveries` puts the API's name before the key of every event, so receivers
 of several APIs can share one store: `personal|`, `corporate|`, `acquiring|`, `business|`,
 `installment|`. `DedupKey::dedup_key` itself is without it, and so are the free `claim` and
-`handle_with`. The relay's record keeps its own keys (`relay|`, `relay-body|`), and
+`handle_with`. The relay's record keeps its own keys (`relay|`, `relay-body|`, `relay-hops|`), and
 go-monobank-sdk's keys have no such prefix, so the two SDKs do not share a store. The first
 deliveries after an update that brings the prefix are new to a store that has the old keys.
 
@@ -1812,7 +1822,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   once queued, so a redelivery after a failed handler (`handle`, or `receive` +
   `release`) is processed but not relayed again. While the record is claimed and not
   confirmed, the delivery is 503: the one that claimed it may have been cut off before it
-  queued anything (the store set the key, and answered past its 2 s). With targets or a relay source, an
+  queued anything (the store set the key, and answered past its 2 s). An event that is not
+  passed on because of its hop count (`X-Mono-Relay-Hops`) is kept in
+  the same record under `relay-hops|` and the receiver's dedup key (a prefix nothing else
+  reads, so the entry never stands for an event passed on or handled), before the receiver
+  confirms it, and logged at `warn` once. A duplicate of it with fewer hops than the limit
+  runs the relay step alone, not the handler; the `relay|` key then keeps it from a second
+  time, so a real loop still ends. A store failure there is 503. After a restart this needs
+  both the deduper and the record persistent; with both in memory the event is new again.
+  With targets or a relay source, an
   event whose `statementItem.time` is older than `max_event_age` (24 h) is answered
   200 and neither processed nor relayed (`receive` gives `Delivery::Stale` with the
   event; a type the SDK does not know yet is checked by `data.statementItem.time` or
@@ -2246,8 +2264,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   ready routes answer a refusal with the spec's `{"error":"…"}`, a fixed text for each
   variant (`webhook::refusal`). `X-Bank-Signature-Version`
   missing or not made of letters, digits, `.`, `_`, `-` is 401; any version but `1` is
-  503 (`UnsupportedVersion`, logged at `error`), checked after the token and before
-  the other headers. Several signing secrets (`ReceiverBuilder::add_signing_secret`)
+  503 (`UnsupportedVersion`, logged at `error`), told only to a delivery with a known
+  token, and then nothing is said of the other headers. The presence and form of all the
+  headers are checked before `active_tokens` is asked, so a malformed one is 401 even while
+  the lookup fails. Several signing secrets (`ReceiverBuilder::add_signing_secret`)
   are all tried, for rotation while `save_webhook` replaces the secret. `Content-Type`
   refuses nothing (a `debug` line). In `into_router`, a body that does not arrive
   whole is 408 (`IncompleteBody`), not axum's 400. Every failure of `handle`,

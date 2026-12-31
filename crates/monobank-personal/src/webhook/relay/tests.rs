@@ -359,7 +359,7 @@ async fn an_event_not_relayed_for_its_hops_is_logged_once() {
     let script = Script::new(Outcome::Delivered);
     let credit = Filter::default().direction(Direction::Credit);
     let relay = relay(vec![target("https://t.example/a", credit)], &script);
-    let lines = super::deliver::tests::Lines::default();
+    let lines = deliver::tests::Lines::default();
     let _logs = tracing::subscriber::set_default(lines.clone());
     for (amount, warnings) in [(500, 1), (-500, 0)] {
         let body = body_with("acc-secret", "tx-secret", amount, 980, 5411, false);
@@ -1702,7 +1702,7 @@ async fn a_shutdown_while_the_apps_choice_works_refuses_the_event_and_records_no
     // The record is free: the redelivery is new to the next instance.
     let key = format!("relay|{}", event("tx1").dedup_key().unwrap());
     let claim = record.claim(&key, LEASE).await.unwrap();
-    assert!(matches!(claim, monobank_core::webhook::Claim::Claimed(_)));
+    assert!(matches!(claim, Claim::Claimed(_)));
 }
 
 #[test]
@@ -1879,7 +1879,7 @@ impl Deduper for SlowRecord {
         &'a self,
         key: &'a str,
         lease: Duration,
-    ) -> monobank_core::BoxFuture<'a, Result<monobank_core::webhook::Claim>> {
+    ) -> monobank_core::BoxFuture<'a, Result<Claim>> {
         Box::pin(async move {
             tokio::time::sleep(self.1).await;
             self.0.claim(key, lease).await
@@ -1893,7 +1893,7 @@ impl Deduper for SlowRecord {
     fn release<'a>(
         &'a self,
         key: &'a str,
-        token: &'a monobank_core::webhook::ClaimToken,
+        token: &'a ClaimToken,
     ) -> monobank_core::BoxFuture<'a, Result<()>> {
         self.0.release(key, token)
     }
@@ -1936,10 +1936,7 @@ async fn a_hung_record_does_not_hold_shutdown_past_its_timeout() {
     assert!(matches!(err, WebhookError::ShuttingDown), "{err:?}");
     assert_eq!(script.attempts(), 0);
     let again = record.0.claim("relay|acc|tx1", LEASE).await.unwrap();
-    assert!(
-        matches!(again, monobank_core::webhook::Claim::Claimed(_)),
-        "{again:?}"
-    );
+    assert!(matches!(again, Claim::Claimed(_)), "{again:?}");
 }
 
 /// The plan's filter table, read straight from the filter's JSON, for comparison
@@ -2087,10 +2084,10 @@ impl Deduper for LateRecord {
         &'a self,
         key: &'a str,
         lease: Duration,
-    ) -> monobank_core::BoxFuture<'a, Result<monobank_core::webhook::Claim>> {
+    ) -> monobank_core::BoxFuture<'a, Result<Claim>> {
         Box::pin(async move {
             let claim = self.0.claim(key, lease).await?;
-            if matches!(claim, monobank_core::webhook::Claim::Claimed(_)) {
+            if matches!(claim, Claim::Claimed(_)) {
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
             Ok(claim)
@@ -2104,7 +2101,7 @@ impl Deduper for LateRecord {
     fn release<'a>(
         &'a self,
         key: &'a str,
-        token: &'a monobank_core::webhook::ClaimToken,
+        token: &'a ClaimToken,
     ) -> monobank_core::BoxFuture<'a, Result<()>> {
         self.0.release(key, token)
     }

@@ -1700,11 +1700,26 @@ async fn a_state_file_error_names_the_field_and_not_its_value() {
     for (content, named) in [
         (r#"{"keys":[]}"#.to_owned(), "\"version\" is missing"),
         (r#"{"version":1}"#.to_owned(), "\"keys\" is missing"),
-        (r#"{"version":"s3cret-value","keys":[]}"#.to_owned(), "\"version\" cannot be read"),
-        (r#"{"version":1,"keys":"s3cret-value"}"#.to_owned(), "\"keys\" cannot be read"),
-        (r#"{"version":1,"keys":["s3cret-value"]}"#.to_owned(), "key 0"),
-        (r#"{"version":1,"keys":[],"s3cret-value":1}"#.to_owned(), "does not know"),
-        (good.to_string().replace("\"name\"", "\"s3cret-value\""), "key 0"),
+        (
+            r#"{"version":"s3cret-value","keys":[]}"#.to_owned(),
+            "\"version\" cannot be read",
+        ),
+        (
+            r#"{"version":1,"keys":"s3cret-value"}"#.to_owned(),
+            "\"keys\" cannot be read",
+        ),
+        (
+            r#"{"version":1,"keys":["s3cret-value"]}"#.to_owned(),
+            "key 0",
+        ),
+        (
+            r#"{"version":1,"keys":[],"s3cret-value":1}"#.to_owned(),
+            "does not know",
+        ),
+        (
+            good.to_string().replace("\"name\"", "\"s3cret-value\""),
+            "key 0",
+        ),
         (r#"{"version":1,"version":1,"keys":[]}"#.to_owned(), "twice"),
         (r#"["s3cret-value"]"#.to_owned(), "not a JSON object"),
         ("s3cret-value".to_owned(), "not JSON"),
@@ -4865,7 +4880,7 @@ async fn a_pull_gets_an_event_that_comes_again_with_fewer_hops() {
     let relay = relay_with(api);
     let start = pull(&relay, &key, "").await;
     assert_eq!(start.status, 204);
-    let body = statement("acc", "tx1", 100);
+    let body = statement("jar", "tx1", 100);
     let event = crate::webhook::parse(body.as_bytes()).unwrap();
     let lease = Duration::from_secs(30);
     let mut far = signed();
@@ -4883,7 +4898,10 @@ async fn a_pull_gets_an_event_that_comes_again_with_fewer_hops() {
     }
     let got = pull(&relay, &key, "").await;
     assert_eq!((got.status, got.body), (200, body.into_bytes()));
-    let after = format!("after={}", got.headers["x-mono-relay-cursor"].to_str().unwrap());
+    let after = format!(
+        "after={}",
+        got.headers["x-mono-relay-cursor"].to_str().unwrap()
+    );
     assert_eq!(pull(&relay, &key, &after).await.status, 204, "once");
 }
 

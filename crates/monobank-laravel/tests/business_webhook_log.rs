@@ -36,7 +36,12 @@ fn signed() -> Vec<(&'static str, String)> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let (event, delivery, kind) = ("event-1", "delivery-1", "payment.incoming");
+    // The ids are UUIDs: the tokens are asked for only once the headers are well formed.
+    let (event, delivery, kind) = (
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "payment.incoming",
+    );
     let mut mac = Hmac::<Sha256>::new_from_slice(SIGNING_SECRET.as_bytes()).unwrap();
     mac.update(format!("{time}.{event}.{delivery}.{kind}.").as_bytes());
     mac.update(BODY.as_bytes());

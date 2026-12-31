@@ -192,7 +192,9 @@ lease.
 - **The order's state together with its effects**, in one transaction. Events may come out
   of order: for acquiring keep the state with the later `modifiedDate`.
 - **Your own link to the order.** Before handing over goods, match acquiring's
-  `invoiceId`, amount, currency and `reference` to an invoice your program created. An
+  `invoiceId` to the one your own `create_invoice` returned, then the amount and the
+  currency; a matching `reference` alone is never enough. The signature shows that the bank
+  sent the event, not that it is about your shop. An
   installment callback is a hint: hand over goods on what `confirm_order` or
   `order_state` answers.
 - Not every event comes: the corporate spec says delivery is not guaranteed, and

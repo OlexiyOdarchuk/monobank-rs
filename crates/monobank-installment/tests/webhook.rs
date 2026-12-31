@@ -1159,7 +1159,7 @@ mod router {
     /// The signature header is checked before the body: a request without one, or with one
     /// that cannot be a signature, is 401 though its body never comes.
     async fn a_request_without_a_signature_is_401_before_its_body(framework: Framework) {
-        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rejected = Arc::new(Mutex::new(Vec::new()));
         let hook = Arc::clone(&rejected);
         let runs = Arc::new(AtomicUsize::new(0));
         let handler_runs = Arc::clone(&runs);
@@ -1179,7 +1179,12 @@ mod router {
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
         let url = serve(framework, router).await;
-        let signs = ["", "Signature: \r\n", "Signature: not base64!\r\n", "Signature: AAAA\r\n"];
+        let signs = [
+            "",
+            "Signature: \r\n",
+            "Signature: not base64!\r\n",
+            "Signature: AAAA\r\n",
+        ];
         let bodies: [(&str, &[u8]); 4] = [
             ("Content-Length: 100", b""),
             ("Content-Length: 100", b"{"),

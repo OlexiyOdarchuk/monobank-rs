@@ -406,8 +406,13 @@ impl Claimed {
 /// (personal), so a store that hangs must not take all of it.
 const STORE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// `call`'s result, or [`Error::Deduper`] after [`STORE_TIMEOUT`].
-async fn in_store_time<T>(
+/// `call`'s result, or [`Error::Deduper`] after 2 s, what a deduper's store has for one
+/// answer. Hidden: for the receivers of the API crates.
+///
+/// # Errors
+/// The call's own, or [`Error::Deduper`] when the time is over.
+#[doc(hidden)]
+pub async fn in_store_time<T>(
     call: impl Future<Output = crate::error::Result<T>>,
 ) -> crate::error::Result<T> {
     tokio::time::timeout(STORE_TIMEOUT, call)

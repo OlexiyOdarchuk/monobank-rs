@@ -2502,7 +2502,12 @@ mod router {
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
         let url = serve(framework, router).await;
-        let signs = ["", "X-Sign: \r\n", "X-Sign: not base64!\r\n", "X-Sign: AAAA\r\n"];
+        let signs = [
+            "",
+            "X-Sign: \r\n",
+            "X-Sign: not base64!\r\n",
+            "X-Sign: AAAA\r\n",
+        ];
         let bodies: [(&str, &[u8]); 4] = [
             ("Content-Length: 100", b""),
             ("Content-Length: 100", b"{"),

@@ -555,8 +555,10 @@ async fn duplicates_and_unsigned_events_leave_no_trace_in_the_record() {
         "x-sign",
         HeaderValue::from_str(&STANDARD.encode(foreign.to_bytes())).unwrap(),
     );
+    // The bank's signature, but of another event.
+    let wrong = signed(&self::body("tx9", -100));
     let refuse_all = async || {
-        for headers in [&unsigned, &malformed, &another] {
+        for headers in [&unsigned, &malformed, &wrong, &another] {
             for hops in ["0", "4"] {
                 let headers = after_hops(headers, hops);
                 let error = relay.handle(&headers, body.as_bytes(), ok).await;
@@ -583,6 +585,42 @@ async fn duplicates_and_unsigned_events_leave_no_trace_in_the_record() {
     let recorded = record.len();
     relay.handle(&direct, other.as_bytes(), ok).await.unwrap();
     assert_eq!(record.len(), recorded);
+}
+
+/// One store for the deduper and the record, also with a version from before
+/// `relay-hops|`: what is kept of an event that was not passed on is under a key of its
+/// own, so nobody takes the event for one that was passed on or handled.
+#[tokio::test]
+async fn an_event_not_passed_on_is_never_kept_as_passed_on_or_handled() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let shared = store();
+    let relay = relay_over(&bank, &target, &shared, &shared);
+    let body = body("tx1", -100);
+    let direct = signed(&body);
+    // The handler fails, so the receiver keeps nothing: what stays is the relay's.
+    let failed = relay
+        .handle(&after_hops(&direct, "4"), body.as_bytes(), |_| async {
+            Err::<(), _>("down")
+        })
+        .await;
+    assert_eq!(failed.unwrap_err().status(), 500);
+    assert_eq!(shared.len(), 1);
+    let lease = Duration::from_secs(30);
+    let kept = format!("relay-hops|{ACCOUNT}|tx1");
+    assert_eq!(shared.claim(&kept, lease).await.unwrap(), Claim::Done);
+    // The keys of an event passed on and of one handled, in this version and before it.
+    for prefix in ["relay|", "personal|", ""] {
+        let key = format!("{prefix}{ACCOUNT}|tx1");
+        let Claim::Claimed(token) = shared.claim(&key, lease).await.unwrap() else {
+            panic!("{key} is taken");
+        };
+        shared.release(&key, &token).await.unwrap();
+    }
+    let runs = AtomicUsize::new(0);
+    handled(&relay, &direct, &body, &runs).await;
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(settled(&relay).await.delivered, 1);
 }
 
 /// A record whose store is down.

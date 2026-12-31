@@ -175,7 +175,17 @@
 //! - `X-Mono-Relay-Hops` counts the relays an event went through: absent is 0, and a
 //!   relay sends the value it got plus 1. A malformed value, or one of
 //!   [`MAX_HOPS`] (4) or more, means the event is processed here and not relayed, so
-//!   relays pointed at each other cannot loop.
+//!   relays pointed at each other cannot loop. A `warn` event says so, once for each event.
+//! - An event that was not passed on because of its hop count is passed on when it comes
+//!   again with a lower one, once; your handler does not run for it again. The relay
+//!   remembers such events in its record, with `relay-hops|` before the receiver's dedup
+//!   key, for as long as the record keeps its confirmed keys. Give the record the same
+//!   kind of store as the [`deduper`](super::ReceiverBuilder::deduper): over stores that
+//!   outlive the process, or that several instances share, it does not matter which
+//!   process got the first delivery. With both in memory, a restart forgets the event
+//!   whole, and the second delivery is a new event (your handler runs again). With a
+//!   persistent deduper and a record in memory, the second delivery after a restart is
+//!   only a duplicate, and the event is not passed on.
 //!
 //! # HTTP API
 //!
@@ -319,7 +329,9 @@
 //!   lets through. Every drop, and every removed mailbox that still held events, is
 //!   logged as a `warn` with the key id and the count.
 //! - One pull per key at a time (`409 PULL_IN_PROGRESS`); a pull whose client goes
-//!   away frees its place. While the revocation of its key is being saved, a waiting
+//!   away frees its place when the server drops its request: `axum` does within half a
+//!   second, `actix-web` does not, so there the place is taken until the pull's `wait` is
+//!   over (at most 25 s). While the revocation of its key is being saved, a waiting
 //!   pull goes on waiting and gets no event (a new pull is refused at once): it answers
 //!   `403` once the revocation is saved, and goes on as before if the save fails. It
 //!   answers `403` at the end of its wait when the key expired meanwhile, and `503`
@@ -378,7 +390,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderValue};
-use monobank_core::webhook::{DedupKey, Deduper, Delivery, Pending, WebhookError, claim};
+use monobank_core::webhook::{
+    Claim, ClaimToken, DedupKey, Deduper, Delivery, Pending, WebhookError, claim, in_store_time,
+};
 use monobank_core::{
     Error, InvalidRequest, Result, Secret, ensure_explicit_host, ensure_secure_url,
     ensure_url_as_written,
@@ -1259,13 +1273,6 @@ impl Relay {
         if !self.has_targets() {
             return Ok(());
         }
-        let Some(hops) = incoming_hops(headers).filter(|&hops| hops < MAX_HOPS) else {
-            tracing::debug!(
-                "monobank relay: an event at the hop limit, or with a malformed hop count, \
-                 was processed but not relayed"
-            );
-            return Ok(());
-        };
         let raw = RawEvent::from_body(body);
         let refused = self.refused_in_code(event);
         // An event nobody wants costs no account check and no record. Who gets it is
@@ -1276,6 +1283,9 @@ impl Relay {
         if !wanted {
             return Ok(());
         }
+        let Some(hops) = hops_below_the_limit(headers) else {
+            return self.note_skipped(body, event, lease).await;
+        };
         // The receiver checked the signature, so `X-Sign` is there.
         let Some(x_sign) = headers.get("x-sign").cloned() else {
             return Ok(());
@@ -1364,16 +1374,92 @@ impl Relay {
         Ok(())
     }
 
-    #[allow(dead_code, clippy::unused_async)]
+    /// Whether a delivery with these headers may be passed on after all when its event is
+    /// a duplicate: see [`relay_skipped`](Self::relay_skipped).
+    pub(crate) fn may_relay_skipped(&self, headers: &HeaderMap) -> bool {
+        self.has_targets() && hops_below_the_limit(headers).is_some()
+    }
+
+    /// [`relay`](Self::relay) for a duplicate: an event that was not passed on because of
+    /// its hop count is passed on when it comes again with a lower one. The record of
+    /// relayed events holds for this too: once it is passed on, it is not again.
     pub(crate) async fn relay_skipped(
         &self,
-        _: &HeaderMap,
-        _: &[u8],
-        _: &WebhookEvent,
-        _: Duration,
-        _: Instant,
+        headers: &HeaderMap,
+        body: &[u8],
+        event: &WebhookEvent,
+        lease: Duration,
+        arrived: Instant,
     ) -> std::result::Result<(), WebhookError> {
-        Ok(())
+        if !self.may_relay_skipped(headers) || !self.was_skipped(event, lease).await? {
+            return Ok(());
+        }
+        self.relay(headers, body, Some(event), lease, arrived).await
+    }
+
+    /// Keeps in the relay's record that the event was not passed on because of its hop
+    /// count, and warns, once for each event. The store has to keep it before the receiver
+    /// confirms the event, so its failure is the delivery's.
+    async fn note_skipped(
+        &self,
+        body: &[u8],
+        event: Option<&WebhookEvent>,
+        lease: Duration,
+    ) -> std::result::Result<(), WebhookError> {
+        let key = match event {
+            Some(event) => skipped_key(event),
+            None => Relayed::Unparsed(body)
+                .dedup_key()
+                .map(|key| format!("{SKIPPED_PREFIX}{key}")),
+        };
+        let found = match &key {
+            Some(key) => in_store_time(self.record.claim(key, lease))
+                .await
+                .map_err(WebhookError::Deduper)?,
+            // An event without an id is always new, and there is nothing to keep.
+            None => Claim::Claimed(ClaimToken::new("")),
+        };
+        if matches!(found, Claim::Claimed(_)) {
+            tracing::warn!(
+                "monobank relay: an event at the hop limit, or with a malformed hop count, is \
+                 not passed on; it will be if it comes again with fewer hops"
+            );
+        }
+        match &key {
+            // Also when another delivery is at it: that one may only be looking.
+            Some(key) if found != Claim::Done => in_store_time(self.record.confirm(key))
+                .await
+                .map_err(WebhookError::Deduper),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether [`note_skipped`](Self::note_skipped) kept the event. The store can only be
+    /// asked with a claim, which is freed again.
+    async fn was_skipped(
+        &self,
+        event: &WebhookEvent,
+        lease: Duration,
+    ) -> std::result::Result<bool, WebhookError> {
+        let Some(key) = skipped_key(event) else {
+            return Ok(false);
+        };
+        let found = in_store_time(self.record.claim(&key, lease))
+            .await
+            .map_err(WebhookError::Deduper)?;
+        match found {
+            Claim::Done => Ok(true),
+            Claim::Claimed(token) => {
+                if let Err(error) = in_store_time(self.record.release(&key, &token)).await {
+                    // Harmless: the claim runs out with its lease.
+                    tracing::debug!(%error, "monobank relay: a look into the record was not freed");
+                }
+                Ok(false)
+            }
+            // Another duplicate is looking: what was kept would be `Done`, since it is
+            // kept before the event is confirmed and so before it has duplicates.
+            _ => Ok(false),
+        }
     }
 
     /// Queues `forward` for `target`; whether it did.
@@ -1446,6 +1532,24 @@ impl DedupKey for Relayed<'_> {
             ))),
         }
     }
+}
+
+/// Before the receiver's dedup key of an event that was not passed on because of its hop
+/// count, in the relay's record.
+/// Not the prefix of any other key, of this version or an earlier one (`relay|`,
+/// `relay-body|`, the receivers' own): in a shared store the entry must never stand for an
+/// event that was passed on or handled.
+const SKIPPED_PREFIX: &str = "relay-hops|";
+
+/// The key [`Relay::note_skipped`] keeps: the one the receiver tells duplicates by.
+fn skipped_key(event: &WebhookEvent) -> Option<String> {
+    let key = event.dedup_key().filter(|key| !key.is_empty())?;
+    Some(format!("{SKIPPED_PREFIX}{key}"))
+}
+
+/// The hops of a delivery that may be passed on.
+fn hops_below_the_limit(headers: &HeaderMap) -> Option<u32> {
+    incoming_hops(headers).filter(|&hops| hops < MAX_HOPS)
 }
 
 /// The most digits of a hop count: a number any implementation reads into 32 bits.

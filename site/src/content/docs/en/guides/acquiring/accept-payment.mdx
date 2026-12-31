@@ -64,8 +64,9 @@ At each change of status the bank POSTs the invoice, signed, to `webHookUrl`.
 - Your code gets a `WebhookEvent`: `Invoice` with the invoice, or `Unparsed` for a signed
   body the SDK cannot read, such as one without its amount. That one is never a payment:
   store `body()`, send its `report()` and ask for the invoice's status.
-- Match the invoice to one you created: id, amount, currency and `reference`. The
-  signature says the bank sent it, not that it is about your order.
+- Find the order by the `invoiceId` your own `create_invoice` returned, then compare the
+  amount and the currency. A matching `reference` alone is never enough. The signature shows
+  that the bank sent the event, not that it is about your shop.
 - Webhooks may come out of order: keep the state with the later `modified_date`.
 - Your own handler instead of the router: `Receiver::handle` takes the headers and the
   body as bytes (see the [rustdoc of `webhook`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/index.html)).

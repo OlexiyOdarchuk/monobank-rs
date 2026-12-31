@@ -100,8 +100,10 @@ struct StampedKey {
 /// **The webhook, not the redirect, is the source of truth.** The buyer's browser may
 /// never come back to `redirectUrl`, and anyone can open that URL; only a signed webhook
 /// (or [`Client::invoice_status`](crate::Client::invoice_status)) says an invoice is
-/// paid. Before acting on one, match its `invoiceId`, amount, currency and `reference`
-/// to an invoice your app created. Webhooks may come out of order (`success` before
+/// paid. Before acting on one, match its `invoiceId` to the one your own
+/// [`create_invoice`](crate::Client::create_invoice) returned, then the amount and the
+/// currency; a matching `reference` alone is never enough. The signature shows that the
+/// bank sent the event, not that it is about your shop. Webhooks may come out of order (`success` before
 /// `processing`): keep the state with the later
 /// [`modified_date`](Invoice::modified_date). **Not every expired invoice sends a
 /// webhook**: the docs for `invoice/create` promise one only for a hold not finalized in
@@ -681,6 +683,21 @@ impl Receiver {
         age.is_some()
     }
 
+    /// The check that needs no body, for the ready routes and the Laravel ones: whether
+    /// `X-Sign` is there and can be a signature. Then the body is read and given to
+    /// [`handle`](Self::handle), which checks it. An error is the answer; it is logged and
+    /// given to `on_rejected` here.
+    ///
+    /// # Errors
+    /// [`WebhookError::Signature`].
+    #[doc(hidden)]
+    pub fn __check_head(&self, headers: &HeaderMap) -> std::result::Result<(), WebhookError> {
+        signature_of(headers)
+            .map(drop)
+            .map_err(WebhookError::from)
+            .inspect_err(|error| self.rejected(error))
+    }
+
     /// Size, signature and parsing; everything but the age and the deduper.
     async fn verified_event(
         &self,
@@ -690,8 +707,7 @@ impl Receiver {
         let arrived = Instant::now();
         check_body_size(body, self.inner.max_body)?;
         // Before the key: a request that cannot verify must not cause a fetch.
-        let x_sign = header(headers, "x-sign")?.ok_or(SignatureError::Missing)?;
-        let x_sign = XSign::parse(x_sign)?;
+        let x_sign = signature_of(headers)?;
         // `None`: a `key_timeout` past what `Instant` holds, which means no limit.
         let deadline = arrived.checked_add(self.inner.key_timeout);
         let keys = &self.inner.keys;
@@ -782,6 +798,12 @@ fn stale_age(invoice: &Invoice, max_age: Duration) -> Option<Duration> {
         return u64::try_from(age).ok().map(Duration::from_secs);
     }
     None
+}
+
+/// The signature of a delivery, decoded: all that can be refused without the body and
+/// the key.
+fn signature_of(headers: &HeaderMap) -> std::result::Result<XSign, SignatureError> {
+    XSign::parse(header(headers, "x-sign")?.ok_or(SignatureError::Missing)?)
 }
 
 /// A header as text: `None` if it is absent or empty.
@@ -1092,7 +1114,8 @@ mod with_axum {
         /// [`handle`](Self::handle) with `handler`.
         ///
         /// The route is `/`: mount it where `webHookUrl` points with
-        /// [`Router::nest`]. Bodies over
+        /// [`Router::nest`]. A request whose `X-Sign` is missing or cannot be a
+        /// signature is answered 401 without waiting for its body. Bodies over
         /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused
         /// with 413 while they are read. A handler error answers 500 and the state is
         /// released, allowing a later retry; other failures answer
@@ -1158,6 +1181,9 @@ mod with_axum {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
+                    if let Err(error) = receiver.__check_head(&headers) {
+                        return error.into_response();
+                    }
                     let body = match read_axum(request, limit, receiver.inner.body_timeout).await {
                         Ok(body) => body,
                         // `DefaultBodyLimit` refuses it before `handle` sees it; it is

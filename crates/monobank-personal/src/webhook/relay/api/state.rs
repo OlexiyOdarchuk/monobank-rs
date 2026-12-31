@@ -7,9 +7,11 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 
 use super::super::Registration;
 use super::super::filter::Filter;
@@ -160,9 +162,9 @@ pub(super) fn load(path: &Path, now: i64) -> Result<Loaded, LoadError> {
         }
         Err(error) => return Err(LoadError(format!("it cannot be read: {}", error.kind()))),
     };
-    // serde's message may quote the file: only the kind of failure is kept.
-    let file: StateFile = serde_json::from_slice(&data)
-        .map_err(|_| LoadError("it cannot be read as JSON of this version".to_owned()))?;
+    // serde's message may quote the file, so it is dropped and the field looked for.
+    let file: StateFile =
+        serde_json::from_slice(&data).map_err(|_| LoadError(what_is_wrong(&data)))?;
     if file.version != STATE_VERSION {
         return Err(LoadError(format!(
             "version {} is not {STATE_VERSION}",
@@ -191,15 +193,102 @@ pub(super) fn load(path: &Path, now: i64) -> Result<Loaded, LoadError> {
     Ok((keys, targets))
 }
 
+/// A field of the file: its name, whether it must be there, and whether a value of it can
+/// be read.
+type Field = (&'static str, bool, fn(&Value) -> bool);
+
+fn reads<T: DeserializeOwned>(value: &Value) -> bool {
+    T::deserialize(value).is_ok()
+}
+
+const FILE_FIELDS: &[Field] = &[
+    ("version", true, reads::<u32>),
+    ("keys", true, Value::is_array),
+    ("targets", false, Value::is_array),
+];
+
+/// Those of [`StateKey`].
+const KEY_FIELDS: &[Field] = &[
+    ("id", true, reads::<String>),
+    ("sha256", true, reads::<String>),
+    ("name", true, reads::<String>),
+    ("scope", true, reads::<Filter>),
+    ("maxTargets", true, reads::<u32>),
+    ("expiresAt", true, reads::<Option<i64>>),
+    ("createdAt", true, reads::<i64>),
+    ("lastUsedAt", false, reads::<Option<i64>>),
+];
+
+/// Those of [`StoredTarget`].
+const TARGET_FIELDS: &[Field] = &[
+    ("id", true, reads::<String>),
+    ("url", true, reads::<String>),
+    ("filter", true, reads::<Filter>),
+    ("owner", true, reads::<String>),
+    ("slot", false, reads::<bool>),
+    ("paused", true, reads::<bool>),
+    ("createdAt", true, reads::<i64>),
+    ("lastSuccessAt", false, reads::<Option<i64>>),
+    ("failingSince", false, reads::<Option<i64>>),
+];
+
+/// Why a file that is not a [`StateFile`] is not one: the first field that is missing or
+/// cannot be read, and where it is. Never anything of what the file holds, the name of a
+/// field this version does not know included.
+fn what_is_wrong(data: &[u8]) -> String {
+    let Ok(file) = serde_json::from_slice::<Value>(data) else {
+        return "it is not JSON".to_owned();
+    };
+    let Value::Object(file) = file else {
+        return "it is not a JSON object".to_owned();
+    };
+    if let Some(why) = wrong_field(&file, FILE_FIELDS) {
+        return why;
+    }
+    for (list, one, fields) in [
+        ("keys", "key", KEY_FIELDS),
+        ("targets", "target", TARGET_FIELDS),
+    ] {
+        let rows = file.get(list).and_then(Value::as_array);
+        for (n, row) in rows.into_iter().flatten().enumerate() {
+            let why = match row {
+                Value::Object(row) => wrong_field(row, fields),
+                _ => Some("it is not a JSON object".to_owned()),
+            };
+            if let Some(why) = why {
+                return format!("{one} {n}: {why}");
+            }
+        }
+    }
+    // `Value` keeps the last of two fields with one name, which the file may not have.
+    "a field appears twice, or it is not of this version".to_owned()
+}
+
+fn wrong_field(object: &Map<String, Value>, fields: &[Field]) -> Option<String> {
+    for (name, required, readable) in fields {
+        match object.get(*name) {
+            None if *required => return Some(format!("the field \"{name}\" is missing")),
+            Some(value) if !readable(value) => {
+                return Some(format!("the field \"{name}\" cannot be read"));
+            }
+            _ => {}
+        }
+    }
+    object
+        .keys()
+        .any(|key| fields.iter().all(|(name, ..)| name != key))
+        .then(|| "it has a field this version does not know".to_owned())
+}
+
 impl StateKey {
     fn into_stored(self) -> Result<(KeyId, StoredKey), Cow<'static, str>> {
-        let id = KeyId::parse(&self.id).ok_or("the id is not a key id")?;
-        let digest = unhex(&self.sha256).ok_or("sha256 is not a SHA-256 in hex")?;
+        let id = KeyId::parse(&self.id).ok_or("the field \"id\" is not a key id")?;
+        let digest = unhex(&self.sha256).ok_or("the field \"sha256\" is not a SHA-256 in hex")?;
         if self.name.len() > MAX_KEY_NAME {
-            return Err("the name is longer than 256 bytes".into());
+            return Err("the field \"name\" is longer than 256 bytes".into());
         }
         if !(1..=MAX_KEY_TARGETS).contains(&self.max_targets) {
-            return Err("maxTargets is out of range".into());
+            return Err("the field \"maxTargets\" is out of range".into());
         }
         let Some(expires_at) = self.expires_at else {
             return Err(format!("key {id}: the field \"expiresAt\" is missing").into());
@@ -207,11 +296,17 @@ impl StateKey {
         // Older versions took an expiry up to the end of the year 9999.
         let expires_at = expires_at.map(|at| at.min(MAX_EXPIRY));
         let in_range = |s: i64| (0..=MAX_EXPIRY).contains(&s);
-        if !in_range(self.created_at)
-            || !expires_at.is_none_or(in_range)
-            || !self.last_used_at.is_none_or(|s| in_range(s) && s != 0)
-        {
-            return Err("a time is out of range".into());
+        let time_out_of_range = if !in_range(self.created_at) {
+            Some("createdAt")
+        } else if !expires_at.is_none_or(in_range) {
+            Some("expiresAt")
+        } else if !self.last_used_at.is_none_or(|s| in_range(s) && s != 0) {
+            Some("lastUsedAt")
+        } else {
+            None
+        };
+        if let Some(field) = time_out_of_range {
+            return Err(format!("the field \"{field}\" is out of range").into());
         }
         // `scope` was read by `Filter`'s `Deserialize`, which checks it.
         Ok((
@@ -225,7 +320,7 @@ impl StateKey {
                     max_targets: self.max_targets,
                     expires_at,
                 },
-                last_used: self.last_used_at.unwrap_or(0).into(),
+                last_used: Mutex::new(self.last_used_at),
             },
         ))
     }

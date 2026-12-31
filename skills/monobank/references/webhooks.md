@@ -220,7 +220,9 @@ impl Deduper for TableDeduper {
   state: a final one may be a failure.
 - The company's receiver is `corporate::webhook::Receiver::builder().corporate()`: 405 to
   `GET`, keys of its own. Only the personal receiver answers `GET` and `HEAD` with 200.
-- The corp-api receiver checks the token and the form of the headers before it reads the
+- The ready axum and actix-web routes check the signature header before they read the body:
+  missing, or not a signature by its form, is 401 at once.
+- The corp-api receiver checks the form of the headers and then the token before it reads the
   body, then the HMAC, then the time, and refuses with `{"error":"…"}`; in a handler of your own use `webhook::refusal(&error)`. Tokens
   from a database: `Receiver::builder_async`.
 - Every ready axum and actix-web webhook route, business token endpoint and personal

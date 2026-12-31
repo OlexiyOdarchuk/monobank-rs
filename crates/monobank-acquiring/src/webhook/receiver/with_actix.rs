@@ -93,6 +93,9 @@ impl Receiver {
                 let Some(headers) = request_headers(&request) else {
                     return malformed_headers();
                 };
+                if let Err(error) = receiver.__check_head(&headers) {
+                    return error.error_response();
+                }
                 let body =
                     match read_body(&request, payload, limit, receiver.inner.body_timeout).await {
                         Ok(body) => body,
