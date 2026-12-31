@@ -2233,10 +2233,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   see every refusal; each returns the `TokenError` to answer with
   (`TokenError::TooLarge` cannot be built outside the crate, as its fields are
   `#[non_exhaustive]`).
-  Payment amounts retain their decimal digits and `currencyCode` is kept as sent.
+  Payment amounts retain their decimal digits and `currencyCode` is kept as sent;
+  a blank one makes the event `Unparsed` (`payment.currencyCode: empty`, named after an empty
+  id and before an empty status; agreed with go-monobank-sdk, 2026-12-31).
   `version` is not read (the spec says to ignore unknown fields of later compatible
   versions). A signed body the SDK cannot read (a field of another JSON type, a
-  missing field, an empty id, not JSON) is answered 200 and handed over as
+  missing field, an empty id, currency or status, not JSON) is answered 200 and handed over as
   `WebhookEvent::Unparsed` with the body, a reason and a report
   (`where=webhook:business`), as in every receiver (#109/#130). The reasons and what
   is refused are go-monobank-sdk's, held by its fixtures; the four cases the two read

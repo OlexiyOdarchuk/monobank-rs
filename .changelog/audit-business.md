@@ -12,6 +12,8 @@
 - An answer without `contacts`, or a recipient search without `recipients`, is
   `Error::Decode`, not an empty list. A blank `status` of a registry's recipient or of a payslip
   import and a blank `alias` of a registry type are refused.
+- A payment event with a blank `currencyCode` is `WebhookEvent::Unparsed`, with the reason
+  `payment.currencyCode: empty`.
 - `TokenCredentials` with a blank login or token secret is refused, as in `WebhookSettings`.
 - `PersonId`, `RegistryLookup` and `PaymentLookup` are `#[non_exhaustive]`.
 

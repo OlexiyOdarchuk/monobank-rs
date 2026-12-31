@@ -111,7 +111,7 @@ fn known_key(key: &str) -> bool {
 
 /// A signed payment event this SDK could not read: a field of another JSON type than
 /// the spec gives (`amount: "PRIVATE"`, `reverse: null`), a field missing or
-/// repeated, an empty payment id, a body that is not JSON, or an `X-Bank-Event-Type`
+/// repeated, an empty payment id, currency or status, a body that is not JSON, or an `X-Bank-Event-Type`
 /// the spec does not list (what such a payment means for the company is not known,
 /// however well its body reads). The bank signed it, so the receiver answers it 200
 /// once your handler succeeds, as any event. A 400 would lose it: corp-api does not
@@ -469,7 +469,7 @@ impl<'de> Visitor<'de> for KeyText {
 
 /// Why `body` was not read as a payment event. The checks run in [`FIELDS`] order, so
 /// the first field that is wrong is named; what the JSON types allow but the SDK
-/// still refuses (an empty id, a time out of range) is checked after them.
+/// still refuses (an empty id or currency, a time out of range) is checked after them.
 pub(super) fn reason_of(body: &[u8]) -> String {
     if std::str::from_utf8(body).is_err() {
         return "the body holds bytes that are not UTF-8".to_owned();
@@ -512,7 +512,7 @@ pub(super) fn reason_of(body: &[u8]) -> String {
         }
     }
     let field = |name: &str| root.get("payment").and_then(|p| p.get(name));
-    for name in ["id", "status"] {
+    for name in ["id", "currencyCode", "status"] {
         if matches!(field(name), Some(Node::Str)) && blank_string(body, name) {
             return format!("payment.{name}: empty");
         }
@@ -567,6 +567,8 @@ pub(crate) struct Strings {
 pub(crate) struct StringFields {
     #[serde(default)]
     id: Option<String>,
+    #[serde(default, rename = "currencyCode")]
+    currency_code: Option<String>,
     #[serde(default)]
     status: Option<String>,
 }
@@ -581,10 +583,10 @@ fn blank_string(body: &[u8], name: &str) -> bool {
     let Some(Strings { payment }) = decodes::<Strings>(body) else {
         return false;
     };
-    let value = if name == "id" {
-        payment.id
-    } else {
-        payment.status
+    let value = match name {
+        "id" => payment.id,
+        "currencyCode" => payment.currency_code,
+        _ => payment.status,
     };
     value.is_some_and(|value| value.trim().is_empty())
 }
