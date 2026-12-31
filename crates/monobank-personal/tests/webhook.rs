@@ -990,9 +990,31 @@ async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body()
     assert_eq!(hooked.load(Ordering::SeqCst), 1);
     // Older than `max_event_age`, by the time in its body.
     let old = BODY.replace("\"amount\":-95000", "\"amount\":null");
-    let unsigned = receiver.receive(&HeaderMap::new(), old.as_bytes()).await;
-    assert_eq!(unsigned.unwrap_err().status(), 401);
-    assert!(notices.lock().unwrap().is_empty(), "nothing old came yet");
+    let hook = Arc::clone(&notices);
+    let corporate = Receiver::builder()
+        .corporate()
+        .on_notice(move |notice| hook.lock().unwrap().push(notice.to_string()))
+        .key_client(key_client(&server))
+        .max_event_age(Duration::from_secs(3600))
+        .build()
+        .unwrap();
+    for (form, receiver) in [("personal", &receiver), ("corporate", &corporate)] {
+        for (signature, headers) in [
+            ("missing", HeaderMap::new()),
+            ("wrong", signed(&key_one(), ID_ONE, "another body")),
+            ("foreign", signed(&key_two(), ID_ONE, &old)),
+        ] {
+            let refused = receiver.receive(&headers, old.as_bytes()).await;
+            let status = refused.unwrap_err().status();
+            assert_eq!(status, 401, "{form}, {signature}");
+            let seen = notices.lock().unwrap().clone();
+            assert!(seen.is_empty(), "{form}, {signature}: {seen:?}");
+        }
+    }
+    let genuine = signed(&key_one(), ID_ONE, &old);
+    let delivery = corporate.receive(&genuine, old.as_bytes()).await.unwrap();
+    assert!(matches!(delivery, Delivery::Stale(_)), "{delivery:?}");
+    assert_eq!(std::mem::take(&mut *notices.lock().unwrap()).len(), 1);
     let delivery = receive(&old).await;
     let seen = notices.lock().unwrap().clone();
     assert_eq!(seen.len(), 1);

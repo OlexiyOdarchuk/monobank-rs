@@ -1240,8 +1240,11 @@ a known error format) and `new-field` (a key the model does not have).
   an unknown type. A report names the answer the bank got, so the receiver keeps what it
   saw (`report::Sighting`, made after the signature check, never before) and gives it once
   the handler's result is known: 200 or 500; 400 for an installment callback at once.
-  Nothing is reported for a stale event, a repeat that ran no handler, a 503, or a handler
-  that panicked or was cut. With `receive` the application answers, so `confirm` reports
+  A panic in a handler of the ready routes is a 500 like any failure and is reported;
+  nothing for a direct `handle` whose future panicked or was dropped. Nothing is reported
+  for a stale event, a repeat that ran no handler, or a 503 either.
+  An `X-Bank-Event-Type` the business receiver does not know makes no report.
+  With `receive` the application answers, so `confirm` reports
   200 and `release` nothing: an unreadable event an application always releases is never
   reported. `installment::Client::receive_callback` returns the state and hears no more of
   it, so it reports only the 400. The report is made on a blocking thread of the runtime;

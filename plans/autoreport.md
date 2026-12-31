@@ -139,8 +139,9 @@ uses native names: `base-url`, `insecure-base-url`, `rate-limiter`, `retry`,
 in review). `request` and `status` are `null`; `webhook` is
 `{"signature":"valid","answer":200|400|500}`. Only signed bodies are reported, and only
 once the answer is known: after the handler, or at `Pending::confirm`. No report for a stale
-event, a repeat without a handler run, a 503, or a handler that panicked or was cut
-(ARCHITECTURE.md, the bullet on reports). The
+event, a repeat without a handler run or a 503. A panic in a handler of the ready routes is
+a 500 like any failure and is reported; nothing for a direct `handle` whose future panicked
+or was dropped (ARCHITECTURE.md, the bullet on reports). The
 personal receiver keeps its existing lines for `Unparsed` (the event passed on, and the
 handler that ignored it): they are about the app's handling, the report is about the
 bank's format.

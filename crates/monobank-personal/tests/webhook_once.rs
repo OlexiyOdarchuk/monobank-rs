@@ -19,5 +19,6 @@ mod corporate {
         keys_begin_with_the_name_of_the_api,
         only_the_personal_webhook_answers_get,
         two_content_types_are_accepted,
+        a_store_that_fails_after_the_handler_is_noticed,
     );
 }
