@@ -839,7 +839,10 @@ the personal API waits, the shortest of the APIs. Two things come on top: a long
 store hangs. While a `Pending` from `receive` is held longer, the bank's few attempts at the
 next state may all get that 503. A `Pending` holds its event and object for its lease at most,
 since nothing tells one that is slow from one that was lost, and the claim in the store ends
-then too; `Pending::handle` holds them for as long as its handler runs.
+then too. So "one run" holds for a `Pending` only until its lease ends: after it the event can
+be processed a second time, in the same process too, also when `Pending::handle` begins only
+then. Begun within the lease, `Pending::handle`, `confirm` and `release` hold the event until
+they are done.
 
 The event's lock is always taken before the object's, so two deliveries cannot wait for each
 other. None of it is reached before the signature (business: token and HMAC): a forged
@@ -857,7 +860,7 @@ The places where something can stop:
 | The handler never ends | Repeats and later states of the object wait for ever (a direct call: 503 after 3 s), unless `handler_timeout` is set (off by default: stopping a handler at an `await` can leave its work half done) | Runs it after the lease |
 | The handler fails or panics (ready routes) | Released; a waiting repeat runs it | The next delivery runs it |
 | The future of `handle` is dropped mid-handler (no task of its own) | The hold ends, the claim stays until its lease ends: 503, then a new run | The same |
-| A `Pending` from `receive` is lost | Its event and object are free again when its lease ends | The same |
+| A `Pending` from `receive` is lost, or kept past its lease | Its event and object are free again when its lease ends: the next delivery is new | The same |
 | The worker's runtime ends (actix-web) | Its handlers are cut, and `wait_for_handlers` counts them | A run after the lease |
 | The store does not answer a claim (2 s) | 503, no run. If the store did set the key, 503 until its lease ends | The same |
 | The store does not take a confirm (2 s) | Still 200; remembered, so repeats are duplicates | A second run after the lease |

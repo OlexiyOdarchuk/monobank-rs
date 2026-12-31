@@ -274,7 +274,8 @@ type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
 /// A state that was handled but that the deduper could not record is
 /// remembered, the last 1024 of them, and not handled again.
 ///
-/// All that holds inside one process. Between processes, and across a restart, there is
+/// All that holds inside one process, and for a [`Pending`] from `receive` only until its
+/// lease ends. Between processes, and across a restart, there is
 /// the deduper alone: a new state is claimed there for a lease
 /// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s), and a delivery of it to
 /// another process while the lease holds is answered 503
@@ -562,7 +563,9 @@ impl Receiver {
     /// put slow work on a queue and confirm the event at once. It holds them until it is confirmed,
     /// released or dropped, and no longer than the
     /// [lease](ReceiverBuilder::dedup_lease), so one that got lost does not block them for
-    /// ever; [`Pending::handle`] holds them for as long as its handler runs.
+    /// ever. After the lease the state can be processed a second time, in this process too, so
+    /// confirm it before, or begin [`Pending::handle`] before: that one holds them for as long
+    /// as its handler runs.
     ///
     /// # Panics
     ///
