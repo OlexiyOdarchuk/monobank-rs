@@ -224,7 +224,8 @@ fn is_keyed(request: &ApiRequest) -> bool {
 /// from a gateway, and any other 4xx may only mean that the earlier attempt worked, so
 /// the error says so. A 4xx to a call with an idempotency key says so too: a caller who
 /// reads it as a clean refusal could pay again with a new key. So does a 4xx to any other
-/// change, in the call's words, and a 3xx as a 4xx. `whole` is `false` for a
+/// change, in the call's words, and any other status that is neither a success nor a 5xx (a
+/// 3xx). `whole` is `false` for a
 /// body cut or lost.
 pub(crate) fn after_repeat(
     request: &ApiRequest,
@@ -233,8 +234,9 @@ pub(crate) fn after_repeat(
     whole: bool,
     verdict: Verdict,
 ) -> Verdict {
-    // A redirect is not followed, so it is no answer to the earlier attempt either.
-    let refused = status.is_client_error() || status.is_redirection();
+    // Neither a redirect, which is not followed, nor a status that HTTP does not have as a
+    // last answer (101, 600) says anything of the earlier attempt either.
+    let refused = !status.is_success() && !status.is_server_error();
     let note = if status == StatusCode::NOT_FOUND
         && let Some(meaning) = request.repeat_404
     {

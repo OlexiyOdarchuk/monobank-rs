@@ -1917,12 +1917,11 @@ async fn a_request_without_a_body_states_its_length_as_go_does() {
 }
 
 /// A server that speaks plain HTTP behind an `https` URL: the TLS handshake fails.
-/// native-tls reports it as a TLS error (connecting, so even a POST is repeated);
-/// rustls as an I/O error it cannot tell from one in the middle of an answer, so a
-/// POST is not repeated (see `TransportError`).
+/// Nothing of the request was sent, so with either backend it is a failed connect, and even a
+/// POST is repeated.
 #[cfg(any(feature = "rustls", feature = "native-tls"))]
 #[test]
-fn a_failed_tls_handshake_is_reported_by_backend() {
+fn a_failed_tls_handshake_is_a_failed_connect() {
     let raw = raw_server("https", vec![ok_answer()]);
     let client = blocking::Transport::builder("https://api.monobank.ua")
         .base_url(&raw.url)
@@ -1938,16 +1937,9 @@ fn a_failed_tls_handshake_is_reported_by_backend() {
     let Error::Transport(transport) = &err else {
         panic!("{err:?}");
     };
-    if cfg!(feature = "native-tls") {
-        assert!(transport.is_connect(), "{transport:?}");
-        assert!(raw.connections() > 1);
-    } else {
-        assert!(
-            !transport.is_connect() && transport.is_request(),
-            "{transport:?}"
-        );
-        assert_eq!(raw.connections(), 1);
-    }
+    assert!(transport.is_connect(), "{transport:?}");
+    assert!(!err.may_have_been_done());
+    assert!(raw.connections() > 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

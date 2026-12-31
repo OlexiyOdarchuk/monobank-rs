@@ -13,7 +13,8 @@
 - `Relay::adopt_existing` is `AdoptError::Unknown` exactly when the bank may have the new webhook:
   a 429 is `Refused` now, and a call without a connection `NotSent`.
 - `Retry-After` as a date is measured from the `Date` of the same answer, not from this
-  machine's clock.
+  machine's clock. A date too far to calculate with (the end of year 9999) is the longest wait,
+  not a missing one.
 - An error while a repeat is signed or built no longer hides what the attempt before got.
 - The HTTP library's error inside `TransportError` is at most 1 KiB of text and never quotes a
   `Location`.

@@ -499,10 +499,29 @@ fn delay_seconds(value: &str) -> Option<Duration> {
     Some(Duration::from_secs(digits.parse().unwrap_or(u64::MAX)))
 }
 
-/// The wait until an HTTP date, zero for a date in the past.
+/// The wait until an HTTP date, zero for a date in the past. A date past the last moment
+/// that can be calculated with (9999-12-30) is a long wait, not a missing hint, as in
+/// [`delay_seconds`].
 fn until_http_date(value: &str, now: jiff::Timestamp) -> Option<Duration> {
+    if is_past_the_last_moment(value) {
+        return Some(Duration::MAX);
+    }
     let wait = http_date(value, now)?.duration_since(now);
     Some(Duration::try_from(wait).unwrap_or(Duration::ZERO))
+}
+
+/// Whether `value` is an HTTP date with a year of four digits that no [`jiff::Timestamp`] can
+/// hold. RFC 850's form has two digits, so it is never that far.
+fn is_past_the_last_moment(value: &str) -> bool {
+    let at = match value.split_once(", ") {
+        Some((_, rest)) => rest
+            .strip_suffix(" GMT")
+            .and_then(|rest| DateTime::strptime("%d %b %Y %H:%M:%S", rest).ok()),
+        None => value
+            .split_once(' ')
+            .and_then(|(_, rest)| DateTime::strptime("%b %e %H:%M:%S %Y", rest).ok()),
+    };
+    at.is_some_and(|at| at.year() > 0 && in_utc(at).is_none())
 }
 
 /// The three forms of an HTTP date that RFC 9110 (5.6.7) has a recipient read:
@@ -750,6 +769,20 @@ mod tests {
                 "Thu, 01 Jan 2026 00:01:40 GMT",
             );
             assert_eq!(old, seconds(100), "{clock:?}");
+        }
+        // Past the last moment that can be calculated with, from any clock.
+        for far in ["Fri, 31 Dec 9999 23:59:59 GMT", "Fri Dec 31 23:59:59 9999"] {
+            let mut headers = headers("retry-after", far);
+            assert_eq!(retry_after(&headers), Some(LONGEST_HINT), "{far}");
+            headers.insert("date", String::from("Thu, 01 Jan 2026 00:00:00 GMT"));
+            assert_eq!(super::retry_after(&headers, None), Some(LONGEST_HINT));
+        }
+        for no_date in ["Fri, 32 Dec 9999 23:59:59 GMT", "Fri, 31 Dec 9999 23:59:59"] {
+            assert_eq!(
+                retry_after(&headers("retry-after", no_date)),
+                None,
+                "{no_date}"
+            );
         }
         // Without a date that can be read only the clock is left.
         let mut unread = headers("retry-after", "Thu, 01 Jan 2026 00:01:40 GMT");

@@ -296,6 +296,10 @@ impl Write {
         ] {
             case(name, &[status(code)], (Api(code), NOTED, 1));
         }
+        // No status of HTTP's, or one that is no answer: neither says that nothing was done.
+        case("101", &[status(101)], (Api(101), NOTED, 1));
+        case("600", &[status(600)], (Api(600), NOTED, 1));
+        case("999", &[status(999)], (Api(999), NOTED, 1));
         case("400", &[status(400)], (Api(400), PLAIN, 1));
         case("408", &[status(408)], (Api(408), NOTED, 1));
 
@@ -356,6 +360,22 @@ impl Write {
         };
         either("500, 404", &[status(500), status(404)], failed, gone);
         either("no answer, 404", &[none(), status(404)], lost, gone);
+        // The bank's words for "no such object" are no refusal of the delete.
+        let not_found = Reply::new(404, r#"{"errCode":"NF"}"#);
+        either("500, 404 NF", &[status(500), not_found], failed, gone);
+        // A gateway's page, or a body that breaks off, may not be the bank's 404.
+        for (name, body) in [
+            ("500, 404 page", Reply::new(404, "<html>Not Found</html>")),
+            ("500, 404 cut", Reply::new(404, r#"{"errCode":"N"#).cut()),
+            ("500, 404 half", Reply::new(404, r#"{"errCode":"N"#)),
+        ] {
+            let expected = (Api(404), NOTED, 2);
+            either(name, &[status(500), body], failed, expected);
+        }
+        for (name, code) in [("500, 101", 101), ("500, 600", 600)] {
+            let expected = (Api(code), NOTED, 2);
+            either(name, &[status(500), status(code)], failed, expected);
+        }
         cases
     }
 }
