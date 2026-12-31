@@ -1,0 +1,1 @@
+- monobank.ishawyha.dev/go/ shows the documentation of the Go SDK instead of redirecting to its README.

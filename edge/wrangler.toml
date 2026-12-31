@@ -28,7 +28,7 @@ not_found_handling = "404-page"
 [vars]
 # "true" once go-monobank-sdk's site is on GitHub Pages with base /go/. Until then /go/
 # redirects to the Go repository's README.
-GO_SITE_LIVE = "false"
+GO_SITE_LIVE = "true"
 # Where the two sites are published. The Worker maps /rust/ and /go/ onto these.
 RUST_UPSTREAM = "https://olexiyodarchuk.github.io/monobank-rs/"
 GO_UPSTREAM = "https://olexiyodarchuk.github.io/go-monobank-sdk/"
