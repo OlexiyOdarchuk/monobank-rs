@@ -2109,7 +2109,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   through `serde_json`'s `RawValue`), never `f64`; requests take `Money` and refuse
   amounts outside 1..=10 000 000 000 minor units and amounts not in UAH. `prepare_payment`
   checks the spec's text lengths in characters (`destination` 6–420, `payCode` 3,
-  `additionalInfo` 6–130 with no line break, `externalReference` 3–256,
+  `additionalInfo` 6–130 with no line break: its pattern `.{6,130}` excludes LF, CR, U+2028
+  and U+2029 only, so every other control character passes; `externalReference` 3–256,
   `ultimateDebit.name` 3–240; #193). An empty or
   `{}` 200 answer to a call that returns an id is a decode error, and so is a blank id,
   payment state or registry status; for a call that changes something the error's text
@@ -2127,9 +2128,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   "nobody". `payslip_pdf` gives only a body that begins with `%PDF-`.
   Before sending, an account must have the form of an IBAN (`monobank_core::is_iban`, shared
   with Open Banking; 29 characters for `UA`; the check digits are not verified), an `inn` 10
-  digits (the spec's recipient search), a year 1 to 9999, a contact's names may not be blank
-  and no text may have a control character (a payment's purpose and a payslip line's value may
-  have line breaks and tabs). The spec gives the receiver's code and name no form, so only the
+  digits (the spec's recipient search), a year 1 to 9999, and no text that
+  makes something may have a control character (a payment's purpose and the lines of a payslip
+  may have line breaks and tabs; `additionalInfo` goes by its pattern). A lookup, a finalize
+  or a delete takes any id that is not blank, encoded: what exists may have been made under an
+  odd one. A blank `payCode`, contact's name or card number is left to the bank. The spec gives the receiver's code and name no form, so only the
   two swapped are refused: a name of 8 to 10 digits, or a code without a digit that is not all
   Latin letters (a passport number may be).
   `statement_stream` has no cursor to follow: it narrows the period past each full
