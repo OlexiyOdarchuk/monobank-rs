@@ -267,6 +267,20 @@ pub mod __private {
         crate::report::__note_enum();
     }
 
+    /// Whether the decode going on is a report's second look at a body, made only for
+    /// what it finds: a lenient decoder then reads its part as the plain type, so the
+    /// report still names the fields inside.
+    #[inline]
+    #[must_use]
+    pub fn is_probing() -> bool {
+        #[cfg(feature = "tokio")]
+        {
+            crate::report::__is_probing()
+        }
+        #[cfg(not(feature = "tokio"))]
+        false
+    }
+
     /// Called by `string_enum!` when it kept a value as `Unknown`.
     #[inline]
     pub fn note_unknown(value: &str) {

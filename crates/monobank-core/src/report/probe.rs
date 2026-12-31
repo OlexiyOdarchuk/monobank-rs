@@ -110,6 +110,11 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     PROBE.with(|probe| probe.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
+/// Whether a probe runs on this thread.
+pub(crate) fn is_running() -> bool {
+    with(|_| ()).is_some()
+}
+
 /// Called by `string_enum!` before it reads its value.
 pub(crate) fn note_enum() {
     let _ = with(|state| state.next_is_enum = true);

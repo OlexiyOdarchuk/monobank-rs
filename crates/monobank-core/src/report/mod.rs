@@ -301,6 +301,13 @@ pub fn __note_enum() {
     probe::note_enum();
 }
 
+/// Whether a probe runs on this thread. Not part of the API.
+#[doc(hidden)]
+#[must_use]
+pub fn __is_probing() -> bool {
+    probe::is_running()
+}
+
 /// Called by `string_enum!` when it kept a value as `Unknown`. Not part of the API.
 #[doc(hidden)]
 pub fn __note_unknown(value: &str) {

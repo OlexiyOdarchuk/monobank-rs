@@ -284,6 +284,28 @@ impl<T> Call<T> {
         }
     }
 
+    /// The same call whose decode error names the bank's id of what the call made: `field`
+    /// of the answer's top level
+    /// ([`DecodeError::id`](crate::DecodeError::id)).
+    #[doc(hidden)]
+    pub fn with_decode_id(self, field: &'static str) -> Self
+    where
+        T: 'static,
+    {
+        let parse = self.parse;
+        Call {
+            request: self.request,
+            parse: Box::new(move |answer: &Answer<'_>, now| {
+                parse(answer, now).map_err(|error| match error {
+                    Error::Decode(error) => Error::Decode(error.with_id_from(field, answer.body())),
+                    other => other,
+                })
+            }),
+            #[cfg(feature = "tokio")]
+            model: self.model,
+        }
+    }
+
     /// Reads `answer`: an expected status goes through the call's parse step, any other
     /// becomes [`Error::Api`] (see [`ApiRequest::error`] for `now`).
     ///
