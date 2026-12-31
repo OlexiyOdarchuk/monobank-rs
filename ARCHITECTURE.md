@@ -1952,10 +1952,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   sent as a number is read as text. An answer that is `[]` instead of an object is an error;
   a nested part that is (`paymentInfo`, `summary`, `pagination`) is `None`, so an odd detail
   does not lose the id of a payment. `src/answer.rs` has the readers.
-  An `errCode` in a whole 200 is `Error::Api` (`Call::with_refusals`): in any body for a
-  write without an answer (whose empty body, `{}` and 204 are successes), else in a body the
-  model cannot read or that has nothing more; an answer with data or with the id of what was
-  made keeps it.
+  An `errCode` in a whole 200 is `Error::Api`: for a write without an answer by
+  `Call::empty` (a 204 is a success there too), for the other calls by
+  `Call::with_refusals`, in a body that the model cannot read or that has nothing more; an
+  answer with data or with the id of what was made keeps it.
   Requests: a basket given without the builder has the builder's checks, a `webHookUrl`,
   `chargeUrl` or `statusUrl` goes through `ensure_url_as_written`, and an address the
   browser opens (`redirectUrl`, `successUrl`, `failUrl`) too, but may have a fragment or an

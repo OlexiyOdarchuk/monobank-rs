@@ -318,41 +318,34 @@ impl<T> Call<T> {
         }
     }
 
-    /// The same call, but a refusal that came whole with a success status
-    /// ([`ApiError::is_refusal`](crate::ApiError::is_refusal)) is [`Error::Api`]: for an API
-    /// whose every answer may be one. For a call with a model of its answer that is a body
-    /// the model cannot read, or one with nothing but `errCode` and `errText` (which a
-    /// model of optional fields would read as empty); an answer that says more keeps its
-    /// data, and a decode error that names what was made ([`DecodeError::id`]) stays.
+    /// The same call, which reads an answer, but a refusal that came whole with a success
+    /// status ([`ApiError::is_refusal`](crate::ApiError::is_refusal)) is [`Error::Api`]: a
+    /// body the call cannot read, or one with nothing but `errCode` and `errText`, which a
+    /// model of optional fields would read as an answer without them. An answer that says
+    /// more keeps its data, and a decode error that names what was made
+    /// ([`DecodeError::id`]) stays. [`empty`](Call::empty) needs none of this.
     #[doc(hidden)]
     pub fn with_refusals(self) -> Self
     where
         T: 'static,
     {
-        let (parse, reads_answer) = (self.parse, self.reads_answer);
-        // Only what the error needs: the request may hold a card.
-        let (method, route) = (*self.request.method(), self.request.route());
-        let path = self.request.path().unwrap_or_else(|_| route.into());
-        let note = self.request.note_for(StatusCode::OK);
+        let refused = self.request.error_reader();
+        let parse = self.parse;
         Call {
             request: self.request,
             parse: Box::new(move |answer: &Answer<'_>, now| {
                 let read = parse(answer, now);
                 let may_be_one = match &read {
-                    Ok(_) => !reads_answer || is_only_a_refusal(answer.body()),
+                    Ok(_) => is_only_a_refusal(answer.body()),
                     Err(Error::Decode(error)) => error.id().is_none(),
                     Err(_) => false,
                 };
-                if may_be_one && ApiError::is_refusal(answer.body(), reads_answer) {
-                    let error = ApiError::from_answer(method, route, &path, answer, now);
-                    return Err(Error::Api(match note {
-                        Some(note) => error.with_note(note),
-                        None => error,
-                    }));
+                if may_be_one && ApiError::is_refusal(answer.body(), true) {
+                    return Err(Error::Api(refused(answer, now)));
                 }
                 read
             }),
-            reads_answer,
+            reads_answer: self.reads_answer,
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -880,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_refusal_in_a_success_is_an_api_error() {
+    fn a_whole_refusal_in_place_of_an_answer_is_an_api_error() {
         #[derive(Debug, Default, PartialEq, Deserialize)]
         struct Loose {
             name: Option<String>,
@@ -889,28 +882,6 @@ mod tests {
         let post = || ApiRequest::post("/x").changes_state("look for it");
         let both = r#"{"errCode":"NO","errText":"no"}"#;
         let more = r#"{"errCode":"NO","errText":"no","name":"A","id":"i1"}"#;
-
-        let empty = |body: &str| {
-            let call = Call::empty(post()).with_refusals();
-            call.finish(&answer(200, &h, body.as_bytes()), None)
-        };
-        for body in [
-            "",
-            "{}",
-            "ok",
-            "[]",
-            r#"{"errText":"no"}"#,
-            r#"{"errCode":null}"#,
-        ] {
-            assert!(empty(body).is_ok(), "{body}");
-        }
-        for body in [both, more, r#"{"errCode":"NO","x":1}"#] {
-            let Err(Error::Api(e)) = empty(body) else {
-                panic!("{body}");
-            };
-            assert_eq!((e.code(), e.status()), (Some("NO"), StatusCode::OK));
-            assert!(e.to_string().ends_with("; look for it"), "{e}");
-        }
 
         // A model of optional fields would read a refusal as an answer without them.
         let loose = |body: &str| {

@@ -498,7 +498,7 @@ pub(crate) fn empty(request: ApiRequest, note: &'static str) -> Call<()> {
     let request = request
         .expect(&[StatusCode::OK, StatusCode::NO_CONTENT])
         .changes_state(note);
-    Call::empty(request).with_refusals()
+    Call::empty(request)
 }
 
 #[cfg(test)]
