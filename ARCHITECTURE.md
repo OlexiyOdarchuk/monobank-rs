@@ -644,7 +644,7 @@ behind. With `to = None` no second yet to come is asked for. A row may still com
 last second of a walk, and more rows before a `to` that was still ahead, so a later walk
 goes on from `to`, or from the time of the first poll if that is earlier, and not from the
 second after it: the docs of every stream say so, and `StatementPager::resume_from` gives
-the time in all three crates. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
+the time in all three crates. If your clock may be ahead of the bank's, start a little earlier: you skip the rows you already have anyway. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
 `statement_walk_end` since #276, shared with `monobank-business`). At most one answer
 and what tells apart the rows of one second are held. A property test against a fake bank
 (any answer order, another one in each answer, bursts of rows at window edges, ids shared

@@ -249,6 +249,11 @@ impl AuthStatus {
 pub struct Grant {
     /// When the access ends (`validUntil`). A confirmed access lasts 90 days; a day
     /// before the end the bank offers the client to prolong it.
+    ///
+    /// The spec only describes the missing field, for an access without an end, and says
+    /// nothing of `null`, which the SDK reads the same way, as in the grants list. For a
+    /// grant of that list ([`GrantInfo::expires_at`](crate::GrantInfo::expires_at)) a
+    /// missing `expiresAt` is unknown instead.
     #[serde(default, skip_serializing_if = "AccessEnd::is_never")]
     pub valid_until: AccessEnd,
     /// Whether the bank has offered the client to prolong it (`prolongStatus`).
@@ -290,8 +295,8 @@ monobank_core::string_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum AccessEnd {
-    /// The access has no end: the field is null, or `validUntil` is missing (a missing
-    /// [`GrantInfo::expires_at`](crate::GrantInfo::expires_at) is
+    /// The access has no end: the field is `null`, or, for `validUntil` only, missing (a
+    /// missing [`GrantInfo::expires_at`](crate::GrantInfo::expires_at) is
     /// [`Unknown`](Self::Unknown) with no text).
     #[default]
     Never,

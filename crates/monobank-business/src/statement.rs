@@ -458,6 +458,8 @@ impl Client {
     /// first poll if that is earlier or `to` is `None`; not at the second after it, as an
     /// operation may still come in that second. Skip the operations you already have. If
     /// the bank leaves `{to}` out, the operations of that second come only then.
+    /// If your clock may be ahead of the bank's, start a little earlier: you skip the
+    /// rows you already have anyway.
     ///
     /// What the stream cannot see: an answer with fewer than 500 operations is taken
     /// as all the bank has for the period asked, and a bank that left out `{from}`
