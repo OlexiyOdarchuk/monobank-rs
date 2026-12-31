@@ -87,10 +87,10 @@ async fn status(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
 // region: settings
 async fn settings(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
     let settings = client.settings().await?;
-    println!(
-        "{} may ask clients for: {}",
-        settings.name, settings.permission
-    );
+    match &settings.permission {
+        Some(letters) => println!("{} may ask clients for: {letters}", settings.name),
+        None => println!("The bank did not say what {} may ask for.", settings.name),
+    }
     // The only way to read the webhook. The URL itself is a secret of yours: not logged.
     let webhook = if settings.webhook.is_some() {
         "set"

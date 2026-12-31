@@ -12,14 +12,16 @@
 
 use std::fmt::Debug;
 
+use monobank_core::webhook::InvalidBody;
 use monobank_core::{Answer, Call, Headers, StatusCode};
 use monobank_corporate::calls::{self, StatementPager};
 use monobank_corporate::signature::{
     Document, DocumentStatus, DocumentType, SignatureRequest, SignatureRequestId, SignatureStatus,
+    parse_callback,
 };
 use monobank_corporate::{
     AccessEnd, AccountId, AuthStatus, ClientInfo, CompanyInfo, CompanyUpdate, Error, MonoIdInfo,
-    ProlongStatus, RenameStatus, RequestId, Result, Settings, Timestamp,
+    Permissions, ProlongStatus, RenameStatus, RequestId, Result, Settings, Timestamp,
 };
 use serde_json::{Value, json};
 
@@ -86,6 +88,7 @@ fn an_accepted_rename_shows_its_request() {
         ("review", RenameStatus::Review),
         ("approved", RenameStatus::Approved),
         ("later", RenameStatus::Unknown("later".to_owned())),
+        ("rejected", RenameStatus::Unknown("rejected".to_owned())),
     ] {
         let info = rename(&with_rename(status)).unwrap();
         assert_eq!(info.rename_request.unwrap().status, Some(expected));
@@ -103,10 +106,21 @@ fn an_accepted_rename_shows_its_request() {
         r#"{"renameRequest":{"id":"r","status":null}}"#,
         r#"{"renameRequest":{"id":"r","status":" "}}"#,
         r#"{"renameRequest":{"id":"r","status":5}}"#,
+        // The last request, but not this one: another name, or none to tell by.
+        r#"{"renameRequest":{"id":"r","status":"approved","name":"old"}}"#,
+        r#"{"renameRequest":{"id":"r","status":"review","name":"N"}}"#,
+        r#"{"renameRequest":{"id":"r","status":"declined","name":"old"}}"#,
+        r#"{"renameRequest":{"id":"r","status":"review"}}"#,
+        r#"{"renameRequest":{"id":"r","status":"review","name":null}}"#,
     ] {
         let text = decode_error(rename(body), body);
         assert!(text.contains(MAY_BE_DONE), "{text}");
+        assert!(!text.contains("declined"), "{text}");
     }
+    let spaced = finish(calls::rename(" n  n ").unwrap(), &{
+        json!({"renameRequest": {"status": "review", "name": "n n"}}).to_string()
+    });
+    assert!(spaced.is_ok(), "{spaced:?}");
 }
 
 /// A request that is over without a new name is not an open one: an error that says so.
@@ -118,6 +132,10 @@ fn a_refused_rename_is_an_error_that_says_so() {
         ("canceled", "cancelled"),
         ("expired", "expired"),
         ("failed", "failed"),
+        // Whatever the letter case.
+        ("Declined", "declined"),
+        ("SIGNREJECTED", "sign"),
+        ("Failed", "failed"),
     ] {
         let result = finish(calls::rename("n").unwrap(), &with_rename(status));
         let text = decode_error(result, status);
@@ -135,6 +153,7 @@ fn a_cancelled_rename_is_canceled_in_the_answer() {
     let info = cancel(&with_rename("canceled")).unwrap();
     let request = info.rename_request.unwrap();
     assert_eq!(request.status, Some(RenameStatus::Canceled));
+    assert!(cancel(&with_rename("Canceled")).is_ok());
     for body in [
         "{}",
         "[]",
@@ -171,6 +190,10 @@ fn an_update_shows_the_company() {
         r#"["Approved"]"#,
         r#"{"message":"ok"}"#,
         r#"{"email":null}"#,
+        // A documented field that shows nothing.
+        r#"{"status":5}"#,
+        r#"{"canRename":"yes"}"#,
+        r#"{"renameRequest":[]}"#,
     ] {
         let text = decode_error(update(body), body);
         assert!(text.contains(MAY_BE_DONE), "{text}");
@@ -178,43 +201,112 @@ fn an_update_shows_the_company() {
 }
 
 /// The spec's `RequestStatus`: `validUntil` is a date-time and `prolongStatus` is
-/// `waitDecision`; an access without an end is an empty object.
+/// `waitDecision`; an access without an end is an empty object. Every shape of the two
+/// fields: a readable end is the end, whatever stands beside it; without one only the
+/// documented object with nothing in it is an access without an end.
 #[test]
-fn an_access_status_without_a_documented_field_is_an_error() {
+fn an_access_status_whose_fields_cannot_be_read_is_an_error() {
     let status = |body: &str| finish(calls::access_status(&RequestId::new(ID)).unwrap(), body);
-    let grant = |body: &str| match status(body) {
-        Ok(AuthStatus::Granted(grant)) => grant,
-        other => panic!("{body}: {other:?}"),
-    };
-    let end = AccessEnd::At("2027-01-31T10:00:00Z".parse().unwrap());
-    for body in ["{}", r#"{"validUntil":null}"#] {
-        assert_eq!(grant(body).valid_until, AccessEnd::Never, "{body}");
+    let end: Timestamp = "2027-01-31T10:00:00Z".parse().unwrap();
+    let readable = Some(json!("2027-01-31T10:00:00Z"));
+    let past = Some(json!("2020-01-31T10:00:00Z"));
+    let nothing = [None, Some(Value::Null)];
+    let odd_ends = ["soon", "", " "].map(|text| Some(json!(text)));
+    let odd_types = [json!(1_801_389_600), json!([]), json!({}), json!(false)].map(Some);
+    let unknown = |text: &str| Some(ProlongStatus::Unknown(text.to_owned()));
+    let prolongs = [
+        (None, None),
+        (Some(Value::Null), None),
+        (Some(json!(5)), None),
+        (
+            Some(json!("waitDecision")),
+            Some(ProlongStatus::WaitDecision),
+        ),
+        (Some(json!("later")), unknown("later")),
+        (Some(json!("")), unknown("")),
+    ];
+    let ends = [
+        &nothing[..],
+        &[readable.clone(), past.clone()],
+        &odd_ends,
+        &odd_types,
+    ]
+    .concat();
+    for valid_until in &ends {
+        for (prolong, read_as) in &prolongs {
+            for extra in [None, Some(Value::Null), Some(json!(1))] {
+                let mut fields = serde_json::Map::new();
+                for (name, value) in [
+                    ("validUntil", valid_until),
+                    ("prolongStatus", prolong),
+                    ("new", &extra),
+                ] {
+                    if let Some(value) = value {
+                        fields.insert(name.to_owned(), value.clone());
+                    }
+                }
+                let body = Value::Object(fields).to_string();
+                let expected = if *valid_until == readable {
+                    Some(AccessEnd::At(end))
+                } else if *valid_until == past {
+                    // The crate has no clock here: the caller compares.
+                    Some(AccessEnd::At("2020-01-31T10:00:00Z".parse().unwrap()))
+                } else if nothing.contains(valid_until)
+                    && nothing.contains(prolong)
+                    && extra.is_none()
+                {
+                    Some(AccessEnd::Never)
+                } else {
+                    None
+                };
+                match (status(&body), expected) {
+                    (Ok(AuthStatus::Granted(grant)), Some(expected)) => {
+                        assert_eq!(grant.valid_until, expected, "{body}");
+                        assert_eq!(grant.prolong_status, *read_as, "{body}");
+                    }
+                    (result, None) => {
+                        decode_error(result, &body);
+                    }
+                    (result, expected) => panic!("{body}: {result:?}, not {expected:?}"),
+                }
+            }
+        }
     }
-    for body in [
-        r#"{"validUntil":"2027-01-31T10:00:00Z"}"#,
-        r#"{"validUntil":"2027-01-31T10:00:00Z","new":1}"#,
-        r#"{"validUntil":"2027-01-31T10:00:00Z","prolongStatus":5}"#,
-    ] {
-        let grant = grant(body);
-        assert_eq!(grant.valid_until, end, "{body}");
-        assert_eq!(grant.prolong_status, None, "{body}");
-    }
-    let odd_end = grant(r#"{"validUntil":"soon","prolongStatus":"waitDecision"}"#);
-    assert_eq!(odd_end.valid_until, AccessEnd::Unknown("soon".to_owned()));
-    assert_eq!(odd_end.prolong_status, Some(ProlongStatus::WaitDecision));
     for body in [
         r#"{"status":"ok"}"#,
-        r#"{"new":null}"#,
         r#"{"valid_until":"2027-01-31T10:00:00Z"}"#,
-        r#"{"validUntil":"soon"}"#,
-        r#"{"validUntil":""}"#,
-        r#"{"validUntil":1801389600}"#,
-        r#"{"validUntil":null,"new":1}"#,
-        r#"{"prolongStatus":5}"#,
-        r#"{"prolongStatus":""}"#,
-        r#"{"prolongStatus":null,"validUntil":[]}"#,
+        "[]",
+        "null",
+        "",
     ] {
         decode_error(status(body), body);
+    }
+}
+
+/// An `errorDescription` that says something is an error, as an `errCode` is.
+#[test]
+fn an_access_status_with_an_error_description_is_an_error() {
+    let status = |body: &Value| {
+        let call = calls::access_status(&RequestId::new(ID)).unwrap();
+        finish(call, &body.to_string())
+    };
+    for mut body in [
+        json!({}),
+        json!({"validUntil": null}),
+        json!({"validUntil": "2027-01-31T10:00:00Z"}),
+        json!({"validUntil": "2027-01-31T10:00:00Z", "prolongStatus": "waitDecision"}),
+        json!({"prolongStatus": "waitDecision"}),
+        json!({"validUntil": "soon"}),
+    ] {
+        body["errorDescription"] = json!("no such request");
+        assert!(matches!(status(&body), Err(Error::Api(_))), "{body}");
+    }
+    for blank in [json!(""), json!(" "), Value::Null] {
+        let body = json!({"validUntil": "2027-01-31T10:00:00Z", "errorDescription": blank});
+        assert!(
+            matches!(status(&body), Ok(AuthStatus::Granted(_))),
+            "{body}"
+        );
     }
 }
 
@@ -266,15 +358,17 @@ fn odd_optional_fields_of_the_company_read_as_missing() {
         assert_eq!(settings.can_rename, None, "{odd}");
         assert_eq!(settings.phone, None, "{odd}");
         assert_eq!(settings.webhook, None, "{odd}");
-        for strict in ["id", "permission"] {
-            if strict == "permission" && odd.is_null() {
-                // `null` is no permissions there, as an empty text is.
-                continue;
-            }
-            let mut body = body.clone();
-            body[strict] = odd.clone();
-            assert!(serde_json::from_value::<Settings>(body).is_err(), "{odd}");
-        }
+        assert_eq!(settings.permission, Some(Permissions::from_letters("psf")));
+        // Unknown permissions are `None`, not an empty set (which `null` was read as): the
+        // company would look like one that may ask for nothing.
+        body["permission"] = odd.clone();
+        assert_eq!(read::<Settings>(&body).permission, None, "{odd}");
+        body.as_object_mut().unwrap().remove("permission");
+        assert_eq!(read::<Settings>(&body).permission, None, "{odd}");
+        body["permission"] = json!("");
+        assert_eq!(read::<Settings>(&body).permission, Some(Permissions::new()));
+        body["id"] = odd.clone();
+        assert!(serde_json::from_value::<Settings>(body).is_err(), "{odd}");
     }
     let info: CompanyInfo = read(&json!({"canRename": "yes", "phone": 380_671_234_567_u64}));
     assert_eq!((info.can_rename, info.phone), (None, None));
@@ -344,18 +438,40 @@ fn odd_optional_fields_of_a_signing_read_as_missing() {
         assert_eq!((&read.hash, &read.hash_type), (&None, &None), "{odd}");
         assert_eq!((&read.doc_type, &read.link), (&None, &None), "{odd}");
         assert_eq!(read.signers[0].cert_serial, None, "{odd}");
-        assert_eq!(read.signers[0].tin.as_str(), "1234567890");
-        // Who signed, and what they signed with, is what the answer is for.
-        for path in ["/signers/0/tin", "/signers/0/signature"] {
-            let mut document = document.clone();
-            *document.pointer_mut(path).unwrap() = odd.clone();
-            assert!(status(&document).is_err(), "{path} {odd}");
+        let tin = read.signers[0].tin.as_ref().unwrap();
+        assert_eq!(tin.as_str(), "1234567890");
+        // One signer without the number or the signature: the rest of the answer stays, and
+        // the document does not pass for a signed one.
+        for blank in [odd, json!(""), json!(" ")] {
+            for path in ["/signers/0/tin", "/signers/0/signature"] {
+                let mut document = document.clone();
+                *document.pointer_mut(path).unwrap() = blank.clone();
+                let read = status(&document).unwrap();
+                assert!(!read.is_signed() && read.is_finished(), "{path} {blank}");
+                assert_eq!(read.documents[0].status, DocumentStatus::Signed);
+                let signer = &read.documents[0].signers[0];
+                let missing = if path.ends_with("tin") {
+                    signer.tin.is_none()
+                } else {
+                    signer.signature.is_none()
+                };
+                assert!(missing, "{path} {blank}");
+            }
         }
     }
     let bare = status(&json!({"status": "pending"})).unwrap();
     assert_eq!(bare.documents[0].status, DocumentStatus::Pending);
     assert_eq!(bare.documents[0].hash, None);
     assert!(status(&json!({"status": 5})).is_err());
+}
+
+/// The bank sends each field once: a body with two request ids has none to ask about.
+#[test]
+fn a_callback_with_two_request_ids_is_refused() {
+    let body = br#"{"requestId":"a","requestId":"b"}"#;
+    let error: InvalidBody = parse_callback(body).unwrap_err();
+    assert!(!error.to_string().contains("\"a\""), "{error}");
+    assert!(parse_callback(br#"{"requestId":"a"}"#).is_ok());
 }
 
 #[test]

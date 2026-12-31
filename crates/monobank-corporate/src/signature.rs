@@ -40,8 +40,10 @@ use serde::{Deserialize, Serialize};
 use crate::access::lenient_time;
 use crate::check::{self, invalid};
 use crate::prelude::*;
-use crate::redact::{Initial, Redacted, UrlOrigin, redact_opt};
-use crate::wire::{not_blank, null_as_default, readable, readable_or_default, tin};
+use crate::redact::{Initial, UrlOrigin, redact_opt};
+use crate::wire::{
+    filled, not_blank, null_as_default, optional_tin, readable, readable_or_default,
+};
 
 monobank_core::id_type! {
     #[no_debug]
@@ -339,7 +341,8 @@ pub struct SignatureStatus {
 }
 
 impl SignatureStatus {
-    /// Whether the bank says that every document is signed.
+    /// Whether the bank says that every document is signed. False too if a signer it lists
+    /// has no taxpayer number or no signature: such a document cannot be checked.
     ///
     /// The SDK verifies no signature, and does not know what you asked for. Before you rely
     /// on the documents, compare with your request that they are all here, each with its
@@ -348,10 +351,9 @@ impl SignatureStatus {
     #[must_use]
     pub fn is_signed(&self) -> bool {
         !self.documents.is_empty()
-            && self
-                .documents
-                .iter()
-                .all(|d| d.status == DocumentStatus::Signed)
+            && self.documents.iter().all(|d| {
+                d.status == DocumentStatus::Signed && d.signers.iter().all(Signer::is_whole)
+            })
     }
 
     /// Whether every document is signed, cancelled or expired: stop polling then. False
@@ -454,8 +456,9 @@ impl fmt::Debug for SignedDocument {
 /// of the name and hides the taxpayer number, the certificate's serial number and the
 /// signature.
 ///
-/// The taxpayer number and the signature are always there; another field that the answer
-/// leaves out, or that cannot be read, is `None` (an empty name).
+/// A field that the answer leaves out, or that cannot be read, is `None` (an empty name).
+/// Without [`tin`](Self::tin) or [`signature`](Self::signature) the document is not
+/// [signed](SignatureStatus::is_signed).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -465,9 +468,13 @@ pub struct Signer {
     #[serde(default, deserialize_with = "readable_or_default")]
     pub name: String,
     /// The signer's taxpayer number (`tin`, РНОКПП). The spec types it as a string; a
-    /// number is read too.
-    #[serde(deserialize_with = "tin")]
-    pub tin: Tin,
+    /// number is read too. `None` if the answer has none: then nothing shows who signed.
+    #[serde(
+        default,
+        deserialize_with = "optional_tin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tin: Option<Tin>,
     /// The certificate's serial number (`certSerial`).
     #[serde(
         default,
@@ -475,8 +482,14 @@ pub struct Signer {
         skip_serializing_if = "Option::is_none"
     )]
     pub cert_serial: Option<String>,
-    /// The signature, base64 (`signature`).
-    pub signature: String,
+    /// The signature, base64 (`signature`). `None` if the answer has none: then there is
+    /// nothing to check.
+    #[serde(
+        default,
+        deserialize_with = "filled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub signature: Option<String>,
     /// When it was signed (`date`, RFC 3339); `None` if the SDK could not read it.
     #[serde(
         default,
@@ -507,13 +520,20 @@ pub struct Signer {
     pub post: Option<String>,
 }
 
+impl Signer {
+    /// Whether it says who signed and with what.
+    fn is_whole(&self) -> bool {
+        self.tin.is_some() && self.signature.is_some()
+    }
+}
+
 impl fmt::Debug for Signer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Signer")
             .field("name", &Initial(&self.name))
             .field("tin", &self.tin)
             .field("cert_serial", &redact_opt(self.cert_serial.as_ref()))
-            .field("signature", &Redacted)
+            .field("signature", &redact_opt(self.signature.as_ref()))
             .field("date", &self.date)
             // A signer's company can be their own sole proprietorship.
             .field("company", &self.company.as_deref().map(Initial))

@@ -181,7 +181,7 @@ async fn settings_decodes_the_spec_example() {
 
     let settings = client.settings().await.unwrap();
     assert_eq!(settings.name, "Компанія");
-    assert_eq!(settings.permission, Permissions::from_letters("psf"));
+    assert_eq!(settings.permission, Some(Permissions::from_letters("psf")));
     assert_eq!(
         settings.permissions_pending,
         Some(Permissions::from_letters("psfj"))

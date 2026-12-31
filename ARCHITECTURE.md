@@ -1999,9 +1999,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   may be missing reads as missing (not ids, statuses or amounts, and not a document of a
   signing status); a numeric signer `tin` is text; the two pending texts are matched
   whole but whatever their case and outer or repeated spaces, every other 401 text
-  exactly; an access status is an empty object or one with a documented field that reads as
-  the spec has it, and an access status with none of the documented fields is an error; a
-  blank id, link or status in the answer to a create is a decode error;
+  exactly; an access status is an object with a readable `validUntil` or an empty one (`{}`, or
+  `null` in the place of the two documented fields), and an access status whose fields
+  can't be read is an error, as is one with an `errorDescription` that is not blank; the
+  crate has no clock there, so a past `validUntil` is `Granted` and the docs say to compare
+  it; a blank id, link or status in the answer to a create is a decode error;
   `client_info` on a monoID answer (identity fields and no `permissions`, name, accounts
   or jars) is `Error::MissingData`. `SignatureStatus::is_finished` counts only signed,
   canceled and expired; a document without a status has `DocumentStatus::Unknown("")`,
@@ -2013,16 +2015,21 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   signing request id is checked as an access id. `client_info`, a page of grants, a signing
   status and an access status must be JSON objects.
   An optional field that is missing or of another form is `None` (a text such as a name or
-  the logo is empty), as in the personal crate and with its decoders: `canRename`, an
+  the logo is empty), as in the personal crate, and is reported as an `unknown-value` with
+  the field's name and the JSON type it came as (its class and length are always those of
+  an empty text: `__private::note_misfit`): `canRename`, an
   account's balance, type and cashback, `requested` and `granted` of a permission request, a
-  signer's `certSerial`, a document's `hash`. Ids, an account's currency, `permission` of
-  the settings, a document's status that is not a text, a signer's `tin` and signature stay
-  errors.
+  signer's `certSerial`, a document's `hash`, `permission` of the settings (not an empty
+  set: the company would look like one that may ask for nothing), a signer's `tin` and
+  signature. `is_signed` is false while a listed signer lacks either of the last two. Ids, an
+  account's currency and a document's status that is not a text stay errors.
   The writes succeed only if the answer shows it (`endpoints.rs`): `revoke_grant` needs the
-  `requestId` it asked about, `update` a field of `ProviderInfo`, `cancel_rename` a
-  `renameRequest` that is `canceled`, `rename` one with a status. The spec says that `rename`
+  `requestId` it asked about, `update` a readable field of `ProviderInfo`, `cancel_rename` a
+  `renameRequest` that is `canceled`, `rename` one for the name asked for (spaces aside; the
+  field holds the last request, which may be an old one) with a status. The spec says that `rename`
   answers with an open request, so a declined, unsigned, cancelled, expired or failed one is
-  `Error::Decode` whose text names that state; any other of these errors says that the action
+  `Error::Decode` whose text names that state, whatever its letter case, and an unknown one
+  is `RenameStatus::Unknown`; any other of these errors says that the action
   may have been done. `signature_status` needs the `requestId` asked for. No request id goes
   into an error's text.
   A grant needs only `requestIdMask` (another odd field reads as missing, an end as

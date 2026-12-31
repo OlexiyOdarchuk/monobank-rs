@@ -274,7 +274,6 @@ pub mod __private {
     #[cfg(feature = "blocking")]
     pub use crate::pages::statement_rows_blocking;
     pub use crate::pages::{Walk as StatementWalk, check_window};
-    pub use crate::wire::{readable, readable_items, readable_or_default};
 }
 
 #[cfg(test)]

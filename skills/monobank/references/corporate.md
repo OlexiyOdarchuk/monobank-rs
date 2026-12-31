@@ -38,7 +38,9 @@ Rules that are easy to get wrong:
   `AgreementNotSigned` or `UnknownKey` until the company signs the bank's new agreement in the
   cabinet (monobank staff in the developer chat; not in the official docs).
 - `Grant::valid_until` and `GrantInfo::expires_at` are an `AccessEnd`: `Never`, `At(time)`, or
-  `Unknown(text)` for an end the SDK cannot read (a grant without `expiresAt` too). Never treat `Unknown` as a permanent access;
+  in the grants list `Unknown(text)` for an end the SDK cannot read (a grant without `expiresAt` too;
+  `access_status` returns `Error::Decode` instead). `Granted` may have a past end: compare it with the
+  current time. Never treat `Unknown` as a permanent access;
   `timestamp()` is `None` for both.
 - `grants` allows 10 requests a minute per key, and retries count; `grants_stream` does not pace
   its pages and stops with an error when the bank repeats a cursor. It gives only a mask of each
@@ -58,9 +60,11 @@ Rules that are easy to get wrong:
   application can register that scheme: check the signature with `signature_status`, never by
   the redirect. Webhook and callback URLs are `https` only.
 - `SignatureStatus::is_signed` is what the bank says; the SDK verifies no signature. Compare each
-  document's `hash` and each signer's `tin` with what you asked for, and check the signatures.
-- `rename` succeeds only with an open rename request in the answer; a declined, unsigned, cancelled,
-  expired or failed one is `Error::Decode` whose text says so.
+  document's `hash` and each signer's `tin` with what you asked for, and check the signatures. `tin` and
+  `signature` are `Option`; without either `is_signed` is false.
+- `rename` succeeds only with a rename request for that name in the answer; a declined, unsigned, cancelled,
+  expired or failed one is `Error::Decode` whose text says so. A status the SDK does not know is
+  `RenameStatus::Unknown` and may be a refusal.
 - `client_info` on a monoID-only access returns `Error::MissingData`: use `mono_id`.
 - The monoКЕП callback is not authenticated: take only its `request_id()` and ask
   `signature_status`; `unverified_status()` is a hint.

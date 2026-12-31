@@ -17,7 +17,7 @@ mod support;
 use std::fmt::{self, Write as _};
 use std::sync::{Arc, Mutex};
 
-use monobank_corporate::{AccessEnd, AuthStatus, Error, RequestId};
+use monobank_corporate::{Error, RequestId};
 use support::{mount, setup};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -106,7 +106,7 @@ async fn client_info_and_mono_id_are_each_checked_without_each_others_fields() {
 }
 
 #[tokio::test]
-async fn an_unreadable_access_end_is_reported_without_its_text() {
+async fn a_status_with_an_unreadable_end_is_reported_without_its_text() {
     let reports = Reports::default();
     let _guard = tracing::subscriber::set_default(reports.clone());
     let (server, client) = setup().await;
@@ -119,19 +119,12 @@ async fn an_unreadable_access_end_is_reported_without_its_text() {
     )
     .await;
 
-    let status = client
-        .access_status(&RequestId::new("request"))
-        .await
-        .unwrap();
+    let status = client.access_status(&RequestId::new("request")).await;
 
-    let AuthStatus::Granted(grant) = status else {
-        panic!("{status:?}");
-    };
-    assert_eq!(grant.valid_until, AccessEnd::Unknown("soonish".to_owned()));
+    assert!(matches!(status, Err(Error::Decode(_))), "{status:?}");
     let seen = reports.0.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "{seen:#?}");
     assert!(seen[0].contains("GET /personal/auth/request"), "{seen:?}");
-    assert!(seen[0].contains("validUntil"), "{seen:?}");
     assert!(!seen[0].contains("soonish"), "{seen:?}");
 }
 
@@ -160,7 +153,7 @@ async fn an_unreadable_access_end_leaves_the_next_field_as_it_is() {
     assert!(!seen[0].contains("enum"), "{seen:?}");
 }
 
-/// The warns of reading one page of grants, or the status of one access.
+/// The warns of reading one page of grants, or a client's info.
 async fn warns_of(path: &str, body: &str) -> Vec<String> {
     let reports = Reports::default();
     let _guard = tracing::subscriber::set_default(reports.clone());
@@ -170,7 +163,7 @@ async fn warns_of(path: &str, body: &str) -> Vec<String> {
         client.grants(None, None).await.unwrap();
     } else {
         client
-            .access_status(&RequestId::new("request"))
+            .client_info(&RequestId::new("request"))
             .await
             .unwrap();
     }
@@ -197,8 +190,8 @@ const NUMBER: &str = "%22got%22%3A%20%7B%22type%22%3A%22integer%22";
 async fn a_number_for_a_time_is_reported_as_a_number() {
     for (path, body) in [
         (
-            "/personal/auth/request",
-            r#"{"validUntil":1801389600,"prolongStatus":"waitDecision"}"#,
+            "/personal/corp/grants",
+            r#"{"grants":[{"requestIdMask":"a","expiresAt":1801389600}]}"#,
         ),
         (
             "/personal/corp/grants",
@@ -210,5 +203,54 @@ async fn a_number_for_a_time_is_reported_as_a_number() {
         assert_eq!(seen.len(), 1, "{seen:#?}");
         assert!(seen[0].contains(NUMBER), "{seen:?}");
         assert!(!seen[0].contains("18013896"), "{seen:?}");
+    }
+}
+
+/// An optional field of another form reads as missing, and the report says which one and
+/// the JSON type it came as: nothing of the value, not even its length.
+#[tokio::test]
+async fn an_optional_field_of_another_form_is_reported_by_name_and_type() {
+    let account = |field: &str| {
+        format!(r#"{{"clientId":"c","accounts":[{{"id":"a","currencyCode":980,{field}}}]}}"#)
+    };
+    for (body, place, kind, value) in [
+        (
+            r#"{"clientId":"c","name":80671234567}"#.to_owned(),
+            "name",
+            "integer",
+            "80671234567",
+        ),
+        (
+            account(r#""iban":["UA213"]"#),
+            "accounts[].iban",
+            "array",
+            "UA213",
+        ),
+        (
+            account(r#""balance":"77123""#),
+            "accounts[].balance",
+            "string",
+            "77123",
+        ),
+        (
+            r#"{"clientId":"c","managedClients":[{"clientId":"m","tin":[3141592653]}]}"#.to_owned(),
+            "managedClients[].tin",
+            "array",
+            "3141592653",
+        ),
+        (
+            r#"{"clientId":"c","permissions":["psf"]}"#.to_owned(),
+            "permissions",
+            "array",
+            "psf",
+        ),
+    ] {
+        let seen = warns_of("/personal/client-info", &body).await;
+
+        assert_eq!(seen.len(), 1, "{body} {seen:#?}");
+        assert!(seen[0].contains(place), "{seen:?}");
+        let got = format!("%22got%22%3A%20%7B%22type%22%3A%22{kind}%22");
+        assert!(seen[0].contains(&got), "{got} {seen:?}");
+        assert!(!seen[0].contains(value), "{seen:?}");
     }
 }

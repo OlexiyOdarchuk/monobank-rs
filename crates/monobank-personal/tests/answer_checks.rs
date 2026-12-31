@@ -35,6 +35,10 @@ fn a_payment_status_is_of_the_payment_asked_for() {
         let body = format!(r#"{{"paymentId":"{ID}","status":"cancelled"}}"#);
         let status = finish(call(&id).unwrap(), &body).unwrap();
         assert_eq!(status.payment_id, id);
+        // Spaces around the id asked for are not another payment.
+        let spaced = PaymentId::new(format!(" {ID}\n"));
+        let status = finish(call(&spaced).unwrap(), &body).unwrap();
+        assert_eq!(status.payment_id, id);
         for other in ["2026121500012346", "", " "] {
             let body = format!(r#"{{"paymentId":"{other}","status":"cancelled"}}"#);
             let error = match finish(call(&id).unwrap(), &body) {

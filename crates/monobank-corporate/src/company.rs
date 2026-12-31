@@ -213,7 +213,7 @@ fn empty_key_id<'de, D: Deserializer<'de>>(
 /// The company as the bank keeps it (`SettingsResponse`), from
 /// [`Client::settings`](crate::LinkClient::settings).
 ///
-/// Only the id, the name, the permissions and the public key are certain to be there:
+/// Only the id, the name and the public key are certain to be there:
 /// another field that the answer leaves out, or that cannot be read, is `None` (an empty
 /// text for the logo).
 ///
@@ -230,8 +230,14 @@ pub struct Settings {
     pub id: KeyId,
     /// The company's name (`name`).
     pub name: String,
-    /// The permissions the bank lets the company ask clients for (`permission`).
-    pub permission: Permissions,
+    /// The permissions the bank lets the company ask clients for (`permission`); `None` if
+    /// the answer does not say, which is not an empty set.
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub permission: Option<Permissions>,
     /// The public key, hex of the uncompressed point (`pubkey`, 65 bytes).
     pub pubkey: String,
     /// The logo, base64 (`logo`).

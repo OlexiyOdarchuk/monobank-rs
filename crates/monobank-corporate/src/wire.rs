@@ -1,10 +1,10 @@
 //! How the models read what the bank may send in another form than the spec's.
 
+use monobank_core::__private;
 use monobank_personal::Tin;
-// An optional field of another form than the spec's reads as missing.
-pub(crate) use monobank_personal::__private::{readable, readable_items, readable_or_default};
 use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 use crate::prelude::*;
 
@@ -36,29 +36,85 @@ fn tin_from_string_or_number<'de, D: Deserializer<'de>>(
     )
 }
 
-/// [`tin_from_string_or_number`] for a field that must have one.
-pub(crate) fn tin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Tin, D::Error> {
-    tin_from_string_or_number(deserializer)?.ok_or_else(|| de::Error::custom("tin is null"))
-}
-
-/// [`tin_from_string_or_number`] for a field that may be missing: `None` for a value of
-/// another form too.
+/// [`tin_from_string_or_number`] for a field that may be missing: `None` for a blank one
+/// and, as [`readable`] says, for a value of another form.
 pub(crate) fn optional_tin<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Tin>, D::Error> {
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|value| tin_from_string_or_number(value).ok().flatten()))
+    let Some(value) = Option::<Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let tin = tin_from_string_or_number(&value)
+        .inspect_err(|_| __private::note_misfit(&value))
+        .ok()
+        .flatten();
+    Ok(tin.filter(|tin| !monobank_core::is_blank(tin.as_str())))
 }
 
-/// A text of which an empty one says the same as none; `None` for a value of another form
-/// too.
+/// An optional field: a value of another form than the spec's reads as missing, so that it
+/// does not fail the answer, and is reported as undocumented behaviour: the field's name
+/// and the value's JSON type, nothing else of it.
+pub(crate) fn readable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    if __private::probing() {
+        // Not from a copy: the report names the place of what is odd inside the value.
+        let value = __private::leniently_noted(|| Option::<T>::deserialize(deserializer));
+        return Ok(value.ok().flatten());
+    }
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| {
+        T::deserialize(&value)
+            .inspect_err(|_| __private::note_misfit(&value))
+            .ok()
+    }))
+}
+
+/// A list of which each item is [`readable`] by itself: one that is not is left out. Only
+/// for a list that nobody counts.
+pub(crate) fn readable_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    struct Item<T>(Option<T>);
+
+    impl<'de, T: DeserializeOwned> Deserialize<'de> for Item<T> {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            readable(deserializer).map(Self)
+        }
+    }
+
+    let items: Option<Vec<Item<T>>> = readable(deserializer)?;
+    Ok(items
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.0)
+        .collect())
+}
+
+/// [`readable`], with the default value for `None`: a text, where empty says the same as
+/// missing.
+pub(crate) fn readable_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + DeserializeOwned,
+{
+    Ok(readable(deserializer)?.unwrap_or_default())
+}
+
+/// A [`readable`] text of which a blank one says the same as none.
 pub(crate) fn filled<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: From<String>,
 {
     let text: Option<String> = readable(deserializer)?;
-    Ok(text.filter(|text| !text.is_empty()).map(T::from))
+    Ok(text
+        .filter(|text| !monobank_core::is_blank(text))
+        .map(T::from))
 }
 
 /// An id, a link or a status that must say something: blank is as wrong as missing.
@@ -69,34 +125,19 @@ where
 {
     let text = String::deserialize(deserializer)?;
     if monobank_core::is_blank(&text) {
-        monobank_core::__private::note_missing();
+        __private::note_missing();
         return Err(de::Error::custom("a blank id, link or status"));
     }
     Ok(T::from(text))
 }
 
-/// A field nothing depends on: a value of another form reads as missing, and counts
-/// for the report of undocumented behaviour.
-pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+/// [`readable`] for a list of texts; an item that is `null` is left out.
+pub(crate) fn readable_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: DeserializeOwned,
 {
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|value| {
-        T::deserialize(value)
-            .map_err(|_| monobank_core::__private::note_unknown_unshown(""))
-            .ok()
-    }))
-}
-
-/// [`lenient`] for a list of texts; an item that is `null` is left out.
-pub(crate) fn lenient_list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    let items = lenient::<_, Vec<Option<T>>>(deserializer)?;
+    let items = readable::<_, Vec<Option<T>>>(deserializer)?;
     Ok(items.unwrap_or_default().into_iter().flatten().collect())
 }
 
