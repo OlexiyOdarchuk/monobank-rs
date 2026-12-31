@@ -1215,7 +1215,7 @@ impl ReceiverBuilder {
 
     /// Ignores events older than this, by `statementItem.time` (for a type the SDK does
     /// not know yet, or a body it cannot parse, `data.statementItem.time` or `data.time`
-    /// if it has one): answered
+    /// if it has one and it did not come twice): answered
     /// 200, not processed, not relayed; `receive` gives them as [`Delivery::Stale`].
     /// Default: [`DEFAULT_MAX_EVENT_AGE`] (24 h) when the receiver has relay targets
     /// or a relay [`source`](Self::source), otherwise no check. Setting it turns the

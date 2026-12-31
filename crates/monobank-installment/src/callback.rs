@@ -6,6 +6,7 @@ use http::header::HeaderMap;
 use monobank_core::report;
 use monobank_core::webhook::{
     DEFAULT_MAX_BODY_BYTES, DedupKey, InvalidBody, WebhookError, check_body_size,
+    refuse_repeated_keys,
 };
 use monobank_core::{Error, Result, SignatureError};
 
@@ -21,9 +22,12 @@ use crate::sign::{SIGNATURE_HEADER, verify};
 /// # Errors
 ///
 /// [`WebhookError::InvalidBody`] if the body is not an order state with `order_id`
-/// and `state`, neither of them empty or blank. Its `Display` never quotes the body.
+/// and `state`, neither of them empty or blank, or has a key twice at any depth, one the
+/// SDK does not read too. Its `Display` never quotes the body.
 pub fn parse_callback(body: &[u8]) -> std::result::Result<OrderStateInfo, WebhookError> {
-    serde_json::from_slice(body).map_err(|e| InvalidBody::json(e).into())
+    let state = serde_json::from_slice(body).map_err(InvalidBody::json)?;
+    refuse_repeated_keys(body)?;
+    Ok(state)
 }
 
 impl Client {

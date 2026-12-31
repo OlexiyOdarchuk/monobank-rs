@@ -121,15 +121,25 @@ impl<'a> RawEvent<'a> {
 
 /// The time an event carries, in Unix seconds, read as leniently as the filters'
 /// keys: `data.statementItem.time`, else `data.time`, each a JSON integer. For the
-/// age check of an event the SDK cannot parse.
+/// age check of an event the SDK cannot parse. `None` when `data`, `statementItem` or either
+/// `time` comes twice: which one the bank meant is not known, and the other place does not
+/// say, so the event must not be dropped by its age.
 pub(crate) fn event_time(body: &[u8]) -> Option<i64> {
     let text = body_text(body)?;
     let [data] = body_members(&text, ["data"])?;
-    let [item, time] = members(data?, ["statementItem", "time"])?;
+    let [item, time] = slots(data?, ["statementItem", "time"])?;
+    let own = match item {
+        Slot::Repeated => return None,
+        Slot::Once(item) => slots(item, ["time"]).map_or(Slot::Absent, |[time]| time),
+        Slot::Absent => Slot::Absent,
+    };
+    if matches!(own, Slot::Repeated) || matches!(time, Slot::Repeated) {
+        return None;
+    }
     let integer = |raw: &RawValue| read::<Value>(raw).as_ref().and_then(Value::as_i64);
-    item.and_then(|item| members(item, ["time"]))
-        .and_then(|[time]| time.and_then(integer))
-        .or_else(|| time.and_then(integer))
+    own.once()
+        .and_then(integer)
+        .or_else(|| time.once().and_then(integer))
 }
 
 /// A non-negative JSON integer that fits `u16`.
@@ -151,7 +161,7 @@ fn body_members<'a, const N: usize>(
     let mut deserializer = serde_json::Deserializer::from_str(body);
     let found = Members(keys).deserialize(&mut deserializer).ok()?;
     deserializer.end().ok()?;
-    found
+    Some(found?.map(Slot::once))
 }
 
 /// The members `keys` of the JSON object `raw`, each as raw text: `None` for a key that
@@ -161,9 +171,16 @@ fn members<'a, const N: usize>(
     raw: &'a RawValue,
     keys: [&str; N],
 ) -> Option<[Option<&'a RawValue>; N]> {
+    Some(slots(raw, keys)?.map(Slot::once))
+}
+
+/// [`members`], with a repeated key told from an absent one.
+fn slots<'a, const N: usize>(raw: &'a RawValue, keys: [&str; N]) -> Option<Slots<'a, N>> {
     let mut deserializer = serde_json::Deserializer::from_str(raw.get());
     Members(keys).deserialize(&mut deserializer).ok()?
 }
+
+type Slots<'a, const N: usize> = [Slot<&'a RawValue>; N];
 
 /// One key of an object: absent, there once, or repeated.
 #[derive(Clone, Copy)]
@@ -173,13 +190,22 @@ enum Slot<T> {
     Repeated,
 }
 
+impl<T> Slot<T> {
+    fn once(self) -> Option<T> {
+        match self {
+            Self::Once(value) => Some(value),
+            Self::Absent | Self::Repeated => None,
+        }
+    }
+}
+
 /// Reads an object's members as raw text, keeping those named; any other value gives
 /// `None`. Raw text is only scanned, so a number `serde_json` cannot hold does not fail
 /// the object.
 struct Members<'k, const N: usize>([&'k str; N]);
 
 impl<'de, const N: usize> DeserializeSeed<'de> for Members<'_, N> {
-    type Value = Option<[Option<&'de RawValue>; N]>;
+    type Value = Option<Slots<'de, N>>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         deserializer.deserialize_any(self)
@@ -187,7 +213,7 @@ impl<'de, const N: usize> DeserializeSeed<'de> for Members<'_, N> {
 }
 
 impl<'de, const N: usize> Visitor<'de> for Members<'_, N> {
-    type Value = Option<[Option<&'de RawValue>; N]>;
+    type Value = Option<Slots<'de, N>>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a JSON value")
@@ -233,10 +259,7 @@ impl<'de, const N: usize> Visitor<'de> for Members<'_, N> {
                 };
             }
         }
-        Ok(Some(slots.map(|slot| match slot {
-            Slot::Once(value) => Some(value),
-            Slot::Absent | Slot::Repeated => None,
-        })))
+        Ok(Some(slots))
     }
 }
 
@@ -409,6 +432,20 @@ mod tests {
             None
         );
         assert_eq!(at(r#"{"data":{"statementItem":{"time":"1"}}}"#), None);
+        // Which of two is meant is not known, and the other place does not say.
+        for repeated in [
+            r#"{"data":{"statementItem":{"time":1,"time":1},"time":7}}"#,
+            r#"{"data":{"statementItem":{"time":1},"statementItem":{"time":2},"time":7}}"#,
+            r#"{"data":{"statementItem":{"time":1},"time":7,"time":7}}"#,
+            r#"{"data":{"statementItem":{"time":1}},"data":{"time":7}}"#,
+        ] {
+            assert_eq!(at(repeated), None, "{repeated}");
+        }
+        // Another repeated key leaves the time as it is read.
+        assert_eq!(
+            at(r#"{"x":1,"x":2,"data":{"statementItem":{"time":1,"id":"a","id":"b"}}}"#),
+            Some(1)
+        );
         assert_eq!(at("not json"), None);
         assert_eq!(at("{\"\x01\":1,\"data\":{\"time\":7}}"), None);
     }
