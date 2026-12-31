@@ -358,6 +358,8 @@ impl StatementPager {
     ///
     /// To go on later, start the next walk at [`resume_from`](Self::resume_from) and skip
     /// the rows you already have.
+    /// If your clock may be ahead of the bank's, start a little earlier: you skip the
+    /// rows you already have anyway.
     ///
     /// # Errors
     ///
@@ -384,6 +386,8 @@ impl StatementPager {
     /// Where a later walk goes on once this one is over: its `to`, or its `now` if that is
     /// earlier (later rows were still to come) or `to` was `None`. The next walk reads
     /// that second again, as a row may still come in it: skip the rows you already have.
+    /// If your clock may be ahead of the bank's, start a little earlier: you skip the
+    /// rows you already have anyway.
     #[must_use]
     pub fn resume_from(&self) -> Timestamp {
         self.resume_from
