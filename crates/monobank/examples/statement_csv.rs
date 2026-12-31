@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt;
 use monobank::personal::{AccountId, Client, StatementItem, Timestamp};
+use monobank::types::{Category, Mcc};
 use monobank::{Currency, Money};
 
 /// The most days back the example takes: it has to wait a minute for every 31 of them.
@@ -75,9 +76,10 @@ fn row(item: &StatementItem, currency: Currency) -> String {
         "{},{},{},{},{},{currency}",
         item.time,
         text_field(&item.description),
-        item.mcc.category(),
+        item.mcc.map_or(Category::Unknown, Mcc::category),
         number(item.amount_in(currency)),
-        number(item.balance_in(currency)),
+        // Empty when the bank left it out: not a zero.
+        item.balance_in(currency).map(number).unwrap_or_default(),
     )
 }
 // endregion
@@ -158,6 +160,9 @@ async fn export(
             .next()
             .ok_or("this token has no hryvnia account: give an account id")?,
     };
+    let currency = account
+        .currency_code
+        .ok_or("the bank did not send the currency of the account")?;
 
     let from = now
         .checked_sub(Duration::from_secs(u64::from(days) * 24 * 3600))
@@ -187,7 +192,7 @@ async fn export(
                 if gap >= Duration::from_secs(10) {
                     eprintln!("waited {} s for the bank's next page", gap.as_secs());
                 }
-                if !put(out, &row(&item, account.currency_code))? {
+                if !put(out, &row(&item, currency))? {
                     return Ok(rows);
                 }
                 rows += 1;

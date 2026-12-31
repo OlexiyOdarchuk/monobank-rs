@@ -36,34 +36,15 @@ pub fn ensure_explicit_host(url: &str, what: &str) -> Result<()> {
     }
 }
 
-/// The check of a URL the SDK sends on as written, such as a webhook address: the bank
-/// gets the text and not what was parsed from it, so what is checked after parsing must
-/// be what the text says. [`ensure_explicit_host`], and nothing that makes the parser
-/// read another scheme, host or path:
-///
-/// - whitespace and control characters, backslashes, a fragment, a user name or
-///   password, a `%` without two hex digits;
-/// - in the host: invisible characters (Unicode's category `Cf`), the dots U+3002,
-///   U+FF0E and U+FF61, the full-width forms U+FF01 to U+FF5E, `%`, and a number that is
-///   not a dotted IPv4 address as usually written (`127.1`, `0x7f.1`, `2130706433`);
-/// - in a non-ASCII host also: anything but letters, decimal digits, marks and the signs
-///   U+00B7, U+3007 and U+30FB, variation selectors, U+034F, and whatever the parser's
-///   mapping replaces or drops (mathematical and segmented digits, which it reads as an
-///   IPv4 address, among them). `ß` passes; write such a name in its `xn--` form, since
-///   old parsers read it as `ss`;
-/// - in the path: the segments `.` and `..`, also written with `%2e`.
-///
-/// The parser may still change the letter case of the scheme and host, drop a default or
-/// empty port and a dot after an IPv4 address, rewrite the text of an IPv6 address,
-/// compose the letters of an international host name, and percent-encode
-/// characters of the path and query.
+/// The part of [`ensure_url_as_written`] that does not look at the letters of the host, so
+/// it needs no Unicode tables and no `std`: a caller without them refuses every host but a
+/// plain ASCII one itself.
 ///
 /// # Errors
 ///
 /// [`Error::InvalidRequest`], which never quotes the URL.
 #[doc(hidden)]
-#[cfg(feature = "__url-check")]
-pub fn ensure_url_as_written(url: &str, what: &str) -> Result<()> {
+pub fn ensure_url_text_as_written(url: &str, what: &str) -> Result<()> {
     ensure_explicit_host(url, what)?;
     let refuse = |rule: &str| Err(Error::invalid(format!("{what} must not have {rule}")));
     // The parser trims these at the ends, drops tabs and line breaks, and encodes a space.
@@ -93,9 +74,49 @@ pub fn ensure_url_as_written(url: &str, what: &str) -> Result<()> {
     if !escapes_end_well {
         return refuse("a `%` without two hex digits after it");
     }
+    let path = url.split_once("//").map_or("", |(_, rest)| rest);
+    let path = path.split('?').next().unwrap_or_default();
+    // The first piece is the host, which is never a dot segment.
+    if path.split('/').skip(1).any(is_dot_segment) {
+        return refuse("`.` or `..` in the path");
+    }
+    Ok(())
+}
+
+/// The check of a URL the SDK sends on as written, such as a webhook address: the bank
+/// gets the text and not what was parsed from it, so what is checked after parsing must
+/// be what the text says. [`ensure_explicit_host`], and nothing that makes the parser
+/// read another scheme, host or path:
+///
+/// - whitespace and control characters, backslashes, a fragment, a user name or
+///   password, a `%` without two hex digits;
+/// - in the host: invisible characters (Unicode's category `Cf`), the dots U+3002,
+///   U+FF0E and U+FF61, the full-width forms U+FF01 to U+FF5E, `%`, and a number that is
+///   not a dotted IPv4 address as usually written (`127.1`, `0x7f.1`, `2130706433`);
+/// - in a non-ASCII host also: anything but letters, decimal digits, marks and the signs
+///   U+00B7, U+3007 and U+30FB, variation selectors, U+034F, and whatever the parser's
+///   mapping replaces or drops (mathematical and segmented digits, which it reads as an
+///   IPv4 address, among them). `ß` passes; write such a name in its `xn--` form, since
+///   old parsers read it as `ss`;
+/// - in the path: the segments `.` and `..`, also written with `%2e`.
+///
+/// The parser may still change the letter case of the scheme and host, drop a default or
+/// empty port and a dot after an IPv4 address, rewrite the text of an IPv6 address,
+/// compose the letters of an international host name, and percent-encode
+/// characters of the path and query.
+///
+/// # Errors
+///
+/// [`Error::InvalidRequest`], which never quotes the URL.
+#[doc(hidden)]
+#[cfg(feature = "__url-check")]
+pub fn ensure_url_as_written(url: &str, what: &str) -> Result<()> {
+    ensure_url_text_as_written(url, what)?;
+    let refuse = |rule: &str| Err(Error::invalid(format!("{what} must not have {rule}")));
     // `ensure_explicit_host` saw `//`; the authority ends at `/` or `?`.
-    let rest = url.split_once("//").map_or("", |(_, rest)| rest);
-    let authority = authority.unwrap_or_default();
+    let authority = url.split_once("//").map_or("", |(_, rest)| {
+        rest.split(['/', '?']).next().unwrap_or(rest)
+    });
     if authority
         .chars()
         .any(|c| is_format(c) || matches!(c, '\u{3002}' | '\u{ff01}'..='\u{ff5e}' | '\u{ff61}'))
@@ -110,11 +131,6 @@ pub fn ensure_url_as_written(url: &str, what: &str) -> Result<()> {
     }
     if !is_the_host_as_read(authority) {
         return refuse("an IP address in a short or numeric form");
-    }
-    let path = rest.get(authority.len()..).unwrap_or_default();
-    let path = path.split('?').next().unwrap_or_default();
-    if path.split('/').any(is_dot_segment) {
-        return refuse("`.` or `..` in the path");
     }
     Ok(())
 }
@@ -174,7 +190,6 @@ fn host_labels_read_as_written(authority: &str) -> bool {
         })
 }
 
-#[cfg(feature = "__url-check")]
 /// `.` or `..` as the parser reads them, which it removes from a path.
 fn is_dot_segment(segment: &str) -> bool {
     let mut rest = segment;

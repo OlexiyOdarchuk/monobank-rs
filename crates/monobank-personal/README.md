@@ -34,7 +34,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let jar = JarClient::new()
         .by_long_id(&LongJarId::new("2zQL6sqnKgTYi7e69271YYWKTXTfMK8g"))
         .await?;
-    println!("{}: {}", jar.title, jar.amount());
+    if let Some(amount) = jar.amount() {
+        println!("{}: {amount}", jar.title);
+    }
     Ok(())
 }
 ```
