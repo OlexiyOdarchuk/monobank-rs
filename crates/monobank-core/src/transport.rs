@@ -213,19 +213,19 @@ impl Transport {
     /// As [`execute_bytes`](Self::execute_bytes), and what the call's step returns for
     /// the body ([`Error::Decode`] for JSON of another shape).
     pub async fn execute_call<T>(&self, call: Call<T>, auth: &dyn Authorizer) -> Result<T> {
-        let reads_answer = call.reads_answer();
+        let data_beside_code = call.data_beside_code();
         let (mut request, parse, model) = call.into_parts();
         request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
         let (response, attempt, lost) = self
-            .send_attempts(&request, reads_answer, auth, &span)
+            .send_attempts(&request, data_beside_code, auth, &span)
             .instrument(span.clone())
             .await?;
         self.decode(
             &request,
             &response,
             attempt,
-            |answer: &Answer<'_>, now| read_answer(&request, reads_answer, parse, answer, now),
+            |answer: &Answer<'_>, now| read_answer(&request, data_beside_code, parse, answer, now),
             model,
             lost,
         )
@@ -337,7 +337,7 @@ impl Transport {
     async fn send_attempts(
         &self,
         request: &ApiRequest,
-        reads_answer: bool,
+        data_beside_code: bool,
         auth: &dyn Authorizer,
         span: &tracing::Span,
     ) -> Result<(ApiResponse<Bytes>, u32, Option<Error>)> {
@@ -423,7 +423,7 @@ impl Transport {
             let whole = matches!(end, BodyEnd::Whole);
             let mut verdict = judge(
                 request,
-                reads_answer,
+                data_beside_code,
                 status,
                 &own_headers,
                 &body,

@@ -567,20 +567,28 @@ size, and the limit also counts what a user's HTTP client decompresses.
   error says that the operation may have been done.
 - A refusal the bank sends with a success status (`ApiError::is_refusal`; one rule for reads
   and writes, whole bodies and ones that broke off after it, #453, 2026-12-31): an object
-  with an `errCode` that is not empty is an `ApiError` with that status if no other key holds
-  something. `errText`, a trace id, `null`, an empty text, list or object hold nothing; a
-  number or a bool does. If another key holds something, the model reads the answer (an
-  acquiring invoice has an `errCode` of its own: why its payment failed); if it cannot, it is
-  the `ApiError` too, not a decode error. A call that reads no answer has no model, so there
-  any `errCode` is a refusal. It is never repeated. The front-ends and `Call::finish` ask the
+  with an `errCode` that is not empty is an `ApiError` with that status, whatever stands
+  beside it. The rule is the default, so no new call can forget it: a model whose fields may
+  all be missing would read `{"errCode":"X","message":"no"}` as an empty answer, such as an
+  access without an end. Only a call whose answer has an `errCode` of its own opts out with
+  `Call::with_code_in_data`: acquiring's invoice (why its payment failed) and the answers
+  to its writes that make something or move money, whose id must not be lost. There it is a refusal if no other
+  key holds something (`errText`, a trace id, `null`, an empty text, list or object hold
+  nothing; a number or a bool does) or if the model cannot read the answer and its error
+  names no id of what was made (`DecodeError::id`). The strict rule is
+  for success statuses: the 401 that `access_status` expects goes to its step. Each API
+  crate's `tests/refusals.rs` gives that body to every pure call and finds the calls in the
+  source, so a new one must join the table. A refusal is never repeated. The front-ends and
+  `Call::finish` ask the
   same function, and all of core reads the bank's JSON through `read_json`, which puts U+FFFD
-  for a broken character, so one cannot hide a refusal. The jars of `send.monobank.ua` keep a
-  stricter rule of their own.
+  for a broken character, so one cannot hide a refusal. The jars of `send.monobank.ua` have a
+  check of their own, as strict.
 - Only a closed connection ends a body that has no length. ureq takes a reset or aborted one,
   and TLS closed without `close_notify`, for that end; the blocking client's connector
   (`blocking::ConnectErrors`) wraps the connection so that they are errors, as in reqwest. The
   one difference left: ureq takes a chunked body that ends after `0\r\n`, without the last
-  empty line, as whole, and reqwest does not. The data is complete there.
+  empty line, as whole, and reqwest does not. The data is complete there. On Windows with
+  `native-tls` neither client can tell: both take TLS closed without `close_notify` for the end.
 - A success to a write whose body is lost must not look like an ordinary failure to a retry
   loop around the SDK: its text names the status and says that the operation may have been
   done, and `is_timeout()` is false for it even when the time ran out. A timeout before the status stays
@@ -1319,7 +1327,8 @@ a known error format) and `new-field` (a key the model does not have).
   so the token would go there and errors would name it. Base and proxy URLs, webhook and
   callback URLs, relay targets and Laravel's `monobank:webhook` all go through it.
 - A webhook URL of corp-api and of the personal API, and a payment's callback URL, are sent
-  to the bank as written, so they must also have nothing the parser would correct or drop
+  to the bank as written, and a relay's target is stored and compared as written, so they
+  must also have nothing the parser would correct or drop
   (`ensure_url_as_written`): no user name or password, fragment, backslash, space, line
   break or other control character, no `%` without two hex digits after it, no short
   or look-alike host and no dot segments. Without `std` there are no Unicode tables: its
@@ -1650,7 +1659,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (`Unparsed`) is relayed by its body, with the record key `relay-body|<SHA-256>`.
   Forwarding is byte-exact: the bank's body,
   `X-Sign` and `X-Key-Id`, plus `X-Mono-Relay-Hops` (incoming + 1; malformed or 4 and
-  up: processed, not relayed), `Content-Type: application/json` and `User-Agent:
+  up: processed, not relayed; at most nine digits), `Content-Type: application/json` and `User-Agent:
   monobank-relay/<version>`; reqwest adds `Accept: */*`. Its own reqwest client: no
   redirects, `no_proxy()`, 5 s for connect, TLS and the status line, then up to 4 KiB
   of the answer read in what is left of the 5 s. `2xx` delivered; network error,
@@ -1685,7 +1694,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   event; a type the SDK does not know yet is checked by `data.statementItem.time` or
   `data.time` if it has one). Static targets
   are trusted: `https`, `http` to loopback, or any `http` with
-  `allow_insecure_relay_targets`; no user info or fragment; `Debug` shows only the
+  `allow_insecure_relay_targets`; written as the parser reads them
+  (`ensure_url_as_written`); `Debug` shows only the
   origin. `Filter` follows the note's table and rules
   (unknown field, `null`, wrong type, out of range, an amount above `i64::MAX`,
   unknown category, a list with no values, `mcc` range with `from > to`, `minAmount >
@@ -1710,16 +1720,18 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   relay's `api_url`. The bank's key always comes from the receiver's `key_client`, whatever the
   source; a test checks the relay API is never asked for `/bank/sync`.
   The relay's HTTP API (#56, `relay/api/`), its wire behaviour matched with
-  go-monobank-sdk #231: `relay_api(RelayApi)` on the builder (the ingress URL, an
-  optional admin secret of at least 32 characters not in the key form, kept only as its
-  SHA-256; `account_token_check(client)` with `account_client_id` or a bank source,
+  go-monobank-sdk #231: `relay_api(RelayApi)` on the builder (the ingress URL, its host and port in the
+  form of a target added over HTTP (`check_ingress_url`), an
+  optional admin secret of at least 32 characters not in the key form, of what `TokenAuth`
+  sends, kept only as its SHA-256; `account_token_check(client)` with `account_client_id` or a bank source,
   where a value that cannot be a monobank token (over 128 bytes, or a byte outside
   `A-Z a-z 0-9 - _ . ~ + / =`) is refused without asking the bank, a rule shared with
   go-monobank-sdk (2026-12-23);
   `state_file`, `trusted_proxies` as IPs or CIDR text, `max_keys`, 256 by default);
   `Relay::serve(method, path_and_query, &headers, &body, client_addr) ->
   http::Response<Bytes>`, framework-free, and with `axum` `Receiver::relay_api_router`
-  (reads 64 KiB + 1 of the body and the peer from `ConnectInfo`), with `actix-web`
+  (the peer from `ConnectInfo`; the credential and the route are checked first, then
+  64 KiB + 1 of the body is read, through the crate's `Relay::serve_reading`), with `actix-web`
   `Receiver::relay_api_actix_service`, a `Route` for `App::default_service` (the same
   read; the peer from the connection, which actix-web always has); in code
   `Relay::issue_key`, `keys`, `update_key`, `revoke_key`, with their own `KeyError`
@@ -1763,7 +1775,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   unknown field (`unknown field "<name>"`, cut to 64 characters, then escaped as a JSON
   string, as filter errors and go-monobank-sdk name it), `scope` by the strict
   `Filter` reader on its own bytes, `maxTargets` 1..=2^31−1 as digits, `expiresAt`
-  digits up to 253402300799 or `null`, `name` up to 256 bytes. Keys (`keys.rs`): only
+  digits up to 253402207200 (`jiff::Timestamp::MAX`) or `null`, `name` up to 256 bytes. Keys (`keys.rs`): only
   their SHA-256 is kept, in memory or in the state file (`state_file(path)` as in Go, no
   store trait: maintainer, 2026-12-23; `state.rs`, `0600`, temp file,
   fsync, rename, fsync of the directory; loading tidies temps, refuses unknown fields
@@ -1791,7 +1803,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   back, created, filter, a revision for `adopt_existing`'s rollback) around the
   delivery side's `Target`. Static targets are registrations too, kept by the `Relay`
   and copied into the API's map, never saved. URLs are parsed as Go's `net/url` parses
-  them, the text kept as sent (`TargetUrl::raw`), compared after lowercasing scheme and
+  them, then checked by `ensure_url_as_written`, the text kept as sent (`TargetUrl::raw`),
+  compared after lowercasing scheme and
   host and dropping the default port. Targets of keys use a reqwest client whose DNS
   resolver (`CheckingResolver`) refuses a name with any address the relay/1 list
   forbids; the account and admin get another that allows private addresses with
@@ -2135,12 +2148,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   sent as a number is read as text. An answer that is `[]` instead of an object is an error;
   a nested part that is (`paymentInfo`, `summary`, `pagination`) is `None`, so an odd detail
   does not lose the id of a payment. `src/answer.rs` has the readers.
-  An `errCode` in a 200 follows core's rule ("Failure behaviour"), except that a decode
-  error with the id of what was made keeps it, and that a page of subscriptions or charges
-  without rows is an error beside a code, whatever its `pagination` says. For a write without an answer a 204 is a
-  success too. An empty text is no data, 0 is no currency, and a date in the
-  year 1 is no date (a precaution: some servers write "no date" so, the bank was not seen
-  to; two such payments would be one for `reconcile`).
+  An `errCode` in a 200 follows core's rule ("Failure behaviour"); the calls that read an
+  answer beside it are `invoice_status` and the writes with an id (`answer::of_write`, the
+  monoPay key import). For a write without an answer a 204 is a success too. An empty text
+  is no data, 0 is no currency, and a date in the year 1 is no date (a precaution: some
+  servers write "no date" so, the bank was not seen to; two such payments would be one for
+  `reconcile`).
   Requests: a basket given without the builder is refused only for a line that
   cannot be right (the bank does not say that it compares the lines with the amount), a `webHookUrl`,
   `chargeUrl` or `statusUrl` goes through `ensure_url_as_written`, and an address the
@@ -2404,8 +2417,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
 | A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (next row). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
-| A 2xx whose body is a refusal: an `errCode` beside no data, or one in an answer the call's model cannot read | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any `errCode` is one, and any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
-| The connection is reset, or TLS closed without `close_notify`, in a body | As a body that breaks off, in both clients, also when the body has no length. |
+| A 2xx whose body is a refusal: a non-empty `errCode`, whatever stands beside it; for an acquiring invoice and the writes with an id (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read and that has no id | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
+| The connection is reset, or TLS closed without `close_notify`, in a body | As a body that breaks off, in both clients, also when the body has no length. Except on Windows with `native-tls`: there both take TLS closed without `close_notify` for the end of a body without a length. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |
 | 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. A refusal: the bank did not carry the request out, so a write's error does not say that it may have been done, unless an earlier attempt may have reached the bank. |

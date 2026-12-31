@@ -26,8 +26,10 @@
   address that a URL parser reads another way than it is written.
 - An `errCode` in a 200 answer of acquiring is `Error::Api`, also for the calls without an
   answer body (`remove_invoice`, `delete_card`, `cancel_subscription` and the like), which
-  took it for a success, and beside an empty or missing list (with paging too), which read as "no rows". For
-  these calls and `pos_cancel` a 204 is a success too.
+  took it for a success, and beside a list, with rows or without. `invoice_status` and the
+  calls that make something or move money still read the data beside the code, so the id of
+  what was made is not lost. For the calls without an answer and `pos_cancel` a 204 is a
+  success too.
 - An empty text in an acquiring answer is `None`, and so is a currency of 0; where the
   currency is required, 0 is a decode error. A `fee` or `agentFee` that cannot be read no
   longer loses the rest of `paymentInfo`.

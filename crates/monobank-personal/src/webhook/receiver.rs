@@ -1140,7 +1140,8 @@ impl ReceiverBuilder {
     ///
     /// `url` must be `https`, or plain `http` to this machine or with
     /// [`allow_insecure_relay_targets`](Self::allow_insecure_relay_targets); no user name
-    /// or password, no fragment. It is checked by [`build`](Self::build), with the
+    /// or password, no fragment, and nothing that is read otherwise than it is written
+    /// (spaces, backslashes, `..` in the path, a host like `127.1`). It is checked by [`build`](Self::build), with the
     /// filter's ranges. `Debug` never shows its path or query.
     ///
     /// Relaying turns on the age check ([`max_event_age`](Self::max_event_age), 24 h).
@@ -1651,7 +1652,6 @@ mod with_axum {
     use super::Receiver;
     use super::serving::deliver;
     use crate::webhook::WebhookEvent;
-    use crate::webhook::relay::Relay;
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -1751,7 +1751,8 @@ mod with_axum {
         /// [`RelayApi::trusted_proxies`] behind a proxy).
         ///
         /// It answers every path (a fallback): serve it as the router of the API host,
-        /// and nest the webhook in it if the ingress is on the same host. Bodies are read
+        /// and nest the webhook in it if the ingress is on the same host. The route and
+        /// the credential are checked first, then the body is read,
         /// up to the API's limit of 64 KiB and one byte more, so a larger body gets the
         /// API's own `400 BAD_REQUEST`.
         /// The receiver's [`body_timeout`](super::ReceiverBuilder::body_timeout)
@@ -1802,12 +1803,10 @@ mod with_axum {
                         .uri
                         .path_and_query()
                         .map_or_else(|| parts.uri.path().to_owned(), |pq| pq.as_str().to_owned());
-                    let Some(body) = receiver.read_relay_body(body.into_data_stream()).await else {
-                        return Relay::incomplete_body().map(axum::body::Body::from);
-                    };
+                    let read_body = || receiver.read_relay_body(body.into_data_stream());
                     let answer = receiver
                         .relay()
-                        .serve(parts.method, &target, &parts.headers, &body, peer)
+                        .serve_reading(&parts.method, &target, &parts.headers, read_body, peer)
                         .await;
                     answer.map(axum::body::Body::from)
                 }

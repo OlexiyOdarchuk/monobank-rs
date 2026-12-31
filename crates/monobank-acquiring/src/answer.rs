@@ -86,13 +86,16 @@ pub(crate) fn json<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<T
 
 /// A call that changes something and answers with `T`. `note` ends the text of every error
 /// that leaves the outcome open and says what to check; a decode error also names the id
-/// of what was made: the `id` field of the answer.
+/// of what was made: the `id` field of the answer. That holds beside an `errCode` too, so
+/// `T` must require a field no refusal has (its status, its id).
 pub(crate) fn of_write<T: DeserializeOwned + 'static>(
     request: ApiRequest,
     note: &'static str,
     id: &'static str,
 ) -> Call<T> {
-    json(request.changes_state(note)).with_decode_id(id)
+    json(request.changes_state(note))
+        .with_code_in_data()
+        .with_decode_id(id)
 }
 
 /// The `{"list": [...]}` wrapper of the bank's list answers; a missing or `null` list
@@ -102,16 +105,6 @@ pub(crate) fn of_write<T: DeserializeOwned + 'static>(
 pub(crate) struct ListBody<T> {
     #[serde(default = "Vec::new", deserialize_with = "null_as_default")]
     pub(crate) list: Vec<T>,
-}
-
-/// Refuses a page without `rows` beside an `errCode`: the core's rule
-/// ([`ApiError::is_refusal`](monobank_core::ApiError::is_refusal)) takes the numbers of the
-/// paging for data. As the page is unreadable then, the call ends with the bank's error.
-pub(crate) fn page_of<T>(rows: Vec<T>, err_code: Option<&str>) -> Result<Vec<T>, &'static str> {
-    if rows.is_empty() && err_code.is_some() && !is_probing() {
-        return Err("an error in place of a page");
-    }
-    Ok(rows)
 }
 
 /// A call whose answer is a [`ListBody`].

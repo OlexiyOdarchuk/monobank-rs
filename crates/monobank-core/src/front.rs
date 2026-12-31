@@ -248,14 +248,14 @@ pub(crate) fn after_repeat(
 }
 
 /// Judges an answer with `status`, `headers` and what was read of its body: at most the
-/// read limit, `end` says how it ended. `reads_answer` is [`Call`](crate::Call)'s; `now`
+/// read limit, `end` says how it ended. `data_beside_code` is [`Call`](crate::Call)'s; `now`
 /// reads a `Retry-After` given as a date.
 ///
 /// The status decides whatever became of the body: once it is known, the caller learns
 /// it, so a refusal does not look like an unknown outcome.
 pub(crate) fn judge(
     request: &ApiRequest,
-    reads_answer: bool,
+    data_beside_code: bool,
     status: StatusCode,
     headers: &Headers,
     body: &[u8],
@@ -268,7 +268,7 @@ pub(crate) fn judge(
             BodyEnd::Broken(error) => {
                 // Only a refusal that came whole is one here: a cut one leaves it open. A
                 // whole body is `call::read_answer`'s, by the same rule.
-                if ApiError::is_refusal(body, reads_answer) {
+                if ApiError::is_refusal(status, body, data_beside_code) {
                     let error = request.error(&answer(status, headers, body), now);
                     return Verdict::Failed {
                         error,
@@ -1082,20 +1082,21 @@ mod tests {
         let get = ApiRequest::get("/x");
         let none = Headers::new();
         let broken = || BodyEnd::Broken(TransportError::timeout_for_tests());
-        let judged =
-            |reads_answer, status| judge(&get, reads_answer, status, &none, b"{", broken(), now());
-        for reads_answer in [true, false] {
+        let judged = |data_beside_code, status| {
+            judge(&get, data_beside_code, status, &none, b"{", broken(), now())
+        };
+        for data_beside_code in [true, false] {
             assert!(matches!(
-                judged(reads_answer, StatusCode::BAD_GATEWAY),
+                judged(data_beside_code, StatusCode::BAD_GATEWAY),
                 Verdict::Retry { .. }
             ));
             // Not whole: nothing to report as undocumented.
             assert!(matches!(
-                judged(reads_answer, StatusCode::BAD_REQUEST),
+                judged(data_beside_code, StatusCode::BAD_REQUEST),
                 Verdict::Failed { whole: false, .. }
             ));
             assert!(matches!(
-                judged(reads_answer, StatusCode::OK),
+                judged(data_beside_code, StatusCode::OK),
                 Verdict::Broken {
                     error: Error::Transport(_),
                     repeat: true

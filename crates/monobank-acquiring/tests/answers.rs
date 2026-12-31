@@ -600,7 +600,7 @@ fn a_refusal_in_a_success_status_is_an_error_for_calls_without_an_answer() {
 const BROKEN_TEXT: &str = r#"{"errCode":"NOT_FOUND","errText":"no \ud83d"}"#;
 
 /// The same body in place of an answer that is read: never an empty list, never a refund
-/// whose every field is missing. An answer that says more than the code keeps its data.
+/// whose every field is missing. An invoice or a write keeps what stands beside the code.
 #[test]
 fn a_refusal_in_place_of_an_answer_is_an_error() {
     fn check<T: Debug>(call: impl Fn() -> Result<Call<T>>) {
@@ -647,19 +647,19 @@ fn a_refusal_in_place_of_an_answer_is_an_error() {
     check(create);
     check(direct);
 
-    // An empty list beside a code is not "nothing there" either.
-    fn empty<T: Debug>(call: Result<Call<T>>, body: &str) {
+    // Nor a list beside a code, with rows or without.
+    fn refusal<T: Debug>(call: Result<Call<T>>, body: &str) {
         assert!(matches!(read(call, body), Err(Error::Api(_))), "{body}");
     }
-    empty(
+    refusal(
         calls::statement(&StatementQuery::since(since())),
         r#"{"errCode":"X","list":[]}"#,
     );
-    empty(
+    refusal(
         calls::fiscal_checks(&id()),
         r#"{"errCode":"X","checks":[],"traceId":"1"}"#,
     );
-    empty(
+    refusal(
         calls::t2p_payment_status(&ExternalPaymentId::new("e")),
         r#"{"errCode":"X","status":"","bank":" "}"#,
     );
@@ -670,11 +670,11 @@ fn a_refusal_in_place_of_an_answer_is_an_error() {
         r#"{"totalPages":3,"totalElements":0}"#,
     ] {
         for rows in ["[]", "null"] {
-            empty(
+            refusal(
                 calls::subscriptions(&SubscriptionListQuery::new(since())),
                 &format!(r#"{{"errCode":"X","list":{rows},"pagination":{paging}}}"#),
             );
-            empty(
+            refusal(
                 calls::subscription_payments(&charges),
                 &format!(r#"{{"errCode":"X","payments":{rows},"pagination":{paging}}}"#),
             );
@@ -686,17 +686,20 @@ fn a_refusal_in_place_of_an_answer_is_an_error() {
     )
     .unwrap();
     assert!(page.list.is_empty() && page.pagination.is_some());
-    // Without a code an empty answer is what it says, and with data it keeps them.
+    // Without a code an empty answer is what it says.
     for body in [r#"{"list":[]}"#, r#"{"errCode":"","list":null}"#] {
         let rows = read(calls::statement(&StatementQuery::since(since())), body).unwrap();
         assert!(rows.is_empty());
     }
-    let payment = read(
+    // Rows beside a refusal may not be all of them, and a status may not be the bank's word.
+    refusal(
+        calls::statement(&StatementQuery::since(since())),
+        r#"{"errCode":"X","list":[{"invoiceId":"i","status":"success","amount":1,"ccy":980}]}"#,
+    );
+    refusal(
         calls::t2p_payment_status(&ExternalPaymentId::new("e")),
         r#"{"errCode":"X","errText":"no","status":"rejected"}"#,
-    )
-    .unwrap();
-    assert!(payment.status.is_some());
+    );
 
     let failed = r#"{"invoiceId":"p2_x","status":"failure","amount":1,"ccy":980,
         "errCode":"59","errText":"declined"}"#;

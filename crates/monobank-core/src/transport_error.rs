@@ -504,6 +504,25 @@ mod tests {
 
     use super::*;
 
+    /// The kinds that ureq takes for the end of a body without a length.
+    #[cfg(feature = "blocking")]
+    #[test]
+    fn a_broken_connection_has_no_kind_that_ends_a_body() {
+        use std::io::{Error, ErrorKind};
+        let ends = [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::UnexpectedEof,
+        ];
+        for kind in ends {
+            let error = not_an_end(Error::new(kind, "cut"));
+            assert!(!ends.contains(&error.kind()), "{kind:?}");
+            assert_eq!(error.to_string(), "cut");
+        }
+        let timeout = not_an_end(Error::new(ErrorKind::TimedOut, "late"));
+        assert_eq!(timeout.kind(), ErrorKind::TimedOut);
+    }
+
     // A refused or unreachable error may come after the request was written (a soft
     // ICMP error when the retransmission timer runs out). Only one that the connector
     // marked is a connect error.
@@ -536,10 +555,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_is_connect_and_hides_the_url() {
-        // A port that was just free: connecting is refused at once.
+        // A port that refuses connections: the listener's, after it is gone, while a connection
+        // it accepted is open. No `bind(0)` or `connect` is given the port meanwhile.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let server = listener.accept().unwrap().0;
         drop(listener);
+        let _held = (client, server);
         let url = format!("http://127.0.0.1:{port}/personal/statement/0?token=SECRET");
         let error = reqwest::Client::new().get(&url).send().await.unwrap_err();
         let error = TransportError::from_reqwest(error);

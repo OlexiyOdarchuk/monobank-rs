@@ -69,7 +69,7 @@ impl Notice {
                 target_id = id.as_str(),
                 reason = match by {
                     RefusedBy::Filter => "the target's filter",
-                    RefusedBy::Key => "the key's permissions",
+                    RefusedBy::Key => "the key's scope",
                 },
                 lost,
                 "monobank relay: queued deliveries were dropped: a changed filter or key scope \

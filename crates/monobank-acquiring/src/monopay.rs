@@ -206,7 +206,10 @@ monobank_core::endpoints! {
         let api = ApiRequest::post(IMPORT).json(key)?.changes_state(
             "the key may have been imported: read the list of keys before you repeat the call",
         );
-        answer::json(api).map(|body: ResultBody<Object<ImportResult>>| body.result.0.key_id)
+        // The id of an imported key is not to be lost beside an `errCode`.
+        answer::json(api)
+            .with_code_in_data()
+            .map(|body: ResultBody<Object<ImportResult>>| body.result.0.key_id)
     }
 
     /// Deletes an imported key.

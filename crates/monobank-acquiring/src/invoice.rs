@@ -1895,7 +1895,9 @@ monobank_core::endpoints! {
     #[doc(alias = "status")]
     pub fn invoice_status(&self, invoice: &InvoiceId) -> Invoice {
         require_id(invoice.as_str(), "the invoice id is empty")?;
-        answer::json(ApiRequest::get(STATUS).query("invoiceId", invoice.as_str()))
+        let api = ApiRequest::get(STATUS).query("invoiceId", invoice.as_str());
+        // `errCode` of an invoice: why its payment failed.
+        answer::json(api).with_code_in_data()
     }
 
     /// Refunds a paid invoice, in full or in part.

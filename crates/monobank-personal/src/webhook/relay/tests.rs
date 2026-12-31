@@ -315,6 +315,11 @@ async fn hops_go_up_by_one_and_stop_at_the_limit() {
         (Some("-1"), None),
         (Some("+1"), None),
         (Some(" 1"), None),
+        // At most nine digits, leading zeros included, so that every implementation
+        // reads the same number.
+        (Some("000000003"), Some(4)),
+        (Some("999999999"), None),
+        (Some("0000000003"), None),
         (Some("99999999999"), None),
     ];
     for (n, (incoming, sent)) in cases.into_iter().enumerate() {
@@ -343,6 +348,55 @@ async fn hops_go_up_by_one_and_stop_at_the_limit() {
     headers.append(HOPS_HEADER, HeaderValue::from_static("1"));
     headers.append(HOPS_HEADER, HeaderValue::from_static("1"));
     assert_eq!(incoming_hops(&headers), None);
+}
+
+#[test]
+fn a_hop_count_has_at_most_nine_digits() {
+    for (value, want) in [
+        ("999999999", Some(999_999_999)),
+        ("000000001", Some(1)),
+        ("1000000000", None),
+        ("0000000001", None),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(HOPS_HEADER, HeaderValue::from_static(value));
+        assert_eq!(incoming_hops(&headers), want, "{value}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_key_id_is_not_sent_on() {
+    let sent = Arc::new(StdMutex::new(Vec::new()));
+    let seen = Arc::clone(&sent);
+    let sender = Sender::Fake(Arc::new(move |_url: &TargetUrl, forward: &Forward| {
+        seen.lock().unwrap().push(forward.x_key_id.clone());
+        Box::pin(async { Outcome::Delivered })
+    }));
+    let relay = Relay::new(
+        vec![target("https://t.example/a", Filter::default())],
+        Some(sender),
+        Arc::new(MemoryDeduper::new()),
+    );
+    for (n, value) in ["", "key-1"].into_iter().enumerate() {
+        let mut headers = signed_headers();
+        headers.insert("x-key-id", HeaderValue::from_static(value));
+        let id = format!("tx{n}");
+        relay
+            .relay(
+                &headers,
+                body(&id).as_bytes(),
+                Some(&event(&id)),
+                LEASE,
+                Instant::now(),
+            )
+            .await
+            .unwrap();
+        settle(Duration::from_secs(1)).await;
+    }
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [None, Some(HeaderValue::from_static("key-1"))]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -678,6 +732,11 @@ fn target_urls_are_checked_and_masked() {
         "https://user:pass@t.example/",
         "https://t.example/#part",
         "http://budget:8080/hook",
+        // Read by the parser as another URL than the one written.
+        "https://t.example/a/../b",
+        "https://t.example/a\\b",
+        "https://t.example/a b",
+        "https://127.1/hook",
     ] {
         assert!(TargetUrl::parse(bad, false).is_err(), "{bad}");
     }
@@ -690,7 +749,7 @@ fn target_urls_are_checked_and_masked() {
     }
     assert!(TargetUrl::parse("http://budget:8080/hook", true).is_ok());
 
-    let url = TargetUrl::parse("https://t.example/s3cret?token=abc", false).unwrap();
+    let url = TargetUrl::parse("https://t.example/S3CRET?token=ABC", false).unwrap();
     let debug = format!("{url:?}");
     assert_eq!(debug, "https://t.example/***");
     let relay = Relay::new(
@@ -699,8 +758,9 @@ fn target_urls_are_checked_and_masked() {
         Arc::new(MemoryDeduper::new()),
     );
     let debug = format!("{relay:?}");
+    // In capitals, which the random id of a target never has.
     assert!(
-        !debug.contains("s3cret") && !debug.contains("abc"),
+        !debug.contains("S3CRET") && !debug.contains("ABC"),
         "{debug}"
     );
 }
@@ -1169,6 +1229,47 @@ fn bad_filters_are_refused_with_bad_filter() {
         r#"{"mcc":[[5811,5811]]}"#,
     ] {
         assert!(Filter::from_json(json.as_bytes()).is_ok(), "{json}");
+    }
+}
+
+/// The texts are go-monobank-sdk's, so a program meets one wording at both relays.
+#[test]
+fn filter_errors_have_the_shared_texts() {
+    const EMPTY: &str = "must have at least one value (leave it out to match all)";
+    let text = |json: &str| Filter::from_json(json.as_bytes()).unwrap_err().to_string();
+    for name in ["accounts", "currencyCodes", "mcc", "categories"] {
+        assert_eq!(
+            text(&format!(r#"{{"{name}":[]}}"#)),
+            format!(r#"the field "{name}" {EMPTY}"#)
+        );
+    }
+    for (json, want) in [
+        (
+            r#"{"direction":"in"}"#,
+            r#"the field "direction" must be "credit" or "debit""#,
+        ),
+        (
+            r#"{"maxAmount":-1}"#,
+            r#"the field "maxAmount" must be an integer from 0 to 9223372036854775807"#,
+        ),
+        (r#"{"hold":1}"#, r#"the field "hold" must be true or false"#),
+        (
+            r#"{"minAmount":2,"maxAmount":1}"#,
+            r#"the field "minAmount" is above "maxAmount""#,
+        ),
+        (
+            r#"{"mcc":[[2,1]]}"#,
+            r#"the field "mcc" has a range whose first code is above its last"#,
+        ),
+        // Of more than one, the field that comes first in the protocol's table.
+        (
+            r#"{"categories":[],"currencyCodes":[],"minAmount":2,"maxAmount":1}"#,
+            r#"the field "minAmount" is above "maxAmount""#,
+        ),
+        ("[]", "the filter must be a JSON object"),
+        ("{", "the filter is not valid JSON"),
+    ] {
+        assert_eq!(text(json), want, "{json}");
     }
 }
 
