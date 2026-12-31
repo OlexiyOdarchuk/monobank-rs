@@ -218,6 +218,8 @@ function shape(value, field, depth = 0) {
   } else if (isObject(value)) {
     for (const [key, item] of Object.entries(value)) {
       if (key !== '?' && key !== MARKER_KEY && !(NAME.test(key) && NAMES.has(key))) fail(field);
+      // A hidden field always shows as a string.
+      if (HIDDEN.includes(key) && item !== 'string') fail(field);
       shape(item, field, depth + 1);
     }
   } else {
@@ -327,6 +329,7 @@ export function check(text, now = Date.now()) {
   const told = kind === 'unknown-value' && !describesAPerson(expected.path);
   const got = keys(report.got, 'got', told ? ['type', 'class', 'length'] : ['type']);
   singleType(got.type, 'got');
+  if (describesAPerson(expected.path) && got.type !== 'string') fail('got');
   if (told) {
     oneOf(got.class, ENUM_CLASSES, 'got');
     int(got.length, 0, MAX_ENUM_LENGTH, 'got');
@@ -336,9 +339,9 @@ export function check(text, now = Date.now()) {
 
 // --- the text of the issue ------------------------------------------------------------------
 
-// The field a path ends in, such as `accounts[].gender`, is one of report/hidden.json.
+// Whether `path`, such as `accounts[].gender`, is at or inside a field of report/hidden.json.
 function describesAPerson(path) {
-  return HIDDEN.includes(path.split('.').at(-1).replace(/(\[\])+$/, ''));
+  return path.split('.').some((name) => HIDDEN.includes(name.replace(/(\[\])+$/, '')));
 }
 
 function canonicalExpected(expected) {
@@ -379,7 +382,10 @@ export function reason(report) {
       if (report.got.class !== undefined) out += ` (${report.got.class}, ${report.got.length} characters)`;
       break;
     case 'unparsed':
-      out += `, and ${p} was ${article(report.got.type)} where the SDK expects ${article(report.expected.type)}`;
+      // A hidden field always shows as a string, so its types would mislead.
+      out += describesAPerson(p)
+        ? `, and ${p} was a value, which the SDK could not read`
+        : `, and ${p} was ${article(report.got.type)} where the SDK expects ${article(report.expected.type)}`;
       break;
     case 'unexpected-status':
       out += ', a status or an error body the SDK does not expect';

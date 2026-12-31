@@ -393,6 +393,10 @@ impl From<JarPageWire> for JarPage {
     }
 }
 
+/// What `GET /bank/jar/{longJarId}` answers and [`Jar`] does not read, so a report does
+/// not call it new.
+const UNREAD_JAR_FIELDS: [&str; 1] = ["blago"];
+
 /// What `send.monobank.ua` answers and [`JarPage`] does not read (go-monobank-sdk,
 /// the fields of 2026-12-17), so a report does not call them new; `errCode` and
 /// `errText` are the refusal's, which a success may carry empty.
@@ -515,7 +519,9 @@ fn long_id_call(id: &LongJarId) -> Result<Call<Jar>> {
     let call = Call::new_at(request, move |answer: &Answer<'_>, now| {
         read_jar(Method::GET, LONG_ID_ROUTE, &path, answer, now)
     });
-    Ok(call.with_model_on::<Jar>(StatusCode::OK))
+    Ok(call
+        .with_model_on::<Jar>(StatusCode::OK)
+        .with_known_fields(&UNREAD_JAR_FIELDS))
 }
 
 /// The call of `by_short_id`.
