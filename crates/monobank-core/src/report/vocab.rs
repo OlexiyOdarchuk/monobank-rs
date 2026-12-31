@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// What kind of undocumented behaviour a report describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,14 +404,19 @@ struct Looked([Slot; 4]);
 #[derive(Debug)]
 struct Slot {
     model: OnceLock<&'static str>,
-    /// The second of the last look, plus one; 0 before the first. Relaxed: it guards
-    /// nothing but itself.
-    at: AtomicU64,
+    /// The second of the last look, plus one; 0 before the first. 32 bits, as some
+    /// targets have no 64-bit atomics. Relaxed: it guards nothing but itself.
+    at: AtomicU32,
 }
 
 impl Slot {
-    fn due(last: u64, now: u64) -> bool {
-        last == 0 || now.saturating_sub(last - 1) >= LOOK_EVERY
+    fn due(last: u32, now: u64) -> bool {
+        last == 0 || now.saturating_sub(u64::from(last - 1)) >= LOOK_EVERY
+    }
+
+    /// `now` as it is kept: it stops at the most the slot holds, 136 years on.
+    fn kept(now: u64) -> u32 {
+        u32::try_from(now).map_or(u32::MAX, |now| now.saturating_add(1))
     }
 }
 
@@ -421,7 +426,7 @@ impl Looked {
             [const {
                 Slot {
                     model: OnceLock::new(),
-                    at: AtomicU64::new(0),
+                    at: AtomicU32::new(0),
                 }
             }; 4],
         )
@@ -448,12 +453,7 @@ impl Looked {
             Slot::due(last, now)
                 && slot
                     .at
-                    .compare_exchange(
-                        last,
-                        now.saturating_add(1),
-                        Ordering::Relaxed,
-                        Ordering::Relaxed,
-                    )
+                    .compare_exchange(last, Slot::kept(now), Ordering::Relaxed, Ordering::Relaxed)
                     .is_ok(),
         )
     }
