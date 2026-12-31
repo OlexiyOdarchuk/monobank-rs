@@ -1699,6 +1699,15 @@ async fn a_state_file_error_names_the_field_and_not_its_value() {
     }
     for (content, named) in [
         (r#"{"keys":[]}"#.to_owned(), "\"version\" is missing"),
+        // Another version may have other fields: it is named, not they.
+        (
+            r#"{"version":2,"entries":["s3cret-value"]}"#.to_owned(),
+            "version 2 is not 1",
+        ),
+        (
+            r#"{"version":2,"keys":[{"id":7}],"more":1}"#.to_owned(),
+            "version 2 is not 1",
+        ),
         (r#"{"version":1}"#.to_owned(), "\"keys\" is missing"),
         (
             r#"{"version":"s3cret-value","keys":[]}"#.to_owned(),
@@ -4892,7 +4901,14 @@ async fn a_pull_gets_an_event_that_comes_again_with_fewer_hops() {
     // What the receiver does with a duplicate: still too many hops, then few, twice.
     for headers in [&far, &signed(), &signed()] {
         relay
-            .relay_skipped(headers, body.as_bytes(), &event, lease, Instant::now())
+            .relay_skipped(
+                headers,
+                body.as_bytes(),
+                &event,
+                lease,
+                Instant::now(),
+                &monobank_core::webhook::StoreTime::new(),
+            )
             .await
             .unwrap();
     }

@@ -165,11 +165,8 @@ pub(super) fn load(path: &Path, now: i64) -> Result<Loaded, LoadError> {
     // serde's message may quote the file, so it is dropped and the field looked for.
     let file: StateFile =
         serde_json::from_slice(&data).map_err(|_| LoadError(what_is_wrong(&data)))?;
-    if file.version != STATE_VERSION {
-        return Err(LoadError(format!(
-            "version {} is not {STATE_VERSION}",
-            file.version
-        )));
+    if let Some(why) = other_version(file.version) {
+        return Err(LoadError(why));
     }
     let mut keys = HashMap::with_capacity(file.keys.len());
     for (n, key) in file.keys.into_iter().enumerate() {
@@ -196,6 +193,10 @@ pub(super) fn load(path: &Path, now: i64) -> Result<Loaded, LoadError> {
 /// A field of the file: its name, whether it must be there, and whether a value of it can
 /// be read.
 type Field = (&'static str, bool, fn(&Value) -> bool);
+
+fn other_version(version: u32) -> Option<String> {
+    (version != STATE_VERSION).then(|| format!("version {version} is not {STATE_VERSION}"))
+}
 
 fn reads<T: DeserializeOwned>(value: &Value) -> bool {
     T::deserialize(value).is_ok()
@@ -242,6 +243,11 @@ fn what_is_wrong(data: &[u8]) -> String {
     let Value::Object(file) = file else {
         return "it is not a JSON object".to_owned();
     };
+    // First: another version may have other fields.
+    let version = file.get("version").and_then(|v| u32::deserialize(v).ok());
+    if let Some(why) = version.and_then(other_version) {
+        return why;
+    }
     if let Some(why) = wrong_field(&file, FILE_FIELDS) {
         return why;
     }

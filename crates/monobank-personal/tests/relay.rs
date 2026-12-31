@@ -648,11 +648,13 @@ impl Deduper for Down {
     }
 }
 
-/// A store that can be unreachable for a while.
+/// A store that can be unreachable for a while, or slow.
 #[derive(Default)]
 struct Flaky {
     store: MemoryDeduper,
     down: std::sync::atomic::AtomicBool,
+    /// How long a claim, a confirm and a release take.
+    takes: std::sync::Mutex<[Duration; 3]>,
 }
 
 impl Flaky {
@@ -660,7 +662,17 @@ impl Flaky {
         self.down.store(down, Ordering::SeqCst);
     }
 
-    fn now(&self) -> &dyn Deduper {
+    /// Each call takes so many milliseconds.
+    fn set_slow(&self, claim: u64, confirm: u64, release: u64) {
+        *self.takes.lock().unwrap() = [claim, confirm, release].map(Duration::from_millis);
+    }
+
+    /// The store that answers, after the time of call `n`.
+    async fn after(&self, n: usize) -> &dyn Deduper {
+        let takes = self.takes.lock().unwrap()[n];
+        if !takes.is_zero() {
+            tokio::time::sleep(takes).await;
+        }
         if self.down.load(Ordering::SeqCst) {
             &Down
         } else {
@@ -675,11 +687,11 @@ impl Deduper for Flaky {
         key: &'a str,
         lease: Duration,
     ) -> BoxFuture<'a, monobank_personal::Result<Claim>> {
-        self.now().claim(key, lease)
+        Box::pin(async move { self.after(0).await.claim(key, lease).await })
     }
 
     fn confirm<'a>(&'a self, key: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
-        self.now().confirm(key)
+        Box::pin(async move { self.after(1).await.confirm(key).await })
     }
 
     fn release<'a>(
@@ -687,8 +699,194 @@ impl Deduper for Flaky {
         key: &'a str,
         token: &'a ClaimToken,
     ) -> BoxFuture<'a, monobank_personal::Result<()>> {
-        self.now().release(key, token)
+        Box::pin(async move { self.after(2).await.release(key, token).await })
     }
+}
+
+/// What the process did with an event decides when the record is down, whatever the
+/// handler said: one passed on is not asked about again, and one waiting for fewer hops
+/// stays so.
+#[tokio::test]
+async fn what_became_of_an_event_is_known_though_its_handler_failed() {
+    let bank = bank().await;
+    // The hops of the delivery whose handler fails, of one that succeeds (or none), and of
+    // the one that comes while the record is down; how often the target gets the event.
+    for (n, (failed, handled_with, repeat, delivered)) in [
+        ("4", Some("0"), "0", 1),
+        ("0", Some("4"), "0", 1),
+        ("0", None, "0", 1),
+        ("0", None, "4", 1),
+        ("4", None, "4", 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let target = target(200).await;
+        let record = Arc::new(Flaky::default());
+        let relay = Receiver::builder()
+            .relay_accounts([ACCOUNT])
+            .key_client(key_client(&bank))
+            .relay_record(Arc::clone(&record))
+            .relay_to(target.uri(), Filter::default())
+            .build()
+            .unwrap();
+        let body = body(&format!("tx{n}"), -100);
+        let with = |hops: &str| after_hops(&signed(&body), hops);
+        let error = relay
+            .handle(&with(failed), body.as_bytes(), |_| async {
+                Err::<(), _>("down")
+            })
+            .await;
+        assert_eq!(error.unwrap_err().status(), 500, "{n}");
+        let runs = AtomicUsize::new(0);
+        if let Some(hops) = handled_with {
+            handled(&relay, &with(hops), &body, &runs).await;
+        }
+        record.set_down(true);
+        handled(&relay, &with(repeat), &body, &runs).await;
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "{n}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(posts(&target).await.len(), delivered, "{n}");
+    }
+}
+
+/// An event another instance keeps waiting, whose delivery with fewer hops comes while the
+/// shared record cannot be reached: 200, and not passed on, as the docs say. The next one
+/// passes it on.
+#[tokio::test]
+async fn an_event_waiting_elsewhere_is_taken_as_done_while_the_record_is_down() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let (deduper, record) = (store(), Arc::new(Flaky::default()));
+    let instance = || {
+        Receiver::builder()
+            .relay_accounts([ACCOUNT])
+            .key_client(key_client(&bank))
+            .deduper(Arc::clone(&deduper))
+            .relay_record(Arc::clone(&record))
+            .relay_to(target.uri(), Filter::default())
+            .build()
+            .unwrap()
+    };
+    let (here, there) = (instance(), instance());
+    let runs = AtomicUsize::new(0);
+    let body = body("tx1", -100);
+    let direct = signed(&body);
+    handled(&here, &after_hops(&direct, "4"), &body, &runs).await;
+    record.set_down(true);
+    handled(&there, &direct, &body, &runs).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(posts(&target).await.len(), 0);
+    record.set_down(false);
+    handled(&there, &direct, &body, &runs).await;
+    assert_eq!(settled(&there).await.delivered, 1);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+/// What the stores do before the handler has 2 s together; the record's confirm after the
+/// event was queued has what is left of them, 1 s at least.
+#[tokio::test]
+async fn the_stores_have_two_seconds_together_before_the_handler() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let (deduper, record) = (Arc::new(Flaky::default()), Arc::new(Flaky::default()));
+    let relay = Receiver::builder()
+        .relay_accounts([ACCOUNT])
+        .key_client(key_client(&bank))
+        .deduper(Arc::clone(&deduper))
+        .relay_record(Arc::clone(&record))
+        .relay_to(target.uri(), Filter::default())
+        .build()
+        .unwrap();
+    let done = body("done", -100);
+    // Also brings the bank's key, over a real connection.
+    handled(&relay, &signed(&done), &done, &AtomicUsize::new(0)).await;
+    let known_elsewhere = body("elsewhere", -100);
+    let key = format!("{ACCOUNT}|elsewhere");
+    deduper
+        .store
+        .confirm(&format!("personal|{key}"))
+        .await
+        .unwrap();
+    tokio::time::pause();
+
+    // Answers and how long the handler, or the answer without it, was waited for.
+    let deliver = async |body: &str, hops: &str| {
+        let start = tokio::time::Instant::now();
+        let reached = std::sync::Mutex::new(None);
+        let headers = after_hops(&signed(body), hops);
+        let answer = relay
+            .handle(&headers, body.as_bytes(), |_| async {
+                *reached.lock().unwrap() = Some(start.elapsed());
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await;
+        let reached = *reached.lock().unwrap();
+        let status = answer.err().map_or(200, |error| error.status().as_u16());
+        (status, reached, start.elapsed())
+    };
+    let ms = Duration::from_millis;
+    let near = |time: Duration, want: u64| time >= ms(want) && time < ms(want + 100);
+    let slow = |claim, confirm, release| {
+        deduper.set_slow(claim, confirm, release);
+        record.set_slow(claim, confirm, release);
+    };
+
+    // A repeat of an event this process knows nothing of: one look, cut at 2 s.
+    slow(1_900, 1_900, 1_900);
+    let (status, reached, took) = deliver(&known_elsewhere, "0").await;
+    assert_eq!((status, reached), (200, None));
+    assert!(near(took, 2_000), "{took:?}");
+
+    // New events: refused at 2 s, with few hops and with too many, never 200.
+    for (id, hops) in [("late-1", "0"), ("late-2", "4")] {
+        let (status, reached, took) = deliver(&body(id, -100), hops).await;
+        assert_eq!((status, reached), (503, None), "{id}");
+        assert!(near(took, 2_000), "{id}: {took:?}");
+    }
+
+    // The claims leave 0.2 s, and the confirm has 1 s all the same.
+    slow(900, 950, 0);
+    let (status, reached, _) = deliver(&body("in-time", -100), "0").await;
+    assert_eq!(status, 200);
+    assert!(near(reached.unwrap(), 2_750), "{reached:?}");
+    let lease = Duration::from_secs(30);
+    let recorded = format!("relay|{ACCOUNT}|in-time");
+    assert_eq!(
+        record.store.claim(&recorded, lease).await.unwrap(),
+        Claim::Done
+    );
+    // One that hangs there is given up; the event is queued, so its handler runs.
+    record.set_slow(900, 3_600_000, 0);
+    let (status, reached, _) = deliver(&body("hangs", -100), "0").await;
+    assert_eq!(status, 200);
+    assert!(near(reached.unwrap(), 2_800), "{reached:?}");
+    // With quick claims it has all that is left of the 2 s.
+    deduper.set_slow(0, 0, 0);
+    record.set_slow(0, 1_900, 0);
+    let (status, reached, _) = deliver(&body("quick", -100), "0").await;
+    assert_eq!(status, 200);
+    assert!(near(reached.unwrap(), 1_900), "{reached:?}");
+    // The confirm of the note counts as one of the calls before the handler.
+    let (status, reached, _) = deliver(&body("noted", -100), "4").await;
+    assert_eq!(status, 200);
+    assert!(near(reached.unwrap(), 1_900), "{reached:?}");
+    record.set_slow(0, 3_600_000, 0);
+    let (status, reached, took) = deliver(&body("unkept", -100), "4").await;
+    assert_eq!((status, reached), (503, None));
+    assert!(near(took, 2_000), "{took:?}");
+    // After the handler the deduper has 2 s of its own.
+    record.set_slow(900, 0, 0);
+    deduper.set_slow(900, 1_900, 0);
+    let (status, reached, took) = deliver(&body("own-time", -100), "0").await;
+    assert_eq!(status, 200);
+    assert!(near(reached.unwrap(), 1_800), "{reached:?}");
+    assert!(near(took, 3_700), "{took:?}");
+    let handled = format!("personal|{ACCOUNT}|own-time");
+    assert_eq!(
+        deduper.store.claim(&handled, lease).await.unwrap(),
+        Claim::Done
+    );
 }
 
 /// A repeat of an event that is done is answered 200 while the record is down: one passed

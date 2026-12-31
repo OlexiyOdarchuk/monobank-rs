@@ -2611,6 +2611,65 @@ mod router {
     );
 }
 
+/// The check of the headers, on a body in pieces that come after some milliseconds.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+#[tokio::test(start_paused = true)]
+async fn the_look_for_an_empty_body_is_short_and_bounded() {
+    use futures_util::{StreamExt as _, stream};
+
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = |body_timeout| {
+        Receiver::builder()
+            .key_client(key_client(&server))
+            .body_timeout(body_timeout)
+            .build()
+            .unwrap()
+    };
+    let limited = receiver(Duration::from_secs(10));
+    let unlimited = receiver(Duration::ZERO);
+    let look = async |receiver: &Receiver, pieces: Vec<(u64, &'static [u8])>, end: u64| {
+        let body = stream::iter(pieces)
+            .then(|(after, piece)| async move {
+                tokio::time::sleep(Duration::from_millis(after)).await;
+                Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(piece))
+            })
+            .chain(
+                stream::once(tokio::time::sleep(Duration::from_millis(end)))
+                    .filter_map(|()| async { None }),
+            );
+        receiver.__check_head(&HeaderMap::new(), || body).await
+    };
+    let empty = |n: usize| vec![(0, &b""[..]); n];
+    // Empty pieces are not the end, and only a few are waited for.
+    for receiver in [&limited, &unlimited] {
+        assert!(!look(receiver, empty(0), 0).await.unwrap());
+        assert!(!look(receiver, empty(7), 0).await.unwrap());
+        assert!(look(receiver, empty(8), 0).await.is_err());
+        let mut late = empty(1);
+        late.push((0, b"{"));
+        assert!(look(receiver, late, 0).await.is_err());
+        // The end may come later than the headers, but within a second.
+        assert!(!look(receiver, empty(0), 900).await.unwrap());
+        let start = tokio::time::Instant::now();
+        assert!(look(receiver, empty(0), 60_000).await.is_err());
+        assert_eq!(start.elapsed().as_secs(), 1);
+    }
+
+    // A receiver that is shutting down says so before anything else, whatever comes.
+    limited.relay().shutdown(Duration::ZERO).await;
+    let mut signed = HeaderMap::new();
+    signed.insert("x-sign", HeaderValue::from_static("AAAA"));
+    for headers in [HeaderMap::new(), signed] {
+        let error = limited
+            .__check_head(&headers, || {
+                stream::pending::<Result<bytes::Bytes, std::convert::Infallible>>()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, WebhookError::ShuttingDown), "{error:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_key_whose_fetch_started_before_the_delivery_arrived_proves_nothing() {
     // The bank changes its key while a refresh is running: the refresh brings the old

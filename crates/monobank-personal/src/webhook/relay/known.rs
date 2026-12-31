@@ -1,5 +1,5 @@
-//! What this process knows of the events that were not passed on because of their hop
-//! count, so that a repeat of one that is done needs no answer of the record's store.
+//! What this process did with the events that came to its relay, so that a repeat of one
+//! that is done needs no answer of the record's store.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -14,18 +14,18 @@ const MAX_EVENTS: usize = 10_000;
 /// longer, and then the record still knows them.
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// What became of an event that was not passed on at first.
+/// What became of an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
-    /// To be passed on when it comes with fewer hops.
+    /// Not passed on because of its hop count: it is when it comes with fewer hops.
     Waiting,
-    /// Nothing is left to do, here or in the process that did it.
+    /// Queued for the targets, here or by another process, as the record said.
     Done,
 }
 
 /// The events by their key, bounded in number and time.
 #[derive(Default)]
-pub(super) struct Skipped(Mutex<Events>);
+pub(super) struct Known(Mutex<Events>);
 
 #[derive(Default)]
 struct Events {
@@ -34,26 +34,28 @@ struct Events {
     order: VecDeque<(Instant, String)>,
 }
 
-impl Skipped {
+impl Known {
     pub(super) fn get(&self, key: &str, now: Instant) -> Option<State> {
         let mut events = self.lock();
         events.drop_old(now);
         events.states.get(key).copied()
     }
 
-    /// Remembers `key` with `state`. One already known keeps its place in the order.
-    pub(super) fn set(&self, key: String, state: State, now: Instant) {
+    /// Remembers `key` with `state`; whether it was not known. One that was keeps its place
+    /// in the order.
+    pub(super) fn set(&self, key: String, state: State, now: Instant) -> bool {
         let mut events = self.lock();
         events.drop_old(now);
         if let Some(known) = events.states.get_mut(&key) {
             *known = state;
-            return;
+            return false;
         }
         if events.order.len() >= MAX_EVENTS {
             events.drop_oldest();
         }
         events.order.push_back((now, key.clone()));
         events.states.insert(key, state);
+        true
     }
 
     fn lock(&self) -> MutexGuard<'_, Events> {
@@ -85,22 +87,22 @@ mod tests {
 
     #[tokio::test]
     async fn events_are_bounded_in_number_and_time() {
-        let skipped = Skipped::default();
+        let known = Known::default();
         let start = Instant::now();
         for n in 0..=MAX_EVENTS {
-            skipped.set(n.to_string(), State::Waiting, start);
+            assert!(known.set(n.to_string(), State::Waiting, start));
         }
-        assert_eq!(skipped.get("0", start), None, "the oldest went");
-        assert_eq!(skipped.get("1", start), Some(State::Waiting));
+        assert_eq!(known.get("0", start), None, "the oldest went");
+        assert_eq!(known.get("1", start), Some(State::Waiting));
         // A change of state takes no second place.
-        skipped.set("1".into(), State::Done, start + Duration::from_secs(1));
-        assert_eq!(skipped.get("1", start), Some(State::Done));
-        assert_eq!(skipped.get("2", start), Some(State::Waiting));
+        assert!(!known.set("1".into(), State::Done, start + Duration::from_secs(1)));
+        assert_eq!(known.get("1", start), Some(State::Done));
+        assert_eq!(known.get("2", start), Some(State::Waiting));
 
         let last = start + MAX_AGE - Duration::from_secs(1);
-        assert_eq!(skipped.get("1", last), Some(State::Done));
-        assert_eq!(skipped.get("1", start + MAX_AGE), None);
-        let events = skipped.lock();
+        assert_eq!(known.get("1", last), Some(State::Done));
+        assert_eq!(known.get("1", start + MAX_AGE), None);
+        let events = known.lock();
         assert!(events.states.is_empty() && events.order.is_empty());
     }
 }

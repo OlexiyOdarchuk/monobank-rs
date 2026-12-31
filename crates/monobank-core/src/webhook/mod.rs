@@ -34,7 +34,8 @@
 //! while the lease of such a claim holds is answered 503, allowing a later retry.
 //!
 //! Each call to the deduper has 2 s, measured with tokio's timer: claiming, confirming and
-//! releasing need a tokio runtime with time enabled.
+//! releasing need a tokio runtime with time enabled. The personal receiver's claim shares its
+//! 2 s with what its relay asks its record before the handler runs.
 //!
 //! Receivers have two ways in, and the difference is step 5:
 //!
@@ -406,22 +407,76 @@ impl Claimed {
 /// (personal), so a store that hangs must not take all of it.
 const STORE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// `call`'s result, or [`Error::Deduper`] after 2 s, what a deduper's store has for one
-/// answer. Hidden: for the receivers of the API crates.
-///
-/// # Errors
-/// The call's own, or [`Error::Deduper`] when the time is over.
-#[doc(hidden)]
-pub async fn in_store_time<T>(
+/// `call`'s result, or [`Error::Deduper`] after [`STORE_TIMEOUT`].
+async fn in_store_time<T>(
     call: impl Future<Output = crate::error::Result<T>>,
 ) -> crate::error::Result<T> {
-    tokio::time::timeout(STORE_TIMEOUT, call)
-        .await
-        .unwrap_or_else(|_| {
+    StoreTime::new().run(call).await
+}
+
+/// The 2 s the stores of one delivery have together before its handler: the claim in the
+/// deduper, and for the personal receiver the calls to the relay's record. What passes
+/// between the calls does not count. Clones share the time.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct StoreTime(Arc<std::sync::Mutex<Duration>>);
+
+impl Default for StoreTime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StoreTime {
+    /// All of the time.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Arc::new(std::sync::Mutex::new(STORE_TIMEOUT)))
+    }
+
+    /// `call`'s result, if it comes in the time that is left. A store that answers at once
+    /// is heard even when nothing is left.
+    ///
+    /// # Errors
+    /// The call's own, or [`Error::Deduper`] when the time is over.
+    pub async fn run<T>(
+        &self,
+        call: impl Future<Output = crate::error::Result<T>>,
+    ) -> crate::error::Result<T> {
+        self.run_at_least(Duration::ZERO, call).await
+    }
+
+    /// [`run`](Self::run) with at least `least` for the call.
+    ///
+    /// # Errors
+    /// As [`run`](Self::run).
+    pub async fn run_at_least<T>(
+        &self,
+        least: Duration,
+        call: impl Future<Output = crate::error::Result<T>>,
+    ) -> crate::error::Result<T> {
+        let start = Instant::now();
+        let result = tokio::time::timeout(self.left().max(least), call).await;
+        let mut left = self.lock();
+        *left = left.saturating_sub(start.elapsed());
+        drop(left);
+        result.unwrap_or_else(|_| {
             Err(Error::Deduper(
                 "the store did not answer within 2 seconds".into(),
             ))
         })
+    }
+
+    fn left(&self) -> Duration {
+        *self.lock()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Duration> {
+        // A duration is never half written, so a poisoned lock holds a valid one.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl<T, D: Deduper> Pending<T, D> {
@@ -674,7 +729,7 @@ where
     D: Deduper,
 {
     let key = key_of(&event).map(Cow::into_owned);
-    claim_held(dedup, event, key, lease, None).await
+    claim_held(dedup, event, key, lease, None, &StoreTime::new()).await
 }
 
 /// [`claim`] of an event whose key was read, with what the process holds for it.
@@ -684,6 +739,7 @@ async fn claim_held<T, D: Deduper>(
     key: Option<String>,
     lease: Duration,
     held: Option<Held>,
+    store_time: &StoreTime,
 ) -> Result<Delivery<Pending<T, D>>, WebhookError> {
     let Some(key) = key else {
         return Ok(Delivery::New(Pending {
@@ -694,7 +750,8 @@ async fn claim_held<T, D: Deduper>(
         }));
     };
     let since = Instant::now();
-    let found = in_store_time(dedup.claim(&key, lease))
+    let found = store_time
+        .run(dedup.claim(&key, lease))
         .await
         .map_err(WebhookError::Deduper)?;
     match found {

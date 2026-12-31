@@ -964,8 +964,11 @@ arrival, and are then `InProgress` (503; go-monobank-sdk's number too). The fetc
 bank's key (`key_timeout`, 3 s) runs inside the same 3 s, so the waits do not add up: with the
 2 s the claim in the store may take, a delivery reaches its handler or its 503 within the 5 s
 the personal API waits, the shortest of the APIs. Two things come on top: a longer
-`key_timeout` set by the app, and, with relay targets, 2 s for the relay's own record when its
-store hangs. While a `Pending` from `receive` is held longer, the bank's few attempts at the
+`key_timeout` set by the app, and, once an event is queued for relay targets, 1 s at least for
+the relay's record to confirm it. The calls to the record before that share the 2 s with the
+claim (`StoreTime`, 2026-12-31): a look or a note that does not fit makes a new event 503, not
+handled, with a `warn`, and a repeat 200. The confirm or release after the handler has 2 s of
+its own. While a `Pending` from `receive` is held longer, the bank's few attempts at the
 next state may all get that 503. A `Pending` holds its event and object for its lease at most,
 since nothing tells one that is slow from one that was lost, and the claim in the store ends
 then too. So "one run" holds for a `Pending` only until its lease ends: after it the event can
@@ -1831,10 +1834,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   reads, so the entry never stands for an event passed on or handled), before the receiver
   confirms it, and logged at `warn` once. A duplicate of it with fewer hops than the limit
   runs the relay step alone, not the handler; the `relay|` key then keeps it from a second
-  time, so a real loop still ends. The process also remembers these events (at most 10 000,
-  24 h) and what became of them, so a repeat of one that is done is 200 while the record's
+  time, so a real loop still ends. The process also remembers what became of each event (the
+  last 10 000, 24 h: queued or found recorded, or waiting for fewer hops), whatever its
+  handler said, so a repeat of one that is done is 200 while the record's
   store cannot be reached. Only an event known to wait is 503 then; one this process knows
-  nothing of is taken as done, with a `warn`. After a restart this needs
+  nothing of is taken as done, with a `warn`, so one held back by another instance is not
+  passed on when a shared record cannot be reached at that moment. After a restart this needs
   both the deduper and the record persistent; with both in memory the event is new again.
   With targets or a relay source, an
   event whose `statementItem.time` is older than `max_event_age` (24 h) is answered

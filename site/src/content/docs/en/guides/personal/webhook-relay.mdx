@@ -90,7 +90,11 @@ target unchanged, and the relay cannot forge or change an event. It adds
 that was not passed on because of its hop count is passed on when it comes again with a
 lower one; your handler does not run for it again. For this to work across restarts and
 between instances, keep both the record and the deduper (`relay_record`, `deduper`) in a
-persistent, shared store.
+persistent, shared store. If a shared record cannot be reached at the moment when the second
+delivery comes to another instance, the answer is 200 with a `warn`, and the event is not
+passed on unless it comes once more.
+
+Connect applications to one relay directly, not through a chain of relays.
 
 ## Retries, limits and replays
 

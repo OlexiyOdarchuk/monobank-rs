@@ -381,6 +381,78 @@ async fn an_event_not_relayed_for_its_hops_is_logged_once() {
     assert_eq!(script.attempts(), 0);
 }
 
+/// An event that was passed on, whose handler failed, comes again with too many hops:
+/// nothing is held back, so nothing is said.
+#[tokio::test(start_paused = true)]
+async fn an_event_already_passed_on_is_not_logged_for_its_hops() {
+    let script = Script::new(Outcome::Delivered);
+    let relay = relay(
+        vec![target("https://t.example/a", Filter::default())],
+        &script,
+    );
+    let lines = deliver::tests::Lines::default();
+    let _logs = tracing::subscriber::set_default(lines.clone());
+    for hops in ["0", "4"] {
+        let mut headers = signed_headers();
+        headers.insert(HOPS_HEADER, HeaderValue::from_str(hops).unwrap());
+        relay
+            .relay(
+                &headers,
+                body("tx1").as_bytes(),
+                Some(&event("tx1")),
+                LEASE,
+                Instant::now(),
+            )
+            .await
+            .unwrap();
+    }
+    let lines = lines.0.lock().unwrap().clone();
+    assert!(
+        !lines.iter().any(|line| line.starts_with("WARN")),
+        "{lines:?}"
+    );
+}
+
+/// Another delivery's claim on the entry of an event held back is a look: the event is kept
+/// all the same, and a look that finds one says that nothing was kept.
+#[tokio::test(start_paused = true)]
+async fn a_look_of_another_delivery_changes_nothing() {
+    let script = Script::new(Outcome::Delivered);
+    let record = Arc::new(MemoryDeduper::new());
+    let relay = Relay::new(
+        vec![target("https://t.example/a", Filter::default())],
+        Some(script.sender()),
+        Arc::<MemoryDeduper>::clone(&record),
+    );
+    let event = event("tx1");
+    let body = body("tx1");
+    let entry = format!("relay-hops|{}", event.dedup_key().unwrap());
+    let looking = record.claim(&entry, LEASE).await.unwrap();
+    assert!(matches!(looking, Claim::Claimed(_)));
+
+    relay
+        .relay_skipped(
+            &signed_headers(),
+            body.as_bytes(),
+            &event,
+            LEASE,
+            Instant::now(),
+            &StoreTime::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(record.len(), 1, "nothing was relayed");
+
+    let mut far = signed_headers();
+    far.insert(HOPS_HEADER, HeaderValue::from_static("4"));
+    relay
+        .relay(&far, body.as_bytes(), Some(&event), LEASE, Instant::now())
+        .await
+        .unwrap();
+    assert_eq!(record.claim(&entry, LEASE).await.unwrap(), Claim::Done);
+    assert_eq!(script.attempts(), 0);
+}
+
 #[test]
 fn a_hop_count_has_at_most_nine_digits() {
     for (value, want) in [

@@ -17,8 +17,8 @@ use k256::ecdsa::VerifyingKey;
 use monobank_core::report;
 use monobank_core::webhook::{
     BankKey, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper,
-    Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, WebhookError, check_body_size,
-    check_lease,
+    Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, StoreTime, WebhookError,
+    check_body_size, check_lease,
 };
 use monobank_core::webhook::{Deliveries, NoticeHook, Origin, WebhookNotice, within_limit};
 use monobank_core::{Error, InvalidRequest, Result, SignatureError};
@@ -492,12 +492,15 @@ impl Receiver {
             }
         };
         origin = origin.with_sighting(seen);
+        let store_time = origin.store_time();
         let copy = self.copy_for_relay(headers, &event);
         let Delivery::New(pending) = self.inner.deliveries.claim(event, &mut origin).await? else {
-            return self.relay_duplicate(headers, body, copy, arrived).await;
+            return self
+                .relay_duplicate(headers, body, copy, arrived, &store_time)
+                .await;
         };
         let pending = self
-            .relay_or_release(headers, body, pending, arrived)
+            .relay_or_release(headers, body, pending, arrived, &store_time)
             .await?;
         // A clone shares the "seen" flag: after the handler it says whether the app
         // looked at the event, or dropped it in a wildcard arm.
@@ -611,15 +614,17 @@ impl Receiver {
             }
         };
         let origin = origin.with_sighting(seen);
+        let store_time = origin.store_time();
         let copy = self.copy_for_relay(headers, &event);
         let claimed = self.inner.deliveries.receive(event, origin).await?;
         match claimed {
             Delivery::New(pending) => Ok(Delivery::New(
-                self.relay_or_release(headers, body, pending, arrived)
+                self.relay_or_release(headers, body, pending, arrived, &store_time)
                     .await?,
             )),
             Delivery::Duplicate => {
-                self.relay_duplicate(headers, body, copy, arrived).await?;
+                self.relay_duplicate(headers, body, copy, arrived, &store_time)
+                    .await?;
                 Ok(Delivery::Duplicate)
             }
         }
@@ -642,6 +647,7 @@ impl Receiver {
         body: &[u8],
         event: Option<WebhookEvent>,
         arrived: Instant,
+        store_time: &StoreTime,
     ) -> std::result::Result<(), WebhookError> {
         let Some(event) = event else {
             return Ok(());
@@ -649,7 +655,7 @@ impl Receiver {
         let lease = self.inner.deliveries.lease();
         self.inner
             .relay
-            .relay_skipped(headers, body, &event, lease, arrived)
+            .relay_skipped(headers, body, &event, lease, arrived, store_time)
             .await
     }
 
@@ -868,22 +874,30 @@ impl Receiver {
         body: &[u8],
         pending: Pending<WebhookEvent, D>,
         arrived: Instant,
+        store_time: &StoreTime,
     ) -> std::result::Result<Pending<WebhookEvent, D>, WebhookError> {
         let relayed = self
             .inner
             .relay
-            .relay(
+            .relay_within(
                 headers,
                 body,
                 Some(pending.event()),
                 self.inner.deliveries.lease(),
                 arrived,
+                store_time,
             )
             .await;
         match relayed {
             Ok(()) => Ok(pending),
             Err(error) => {
-                if let Err(release_error) = pending.release().await {
+                // Within the same time: a claim that stays runs out with its lease, before
+                // the bank's redelivery.
+                let released = store_time
+                    .run(async { Ok(pending.release().await) })
+                    .await
+                    .unwrap_or_else(|error| Err(WebhookError::Deduper(error)));
+                if let Err(release_error) = released {
                     tracing::warn!(
                         error = %release_error,
                         "monobank: the event could not be relayed and its claim could not \
