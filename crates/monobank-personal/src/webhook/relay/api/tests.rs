@@ -6133,9 +6133,12 @@ impl Retrying {
         let lines = self.lines.0.lock().unwrap();
         let warnings = lines.iter().map(|line| {
             assert!(line.starts_with("WARN"), "{line}");
-            assert!(line.contains(self.target.id().as_str()), "{line}");
+            let id = self.target.id().as_str();
+            assert!(line.contains(id), "{line}");
+            // Without the id: it is random, and may have a short word in it.
+            let rest = line.replace(id, "<id>");
             for secret in ["PRIVATE", "tickets.example", "https", &self.key, "jar"] {
-                assert!(!line.contains(secret), "{line}");
+                assert!(!rest.contains(secret), "{secret} in {line}");
             }
             let one = Lines(Arc::new(Mutex::new(vec![line.clone()])));
             let reason = match line {

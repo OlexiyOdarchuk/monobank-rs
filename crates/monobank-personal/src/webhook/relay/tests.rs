@@ -749,7 +749,7 @@ fn target_urls_are_checked_and_masked() {
     }
     assert!(TargetUrl::parse("http://budget:8080/hook", true).is_ok());
 
-    let url = TargetUrl::parse("https://t.example/s3cret?token=abc", false).unwrap();
+    let url = TargetUrl::parse("https://t.example/S3CRET?token=ABC", false).unwrap();
     let debug = format!("{url:?}");
     assert_eq!(debug, "https://t.example/***");
     let relay = Relay::new(
@@ -758,8 +758,9 @@ fn target_urls_are_checked_and_masked() {
         Arc::new(MemoryDeduper::new()),
     );
     let debug = format!("{relay:?}");
+    // In capitals, which the random id of a target never has.
     assert!(
-        !debug.contains("s3cret") && !debug.contains("abc"),
+        !debug.contains("S3CRET") && !debug.contains("ABC"),
         "{debug}"
     );
 }
