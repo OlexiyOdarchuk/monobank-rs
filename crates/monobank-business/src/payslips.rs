@@ -19,7 +19,7 @@ use crate::client::Client;
 use crate::common::empty;
 use crate::common::{
     has_control, has_control_but_lines, invalid, invalid_row, lenient, lenient_date, lenient_time,
-    not_blank, null_as_default, require_text,
+    not_blank, null_as_default, require_id,
 };
 use crate::prelude::*;
 use crate::redact::Redacted;
@@ -196,11 +196,12 @@ impl PayslipAttribute {
         self
     }
 
-    /// The value may have lines and tabs: it is any text the employee reads.
+    /// Each text may have lines and tabs: the spec calls the lines "довільні".
     fn has_control(&self) -> bool {
-        has_control(&self.attribute_name)
-            || self.attribute_suffix.as_deref().is_some_and(has_control)
-            || has_control_but_lines(&self.value)
+        [&self.attribute_name, &self.value]
+            .into_iter()
+            .chain(&self.attribute_suffix)
+            .any(|text| has_control_but_lines(text))
     }
 }
 
@@ -517,8 +518,8 @@ endpoints! {
     ///
     /// - [`Error::InvalidRequest`]: no employees or more than 1000, an identification
     ///   that is empty or longer than 50 characters, a payslip without lines, a line
-    ///   with an empty name, or a control character in a text (a line's value may have
-    ///   line breaks and tabs); nothing was sent.
+    ///   with an empty name, or a control character in a text (a payslip's lines may
+    ///   have line breaks and tabs); nothing was sent.
     /// - [`Error::Api`]: 400 for data the bank refuses; 401 for a wrong token (the spec
     ///   says 401 here, not 403); 500.
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
@@ -572,8 +573,7 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `identifications` is empty or has an empty one
-    ///   or one with a control character;
+    /// - [`Error::InvalidRequest`]: `identifications` is empty or has an empty one;
     ///   nothing was sent.
     /// - [`Error::Api`]: 404 for a month with no import; 400, 401, 500 as the spec
     ///   lists them.
@@ -596,13 +596,6 @@ endpoints! {
                 "identification",
                 index,
                 "the identification is empty",
-            ));
-        }
-        if let Some(index) = identifications.iter().position(|id| has_control(id.as_str())) {
-            return Err(invalid_row(
-                "identification",
-                index,
-                "the identification has a control character",
             ));
         }
         #[derive(Serialize)]
@@ -711,8 +704,7 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `identification` is empty or has a control character;
-    ///   nothing was sent.
+    /// - [`Error::InvalidRequest`]: `identification` is empty; nothing was sent.
     /// - [`Error::Api`]: 404 when there is no such payslip; 400, 401, 500 as the spec
     ///   lists them.
     /// - [`Error::Decode`]: the body does not begin with `%PDF-` (empty, a page, JSON).
@@ -739,7 +731,7 @@ endpoints! {
         identification: &Identification,
         period: Period,
     ) -> Vec<u8> {
-        require_text(
+        require_id(
             identification.as_str(),
             "the employee's identification",
         )?;
