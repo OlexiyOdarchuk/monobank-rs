@@ -1,0 +1,449 @@
+//! What a call that changes something tells its caller for every kind of answer: one table
+//! for all the API crates, run through the async and the blocking client against a bank on
+//! this machine. Each crate's `tests/write_answers.rs` lists its calls
+//! ([`__every_write_answers`](crate::__every_write_answers)); the rules are
+//! ARCHITECTURE.md's ("Retries and rate limits", "Failure behaviour"), written once in
+//! [`Write::cases`]. Internal to the SDK's crates, for their tests.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::missing_panics_doc,
+    reason = "test support, built only with the feature `__report-names`"
+)]
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::{Error, RetryPolicy};
+
+/// The clients' `max_response_size` in these tests.
+pub const LIMIT: usize = 4096;
+
+/// How a call may be repeated.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Repeat {
+    /// Sent once.
+    Never,
+    /// Repeated with this idempotency key.
+    Key(&'static str),
+    /// A delete of one object: not finding it on a repeat means that it is gone.
+    DeleteOne,
+    /// A delete of a list: not finding it on a repeat says nothing.
+    DeleteList,
+}
+
+/// One answer of the bank.
+#[derive(Clone)]
+pub struct Reply {
+    /// `None`: the connection is closed without an answer.
+    status: Option<u16>,
+    body: String,
+    /// The connection is closed before the announced end of the body.
+    cut: bool,
+}
+
+impl Reply {
+    pub fn new(status: u16, body: impl Into<String>) -> Self {
+        Self {
+            status: Some(status),
+            body: body.into(),
+            cut: false,
+        }
+    }
+
+    #[must_use]
+    pub fn cut(mut self) -> Self {
+        self.cut = true;
+        self
+    }
+
+    fn none() -> Self {
+        Self {
+            status: None,
+            ..Self::new(0, "")
+        }
+    }
+}
+
+/// A bank on this machine that gives the answers it is told to.
+pub struct Bank {
+    url: String,
+    script: Arc<Mutex<Script>>,
+}
+
+#[derive(Default)]
+struct Script {
+    replies: Vec<Reply>,
+    /// The `Idempotency-Key` of each request so far.
+    requests: Vec<Option<String>>,
+}
+
+impl Default for Bank {
+    fn default() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let script = Arc::new(Mutex::new(Script::default()));
+        let shared = Arc::clone(&script);
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                // A client that has read enough may close first.
+                let _ = answer(connection.unwrap(), &shared);
+            }
+        });
+        Self { url, script }
+    }
+}
+
+impl Bank {
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Answers the next requests with `replies` in turn, then with the last one again.
+    pub fn answers(&self, replies: &[Reply]) {
+        *self.script.lock().unwrap() = Script {
+            replies: replies.to_vec(),
+            requests: Vec::new(),
+        };
+    }
+
+    /// The idempotency key of each request since [`answers`](Self::answers).
+    #[must_use]
+    pub fn requests(&self) -> Vec<Option<String>> {
+        self.script.lock().unwrap().requests.clone()
+    }
+}
+
+fn answer(mut connection: TcpStream, script: &Mutex<Script>) -> std::io::Result<()> {
+    let mut request = BufReader::new(connection.try_clone()?);
+    let (mut length, mut key, mut line) = (0, None, String::new());
+    while request.read_line(&mut line)? > 2 {
+        if let Some((name, value)) = line.split_once(':') {
+            match name.to_ascii_lowercase().as_str() {
+                "content-length" => length = value.trim().parse().unwrap(),
+                "idempotency-key" => key = Some(value.trim().to_owned()),
+                _ => {}
+            }
+        }
+        line.clear();
+    }
+    request.read_exact(&mut vec![0; length])?;
+    let reply = {
+        let mut script = script.lock().unwrap();
+        let at = script.requests.len().min(script.replies.len() - 1);
+        script.requests.push(key);
+        script.replies.get(at).unwrap().clone()
+    };
+    let Some(status) = reply.status else {
+        return Ok(());
+    };
+    write!(
+        connection,
+        "HTTP/1.1 {status} -\r\ncontent-type: application/json\r\nconnection: close\r\n"
+    )?;
+    if status != 204 {
+        let length = reply.body.len() + if reply.cut { 10 } else { 0 };
+        write!(connection, "content-length: {length}\r\n")?;
+    }
+    write!(connection, "\r\n")?;
+    if status != 204 {
+        connection.write_all(reply.body.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Three attempts without a wait between them.
+#[must_use]
+pub fn retry() -> RetryPolicy {
+    RetryPolicy::default().base_delay(Duration::ZERO)
+}
+
+/// A call of the table.
+pub struct Write {
+    pub name: &'static str,
+    pub repeat: Repeat,
+    /// The status of its success.
+    pub status: u16,
+    /// Its answer, `None` for a call that returns nothing.
+    pub answer: Option<&'static str>,
+}
+
+/// The kind of a result.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Done,
+    /// The bank's `errCode` in a success.
+    Refused,
+    Api(u16),
+    NoAnswer,
+    BrokenOff,
+    Unread,
+    TooLarge,
+}
+
+/// One kind of answer and what the call must make of it.
+pub struct Case {
+    name: &'static str,
+    replies: Vec<Reply>,
+    kind: Kind,
+    /// Whether the error says that the write may have been done.
+    noted: bool,
+    sent: usize,
+}
+
+impl Case {
+    #[must_use]
+    pub fn replies(&self) -> &[Reply] {
+        &self.replies
+    }
+}
+
+const NOTED: bool = true;
+const PLAIN: bool = false;
+
+impl Write {
+    /// The columns of the table: every kind of answer, with the result the rules give it.
+    #[must_use]
+    pub fn cases(&self) -> Vec<Case> {
+        use Kind::{Api, BrokenOff, Done, NoAnswer, Refused, TooLarge, Unread};
+        let right = Reply::new(self.status, self.answer.unwrap_or_default());
+        let success = |body: &str| Reply::new(self.status, body);
+        let status = |status| Reply::new(status, "");
+        let none = Reply::none;
+        let mut cases = Vec::new();
+        let mut case = |name, replies: &[Reply], (kind, noted, sent)| {
+            cases.push(Case {
+                name,
+                replies: replies.to_vec(),
+                kind,
+                noted,
+                sent,
+            });
+        };
+
+        case("whole", &[right.clone()], (Done, PLAIN, 1));
+        // A 204 has no body that could say anything else.
+        if self.status != 204 {
+            let refusal = r#"{"errCode":"X","errText":"no"}"#;
+            case("refusal", &[success(refusal)], (Refused, NOTED, 1));
+            let unread = match self.answer {
+                Some(_) => (Unread, NOTED, 1),
+                None => (Done, PLAIN, 1),
+            };
+            case("unreadable", &[success("<html>")], unread);
+            let cut = [success(r#"{"a":"#).cut()];
+            case("broken off", &cut, (BrokenOff, NOTED, 1));
+            let cut = [success(self.answer.unwrap_or("{}")).cut()];
+            case("broken off after its data", &cut, (Done, PLAIN, 1));
+            let long = [success(&format!("\"{}\"", "a".repeat(2 * LIMIT)))];
+            case("oversized", &long, (TooLarge, NOTED, 1));
+        }
+        case("202", &[status(202)], (Api(202), NOTED, 1));
+        case("302", &[status(302)], (Api(302), PLAIN, 1));
+        case("400", &[status(400)], (Api(400), PLAIN, 1));
+        case("408", &[status(408)], (Api(408), NOTED, 1));
+
+        // The rest depends on whether the SDK repeats the call: `once` is what a call
+        // that is sent once comes to, as its first answer is its last.
+        let mut either = |name, replies: &[Reply], once: (Kind, bool), repeated| {
+            let expected = match self.repeat {
+                Repeat::Never => (once.0, once.1, 1),
+                _ => repeated,
+            };
+            case(name, replies, expected);
+        };
+        let (limited, failed, lost) = ((Api(429), PLAIN), (Api(500), NOTED), (NoAnswer, NOTED));
+        either("no answer", &[none()], lost, (NoAnswer, NOTED, 3));
+        either("500", &[status(500)], failed, (Api(500), NOTED, 3));
+        either("429", &[status(429)], limited, (Api(429), PLAIN, 3));
+        either(
+            "429, whole",
+            &[status(429), right.clone()],
+            limited,
+            (Done, PLAIN, 2),
+        );
+        either(
+            "500, whole",
+            &[status(500), right.clone()],
+            failed,
+            (Done, PLAIN, 2),
+        );
+        either("no answer, whole", &[none(), right], lost, (Done, PLAIN, 2));
+        // A refusal says nothing of an earlier attempt that may have arrived.
+        either(
+            "500, 429",
+            &[status(500), status(429)],
+            failed,
+            (Api(429), NOTED, 3),
+        );
+        either(
+            "no answer, 400",
+            &[none(), status(400)],
+            lost,
+            (Api(400), NOTED, 2),
+        );
+        either(
+            "500, 302",
+            &[status(500), status(302)],
+            failed,
+            (Api(302), NOTED, 2),
+        );
+        either(
+            "429, 404",
+            &[status(429), status(404)],
+            limited,
+            (Api(404), PLAIN, 2),
+        );
+        let gone = match self.repeat {
+            Repeat::DeleteOne => (Done, PLAIN, 2),
+            _ => (Api(404), NOTED, 2),
+        };
+        either("500, 404", &[status(500), status(404)], failed, gone);
+        either("no answer, 404", &[none(), status(404)], lost, gone);
+        cases
+    }
+}
+
+/// What the calls of a crate came to.
+#[derive(Default)]
+pub struct Table {
+    names: Vec<&'static str>,
+    wrong: Vec<String>,
+}
+
+impl Table {
+    pub fn add(&mut self, write: &Write) {
+        self.names.push(write.name);
+    }
+
+    /// Checks `result` and the requests it took.
+    pub fn check(
+        &mut self,
+        client: &str,
+        write: &Write,
+        case: &Case,
+        result: &Result<(), Error>,
+        requests: &[Option<String>],
+    ) {
+        let text = result.as_ref().err().map(ToString::to_string);
+        let kind = match result {
+            Ok(()) => Some(Kind::Done),
+            Err(Error::Api(e)) if e.code() == Some("X") && e.status().as_u16() == write.status => {
+                Some(Kind::Refused)
+            }
+            Err(Error::Api(e)) => Some(Kind::Api(e.status().as_u16())),
+            Err(Error::Transport(e)) if e.is_body() => Some(Kind::BrokenOff),
+            Err(Error::Transport(e)) if !e.is_connect() => Some(Kind::NoAnswer),
+            Err(Error::Decode(_)) => Some(Kind::Unread),
+            Err(Error::ResponseTooLarge(_)) => Some(Kind::TooLarge),
+            Err(_) => None,
+        };
+        let key = match write.repeat {
+            Repeat::Key(key) => Some(key),
+            _ => None,
+        };
+        // Every such text has the word, each in the call's own sentence, and no other does.
+        let noted = text.as_deref().is_some_and(|text| text.contains(" may "));
+        if kind != Some(case.kind)
+            || noted != case.noted
+            || requests.len() != case.sent
+            || requests.iter().any(|sent| sent.as_deref() != key)
+        {
+            self.wrong.push(format!(
+                "{} ({client}), {}: expected {:?}, noted: {}, sent: {}; got {text:?}, sent: {requests:?}",
+                write.name, case.name, case.kind, case.noted, case.sent
+            ));
+        }
+    }
+
+    /// Fails if a result was wrong, or if a call under `src` is neither in the table nor in
+    /// `reads`.
+    pub fn finish(&self, src: &Path, reads: &[&str]) {
+        let calls = crate::report::__calls_in(src);
+        let listed = |call: &str| self.names.iter().chain(reads).any(|name| *name == call);
+        let missing: Vec<_> = calls.iter().filter(|call| !listed(call)).collect();
+        assert!(
+            !calls.is_empty() && missing.is_empty(),
+            "add these calls to the table, or to the reads: {missing:#?}"
+        );
+        assert!(self.wrong.is_empty(), "{:#?}", self.wrong);
+    }
+}
+
+/// Fails unless `result` is the refusal `X` whose id is `made-1` in `field`, and says that
+/// the write may have been done.
+pub fn names_what_was_made(result: &Result<(), Error>, field: &str) {
+    let refusal = result.as_ref().err().and_then(Error::api_error);
+    let shown = refusal.map(ToString::to_string).unwrap_or_default();
+    assert!(
+        refusal.is_some_and(|e| e.code() == Some("X") && e.id() == Some("made-1"))
+            && shown.contains(" may ")
+            && shown.ends_with(&format!("; the answer has {field} made-1")),
+        "{field}: {result:?}"
+    );
+}
+
+/// A client of the bank: the builder with the settings every test here needs.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __client_of {
+    ($bank:expr, $builder:expr) => {
+        $builder
+            .base_url($bank.url())
+            .retry($crate::write_answers::retry())
+            .max_response_size($crate::write_answers::LIMIT)
+            .build()
+            .unwrap()
+    };
+}
+
+/// Makes a call with the async and then with the blocking client, each answered with the
+/// same replies: the name of the client, the result and the keys of the requests of each.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __with_both {
+    ($bank:expr, $replies:expr, $client:expr, $blocking:expr; $name:ident($($arg:expr),*)) => {{
+        $bank.answers($replies);
+        let result = $client.$name($($arg),*).await.map(drop);
+        let first = ("async", result, $bank.requests());
+        $bank.answers($replies);
+        let result = $blocking.$name($($arg),*).map(drop);
+        [first, ("blocking", result, $bank.requests())]
+    }};
+}
+
+/// Runs the table over the calls of one client: how each may be repeated, the status of its
+/// success and its answer, if it reads one. [`Table::finish`](crate::write_answers::Table::finish)
+/// then gives the verdict.
+///
+/// ```ignore
+/// monobank_core::__every_write_answers!(table, bank, client, blocking;
+///     create_order(&order) => Never, 201, r#"{"order_id":"1"}"#;
+///     cancel_qr_cart(&qr) => Never, 200;
+/// );
+/// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __every_write_answers {
+    ($table:expr, $bank:expr, $client:expr, $blocking:expr;
+     $($name:ident($($arg:expr),*) => $repeat:expr, $status:literal $(, $answer:literal)?;)*) => {$(
+        let write = $crate::write_answers::Write {
+            name: ::core::stringify!($name),
+            repeat: $repeat,
+            status: $status,
+            answer: ::core::option::Option::None$(.or(::core::option::Option::Some($answer)))?,
+        };
+        $table.add(&write);
+        for case in write.cases() {
+            for (client, result, requests) in $crate::__with_both!(
+                $bank, case.replies(), $client, $blocking; $name($($arg),*)
+            ) {
+                $table.check(client, &write, &case, &result, &requests);
+            }
+        }
+    )*};
+}

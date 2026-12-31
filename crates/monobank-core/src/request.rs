@@ -128,6 +128,9 @@ pub struct ApiRequest {
     /// Where a success has the bank's id of what the call made
     /// ([`Call::with_answer_id`](crate::Call::with_answer_id)).
     pub(crate) answer_id: Option<&'static str>,
+    /// A field of the answer and its value that say that nothing was done
+    /// ([`Call::with_nothing_done`](crate::Call::with_nothing_done)).
+    pub(crate) nothing_done: Option<(&'static str, &'static str)>,
 }
 
 impl fmt::Debug for ApiRequest {
@@ -177,6 +180,7 @@ impl ApiRequest {
             change_note: None,
             repeat_404: None,
             answer_id: None,
+            nothing_done: None,
         }
     }
 
@@ -361,7 +365,7 @@ impl ApiRequest {
     /// left unknown (`note`; `None` keeps the general sentence). The error's text then
     /// ends with them when the answer breaks off, times out, is past the size limit or
     /// cannot be read, on 408, 5xx or a success the request does not expect, and on any 4xx
-    /// (429 too) after an earlier attempt that may have reached the bank.
+    /// (429 too) or 3xx after an earlier attempt that may have reached the bank.
     ///
     /// A request whose class is not [`RetryClass::Safe`] counts as such a call without
     /// this. Mark a change whose class is `Safe` (a repeated `DELETE`), and one with
@@ -570,9 +574,17 @@ impl ApiRequest {
             error = error.with_id_from(field, answer.body());
         }
         match self.note_for(answer.status()) {
-            Some(note) => error.with_note(note),
-            None => error,
+            Some(note) if !self.says_nothing_done(answer) => error.with_note(note),
+            _ => error,
         }
+    }
+
+    fn says_nothing_done(&self, answer: &crate::call::Answer<'_>) -> bool {
+        self.nothing_done.is_some_and(|(field, value)| {
+            self.expects(answer.status())
+                && crate::call::read_json::<serde_json::Value>(answer.body())
+                    .is_ok_and(|body| body.get(field).is_some_and(|said| said == value))
+        })
     }
 
     /// Whether a front-end repeats the request after `error`: it may be repeated

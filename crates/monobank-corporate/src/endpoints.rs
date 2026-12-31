@@ -677,6 +677,8 @@ pub fn register(
         }
         Ok(status)
     })
+    // The spec: the application was not saved.
+    .with_nothing_done("status", "FAILED")
     .with_model_on::<StatusOnly>(StatusCode::OK))
 }
 

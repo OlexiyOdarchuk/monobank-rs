@@ -589,7 +589,8 @@ size, and the limit also counts what a user's HTTP client decompresses.
   go-monobank-sdk, 2026-12-31; before that every write that makes something did, and the code
   beside a readable answer was lost). The other writes keep the id of what was made in the
   error, `ApiError::id`. An `errCode` in a success to a write leaves open whether it was done, and the
-  text says so. For the four it is a refusal if no other
+  text says so, unless the answer itself says that nothing was done
+  (`Call::with_nothing_done`): a company registration with the status `FAILED`. For the four it is a refusal if no other
   key holds something (`errText`, a trace id, `null`, an empty text, list or object hold
   nothing; a number or a bool does) or if the model cannot read the answer and its error
   names no id of what was made (`DecodeError::id`; its text then has the code too). The strict rule is
@@ -635,7 +636,8 @@ size, and the limit also counts what a user's HTTP client decompresses.
 - A 4xx on a repeat of a call with an `Idempotency-Key`, after an attempt that may have
   reached the bank (as below), says that attempt may have been carried out and to repeat
   only with the same key: read as a clean refusal it could be paid again with a new one. A
-  4xx (429 too) on a repeat of any other change says so in the call's own words.
+  4xx (429 too) on a repeat of any other change says so in the call's own words. A 3xx, which
+  is not followed, is told as a 4xx here.
 - What a repeat of such a DELETE is told. An earlier attempt counts if it may have reached
   the bank: a lost or broken answer, a timeout after sending, 408 or 5xx; a refused
   connection and a 429 do not (the SDK does not repeat a 408 itself). After one:
@@ -2532,6 +2534,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 
 - Unit and property tests in each crate (money, currency, UUID, backoff,
   signatures round-trip).
+- Every call that changes something: `tests/write_answers.rs` of its crate runs it through
+  both clients against each kind of answer and checks the kind of the error, whether it says
+  that the action may have been done, the number of requests and the idempotency key. The
+  rules are written once, in core's hidden `write_answers` (feature `__report-names`); a call
+  of the source that is not in the table or among the reads fails the test.
 - Every endpoint: a `wiremock` test that checks method, path, query, headers, body JSON
   and decoding of the spec's example answer.
 - Cross-language vectors: the Go SDK (available locally) produces signatures, key ids,

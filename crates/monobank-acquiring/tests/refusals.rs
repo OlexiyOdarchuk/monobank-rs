@@ -222,6 +222,11 @@ fn a_refused_write_names_what_was_made() {
         let create = || calls::create_subscription(&subscription);
         check(create, "subscriptionId", data);
     }
+    let id = r#""tranId":"made-1""#;
+    for data in [id, &format!(r#"{id},"status":"ok""#)] {
+        let refund = || calls::pos_cancel(&PosCancelRequest::new(Rrn::new("060189181768"), 4200));
+        check(refund, "tranId", data);
+    }
     let import = || calls::monopay_import_key(&MonopayKeyImport::new("LS0t").name("shop"));
     check(import, "result.keyId", r#""result":{"keyId":"made-1"}"#);
 }

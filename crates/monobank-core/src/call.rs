@@ -338,6 +338,15 @@ impl<T> Call<T> {
         }
     }
 
+    /// The same call, whose expected answer with `value` in `field` of its top level says that
+    /// the bank did nothing: a refusal that says so does not tell the caller that the action
+    /// may have been done.
+    #[doc(hidden)]
+    pub fn with_nothing_done(mut self, field: &'static str, value: &'static str) -> Self {
+        self.request.nothing_done = Some((field, value));
+        self
+    }
+
     /// Reads `answer`: an expected status goes through the call's parse step, any other
     /// becomes [`Error::Api`] (see [`ApiRequest::error`] for `now`).
     ///
