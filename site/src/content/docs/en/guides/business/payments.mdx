@@ -120,7 +120,7 @@ bank left it out. `amount()` gives `Money` when the row's currency is known.
 
 | What you see | Why |
 |---|---|
-| `Error::InvalidRequest` | The amount, the currency, a text's length, or an empty IBAN or id; nothing was sent |
+| `Error::InvalidRequest` | The amount, the currency, a text's length, an account that is not an IBAN, an empty id, a control character in a text, or the receiver's code and name swapped; nothing was sent |
 | `Error::Api` 400 | The bank refused the payment; `ApiError::description` says why |
 | `Error::Api` 403 | A wrong token, or a token without the right to pay |
 | `Error::Api` 404 | Not the company's account; for `statement_payment`, not in the statement yet |
