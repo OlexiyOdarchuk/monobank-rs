@@ -115,7 +115,8 @@ One variable per credential, only for the APIs you use:
   the key id is computed from it). `MONOBANK_OPENBANKING_CERT_FILE` is the QWAC certificate
   chain as PEM, leaf first, and `MONOBANK_OPENBANKING_KEY_FILE` the leaf's key, not encrypted:
   set both or neither. `MONOBANK_OPENBANKING_ENVIRONMENT` is `production` (when unset) or
-  `stage`, and `MONOBANK_OPENBANKING_ROOT_CERT_FILE` adds a private CA for a test host.
+  `stage`, and `MONOBANK_OPENBANKING_ROOT_CERT_FILE` names a private CA of a test host, trusted instead of
+  the system's roots.
 - Protect the private key files: `chmod 600`, keep them outside `public/`, and never commit
   them. On Unix, a key file that the group or others can read logs a warning at startup, and
   the app still starts.

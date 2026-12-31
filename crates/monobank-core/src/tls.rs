@@ -19,7 +19,47 @@ const PKCS8: &str = "PRIVATE KEY";
 #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 pub(crate) fn identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
     check_identity_pem(cert_pem, key_pem)?;
-    backend_identity(cert_pem, key_pem)
+    let identity = backend_identity(cert_pem, key_pem)?;
+    // reqwest builds its rustls settings on the first request, so without this a key
+    // that does not belong to the certificate would fail there.
+    #[cfg(feature = "rustls")]
+    check_key_matches(
+        cert_pem,
+        key_pem,
+        std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+    )?;
+    Ok(identity)
+}
+
+/// Whether the key of `key_pem` belongs to the first certificate of `cert_pem`, by
+/// rustls with `provider`. native-tls offers no such check.
+#[cfg(all(any(feature = "tokio", feature = "blocking"), feature = "rustls"))]
+fn check_key_matches(
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    provider: std::sync::Arc<rustls::crypto::CryptoProvider>,
+) -> Result<()> {
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    let unreadable =
+        || Error::invalid("the client certificate or its private key could not be read");
+    let chain = CertificateDer::pem_slice_iter(cert_pem)
+        .collect::<core::result::Result<Vec<_>, _>>()
+        .map_err(|_| unreadable())?;
+    let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|_| unreadable())?;
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .map_err(|_| unreadable())?
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_client_auth_cert(chain, key)
+        .map(drop)
+        .map_err(|_| {
+            Error::invalid(
+                "the private key does not belong to the client certificate, \
+                 or one of them could not be read",
+            )
+        })
 }
 
 /// Without a TLS backend reqwest has no identity type: the checks run, so the message
@@ -53,6 +93,24 @@ fn check_identity_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
         return Err(Error::invalid(
             "the private key has no PEM block -----BEGIN PRIVATE KEY----- \
              (or EC PRIVATE KEY, RSA PRIVATE KEY)",
+        ));
+    }
+    // reqwest takes the last key of a PEM, ureq and the check against the certificate
+    // the first.
+    let keys: usize = [PKCS8, "EC PRIVATE KEY", "RSA PRIVATE KEY"]
+        .iter()
+        .map(|label| {
+            let begin = format!("-----BEGIN {label}-----");
+            key_pem
+                .windows(begin.len())
+                .filter(|window| *window == begin.as_bytes())
+                .count()
+        })
+        .sum();
+    if keys > 1 {
+        return Err(Error::invalid(
+            "the private key file holds more than one private key; keep the one of the \
+             client certificate",
         ));
     }
     Ok(())
@@ -155,12 +213,9 @@ pub(crate) fn root_certificates(pem: &[u8]) -> Result<Vec<reqwest::Certificate>>
             .tls_backend_rustls()
             .tls_certs_only(roots.iter().cloned());
         // The PEM decoded; this is where rustls parses each certificate.
-        trial.build().map_err(|_| {
-            Error::invalid(
-                "the root certificate is not a certificate rustls can trust as a root \
-                 (a CA certificate in X.509 DER inside the PEM block)",
-            )
-        })?;
+        trial
+            .build()
+            .map_err(|_| Error::invalid(UNTRUSTABLE_ROOT))?;
     }
     Ok(roots)
 }
@@ -174,6 +229,10 @@ pub(crate) fn check_root_without_backend(pem: &[u8]) -> Result<()> {
     Err(no_backend())
 }
 
+#[cfg(all(feature = "rustls", any(feature = "tokio", feature = "blocking")))]
+const UNTRUSTABLE_ROOT: &str = "the root certificate is not a certificate rustls can trust as \
+     a root (a CA certificate in X.509 DER inside the PEM block)";
+
 fn check_root_pem(pem: &[u8]) -> Result<()> {
     if find_block(pem, "CERTIFICATE").is_none() {
         return Err(Error::invalid(
@@ -184,9 +243,9 @@ fn check_root_pem(pem: &[u8]) -> Result<()> {
 }
 
 /// The roots of `pem` for the blocking client (ureq), which trusts them instead of the
-/// system's. The PEM is decoded here; a block that is not a certificate rustls or
-/// native-tls can use fails the TLS handshake (no root is trusted then), not `build`:
-/// ureq has no way to try a root first.
+/// system's. ureq has no way to try a root first and would skip one it cannot use, so
+/// with rustls each is tried in a root store here, as the async client's `build` does.
+/// With native-tls alone such a root fails the TLS handshake, not `build`.
 #[cfg(all(feature = "blocking", any(feature = "rustls", feature = "native-tls")))]
 pub(crate) fn ureq_roots(pem: &[u8]) -> Result<Vec<ureq::tls::Certificate<'static>>> {
     check_root_pem(pem)?;
@@ -200,6 +259,16 @@ pub(crate) fn ureq_roots(pem: &[u8]) -> Result<Vec<ureq::tls::Certificate<'stati
     }
     if roots.is_empty() {
         return Err(Error::invalid("the root certificate could not be read"));
+    }
+    #[cfg(feature = "rustls")]
+    {
+        let mut trial = rustls::RootCertStore::empty();
+        for root in &roots {
+            let der = rustls::pki_types::CertificateDer::from(root.der());
+            trial
+                .add(der)
+                .map_err(|_| Error::invalid(UNTRUSTABLE_ROOT))?;
+        }
     }
     Ok(roots)
 }
@@ -242,33 +311,15 @@ pub(crate) type UreqIdentity = core::convert::Infallible;
 /// runs here first, with the same provider, and fails with an error instead.
 #[cfg(all(feature = "blocking", feature = "rustls"))]
 pub(crate) fn ureq_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<UreqIdentity> {
-    use rustls::pki_types::pem::PemObject as _;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-
     check_identity_pem(cert_pem, key_pem)?;
     let unreadable =
         || Error::invalid("the client certificate or its private key could not be read");
     let chain = ureq_certificates(cert_pem).ok_or_else(unreadable)?;
     // ureq and rustls read the first private key of the PEM alike (both through
-    // `rustls-pki-types`); ureq does not name the key's kind, so rustls reads it here.
+    // `rustls-pki-types`).
     let key = ureq::tls::PrivateKey::from_pem(key_pem).map_err(|_| unreadable())?;
-    let key_der = PrivateKeyDer::from_pem_slice(key_pem).map_err(|_| unreadable())?;
     let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let der_chain = chain
-        .iter()
-        .map(|cert| CertificateDer::from(cert.der().to_vec()))
-        .collect();
-    rustls::ClientConfig::builder_with_provider(std::sync::Arc::clone(&provider))
-        .with_protocol_versions(rustls::ALL_VERSIONS)
-        .map_err(|_| unreadable())?
-        .with_root_certificates(rustls::RootCertStore::empty())
-        .with_client_auth_cert(der_chain, key_der)
-        .map_err(|_| {
-            Error::invalid(
-                "the private key does not belong to the client certificate, \
-                 or one of them could not be read",
-            )
-        })?;
+    check_key_matches(cert_pem, key_pem, std::sync::Arc::clone(&provider))?;
     Ok(UreqIdentity {
         cert: ureq::tls::ClientCert::new_with_certs(&chain, key),
         provider,
@@ -432,6 +483,20 @@ mod tests {
         assert!(root_certificates(b"no pem").is_err());
     }
 
+    // Backends differ in which of two keys they take, so the one checked against the
+    // certificate might not be the one presented.
+    #[cfg(feature = "tokio")]
+    #[test]
+    fn refuses_a_file_with_two_private_keys() {
+        let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        let pkcs8 = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+        let ec = "-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----\n";
+        for keys in [[pkcs8, pkcs8], [pkcs8, ec], [ec, pkcs8]] {
+            let err = check_identity(cert, keys.concat().as_bytes()).unwrap_err();
+            assert!(err.to_string().contains("more than one"), "{err}");
+        }
+    }
+
     #[cfg(feature = "tokio")]
     #[test]
     fn refuses_what_is_not_an_identity() {
@@ -502,10 +567,13 @@ mod tests {
         ));
         let garbage = b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
         assert!(matches!(ureq_roots(garbage), Err(Error::InvalidRequest(_))));
-        // Base64 that decodes: two blocks, two roots. Whether they are certificates
-        // rustls takes is up to the handshake (see `ureq_roots`).
+        // Base64 that decodes but is no certificate: rustls refuses it here; native-tls
+        // alone cannot tell, and takes one root for each block.
         let two = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n\
                     -----BEGIN CERTIFICATE-----\nAAEC\n-----END CERTIFICATE-----\n";
+        #[cfg(feature = "rustls")]
+        assert!(matches!(ureq_roots(two), Err(Error::InvalidRequest(_))));
+        #[cfg(not(feature = "rustls"))]
         assert_eq!(ureq_roots(two).map(|r| r.len()).ok(), Some(2));
     }
 

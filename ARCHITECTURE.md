@@ -391,10 +391,12 @@ The `Client::builder` of each crate holds a `TransportBuilder` and gets `base_ur
 `transport_builder_methods!` macro; its `new` uses the infallible `Transport::new`.
 Whether that last method exists is decided by `monobank-core`'s feature (the macro calls
 a helper macro of core defined per feature), not by the API crate's, which only passes
-the feature on. Inside core, settings of the HTTP client are `Fn` adjustments of
+the feature on. Open Banking takes the macro's `only_roots` form: its
+`trust_only_root_certificate` replaces the system's roots in both clients (the maintainer,
+2026-12-30), where the other crates' `root_certificate` adds to them in the async client. Inside core, settings of the HTTP client are `Fn` adjustments of
 reqwest's builder, run at the lazy build and again after a failed one; redirects are
 turned off after all of them. Open Banking's mTLS identity goes through
-`TransportBuilder::client_identity` and `root_certificate`, which build the
+`TransportBuilder::client_identity` and `trust_only_root_certificate`, which build the
 `reqwest::Identity` and roots in `monobank-core`, where the features are known after
 unification. Whenever `rustls` is compiled in, the client with an identity uses rustls
 (`client_identity`'s adjustment calls `tls_backend_rustls()` after the default client
@@ -490,7 +492,9 @@ pub enum Error {
 path (filled in, no query; only through `path()`, as ids can identify a person), `description`
 (`errorDescription` / `errText` / `message`), `code` (`errorCode` / `errCode`),
 `trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, and the raw body
-truncated to 4 KiB. `Display` shows `description` and `code` with control characters,
+truncated to 4 KiB (the error also keeps a longer body short of 64 KiB whole, behind a
+hidden accessor, for Open Banking's `client_messages`). `Display` shows `description` and `code`
+with control characters,
 line and paragraph separators, every Unicode `Default_Ignorable_Code_Point`
 (bidirectional and zero-width marks, the soft hyphen, variation selectors, tag
 characters...), the interlinear annotation characters (U+FFF9 to U+FFFB) and the backslash
@@ -559,10 +563,13 @@ size, and the limit also counts what a user's HTTP client decompresses.
   repeats every DELETE and shows it). An endpoint that answers success for an object
   already gone may opt in, and so may one whose crate says what a repeated 404 means
   (`gone_if_repeated`, one object; `unknown_if_repeated`, a list).
+- A 4xx on a repeat of a call with an `Idempotency-Key`, after an attempt that may have
+  reached the bank (as below), says that attempt may have been carried out and to repeat
+  only with the same key: read as a clean refusal it could be paid again with a new one.
 - What a repeat of such a DELETE is told. An earlier attempt counts if it may have reached
   the bank: a lost or broken answer, a timeout after sending, 408 or 5xx; a refused
   connection and a 429 do not (the SDK does not repeat a 408 itself). After one:
-  a 404 with an empty or JSON body is success for one object and stays an error with the
+  a 404 with an empty body or a JSON object is success for one object and stays an error with the
   crate's note for a list; a 404 with any other body (a gateway's page, one that breaks
   off) is `Error::Api` 404 saying the outcome is unknown; another 4xx keeps its status and
   says the earlier attempt may have been carried out. A first answer is never changed.
@@ -2238,22 +2245,36 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   methods through a private `LinkClient` alias, as in business.
 - **openbanking**: the pure `calls` and `TransactionsPager` use `no_std` + `alloc`.
   A device must supply its own mTLS connector. The blocking client uses ureq with
-  a QWAC. With rustls it checks the key against the certificate before handing it
-  to ureq, which would panic on a mismatch. The async client uses mTLS via `reqwest::Identity` (QWAC PEM, given to
+  a QWAC. With rustls both clients check in `build` that the key belongs to the
+  certificate, with one function in core (ureq would panic on a mismatch, reqwest
+  would fail the first request); with native-tls alone it cannot be checked and the
+  first request fails. The async client uses mTLS via `reqwest::Identity` (QWAC PEM, given to
   `ClientBuilder::identity`); there is no `Client::new`: `build` needs a certificate or
   the user's own `reqwest::Client`. `Debug` shows the certificate's SHA-256
   fingerprint. Base URLs include `/ext` (the spec's servers), routes are the spec's
   paths. `X-Request-ID` is a fresh UUID v4 per call, set before the retry loop so
   repeats carry the same id; `Client::with_request_id` pins one (must be a UUID).
+  `Debug` of a statement query and of the pager hides the page cursor.
   The `PSU-*` headers are a typed `Psu` (address required where the spec requires it;
   `Client::with_psu_ip_address` adds it to account calls). Response headers
   (`ASPSP-SCA-Approach`, `Location`) are returned in the typed response structs, not
-  through hooks. Once sent, create and delete calls are never repeated (the spec has no
-  idempotency key); `GET`s and the desk's status `POST` are. Account calls give the
+  through hooks. Once sent, create calls are never repeated (the spec has no
+  idempotency key); `GET`s and the desk's status `POST` are. Revoking a consent and
+  cancelling a payment are repeated too, and a 404 on a repeat that follows an attempt
+  which may have reached the bank is success (`gone_if_repeated`; the maintainer,
+  2026-12-30). Each create, revoke and
+  cancel is marked with core's `changes_state` and a note of its own, so an error that
+  leaves the outcome open says what to check. Account calls give the
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
+  An amount is a string in the spec; a JSON number is read through `serde_json::Value`, so
+  also with `arbitrary_precision` on: a whole one of up to 64 bits exactly, another only
+  below 10^12 and with at most 15 significant digits, else a decode error. Values outside
+  the spec's pattern (such as `100.0000000000000001`) may lose digits.
   Statement pages follow `_links.next` by its `pageId`, each page with its own
-  `X-Request-ID`; a cursor seen before (the starting one included) ends the stream,
-  after that page's rows, with `Error::Decode` (a bank-side fault). `PSU-IP-Address`
+  `X-Request-ID`; a cursor seen before (the starting one included), or a `next` link
+  without a `pageId`, ends the stream, after that page's rows, with `Error::Decode`
+  (a bank-side fault: the statement is not complete). An empty or `null` `href` is the
+  end of the statement, as a last page may look like that. `PSU-IP-Address`
   is IPv4 (`format: ipv4`; IPv4-mapped IPv6 is sent as IPv4, other IPv6 refused; whether
   the bank takes IPv6 is an open question to it). Request values are checked against the
   spec before sending: IBANs fit its pattern as a whole, `rights` and `creditorIdType`
@@ -2275,7 +2296,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
 | Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
-| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries (corp-api's deletes are; a 404 on the repeat means done only where the path names one object). |
+| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries (corp-api's deletes are, and Open Banking's consent revoke and payment cancel; a 404 on the repeat means done only where the path names one object). |
 | Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |
 | Forged webhook flood | Verification fails (401); key refresh throttled to one per 30 s, and forged requests naming unknown key ids inside the throttle get 503. |
 | Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. The next fetch may start 5 s later. One that hangs is given up after 45 s, so the bank's repeat at 60 s gets a new one. |
