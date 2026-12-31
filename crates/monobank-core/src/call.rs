@@ -154,7 +154,9 @@ impl<T> Call<T> {
     /// ([`Error::Api`]), whatever stands beside it: a model whose fields may all be missing
     /// would read `{"errCode": ..., "message": ...}` as an empty answer. With it the refusal
     /// is one that has no data beside the code, or that the call cannot read, so the model
-    /// must require a field no refusal has.
+    /// must require a field no refusal has, and have one for the code. Only for an answer that
+    /// explains its data by the code: a call that makes something does not need this to keep
+    /// the id, which is in the refusal ([`ApiError::id`](crate::ApiError::id)).
     pub fn with_code_in_data(mut self) -> Self {
         self.data_beside_code = true;
         self
@@ -308,17 +310,22 @@ impl<T> Call<T> {
         }
     }
 
-    /// The same call whose decode error names the bank's id of what the call made: `field`
-    /// of the answer's top level
-    /// ([`DecodeError::id`](crate::DecodeError::id)).
+    /// The same call whose errors name the bank's id of what the call made: `field` of the
+    /// answer's top level, or of an object there (`result.keyId`). It is in the
+    /// [`Error::Decode`] of an answer that cannot be read and in the [`Error::Api`] of a
+    /// success that is a refusal (`errCode`) or has a status the call does not expect
+    /// ([`DecodeError::id`](crate::DecodeError::id), [`ApiError::id`](crate::ApiError::id)).
+    /// The errors' texts show it, so never name a field whose value opens an access.
     #[doc(hidden)]
-    pub fn with_decode_id(self, field: &'static str) -> Self
+    pub fn with_answer_id(self, field: &'static str) -> Self
     where
         T: 'static,
     {
         let parse = self.parse;
+        let mut request = self.request;
+        request.answer_id = Some(field);
         Call {
-            request: self.request,
+            request,
             parse: Box::new(move |answer: &Answer<'_>, now| {
                 parse(answer, now).map_err(|error| match error {
                     Error::Decode(error) => Error::Decode(error.with_id_from(field, answer.body())),
@@ -329,6 +336,15 @@ impl<T> Call<T> {
             #[cfg(feature = "tokio")]
             model: self.model,
         }
+    }
+
+    /// The same call, whose expected answer with `value` in `field` of its top level says that
+    /// the bank did nothing: a refusal that says so does not tell the caller that the action
+    /// may have been done.
+    #[doc(hidden)]
+    pub fn with_nothing_done(mut self, field: &'static str, value: &'static str) -> Self {
+        self.request.nothing_done = Some((field, value));
+        self
     }
 
     /// Reads `answer`: an expected status goes through the call's parse step, any other
@@ -1109,10 +1125,15 @@ mod tests {
             // Unless the answer names what was made: its id must not be lost.
             let made = Call::<Info>::json(request.clone())
                 .with_code_in_data()
-                .with_decode_id("id");
+                .with_answer_id("id");
             let body = br#"{"errCode":"X","errText":"no","id":"i1"}"#;
             let error = made.finish(&answer(200, &h, body), None).unwrap_err();
             assert!(matches!(error, Error::Decode(e) if e.id() == Some("i1")));
+            // Without that the code decides, and the refusal names it.
+            let made = Call::<Info>::json(request.clone()).with_answer_id("id");
+            let body = br#"{"errCode":"X","errText":"no","id":"i1","name":"A"}"#;
+            let error = made.finish(&answer(200, &h, body), None).unwrap_err();
+            assert!(matches!(error, Error::Api(e) if e.id() == Some("i1")));
             // No code: an answer as any other.
             assert_eq!(loose(r#"{"errCode":null}"#).unwrap(), Loose::default());
             assert!(matches!(strict("{}"), Err(Error::Decode(_))));

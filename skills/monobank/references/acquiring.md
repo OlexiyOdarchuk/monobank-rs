@@ -75,8 +75,8 @@ in it) leave the outcome unknown, not failed; a 429 is a refusal, nothing was do
 - `Ok` from `cancel_invoice`, `finalize_invoice` and `pos_cancel` is not success: branch on
   `status` (a refused refund is `failure` there). `WRONG_CANCEL_AMOUNT` does not prove an
   earlier refund: read `cancel_list`.
-- A decode error of these calls names what was made, if the answer had its id:
-  `DecodeError::id()`.
+- An error of these calls names what was made, if the answer had its id:
+  `DecodeError::id()`, and `ApiError::id()` when the bank wrote an `errCode` beside it.
 - `cancel_subscription` with a refund: read `subscription_status`; no field shows the
   refund, so never resend the amount blindly.
 - `wallet_payment`, `payment_direct`, `sync_payment` give no invoice id when the answer is

@@ -1145,7 +1145,7 @@ async fn an_err_code_silences_only_a_field_that_did_not_come() {
         let server = server(route, 200, body, "application/json").await;
         let call = Call::<Made>::json(ApiRequest::get(route))
             .with_code_in_data()
-            .with_decode_id("id");
+            .with_answer_id("id");
         let made = transport(&server).execute_call(call, &NoAuth).await;
         assert!(made.is_err());
     }

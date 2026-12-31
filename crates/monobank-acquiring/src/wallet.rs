@@ -294,7 +294,8 @@ monobank_core::endpoints! {
     /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the card may have been charged: do not call it again. Look for the attempt by its
     /// `reference` in the [`statement`](Client::statement), and charge again only when it is
-    /// known to have failed. An id in the error ([`DecodeError::id`](crate::DecodeError::id))
+    /// known to have failed. An id in the error
+    /// ([`DecodeError::id`](crate::DecodeError::id), [`ApiError::id`](crate::ApiError::id))
     /// names the invoice to read instead. The guide has [the whole
     /// rule](https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt).
     ///
@@ -354,6 +355,6 @@ monobank_core::endpoints! {
             webhook_url: request.webhook_url.as_deref(),
             payment_type: request.payment_type.as_ref(),
         };
-        answer::of_write(ApiRequest::post(PAYMENT).json(&body)?, MAY_BE_CHARGED, "invoiceId")
+        answer::of_payment(ApiRequest::post(PAYMENT).json(&body)?, MAY_BE_CHARGED)
     }
 }

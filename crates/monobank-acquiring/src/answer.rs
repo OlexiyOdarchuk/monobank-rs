@@ -88,16 +88,23 @@ pub(crate) fn json<T: DeserializeOwned + 'static>(request: ApiRequest) -> Call<T
 
 /// A call that changes something and answers with `T`. `note` ends the text of every error
 /// that leaves the outcome open and says what to check; a decode error also names the id
-/// of what was made: the `id` field of the answer. That holds beside an `errCode` too, so
-/// `T` must require a field no refusal has (its status, its id).
+/// of what was made: the `id` field of the answer. A success with an `errCode` is the bank's
+/// refusal whatever else it has, and names that id too.
 pub(crate) fn of_write<T: DeserializeOwned + 'static>(
     request: ApiRequest,
     note: &'static str,
     id: &'static str,
 ) -> Call<T> {
-    json(request.changes_state(note))
-        .with_code_in_data()
-        .with_decode_id(id)
+    json(request.changes_state(note)).with_answer_id(id)
+}
+
+/// An [`of_write`] that charges a card. The answer tells of the payment, and its `errCode`
+/// why the payment failed, so beside data the code is part of the answer and not a refusal.
+pub(crate) fn of_payment<T: DeserializeOwned + 'static>(
+    request: ApiRequest,
+    note: &'static str,
+) -> Call<T> {
+    of_write(request, note, "invoiceId").with_code_in_data()
 }
 
 /// The `{"list": [...]}` wrapper of the bank's list answers; a missing or `null` list

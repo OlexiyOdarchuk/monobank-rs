@@ -24,7 +24,8 @@ blank nor JSON; the bank's edge blocked the IP for about a day; never retry it),
 
 <!-- example: monobank/errors#next_step -->
 ```rust
-/// What a program should do after a call failed, once the SDK has done its own retries.
+/// What a program should do after a call that only reads failed, once the SDK has done its
+/// own retries. A call that changes something may have been done: look first (`refund_next`).
 enum Next {
     /// Try again, but not sooner than this.
     WaitAndRetry(Duration),
@@ -74,7 +75,7 @@ use monobank::acquiring::error_code as acquiring_code;
 /// What a shop does after a refund (`cancel_invoice`) failed.
 #[derive(Debug, PartialEq, Eq)]
 enum RefundNext {
-    /// No answer: the refund may have reached the bank. Read the invoice before repeating.
+    /// The refund may have been done. Read the invoice before repeating.
     ReadInvoiceFirst,
     /// A wrong amount, or the payment is refunded already: the code does not say which. Read
     /// the invoice's `cancel_list`; never take this answer for a refund.
@@ -92,8 +93,11 @@ enum RefundNext {
 /// The decision from the status and the bank's `errCode`, the parts worth branching on.
 fn refund_next(status: u16, code: Option<&str>) -> RefundNext {
     match code {
+        // The one 5xx that says that nothing was refunded.
+        Some(acquiring_code::CANCEL_NOT_AVAILABLE) if status == 500 => RefundNext::NotRefundable,
+        // These leave the refund open whatever the code says: an `errCode` in a 2xx too.
+        _ if matches!(status, 200..=299 | 408 | 500..=599) => RefundNext::ReadInvoiceFirst,
         Some(acquiring_code::WRONG_CANCEL_AMOUNT) => RefundNext::CheckAmount,
-        Some(acquiring_code::CANCEL_NOT_AVAILABLE) => RefundNext::NotRefundable,
         Some(acquiring_code::TOO_MANY_REQUESTS) => RefundNext::Wait,
         Some(acquiring_code::FORBIDDEN) => RefundNext::FixToken,
         // The list of codes is open: the status alone still says enough here.
@@ -106,7 +110,10 @@ fn refund_next(status: u16, code: Option<&str>) -> RefundNext {
 fn after_refund(error: &Error) -> RefundNext {
     match error {
         Error::Api(api) => refund_next(api.status().as_u16(), api.code()),
-        Error::Transport(_) => RefundNext::ReadInvoiceFirst,
+        // No answer, or one that could not be read.
+        Error::Transport(_) | Error::Decode(_) | Error::ResponseTooLarge(_) => {
+            RefundNext::ReadInvoiceFirst
+        }
         _ => RefundNext::Report,
     }
 }

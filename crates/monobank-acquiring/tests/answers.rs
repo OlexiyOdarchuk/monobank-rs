@@ -720,7 +720,10 @@ fn the_id_of_what_was_made_survives_an_odd_answer() {
         (r#"{"invoiceId":"p2_x","text":"\ud83d"}"#, "p2_x"),
     ] {
         assert_eq!(refused(direct(), body).id(), Some(made), "{body}");
-        assert_eq!(refused(create(), body).id(), Some(made), "{body}");
+        // Beside a code only a charge is read: another write is refused then.
+        if !body.contains("errCode") {
+            assert_eq!(refused(create(), body).id(), Some(made), "{body}");
+        }
     }
     let created = read(create(), r#"{"invoiceId":123,"pageUrl":"https://pay"}"#).unwrap();
     assert_eq!(created.invoice_id, InvoiceId::new("123"));

@@ -237,7 +237,10 @@ monobank_core::endpoints! {
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
     /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the refund may have started. The bank gives no way to find it by the RRN: send no other
-    /// refund of this payment until its `pos_refund` webhook came or a person has checked.
+    /// refund of this payment until its `pos_refund` webhook came or a person has checked. An
+    /// id in the error ([`DecodeError::id`](crate::DecodeError::id),
+    /// [`ApiError::id`](crate::ApiError::id)) is the refund's
+    /// [`tran_id`](PosCancelResult::tran_id): give it to that person.
     ///
     /// # Errors
     ///
@@ -267,6 +270,7 @@ monobank_core::endpoints! {
             );
         // A 200 or 204 with no body is a started refund too: the portal documents no body.
         Call::json(api)
+            .with_answer_id("tranId")
             .map(|body: Option<Started>| body.map(|Started(result)| result).unwrap_or_default())
     }
 
