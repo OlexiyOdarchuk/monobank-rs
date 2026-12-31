@@ -982,9 +982,17 @@ Personal, acquiring and business hand it on as `WebhookEvent::Unparsed` (200 onc
 succeeded, 500 if it failed) with the body, a reason that names the field and a report;
 installment, whose callback is a hint to ask the bank, answers 400. That is a body that is not
 JSON, one without its id, status, amount or currency, one where a field that is needed is
-empty or of another type, and one that names a key twice (`data`, `statementItem`, an amount):
-serde's derived readers refuse a repeated key, the readers that keep raw JSON check for it
-themselves, and the first or the last value is never taken. All of it runs after the
+empty or of another type, and one where an object, at any depth, has a key twice, also a key
+the SDK does not read (business: `version` too): what the bank meant is not known, so the SDK
+does not vouch for the rest. One check in core does it for all receivers and their free
+`parse` functions (`refuse_repeated_keys`, keys compared after unescaping); it reads only the
+strings of the body, so a number no type holds, deep nesting or bytes that are not UTF-8 in a
+field nobody reads still refuse nothing. The exception is `corporate::signature::parse_callback`:
+that callback is unsigned and only says which request to ask the bank about, so it is not
+checked for repeated keys. In the personal and corporate receivers, a repeated
+`data`, `statementItem`, `time` or `account` leaves the event's age or account unknown: it goes to
+the handler, never aside as stale or as another account's on one of two values. Any other
+repeated key changes neither check. The relay passes the bytes on as they came. All of it runs after the
 signature, so a forged odd body is a plain 401 with no line about the body and no key;
 `an_odd_body_is_no_payment` in `webhook_once.rs` holds every receiver to that on both
 frameworks, with a missing, a wrong and a foreign signature. `webhook_report.rs` holds them to

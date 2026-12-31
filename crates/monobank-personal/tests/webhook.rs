@@ -2560,3 +2560,70 @@ async fn a_key_whose_fetch_started_before_the_delivery_arrived_proves_nothing() 
     .await
     .expect("finished in time");
 }
+
+/// A repeated `time`, `data` or `account` leaves the age or the account unknown: an old
+/// event or another account's then goes to the handler, never dropped on one of two
+/// values. Any other repeated key changes neither check.
+#[tokio::test]
+async fn a_repeated_key_never_drops_an_event_by_its_age_or_account() {
+    #[derive(Debug, PartialEq)]
+    enum Goes {
+        ToTheHandler,
+        Stale,
+        OtherAccount,
+    }
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .accounts([monobank_personal::AccountId::new("kKGVoZuHWzqVoZuH")])
+        .max_event_age(Duration::from_secs(3600))
+        .build()
+        .unwrap();
+    let now = jiff::Timestamp::now().as_second().to_string();
+    let old = BODY.to_owned();
+    let other = BODY
+        .replace("1554466347", &now)
+        .replace("kKGVoZuHWzqVoZuH", "someone-else");
+    let time = r#""time":1554466347"#;
+    let account = r#""account":"someone-else""#;
+    let twice = |body: &str, member: &str| {
+        assert!(body.contains(member));
+        body.replacen(member, &format!("{member},{member}"), 1)
+    };
+    let unread = |body: &str| body.replacen('{', r#"{"new":1,"new":1,"#, 1);
+    let two_data = |body: &str| body.replacen(r#""data":"#, r#""data":{},"data":"#, 1);
+    // `data.time` is where an event of another type has it: no way round the repeat.
+    let beside = old.replacen(r#""data":{"#, r#""data":{"time":1554466347,"#, 1);
+    let in_the_item = beside.replacen(r#""id":"#, r#""time":1554466347,"id":"#, 1);
+    for (body, goes) in [
+        (old.clone(), Goes::Stale),
+        (twice(&old, time), Goes::ToTheHandler),
+        (in_the_item, Goes::ToTheHandler),
+        (two_data(&old), Goes::ToTheHandler),
+        (unread(&old), Goes::Stale),
+        (twice(&old, r#""mcc":7997"#), Goes::Stale),
+        (other.clone(), Goes::OtherAccount),
+        (twice(&other, account), Goes::ToTheHandler),
+        (two_data(&other), Goes::ToTheHandler),
+        (unread(&other), Goes::OtherAccount),
+        (twice(&other, r#""mcc":7997"#), Goes::OtherAccount),
+    ] {
+        let delivery = receiver
+            .receive(&signed(&key_one(), ID_ONE, &body), body.as_bytes())
+            .await
+            .unwrap();
+        let went = match &delivery {
+            Delivery::New(pending) => {
+                assert!(
+                    matches!(pending.event(), WebhookEvent::Unparsed(_)),
+                    "{body}"
+                );
+                Goes::ToTheHandler
+            }
+            Delivery::Stale(_) => Goes::Stale,
+            Delivery::OtherAccount(_) => Goes::OtherAccount,
+            other => panic!("{other:?}: {body}"),
+        };
+        assert_eq!(went, goes, "{body}");
+    }
+}
