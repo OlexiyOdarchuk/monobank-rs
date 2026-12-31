@@ -1209,6 +1209,29 @@ async fn a_write_without_an_answer_to_read_is_unknown_when_the_body_breaks_off()
     }
 }
 
+// A whole body is judged as one that broke off after it, by both clients.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_refusal_in_a_success_is_an_api_error_without_an_answer_to_read() {
+    for (body, code) in [
+        (r#"{"errCode":"X","errText":"no"}"#, Some("X")),
+        (r#"{"errCode":null}"#, None),
+        ("<html>", None),
+    ] {
+        let whole = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let call = || Call::empty(ApiRequest::post("/x"));
+        for (result, connections) in on_broken(vec![Script::Write(whole.into_bytes())], call).await
+        {
+            let told = result.as_ref().err().and_then(Error::api_error);
+            assert_eq!(told.and_then(|e| e.code()), code, "{body}: {result:?}");
+            assert_eq!(result.is_err(), code.is_some(), "{body}: {result:?}");
+            assert_eq!(connections, 1);
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_whose_answer_is_really_empty_is_a_success() {
     for answer in [

@@ -67,6 +67,14 @@ pub(crate) enum Repeat404 {
     Unknown(&'static str),
 }
 
+/// Whether an answer with `status` leaves open that a change was made.
+fn leaves_open(status: StatusCode) -> bool {
+    status.is_success()
+        || status.is_server_error()
+        || status == StatusCode::REQUEST_TIMEOUT
+        || status == StatusCode::TOO_MANY_REQUESTS
+}
+
 /// One request to an API: what to send, which statuses mean success, whether it may be
 /// repeated. The request half of a [`Call`](crate::Call).
 ///
@@ -396,11 +404,7 @@ impl ApiRequest {
     /// whether a change was made: a success whose body is not read or not expected, 408,
     /// 429 or 5xx. Every other status is a refusal.
     pub(crate) fn note_for(&self, status: StatusCode) -> Option<&'static str> {
-        let open = status.is_success()
-            || status.is_server_error()
-            || status == StatusCode::REQUEST_TIMEOUT
-            || status == StatusCode::TOO_MANY_REQUESTS;
-        open.then(|| self.unknown_note()).flatten()
+        self.unknown_note().filter(|_| leaves_open(status))
     }
 
     /// What the client's rate limiter counts this request under.
@@ -551,12 +555,24 @@ impl ApiRequest {
         answer: &crate::call::Answer<'_>,
         now: Option<jiff::Timestamp>,
     ) -> ApiError {
-        let path = self.path().unwrap_or_else(|_| String::from(self.route));
-        let error = ApiError::from_answer(self.method, self.route, &path, answer, now);
-        let status = answer.status();
-        match self.note_for(status) {
-            Some(note) => error.with_note(note),
-            None => error,
+        self.error_reader()(answer, now)
+    }
+
+    /// [`error`](Self::error) for a step that outlives the request: it keeps what the error
+    /// says of the request, not its body or headers.
+    pub(crate) fn error_reader(
+        &self,
+    ) -> impl Fn(&crate::call::Answer<'_>, Option<jiff::Timestamp>) -> ApiError + Send + Sync + use<>
+    {
+        let (method, route) = (self.method, self.route);
+        let path = self.path().unwrap_or_else(|_| String::from(route));
+        let note = self.unknown_note();
+        move |answer, now| {
+            let error = ApiError::from_answer(method, route, &path, answer, now);
+            match note.filter(|_| leaves_open(answer.status())) {
+                Some(note) => error.with_note(note),
+                None => error,
+            }
         }
     }
 
