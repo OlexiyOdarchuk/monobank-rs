@@ -295,6 +295,8 @@ struct DecodeErrorInner {
     body: String,
     note: Option<&'static str>,
     id: Option<(&'static str, String)>,
+    /// The bank's `errCode` beside that id.
+    code: Option<String>,
     /// The list item that did not decode, counting from 1.
     item: Option<usize>,
 }
@@ -318,6 +320,7 @@ impl DecodeError {
             body: truncated_text(body),
             note: None,
             id: None,
+            code: None,
             item: None,
         }))
     }
@@ -326,6 +329,7 @@ impl DecodeError {
     /// error's text: `field` of the answer's top level, if it is there and looks like an
     /// id (ASCII letters, digits, `-`, `_` and `.`, at most 64; a whole number is taken as
     /// its digits). Only for the bank's own ids, never for a credential or personal data.
+    /// An `errCode` beside the id goes into the text too.
     #[doc(hidden)]
     #[must_use]
     pub fn with_id_from(mut self, field: &'static str, body: &[u8]) -> Self {
@@ -335,15 +339,21 @@ impl DecodeError {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         };
-        let answer: Option<serde_json::Map<String, serde_json::Value>> = read_json(body).ok();
+        let mut answer: serde_json::Map<String, serde_json::Value> =
+            read_json(body).unwrap_or_default();
         self.0.id = answer
-            .and_then(|mut answer| match answer.remove(field)? {
+            .remove(field)
+            .and_then(|id| match id {
                 serde_json::Value::String(id) => Some(id),
                 serde_json::Value::Number(id) if id.is_i64() || id.is_u64() => Some(id.to_string()),
                 _ => None,
             })
             .filter(|id| is_id(id))
             .map(|id| (field, id));
+        self.0.code = answer
+            .get("errCode")
+            .filter(|_| self.0.id.is_some())
+            .and_then(code_text);
         self
     }
 
@@ -456,7 +466,11 @@ impl fmt::Display for DecodeError {
             write!(f, "; {note}")?;
         }
         if let Some((field, id)) = &e.id {
-            write!(f, "; the answer has {field} {id}")?;
+            f.write_str("; the answer has ")?;
+            if let Some(code) = &e.code {
+                write!(f, "errCode {} and ", Escaped(code))?;
+            }
+            write!(f, "{field} {id}")?;
         }
         Ok(())
     }
@@ -1292,6 +1306,21 @@ mod tests {
             (r#"{"invoiceId":"p2","name":"\ud83d"}"#, "p2"),
         ] {
             assert_eq!(error(body).id(), Some(id), "{body}");
+        }
+        // The bank's code beside the id, escaped as in `ApiError`.
+        let e = error(r#"{"invoiceId":"p2","errCode":"5\n9\u202e","errText":"Петро"}"#);
+        assert_eq!(e.id(), Some("p2"));
+        let text = e.to_string();
+        assert!(
+            text.ends_with("; the answer has errCode 5\\n9\\u{202e} and invoiceId p2"),
+            "{text}"
+        );
+        assert!(!format!("{e} {e:?}").contains("Петро"), "{e:?}");
+        let e = error(r#"{"invoiceId":"p2","errCode":59}"#);
+        assert!(e.to_string().contains("errCode 59 and"), "{e}");
+        for none in ["null", r#""""#] {
+            let e = error(&format!(r#"{{"invoiceId":"p2","errCode":{none}}}"#));
+            assert!(!e.to_string().contains("errCode"), "{e}");
         }
         let long = format!(r#"{{"invoiceId":"{}"}}"#, "a".repeat(65));
         for body in [

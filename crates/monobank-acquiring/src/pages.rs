@@ -73,6 +73,9 @@ pub(crate) struct PageWalk<R> {
     next: Option<u32>,
     /// The last `totalPages` the bank gave: a later page may leave it out.
     total: Option<u64>,
+    /// How much less than the page asked for `currentPage` is; not known until the bank
+    /// first gives one.
+    offset: Option<u64>,
     /// Empty pages in a row.
     empty: u8,
     /// The last page with rows, and how many times in a row it came.
@@ -87,6 +90,7 @@ impl<R: PageRow> PageWalk<R> {
             route,
             next: Some(first),
             total: None,
+            offset: None,
             empty: 0,
             previous: Vec::new(),
             same: 0,
@@ -106,10 +110,15 @@ impl<R: PageRow> PageWalk<R> {
             return Ok(Vec::new());
         };
         let (rows, pagination) = answer.into_parts();
-        if let Some(current) = pagination.and_then(|p| p.current_page)
-            && current != u64::from(page)
-        {
-            return Err(self.unexpected("another page than the one asked for"));
+        if let Some(current) = pagination.and_then(|p| p.current_page) {
+            let asked = u64::from(page);
+            // Pages are asked for from 1; an answer that counts them from 0 says one less.
+            let offset = *self
+                .offset
+                .get_or_insert_with(|| u64::from(current.checked_add(1) == Some(asked)));
+            if current.checked_add(offset) != Some(asked) {
+                return Err(self.unexpected("another page than the one asked for"));
+            }
         }
         self.total = pagination.and_then(|p| p.total_pages).or(self.total);
         let Some(total) = self.total else {
@@ -349,13 +358,53 @@ mod tests {
         // The bank gives the first page again: not the end of the list.
         let same = vec![page("a", Some(1), 2), page("a", Some(1), 2)];
         assert_eq!(walk(1, same), (ids(&["a"]), true, vec![1, 2]));
-        assert_eq!(
-            walk(2, vec![page("a", Some(1), 2)]),
-            (vec![], true, vec![2])
-        );
+        for current in [0, 1, 4] {
+            let other = vec![page("a", Some(current), 2)];
+            assert_eq!(walk(3, other), (vec![], true, vec![3]), "{current}");
+        }
         // Not given: nothing to compare.
         let silent = vec![page("a", None, 2), page("b", None, 2)];
         assert_eq!(walk(1, silent), (ids(&["a", "b"]), false, vec![1, 2]));
+    }
+
+    #[test]
+    fn pages_the_bank_counts_from_0_are_the_ones_asked_for() {
+        let page = |id: Option<&str>, current: u64, total: u64| -> SubscriptionList {
+            let rows: Vec<_> = id
+                .iter()
+                .map(
+                    |id| serde_json::json!({"subscriptionId": id, "amount": 1, "status": "active"}),
+                )
+                .collect();
+            let paging = serde_json::json!({
+                "totalItems": rows.len(), "itemsPerPage": 20,
+                "currentPage": current, "totalPages": total,
+            });
+            serde_json::from_value(serde_json::json!({"list": rows, "pagination": paging})).unwrap()
+        };
+        assert_eq!(walk(1, vec![page(None, 0, 0)]), (vec![], false, vec![1]));
+        assert_eq!(
+            walk(1, vec![page(Some("a"), 0, 1)]),
+            (ids(&["a"]), false, vec![1])
+        );
+        let three = |last| {
+            vec![
+                page(Some("a"), 0, 3),
+                page(Some("b"), 1, 3),
+                page(Some("c"), last, 3),
+            ]
+        };
+        assert_eq!(
+            walk(1, three(2)),
+            (ids(&["a", "b", "c"]), false, vec![1, 2, 3])
+        );
+        // The first page settles how the walk counts.
+        assert_eq!(walk(1, three(3)), (ids(&["a", "b"]), true, vec![1, 2, 3]));
+        let mixed = vec![page(Some("a"), 1, 3), page(Some("b"), 1, 3)];
+        assert_eq!(walk(1, mixed), (ids(&["a"]), true, vec![1, 2]));
+        // The first page again and again.
+        let same = vec![page(Some("a"), 0, 3), page(Some("a"), 0, 3)];
+        assert_eq!(walk(1, same), (ids(&["a"]), true, vec![1, 2]));
     }
 
     #[test]

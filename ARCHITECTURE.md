@@ -575,7 +575,7 @@ size, and the limit also counts what a user's HTTP client decompresses.
   to its writes that make something or move money, whose id must not be lost. There it is a refusal if no other
   key holds something (`errText`, a trace id, `null`, an empty text, list or object hold
   nothing; a number or a bool does) or if the model cannot read the answer and its error
-  names no id of what was made (`DecodeError::id`). The strict rule is
+  names no id of what was made (`DecodeError::id`; its text then has the code too). The strict rule is
   for success statuses: the 401 that `access_status` expects goes to its step. Each API
   crate's `tests/refusals.rs` gives that body to every pure call and finds the calls in the
   source, so a new one must join the table. A refusal is never repeated. The front-ends and
@@ -694,7 +694,9 @@ have no cursor either: the stream narrows the period past each full answer (see
 Subscriptions and their charges (`monobank-acquiring`, `pages.rs`) follow `page` up to the
 last `totalPages` the bank gave: an empty page before it does not end the list, and the walk
 ends with `Error::Decode` after rows without any `totalPages`, three empty pages in a row
-with more promised (as go-monobank-sdk; #454), or three times the same page. A subscription
+with more promised (as go-monobank-sdk; #454), three times the same page, or another
+`currentPage` than the one asked for (a first page that says one less sets the count from 0
+for the walk). A subscription
 that comes on two pages is given once by its id, a charge by its `chargedAt` and all else.
 Corporate grants follow `nextCursor` and stop when a cursor repeats (see "Per-API notes").
 
