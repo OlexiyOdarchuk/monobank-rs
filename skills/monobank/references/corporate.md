@@ -21,8 +21,8 @@ application. There is no test environment. To read only your own accounts, use a
 | The client's accounts | `Client::client_info(&request_id)` |
 | The client's identity data (monoID, permission `d`) | `Client::mono_id(&request_id)` |
 | One period of at most 31 days and 1 hour | `Client::statement(&request_id, &account, from, to)` |
-| Any period | `Client::statement_stream` |
-| All the accesses in force | `Client::grants_stream(limit)` (a row it cannot read is an `Err` item, the rest still come); one page: `Client::grants(limit, cursor)` |
+| Any period | `Client::statement_stream` (a row it cannot read is an `Error::Row` item, as in `personal.md`) |
+| All the accesses in force | `Client::grants_stream(limit)` (a row it cannot read is an `Error::Row` item, the rest still come; the list is then not complete); one page: `Client::grants(limit, cursor)` |
 | End an access | `Client::revoke_grant(&request_id)` |
 | Ask a client to sign documents | `Client::create_signature` with `signature::SignatureRequest` of `signature::Document` |
 | Follow or cancel a signing request | `Client::signature_status`, `Client::cancel_signature` |

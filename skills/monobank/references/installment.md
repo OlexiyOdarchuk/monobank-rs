@@ -23,6 +23,8 @@ Installment orders for stores: 3 to 25 monthly parts, the store gets the whole p
   `ApiError::code()` is the bank's status. Read `order_data` before sending the return again.
 - `result_callback` must be `https` (plain `http` only to this machine). For development only,
   `.allow_insecure_result_callback(true)` on `CreateOrderRequest` or `QrCartRequest` allows plain `http`.
+- `daily_report` fails as a whole if one of its rows cannot be read; `daily_report_rows` gives the
+  others, with `Error::Row` in that row's place. The day is then not complete: do not reconcile it.
 - `guarantee_letter_pdf` gives the bytes as sent: a PDF or a signed one (CMS SignedData);
   `monobank::installment::guarantee::extract_pdf` gives the PDF of either (does not verify
   the signature).

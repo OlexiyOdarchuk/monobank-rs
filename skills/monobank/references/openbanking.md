@@ -45,6 +45,7 @@ Rules that are easy to get wrong:
   consent id to the client's rate limiter as its key, so `IntervalLimiter::per_key` keeps each
   consent within it. With such a long interval build the client with
   `.retry(RetryPolicy::none())`: a repeat waits for the limiter too, 6 hours at 4 calls a day. Each page of `transactions_stream` is one call.
+  A row that it cannot read is an `Error::Row` item, and the other rows still come.
   Repeated reads may count towards the budget as well (the spec does not say).
 - A currency other than the account's gets `CURRENCY_MISMATCH`.
 - A missing, expired or refused certificate usually ends the TLS handshake: `Error::Transport`,

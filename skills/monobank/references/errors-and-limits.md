@@ -13,6 +13,7 @@ arm. Printing it is safe (no token, body, query string or personal data).
 | `InsecureUrl` | Plain `http` to another machine | Use `https` |
 | `Signature` | A webhook did not verify | Answer with an error, do not act |
 | `RateLimiter`, `Deduper` | Your own limiter or deduper failed | See its error |
+| `Row` | One row of a list cannot be read (`RowError`: number, list, field, kind; no values). Only from streams, iterators and `daily_report_rows`; a call for one page is `Decode`, with `DecodeError::row()` | The walk goes on, but its rows are not the whole list: do not reconcile, decide or move a "read up to here" mark past it |
 | `PageOverflow` | 500+ statement rows in one second | See `personal.md` |
 | `MissingData` | A readable answer without the call's data (`mono_id` for an access without permission `d`) | Use the call that fits the access |
 

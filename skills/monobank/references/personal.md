@@ -204,8 +204,9 @@ Limits: one call per 60 s, per token (monobank's support, 2026-12-23; not enforc
 check on 2026-12-24, neither per token nor per account); at most 31 days and 1 hour
 per call; at most 500 rows per answer, newest first, older rows dropped without a word.
 `statement_stream(&account.id, from, to)` handles windows, full answers, duplicates and pacing
-(60 s between its own calls); a year takes 12 calls or more. An error is the stream's last item;
-`Error::PageOverflow` means 500 or more rows in one second, so some may be missing.
+(60 s between its own calls); a year takes 12 calls or more. `Error::Row` is one row that
+cannot be read: the stream goes on, but the statement is not complete. Any other error is the
+last item; `Error::PageOverflow` means 500 or more rows in one second, so some may be missing.
 
 `StatementItem` money: `operation_amount()` is in `currency_code` (the operation's currency;
 the spec is wrong); `amount_in(account_currency)` and `balance_in(..)` are in the account's.
@@ -233,6 +234,7 @@ let rows = client.statement_stream(&account.id, from, None);
 let mut rows = std::pin::pin!(rows);
 
 let mut spent: HashMap<_, Money> = HashMap::new();
+let mut complete = true;
 loop {
     match rows.try_next().await {
         Ok(Some(row)) => {
@@ -246,10 +248,16 @@ loop {
             }
         }
         Ok(None) => break,
+        // One row cannot be read; the others still come.
+        Err(Error::Row(row)) => {
+            println!("a row is missing: {row}");
+            complete = false;
+        }
         // 500 or more rows in one second: the bank has no way to page past them, so
         // some rows of that second may be missing. Everything before was fine.
         Err(Error::PageOverflow(overflow)) => {
             println!("some rows at {} may be missing", overflow.at());
+            complete = false;
             break;
         }
         Err(error) => return Err(error.into()),
