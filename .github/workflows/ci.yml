@@ -330,6 +330,7 @@ jobs:
       - run: python3 -m pip install PyYAML==6.0.3
       - run: python3 scripts/test_release.py
       - run: python3 -m unittest scripts/test_docs_inventory.py
+      - run: python3 -m unittest scripts/test_report_vocab.py
       # A new or unreachable spec is the business of the spec drift workflow: endpoints.py
       # checks only what still matches its pin, so the exit code is ignored here.
       - run: python3 scripts/spec-drift.py || true

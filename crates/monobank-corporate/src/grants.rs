@@ -6,7 +6,7 @@ use monobank_core::{Call, DecodeError, Error, Method, Result, StatusCode};
 use serde::{Deserialize, Deserializer};
 use sha2::{Digest as _, Sha256};
 
-use crate::access::lenient_time;
+use crate::access::grant_time;
 use crate::endpoints::grants_walk_call;
 use crate::prelude::*;
 use crate::wire::{lenient, lenient_list, not_blank, null_as_default};
@@ -132,7 +132,7 @@ pub struct GrantInfo {
     pub expires_at: AccessEnd,
     /// When the client granted access (`grantedAt`, RFC 3339); `None` if the bank did
     /// not send it or the SDK could not read it.
-    #[serde(default, deserialize_with = "lenient_time")]
+    #[serde(default, deserialize_with = "grant_time")]
     pub granted_at: Option<Timestamp>,
     /// Full or abbreviated name, possibly empty.
     #[serde(default, deserialize_with = "lenient")]

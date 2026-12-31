@@ -345,14 +345,10 @@ pub(crate) const KNOWN_ARCH: [&str; 16] = [
 /// length: they describe a person. `edge/report/hidden.json` is the Worker's copy.
 pub(crate) const HIDDEN_VALUE_FIELDS: [&str; 2] = ["documentType", "gender"];
 
-/// Whether the field at `path` (`accounts[].gender`) is one of [`HIDDEN_VALUE_FIELDS`].
+/// Whether `path` (`accounts[].gender`) is at or inside one of [`HIDDEN_VALUE_FIELDS`].
 pub(crate) fn describes_a_person(path: &str) -> bool {
-    let name = path
-        .rsplit('.')
-        .next()
-        .unwrap_or(path)
-        .trim_end_matches("[]");
-    HIDDEN_VALUE_FIELDS.contains(&name)
+    path.split('.')
+        .any(|name| HIDDEN_VALUE_FIELDS.contains(&name.trim_end_matches("[]")))
 }
 
 /// The statuses a webhook answer may have in a report.
@@ -541,13 +537,14 @@ mod tests {
         assert_eq!(listed, HIDDEN_VALUE_FIELDS);
     }
 
-    /// The unofficial endpoint behind `JarClient::by_short_id`: its docs name it with
-    /// its host, which [`every_documented_endpoint_is_listed`] does not read.
+    /// The unofficial endpoints of the jars: no spec, so no statuses.
     #[test]
-    fn the_short_jar_id_endpoint_is_listed_without_statuses() {
-        let listed = route("POST /api/handler").unwrap();
-        assert_eq!(listed.client, "personal");
-        assert!(listed.statuses.is_empty());
+    fn the_jar_endpoints_are_listed_without_statuses() {
+        for place in ["GET /bank/jar/{longJarId}", "POST /api/handler"] {
+            let listed = route(place).unwrap();
+            assert_eq!(listed.client, "personal", "{place}");
+            assert!(listed.statuses.is_empty(), "{place}");
+        }
     }
 
     #[test]
@@ -584,6 +581,12 @@ mod tests {
                 }
             }
         }
+        fn is_host(text: &str) -> bool {
+            !text.is_empty()
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        }
         let crates = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
         let mut files = Vec::new();
         for name in [
@@ -608,11 +611,15 @@ mod tests {
                 let path = &rest[..rest.find('"').unwrap()];
                 for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
                     let call = format!("{method} {path}");
-                    let named = text.match_indices(&call).any(|(i, _)| {
-                        text[i + call.len()..]
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_whitespace() || c == '`' || c == '?')
+                    // As `GET /path`, or with the host, `GET https://host/path`.
+                    let named = text.match_indices(path).any(|(i, _)| {
+                        let after = text[i + path.len()..].chars().next();
+                        let before = &text[..i];
+                        after.is_some_and(|c| c.is_whitespace() || c == '`' || c == '?')
+                            && (before.ends_with(&format!("{method} "))
+                                || before
+                                    .rsplit_once(&format!("{method} https://"))
+                                    .is_some_and(|(_, host)| is_host(host)))
                     });
                     if named {
                         checked += 1;

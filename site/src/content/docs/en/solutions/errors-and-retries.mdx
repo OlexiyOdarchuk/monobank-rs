@@ -168,7 +168,7 @@ does not describe yet. The SDK logs it once per process at `warn` (target
 issue. Both hold the endpoint, field names and JSON types; an unknown enum value shows only
 when it is a short plain word (letters, digits and `_`, at most 32 bytes, fewer than 5
 digits), otherwise `?`. Nothing is sent until you submit the issue. Statuses that are expected anyway (401, 403, 404 for an id, 429,
-5xx) and non-JSON error pages are not reported.
+5xx, a 400 in a known format from an endpoint whose spec lists no 4xx) and non-JSON error pages are not reported.
 
 With the `autoreport` feature the SDK sends the report by itself, in the background, through
 the client's proxy: the shape only, never a value (an unknown enum value as its class and
