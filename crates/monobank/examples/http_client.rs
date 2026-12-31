@@ -107,12 +107,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_port_is_no_connection() {
-        // Bind and drop: the port is free and nothing listens on it.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // A port that refuses connections for as long as `_held` lives: the local end of a
+        // connection, so nothing listens on it, and no test beside this one can be given it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let server = listener.accept().unwrap().0;
+        let port = client.local_addr().unwrap().port();
+        let _held = (client, server);
         let client = local(&format!("http://127.0.0.1:{port}"), Duration::from_secs(5)).unwrap();
         let error = transport(client.rates().await);
         assert!(error.is_connect());

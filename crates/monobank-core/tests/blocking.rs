@@ -584,9 +584,13 @@ async fn a_body_past_the_limit_is_not_read() {
 
 #[test]
 fn a_refused_connection_is_a_connect_error_without_the_url() {
+    // A port that refuses connections for as long as `_held` lives: the local end of a
+    // connection, so nothing listens on it, and no test beside this one can be given it.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
+    let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let server = listener.accept().unwrap().0;
+    let port = client.local_addr().unwrap().port();
+    let _held = (client, server);
     let client = blocking::Transport::builder("https://api.monobank.ua")
         .base_url(format!("http://127.0.0.1:{port}"))
         .retry(RetryPolicy::none())
