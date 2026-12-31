@@ -7,8 +7,8 @@ sidebar:
 counterpart: start/introduction
 ---
 
-monobank-rs is an async Rust SDK for the public [monobank](https://monobank.ua) APIs. It
-is **unofficial**: monobank did not make it and does not endorse it.
+monobank-rs is a Rust SDK for the public [monobank](https://monobank.ua) APIs, with async
+and blocking clients. It is **unofficial**: monobank did not make it and does not endorse it.
 
 The bank's APIs are easy to start with; the details show up in production. In the personal
 API a statement call returns at most 500 rows and has no cursor, statements can be asked for
@@ -42,6 +42,9 @@ cargo add monobank --features acquiring   # the same and acquiring
 | `reqwest-0_13` | | `configure_reqwest_0_13` on every client builder: adjust the reqwest 0.13 client the SDK builds. Async client only. |
 | `k256-0_14` | | Converts the `PublicKey` of `personal` and `corporate` to and from `k256::PublicKey` (k256 0.14). |
 | `autoreport` | | Release builds send reports of undocumented API behaviour (names and JSON types, no values) to the SDK's issue tracker. Without it the SDK only logs a warning with a link for reporting it yourself. Async client only. |
+
+With the default features off, name a client yourself, `tokio` or `blocking`: a feature of an
+API or of TLS alone gives none.
 
 What every API shares is at the root of the crate: `monobank::{Error, Result, Money,
 Currency, Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, and the whole money module as
