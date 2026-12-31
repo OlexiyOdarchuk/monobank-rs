@@ -419,7 +419,7 @@ monobank_core::endpoints! {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 429 (too many requests:
     ///   [`ApiError::is_rate_limited`](crate::ApiError::is_rate_limited)), 500. After a
-    ///   408, a 5xx, or a success other than 201, the application may have been made (the
+    ///   a 3xx, 408, a 5xx, or a success other than 201, the application may have been made (the
     ///   error's text says so): check with
     ///   [`certificate_status`](LinkDesk::certificate_status) before applying again.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: an

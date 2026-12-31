@@ -16,7 +16,7 @@ Installment orders for stores: 3 to 25 monthly parts, the store gets the whole p
   returned order. Hand over once per order.
 - `create_order` is safe to send again with the same `store_order_id`. Nothing else that
   changes an order is repeated: read the state (or `order_data`) first. The same after
-  `Error::Decode`, 408, 5xx or an unexpected 2xx (`Error::Api`) of create, confirm, reject,
+  `Error::Decode`, a 3xx, 408, 5xx or an unexpected 2xx (`Error::Api`) of create, confirm, reject,
   return or `create_qr_cart`: the action may have been done (any other 4xx, a 429 too, is a refusal). After the QR cart: cancel it,
   and use a new `store_order_id` for the next one.
 - `return_order` succeeds only with the status `OK`. Any other is `Error::Api` with HTTP 200:

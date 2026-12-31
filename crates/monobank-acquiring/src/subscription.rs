@@ -788,7 +788,7 @@ monobank_core::endpoints! {
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the subscription may exist: look for it in the list
     /// ([`subscriptions`](Client::subscriptions)) before you make another. The buyer never got
     /// its page, so it charges nobody; [remove](Client::remove_subscription) it. An id in the
@@ -925,7 +925,7 @@ monobank_core::endpoints! {
     ///
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the subscription may be gone: read [`subscription_status`](Client::subscription_status)
     /// before you repeat the call.
     ///
@@ -958,7 +958,7 @@ monobank_core::endpoints! {
     ///
     /// After [`Error::Transport`](crate::Error::Transport),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge), or
-    /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
+    /// [`Error::Api`](crate::Error::Api) with a 3xx, 408, a 5xx or a 200 (an `errCode` in it),
     /// the subscription may be cancelled and the refund made.
     /// [`subscription_status`](Client::subscription_status) shows only the first: a refund
     /// that is not known is never sent again until a person has checked with the bank.

@@ -216,8 +216,8 @@ impl Error {
     /// repeat such a call, or repeat it with the same
     /// [`IdempotencyKey`][key] if it takes one. The text of the error says the same.
     ///
-    /// - `true` for a call that changes something after an answer that leaves it open (408, a
-    ///   5xx, a success that is a refusal, cannot be read or is not expected) or none at all,
+    /// - `true` for a call that changes something after an answer that leaves it open (a 3xx,
+    ///   which the SDK does not follow, 408, a 5xx, a success that is a refusal, cannot be read or is not expected) or none at all,
     ///   and after any last error, a 4xx too, if an earlier attempt of the same call may have
     ///   reached the bank.
     /// - `false` for a call that only reads, for a plain refusal (400, 429), and when nothing

@@ -8,6 +8,10 @@
   before, it was a success.
 - A call that may be repeated is repeated after every 5xx except 501 and 505, not only after 500,
   502, 503 and 504.
+- A 3xx answer to a call that changes something leaves its outcome open: the error's text says that
+  the action may have been done.
+- `Relay::adopt_existing` is `AdoptError::Unknown` exactly when the bank may have the new webhook:
+  a 429 is `Refused` now, and a call without a connection `NotSent`.
 - `Retry-After` as a date is measured from the `Date` of the same answer, not from this
   machine's clock.
 - An error while a repeat is signed or built no longer hides what the attempt before got.

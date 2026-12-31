@@ -151,7 +151,7 @@ For a payment or another call that changes something at the bank:
 
 - If `Error::may_have_been_done()` is `true`, **the bank may have done the work.** Look the
   object up (the invoice, the payment) before you send it again. It is so after an answer
-  that was lost or cannot be read, a 408, a `5xx` and a refusal with a success status, and
+  that was lost or cannot be read, a `3xx` (the SDK does not follow it), a 408, a `5xx` and a refusal with a success status, and
   after any error if an earlier attempt of the same call may have reached the bank. The
   error's text says the same.
 - `false` means that the bank did not carry the request out: it refused (a 429 or another

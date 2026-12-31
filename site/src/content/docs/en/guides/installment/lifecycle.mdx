@@ -48,7 +48,7 @@ limit.
 <Example example="monobank/installment_lifecycle#reject" />
 
 Both calls are sent once. After `Error::Transport`, `Error::Decode` (an answer without an id
-or a state, or about another order) or `Error::Api` with 408, 5xx or an unexpected 2xx the action may have been done: read
+or a state, or about another order) or `Error::Api` with a 3xx, 408, 5xx or an unexpected 2xx the action may have been done: read
 `order_state`. `is_paid()` is true for a confirmed order (`SUCCESS` with `ACTIVE` or `DONE`), and
 false for a returned one. The same holds after creating an order
 (send the same request again, then read the state) and after a return (read `reverse_list` of

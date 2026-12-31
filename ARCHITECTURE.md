@@ -649,10 +649,10 @@ size, and the limit also counts what a user's HTTP client decompresses.
 - A 4xx on a repeat of a call with an `Idempotency-Key`, after an attempt that may have
   reached the bank (as below), says that attempt may have been carried out and to repeat
   only with the same key: read as a clean refusal it could be paid again with a new one. A
-  4xx (429 too) on a repeat of any other change says so in the call's own words. A 3xx, which
-  is not followed, is told as a 4xx here.
+  4xx (429 too) on a repeat of any other change says so in the call's own words. A 3xx is told
+  so here too.
 - What a repeat of such a DELETE is told. An earlier attempt counts if it may have reached
-  the bank: a lost or broken answer, a timeout after sending, 408 or 5xx; a refused
+  the bank: a lost or broken answer, a timeout after sending, a 3xx, 408 or 5xx; a refused
   connection and a 429 do not (the SDK does not repeat a 408 itself). After one:
   a 404 with an empty body or a JSON object is success for one object and stays an error with the
   crate's note for a list; a 404 with any other body (a gateway's page, one that breaks
@@ -662,8 +662,10 @@ size, and the limit also counts what a user's HTTP client decompresses.
   `Safe`, or marked with `ApiRequest::changes_state` (and not marked with `only_reads`: a read
   sent once, such as the relay's client-info; a `GET` alone does not tell, as the personal API
   cancels a payment with one), when the answer breaks off, times
-  out, is past the size limit or cannot be read, and on 408, 5xx or a success the
-  request does not expect. A 429 is a refusal, as any other 4xx: the bank did not carry
+  out, is past the size limit or cannot be read, and on a 3xx, 408, 5xx or a success the
+  request does not expect. A 3xx is not followed and does not say that nothing was done: a 303 is
+  often the answer to a `POST` that was (agreed with go-monobank-sdk, its #700, 2026-12-31); it is
+  never repeated. A 429 is a refusal, as any other 4xx: the bank did not carry
   the request out, so its error says nothing of the kind, unless an earlier attempt of the
   call may have reached the bank. With an idempotency key it says to repeat with the same key.
   So does a connection lost before any answer, after the request may have been sent.
@@ -2566,7 +2568,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   exactly `OK` is an `ApiError` with status 200 and that status as its `code` (unless the
   bank sent a code), with the note that it may have been accepted. A decode error of create, QR cart, confirm,
   reject and return says the action may have been done, and so does their `ApiError` for
-  408, a 5xx or an unexpected 2xx (not for any other 4xx, a refusal; a 429 is one). The QR cart's cancel has a note of its own
+  a 3xx, 408, a 5xx or an unexpected 2xx (not for any other 4xx, a refusal; a 429 is one). The QR cart's cancel has a note of its own
   for the same statuses. `result_callback` follows the rule of the other callback URLs (see
   "Security rules"). A blank or invalid store id is
   refused by `build()`; an empty `result_callback`, store name or IBAN is not sent.

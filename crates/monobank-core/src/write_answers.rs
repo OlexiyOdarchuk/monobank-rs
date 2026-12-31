@@ -285,7 +285,17 @@ impl Write {
             case("oversized", &long, (TooLarge, NOTED, 1));
         }
         case("202", &[status(202)], (Api(202), NOTED, 1));
-        case("302", &[status(302)], (Api(302), PLAIN, 1));
+        // Not followed, and it does not say that nothing was done: a 303 often says it was.
+        for (name, code) in [
+            ("301", 301),
+            ("302", 302),
+            ("303", 303),
+            ("304", 304),
+            ("307", 307),
+            ("308", 308),
+        ] {
+            case(name, &[status(code)], (Api(code), NOTED, 1));
+        }
         case("400", &[status(400)], (Api(400), PLAIN, 1));
         case("408", &[status(408)], (Api(408), NOTED, 1));
 

@@ -207,8 +207,8 @@ with `{"paused":false}` once another is deleted. Delete a target you no longer n
 `relay().adopt_existing(&client)`, with the account's client, reads the webhook from the
 bank, checks it with a `GET`, makes it a target and sets the bank's webhook to the
 relay's ingress, which must already be served. If the bank refuses, the target is
-removed again, and so it is when the call was not sent at all (`AdoptError::NotSent`, for
-example for a plain `http` ingress). If it is unknown whether the bank switched (a timeout, a `5xx`), the error
+removed again, and so it is when the call was not sent at all (`AdoptError::NotSent`: no
+connection, or a plain `http` ingress). If it is unknown whether the bank switched (a timeout, a `3xx`, a `5xx`), the error
 says so (`is_unknown()`): call `adopt_existing` again. A program that checks its webhook
 at the bank and sets it again takes it back from the relay; check now and then with
 `relay().bank_webhook_points_here(&client)`, or point that program at the relay with a
