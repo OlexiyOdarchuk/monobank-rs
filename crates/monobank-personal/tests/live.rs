@@ -28,7 +28,7 @@ async fn live_rates() {
 async fn live_server_key() {
     let key = PublicClient::new().server_key().await.unwrap();
     assert!(!key.key_id.as_str().is_empty());
-    let skew = jiff::Timestamp::now().duration_since(key.server_time);
+    let skew = jiff::Timestamp::now().duration_since(key.server_time.unwrap());
     assert!(skew.as_secs().abs() < 300, "clock skew {skew:?}");
 }
 
@@ -85,11 +85,11 @@ async fn live_client_info_and_statement() {
     let rows = client.statement(&account.id, from, Some(to)).await.unwrap();
     let foreign: Vec<_> = rows
         .iter()
-        .filter(|row| row.currency_code != account.currency_code)
+        .filter(|row| Some(row.currency_code) != account.currency_code)
         .collect();
     let amounts_differ = foreign
         .iter()
-        .filter(|row| row.amount != row.operation_amount)
+        .filter(|row| Some(row.amount) != row.operation_amount)
         .count();
     eprintln!(
         "{} rows in 31 days; {} with currencyCode other than the account's, {} of them \

@@ -67,10 +67,11 @@
 //! [`create_salary_registry`](crate::LinkClient::create_salary_registry) and
 //! [`submit_salary_registry_batch`](crate::LinkClient::submit_salary_registry_batch), the three
 //! calls whose spec has `idempotency-key`, require an [`IdempotencyKey`]: with it they
-//! are repeated too, and after an error you call again with the same key. Every other
-//! call that changes something has no key and is sent once, never repeated, even
-//! where the spec says a repeat is harmless; its docs say what to read before trying
-//! again.
+//! are repeated too, and after an error you call again with the same key. The deletes of
+//! contacts, payslips and an import are repeated as well; for one contact or an import a
+//! 404 on a repeat is success. Every other call that changes something has no key and is
+//! sent once, never repeated, even where the spec says a repeat is harmless; its docs say
+//! what to read before trying again.
 //!
 //! # Private data
 //!

@@ -65,7 +65,7 @@ async fn upload_sends_the_batch_and_unwraps_the_result() {
     );
     let upload = client.upload_payslips(&batch).await.unwrap();
 
-    assert_eq!(upload.period, january());
+    assert_eq!(upload.period, Some(january()));
     assert_eq!(upload.status, ImportStatus::Loaded);
     assert_eq!(upload.batch_stats.failed_in_batch, 1);
     assert_eq!(upload.overall_stats.total_employees, 100);
@@ -97,15 +97,13 @@ async fn upload_sends_the_batch_and_unwraps_the_result() {
     );
 }
 
-/// Payslip changes have no idempotency key in the spec: never repeated, even where
-/// the spec says a repeat is harmless.
+/// Payslip changes have no idempotency key in the spec: never repeated, even where the
+/// spec says a repeat is harmless. The deletes are another matter (`deletes.rs`).
 #[tokio::test]
 async fn payslip_and_webhook_changes_are_sent_once() {
     let (server, client) = setup_with(|b| b.retry(quick_retries())).await;
     mount(&server, "POST", "/ext/v1/payslips/batch", 502, "").await;
-    mount(&server, "DELETE", "/ext/v1/payslips/batch", 502, "").await;
     mount(&server, "POST", "/ext/v1/payslip-imports/send", 502, "").await;
-    mount(&server, "DELETE", "/ext/v1/payslip-imports", 502, "").await;
     mount(&server, "POST", "/ext/v1/webhooks", 502, "").await;
 
     let batch = PayslipBatch::new(
@@ -116,16 +114,9 @@ async fn payslip_and_webhook_changes_are_sent_once() {
         )],
     );
     assert!(client.upload_payslips(&batch).await.is_err());
-    assert!(
-        client
-            .delete_payslips(january(), &[Identification::new("1")])
-            .await
-            .is_err()
-    );
     assert!(client.send_payslips(january()).await.is_err());
-    assert!(client.delete_payslip_import(january()).await.is_err());
     assert!(client.save_webhook(&settings()).await.is_err());
-    assert_eq!(requests(&server).await.len(), 5);
+    assert_eq!(requests(&server).await.len(), 3);
 }
 
 #[tokio::test]
@@ -225,14 +216,6 @@ async fn import_status_send_and_delete() {
         assert_call(call, verb, route);
         assert_eq!(query(call), pairs(&[("period", "2026-01")]));
     }
-}
-
-#[tokio::test]
-async fn deleting_an_import_is_sent_once() {
-    let (server, client) = setup_with(|b| b.retry(quick_retries())).await;
-    mount_empty(&server, "DELETE", "/ext/v1/payslip-imports", 502).await;
-    assert!(client.delete_payslip_import(january()).await.is_err());
-    assert_eq!(requests(&server).await.len(), 1);
 }
 
 #[tokio::test]

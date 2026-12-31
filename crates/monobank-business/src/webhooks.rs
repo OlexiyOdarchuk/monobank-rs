@@ -19,7 +19,7 @@
 use core::fmt;
 
 use monobank_core::{
-    ApiRequest, Error, InvalidRequest, Result, Secret, endpoints, ensure_explicit_host,
+    ApiRequest, Error, InvalidRequest, Result, Secret, endpoints, ensure_url_as_written,
 };
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
@@ -128,8 +128,8 @@ impl WebhookSettings {
 /// The bank calls these URLs and takes HTTPS only; a loopback address would be the
 /// bank's own machine, so it gets no exception.
 fn check_url(text: &str, what: &'static str) -> Result<()> {
-    // Before parsing, which would make a host of the path in `https:/path`.
-    ensure_explicit_host(text, what)?;
+    // Before parsing, which would correct or drop parts of the text the bank is sent.
+    ensure_url_as_written(text, what)?;
     let not_a_url = || Error::from(InvalidRequest::new(format!("{what} is not a URL")));
     let url = Url::parse(text).map_err(|_| not_a_url())?;
     if !url.has_host() {
@@ -191,8 +191,12 @@ endpoints! {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the login or a secret
-    ///   is empty, the two secrets are equal, or a URL is not an `https://` URL;
-    ///   nothing was sent.
+    ///   is empty, the two secrets are equal, or a URL is not an `https://` URL or has a
+    ///   part the URL parser would correct or drop (a user name or password, a fragment,
+    ///   a backslash, a space, a line break or another control character, a `%` without two
+    ///   hex digits after it), or a host or path the parser would change (`127.1`, `..`,
+    ///   look-alike characters; write a host name with `ß` in its `xn--` form); nothing was
+    ///   sent.
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl): a URL is plain `http://`
     ///   (to any host: the bank calls it, not this machine); nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 with one of these
@@ -296,6 +300,37 @@ mod tests {
             "https://[2001:db8::1]/t",
         ] {
             assert!(settings("a", "b", url).check().is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_url_the_parser_would_correct_is_refused_unquoted() {
+        for url in [
+            "https://ivan:pw@api.company.example/s3cret",
+            "https://api.company.example/s3cret#part",
+            "https://api.company.example\\s3cret",
+            " https://api.company.example/s3cret",
+            "https://api.company.example/s3cret ",
+            "https://api.company.example/s3 cret",
+            "https://api.company.example/s3\ncret",
+        ] {
+            for settings in [
+                settings("a", "b", url),
+                WebhookSettings::new(
+                    "client-id",
+                    Secret::new("a"),
+                    Secret::new("b"),
+                    "https://api.company.example/token",
+                    url,
+                ),
+            ] {
+                let error = settings.check().unwrap_err();
+                assert!(
+                    matches!(error, Error::InvalidRequest(_)),
+                    "{url:?}: {error:?}"
+                );
+                assert!(!format!("{error} {error:?}").contains("s3"), "{url:?}");
+            }
         }
     }
 

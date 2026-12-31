@@ -44,6 +44,8 @@ struct Kind {
     connect: bool,
     request: bool,
     body: bool,
+    /// The answer to a change was not read: what to say about it.
+    note: Option<&'static str>,
     /// The SDK's own HTTP client could not be built; nothing was sent.
     setup: bool,
     /// The answer came from another URL than the request: not read.
@@ -87,6 +89,14 @@ impl TransportError {
         self.kind.body
     }
 
+    /// Marks the answer to a change, which [`Display`](fmt::Display) then says may have
+    /// been done.
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.kind.note = Some(note);
+        self
+    }
+
     /// Whether a front-end may repeat the request after this failure; `replay_safe`
     /// is [`ApiRequest::is_replay_safe`](crate::ApiRequest::is_replay_safe). Internal
     /// to the SDK's front-ends: the rules may change.
@@ -112,6 +122,7 @@ impl TransportError {
             // reqwest's `is_body` here is about the request's body: still sending.
             request: error.is_request() || error.is_body(),
             body: false,
+            note: None,
             setup: error.is_builder(),
             redirected: error.is_redirect(),
             // Building the request or the client, a redirect, a status turned into an
@@ -329,7 +340,11 @@ impl TransportError {
 
 impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message())
+        f.write_str(self.message())?;
+        if let Some(note) = self.kind.note {
+            write!(f, "; {note}")?;
+        }
+        Ok(())
     }
 }
 

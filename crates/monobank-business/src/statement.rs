@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::common::{ExternalReference, Iban, PaymentId, invalid, require_text, text_or_number};
+use crate::common::{
+    ExternalReference, Iban, PaymentId, invalid, null_as_default, require_text, text_or_number,
+};
 #[cfg(feature = "tokio")]
 use crate::pages;
 use crate::pages::{STATEMENT_PAGE_ROWS, STATEMENT_ROUTE};
@@ -109,7 +111,7 @@ pub struct StatementItem {
     )]
     pub completed_time: Option<Timestamp>,
     /// The purpose of the payment (`description`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub description: String,
     /// The amount in minor units of the account's currency (`amount`): negative for
     /// money out. See [`amount()`](Self::amount).
@@ -140,7 +142,7 @@ pub struct StatementItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter_name: Option<String>,
     /// Whether this is a reversal (`reverse`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub reverse: bool,
     /// Where the operation is (`status`); `None` if the bank leaves it out (the spec
     /// marks no field required).
@@ -426,22 +428,24 @@ impl Client {
     ///   which from the answers (the spec says oldest first by default, which nobody
     ///   has confirmed) and yields each part's operations in the bank's order.
     /// - A full answer (500 operations) is followed by a call for the rest of the
-    ///   part, from the second where it was cut, which is asked again; operations
-    ///   already yielded are dropped by id.
+    ///   part, from the second where it was cut, which is asked again; the
+    ///   operations already yielded are dropped there: one for each yielded, with the
+    ///   same id, second and [`reverse`](StatementItem::reverse), and the same amount or
+    ///   (a hold that closed) another one of the same sign.
     /// - 500 or more operations in one second cannot be told apart by time: the
     ///   stream reads the rest of the period on both sides of that second, then ends
     ///   with [`Error::PageOverflow`](crate::Error::PageOverflow).
     /// - Whether the bank includes `{from}` and `{to}` is not documented (the spec's
     ///   example suggests it includes `{to}`). The stream asks for one second more on
-    ///   each side and drops the operations there, which is right either way; once an
+    ///   each side and drops the operations there; once an
     ///   answer shows that the bank includes a bound, it sends that bound exactly. It
+    ///   does not ask for a second yet to come, unless a single second is read. It
     ///   never sends `from == to`: one second goes out with a neighbouring second,
     ///   whose operations are dropped.
     ///
     /// `from` and `to` are included, in whole seconds (a fraction is dropped).
-    /// `to = None` means the moment the stream is first polled; the call then asks up
-    /// to one second past it, a second in the future. A `to` more than an hour after
-    /// that moment is cut to that hour: no operation can be later, and the walk, oldest
+    /// `to = None` means the moment the stream is first polled. A `to` more than an hour
+    /// after that moment is cut to that hour: no operation can be later, and the walk, oldest
     /// first, would otherwise spend a call on every 31 days up to it (a `to` ten years
     /// ahead: about 118 empty calls). If the computer's clock is behind by more than an
     /// hour, newer operations are left out without an error. Nothing is fetched until the
@@ -449,6 +453,11 @@ impl Client {
     /// There is no pacing of its own: the calls go through the client's rate limiter.
     /// The walk itself is [`calls::StatementPager`](crate::calls::StatementPager), which a
     /// front-end of your own runs the same way.
+    ///
+    /// To go on later, start the next stream at `to`, or at the time just before the
+    /// first poll if that is earlier or `to` is `None`; not at the second after it, as an
+    /// operation may still come in that second. Skip the operations you already have. If
+    /// the bank leaves `{to}` out, the operations of that second come only then.
     ///
     /// What the stream cannot see: an answer with fewer than 500 operations is taken
     /// as all the bank has for the period asked, and a bank that left out `{from}`

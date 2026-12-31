@@ -850,7 +850,7 @@ pub(crate) fn acting<T: DeserializeOwned + 'static>(
     request: ApiRequest,
     note: &'static str,
 ) -> Call<T> {
-    Call::json(request.note_when_unknown(note)).with_decode_note(note)
+    Call::json(request.changes_state(note))
 }
 
 /// Whether an order is paid off: the answer of [`Client::check_paid`].

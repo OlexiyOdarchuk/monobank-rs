@@ -188,8 +188,11 @@ impl Sender {
 }
 
 async fn get(client: &reqwest::Client, url: &TargetUrl) -> Result<(), GetFailure> {
+    let Some(address) = url.url.clone() else {
+        return Err(GetFailure::Failed);
+    };
     let request = client
-        .get(url.url.clone())
+        .get(address)
         .header(USER_AGENT, RELAY_USER_AGENT)
         .send();
     let response = match tokio::time::timeout(DELIVERY_TIMEOUT, request).await {
@@ -262,8 +265,12 @@ pub(super) fn classify(status: StatusCode) -> Outcome {
 
 /// One POST of the bank's request to a target.
 async fn post(client: &reqwest::Client, url: &TargetUrl, forward: &Forward) -> Outcome {
+    // A target without one is held back, so nothing is queued for it.
+    let Some(address) = url.url.clone() else {
+        return Outcome::Retry(Failure::Network);
+    };
     let mut request = client
-        .post(url.url.clone())
+        .post(address)
         .header(CONTENT_TYPE, "application/json")
         .header(USER_AGENT, RELAY_USER_AGENT)
         .header("x-sign", forward.x_sign.clone())
