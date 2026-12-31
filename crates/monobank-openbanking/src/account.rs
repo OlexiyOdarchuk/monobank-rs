@@ -1002,7 +1002,7 @@ mod tests {
             let Err(Error::Decode(error)) = page.unwrap().finish(&answer, None) else {
                 panic!("{bad}");
             };
-            assert_eq!(error.row().map(|row| row.number()), Some(1));
+            assert_eq!(error.row().map(monobank_core::RowError::number), Some(1));
         }
     }
 

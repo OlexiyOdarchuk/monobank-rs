@@ -1758,7 +1758,9 @@ mod tests {
         fn whole_pages_of_rows_with_a_time() {
             for count in [1_usize, 499, 500, 501, 1000, 1700] {
                 for how in &ORDERS {
-                    let mut bank: Vec<_> = (0..count).map(|i| timed(i, 1000 + i as i64)).collect();
+                    let mut bank: Vec<_> = (0..count)
+                        .map(|i| timed(i, 1000 + i64::try_from(i).unwrap()))
+                        .collect();
                     bank.push(sent(Kind::Good, 5000, 10));
                     bank.push(sent(Kind::Good, 5001, 4000));
                     let given = run(1, 5000, &bank, how);
@@ -1774,7 +1776,7 @@ mod tests {
         fn a_whole_page_of_rows_without_a_time() {
             for how in &ORDERS {
                 let bank: Vec<_> = (0..700)
-                    .map(|i| sent(Kind::Untimed, i, 1000 + i as i64))
+                    .map(|i| sent(Kind::Untimed, i, 1000 + i64::try_from(i).unwrap()))
                     .collect();
                 let given = run(1, 5000, &bank, how);
                 assert_eq!((given.lost.len(), given.calls.len()), (500, 1));
@@ -1921,7 +1923,7 @@ mod tests {
                         }
                     }
                     Some(Error::PageOverflow(_)) => {
-                        let mut crowds: BTreeMap<i64, usize> = Default::default();
+                        let mut crowds: BTreeMap<i64, usize> = BTreeMap::default();
                         for row in &bank {
                             *crowds.entry(row.at).or_default() += 1;
                         }
