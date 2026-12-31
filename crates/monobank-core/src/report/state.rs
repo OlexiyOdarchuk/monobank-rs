@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::payload::Behaviour;
+use super::vocab::LOOK_EVERY;
 
 /// The bound of every set.
 pub(crate) const MAX_SEEN: usize = 1024;
@@ -41,7 +42,9 @@ pub(crate) static NOTICED: Mutex<Vec<Behaviour>> = Mutex::new(Vec::new());
 pub(crate) struct State {
     warned: Option<HashSet<String>>,
     sent: Option<HashSet<String>>,
-    probed: Option<HashSet<String>>,
+    /// The second of the last look for new fields at each place the vocabulary does
+    /// not list.
+    probed: Option<HashMap<String, u64>>,
     /// When a body was last read to no avail.
     unplaced: Option<HashMap<String, Instant>>,
     window: Window,
@@ -212,14 +215,27 @@ pub(crate) fn unplaced(key: &str, now: Instant) {
     }
 }
 
-/// Whether the endpoint or webhook `place` is looked at for new fields now: the first
-/// time in the process only, as it costs one more read of the body.
-pub(crate) fn first_look(place: &str) -> bool {
+/// Whether the endpoint or webhook `place` is looked at for new fields now, `now`
+/// seconds into the process: the first time, and again [`LOOK_EVERY`] after the last
+/// look, as it costs one more read of the body.
+pub(crate) fn first_look(place: &str, now: u64) -> bool {
     if stopped() {
         return false;
     }
-    let new = insert(&mut lock().probed, place.to_owned());
-    new.unwrap_or_default()
+    let mut state = lock();
+    let probed = state.probed.get_or_insert_with(HashMap::new);
+    if let Some(last) = probed.get_mut(place) {
+        let due = now.saturating_sub(*last) >= LOOK_EVERY;
+        if due {
+            *last = now;
+        }
+        return due;
+    }
+    if probed.len() >= MAX_SEEN {
+        return false;
+    }
+    probed.insert(place.to_owned(), now);
+    true
 }
 
 /// Whether a send of the report with `signature` may start at `now`: not sent before in
@@ -269,6 +285,15 @@ mod tests {
         assert!(unplaced_lately("state:a", start + Duration::from_secs(59)));
         assert!(!unplaced_lately("state:a", start + Duration::from_secs(60)));
         assert!(!unplaced_lately("state:b", start));
+    }
+
+    #[test]
+    fn an_unlisted_place_is_looked_at_again_an_hour_after_the_last_look() {
+        let look = |now| first_look("state:unlisted", now);
+        assert!(look(5));
+        assert!(!look(3604));
+        assert!(look(3605));
+        assert!(!look(3606));
     }
 
     #[test]

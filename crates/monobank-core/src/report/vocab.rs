@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What kind of undocumented behaviour a report describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,39 +388,70 @@ struct Vocabulary {
     looked: HashMap<String, Vec<(String, Looked)>>,
 }
 
-/// The models one place's answers were already looked at with: a slot each, taken on
-/// the first look. More than two is not expected; past four the caller tracks them.
+/// How long after a look at a place and model, in seconds, the next one is due: a
+/// service that runs for weeks must notice a field the bank added later.
+pub(crate) const LOOK_EVERY: u64 = 3600;
+
+/// The models one place's answers were looked at with: a slot each, taken on the first
+/// look. More than two is not expected; past four the caller tracks them.
 #[derive(Debug)]
-struct Looked([OnceLock<&'static str>; 4]);
+struct Looked([Slot; 4]);
+
+#[derive(Debug)]
+struct Slot {
+    model: OnceLock<&'static str>,
+    /// The second of the last look, plus one; 0 before the first. Relaxed: it guards
+    /// nothing but itself.
+    at: AtomicU64,
+}
+
+impl Slot {
+    fn due(last: u64, now: u64) -> bool {
+        last == 0 || now.saturating_sub(last - 1) >= LOOK_EVERY
+    }
+}
 
 impl Looked {
     const fn new() -> Self {
-        Self([const { OnceLock::new() }; 4])
+        Self(
+            [const {
+                Slot {
+                    model: OnceLock::new(),
+                    at: AtomicU64::new(0),
+                }
+            }; 4],
+        )
     }
 
-    /// Whether a look with `model` was taken, or none can be.
-    fn has(&self, model: &'static str) -> bool {
-        self.0.iter().any(|slot| slot.get() == Some(&model))
-            || self.0.iter().all(|slot| slot.get().is_some())
-    }
-
-    /// Whether this is the first look with `model`; `None` when the slots are taken by
-    /// other models.
-    fn first(&self, model: &'static str) -> Option<bool> {
-        for slot in &self.0 {
-            let mut taken_now = false;
-            let taken_by = slot.get_or_init(|| {
-                taken_now = true;
-                model
-            });
-            if taken_now {
-                return Some(true);
-            }
-            if *taken_by == model {
-                return Some(false);
-            }
+    /// Whether no look with `model` is due at `now`, or none can be taken.
+    fn has(&self, model: &'static str, now: u64) -> bool {
+        match self.0.iter().find(|slot| slot.model.get() == Some(&model)) {
+            Some(slot) => !Slot::due(slot.at.load(Ordering::Relaxed), now),
+            None => self.0.iter().all(|slot| slot.model.get().is_some()),
         }
-        None
+    }
+
+    /// Takes the look with `model` if one is due at `now`; `None` when the slots are
+    /// taken by other models.
+    fn look(&self, model: &'static str, now: u64) -> Option<bool> {
+        let slot = self
+            .0
+            .iter()
+            .find(|slot| *slot.model.get_or_init(|| model) == model)?;
+        let last = slot.at.load(Ordering::Relaxed);
+        // Of threads that find it due at once, one takes it.
+        Some(
+            Slot::due(last, now)
+                && slot
+                    .at
+                    .compare_exchange(
+                        last,
+                        now.saturating_add(1),
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok(),
+        )
     }
 }
 
@@ -450,15 +482,21 @@ fn webhook_looks(kind: &str) -> Option<&'static Looked> {
     LOOKED.get(at)
 }
 
-/// Whether the webhook `kind` was looked at already for new fields of `model`.
-pub(crate) fn webhook_looked_at(kind: &str, model: &'static str) -> bool {
-    webhook_looks(kind).is_none_or(|looked| looked.has(model))
+/// Whether the webhook `kind` needs no look for new fields of `model` at `now`.
+pub(crate) fn webhook_looked_at(kind: &str, model: &'static str, now: u64) -> bool {
+    webhook_looks(kind).is_none_or(|looked| looked.has(model, now))
 }
 
-/// Whether a listed route or webhook is looked at now for new fields of `model`:
-/// `Some(true)` the first time in the process, `Some(false)` after; `None` for a route
-/// the vocabulary does not list, which the caller tracks itself.
-pub(crate) fn first_look(method: Option<&str>, place: &str, model: &'static str) -> Option<bool> {
+/// Whether a listed route or webhook is looked at now, `now` seconds into the process,
+/// for new fields of `model`: `Some(true)` the first time and again [`LOOK_EVERY`]
+/// after the last look, else `Some(false)`; `None` for a route the vocabulary does not
+/// list, which the caller tracks itself.
+pub(crate) fn first_look(
+    method: Option<&str>,
+    place: &str,
+    model: &'static str,
+    now: u64,
+) -> Option<bool> {
     let looked = match method {
         None => webhook_looks(place),
         Some(method) => vocabulary()?
@@ -468,7 +506,7 @@ pub(crate) fn first_look(method: Option<&str>, place: &str, model: &'static str)
             .find(|(m, _)| m == method)
             .map(|(_, looked)| looked),
     }?;
-    looked.first(model)
+    looked.look(model, now)
 }
 
 /// The route `where` (`GET /personal/client-info`), if the vocabulary has it.
@@ -648,22 +686,31 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_place_is_looked_at_once() {
+    fn a_listed_place_is_looked_at_on_the_first_answer_and_an_hour_after_the_last_look() {
         // A route and a webhook no other test looks at.
         let route = "/api/merchant/details";
-        assert_eq!(first_look(Some("GET"), route, "A"), Some(true));
-        assert_eq!(first_look(Some("GET"), route, "A"), Some(false));
-        // Another model of the same place is looked at once too.
-        assert_eq!(first_look(Some("GET"), route, "B"), Some(true));
-        assert_eq!(first_look(Some("GET"), route, "B"), Some(false));
-        assert_eq!(first_look(Some("GET"), route, "C"), Some(true));
-        assert_eq!(first_look(Some("GET"), route, "D"), Some(true));
-        assert_eq!(first_look(Some("GET"), route, "E"), None);
-        assert_eq!(first_look(Some("GET"), route, "A"), Some(false));
-        assert_eq!(first_look(Some("POST"), route, "A"), None);
-        assert_eq!(first_look(Some("GET"), "/personal/PRIVATE", "A"), None);
-        assert_eq!(first_look(None, "webhook:business", "A"), Some(true));
-        assert_eq!(first_look(None, "webhook:business", "A"), Some(false));
-        assert_eq!(first_look(None, "webhook:other", "A"), None);
+        let look = |model, now| first_look(Some("GET"), route, model, now);
+        assert_eq!(look("A", 0), Some(true));
+        assert_eq!(look("A", 0), Some(false));
+        assert_eq!(look("A", 3599), Some(false));
+        assert_eq!(look("A", 3600), Some(true));
+        assert_eq!(look("A", 3601), Some(false));
+        assert_eq!(look("A", 7199), Some(false));
+        assert_eq!(look("A", 7200), Some(true));
+        // Another model of the same place has its own hour.
+        assert_eq!(look("B", 7201), Some(true));
+        assert_eq!(look("B", 7202), Some(false));
+        assert_eq!(look("C", 7203), Some(true));
+        assert_eq!(look("D", 7204), Some(true));
+        assert_eq!(look("E", 7205), None);
+        assert_eq!(first_look(Some("POST"), route, "A", 0), None);
+        assert_eq!(first_look(Some("GET"), "/personal/PRIVATE", "A", 0), None);
+        assert_eq!(first_look(None, "webhook:business", "A", 10), Some(true));
+        assert!(webhook_looked_at("webhook:business", "A", 3609));
+        assert!(!webhook_looked_at("webhook:business", "A", 3610));
+        assert!(!webhook_looked_at("webhook:business", "Z", 11));
+        assert_eq!(first_look(None, "webhook:business", "A", 3609), Some(false));
+        assert_eq!(first_look(None, "webhook:business", "A", 3610), Some(true));
+        assert_eq!(first_look(None, "webhook:other", "A", 0), None);
     }
 }

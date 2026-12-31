@@ -13,6 +13,7 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use http::HeaderMap;
@@ -397,22 +398,30 @@ pub(crate) enum Outcome {
     Failed(Action),
 }
 
-/// Whether `place` is looked at now for new fields of `model`: once per process for
-/// each model, as two calls of one endpoint read its answer with two. Listed places need
-/// no allocation or lock; others go to the bounded set in `state`.
-fn first_look(place: Place<'_>, model: &'static str) -> bool {
+/// Whether `place` is looked at now for new fields of `model`: on the first answer and
+/// again an hour after the last look, for each model, as two calls of one endpoint read
+/// its answer with two. Listed places need no allocation or lock; others go to the
+/// bounded map in `state`.
+fn first_look(place: Place<'_>, model: &'static str, now: u64) -> bool {
     let (method, path) = match place {
         Place::Request { method, route } => (Some(method), route),
         Place::Webhook(kind) => (None, kind),
     };
-    vocab::first_look(method, path, model)
-        .unwrap_or_else(|| state::first_look(&format!("{} {model}", place_name(place))))
+    vocab::first_look(method, path, model, now)
+        .unwrap_or_else(|| state::first_look(&format!("{} {model}", place_name(place)), now))
 }
 
-/// Whether the first look at a webhook of `kind` for fields `T` does not have is still to
-/// come. It is taken when the report is made, not now.
+/// Seconds since the process first asked, for [`first_look`].
+fn process_seconds() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs()
+}
+
+/// Whether a look at a webhook of `kind` for fields `T` does not have is due. It is
+/// taken when the report is made, not now.
 fn may_have_new_fields<T>(kind: &'static str) -> bool {
-    cfg!(feature = "autoreport") && !vocab::webhook_looked_at(kind, std::any::type_name::<T>())
+    cfg!(feature = "autoreport")
+        && !vocab::webhook_looked_at(kind, std::any::type_name::<T>(), process_seconds())
 }
 
 /// The place as a report names it.
@@ -432,7 +441,7 @@ const MAX_NEW_UNKNOWN: usize = 4;
 
 /// Looks at a body decoded (or not) into `T` and reports what does not match: the
 /// first field that does not fit, enum values kept as `Unknown` (with `unknown_action`)
-/// and, with `autoreport` and the first time for this place and model, keys the model
+/// and, with `autoreport` and a look due for this place and model, keys the model
 /// does not read, but for the top-level keys in `known`. The fast path costs nothing:
 /// the body is read again only when something happened.
 pub(crate) fn check_body<T: DeserializeOwned>(
@@ -449,7 +458,7 @@ pub(crate) fn check_body<T: DeserializeOwned>(
         };
         let new_fields = cfg!(feature = "autoreport")
             && decoded
-            && first_look(seen.place, std::any::type_name::<T>());
+            && first_look(seen.place, std::any::type_name::<T>(), process_seconds());
         if decoded && !unknown && !new_fields {
             return;
         }
