@@ -154,10 +154,10 @@ fn outcome_open(error: &monobank::Error) -> bool {
     }
 }
 
-/// The HTTP statuses that leave it open: 5xx, and 408, which says nothing about the
-/// invoice. Any other 4xx, a 429 too, is a refusal.
+/// The HTTP statuses that leave it open: all but a 4xx, a 429 too, which is a refusal. A
+/// 408 says nothing about the invoice, and neither does an `errCode` in a 200.
 fn status_open(status: u16) -> bool {
-    status == 408 || status >= 500
+    status == 408 || !(400..500).contains(&status)
 }
 // endregion
 
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn only_a_definite_refusal_says_the_invoice_was_not_made() {
-        for open in [408, 500, 502, 503, 504] {
+        for open in [200, 302, 408, 500, 502, 503, 504] {
             assert!(status_open(open), "{open}");
         }
         for refusal in [400, 401, 403, 404, 405, 422, 429] {

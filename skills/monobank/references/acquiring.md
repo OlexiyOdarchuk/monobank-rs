@@ -16,13 +16,17 @@ examples are `crates/monobank/examples/acquiring_*.rs`.
 | Refund | `cancel_invoice` (`CancelRequest::full`, `CancelRequest::partial`); a POS payment: `pos_cancel`, `pos_cancel_status` |
 | Save a card, charge it, delete it | `SaveCardData`, `Client::wallet`, `wallet_payment`, `delete_card` |
 | Pay with card data your page took (PCI DSS only) | `payment_direct`, `sync_payment` |
-| Recurring payments | `create_subscription`, `subscription_status`, `subscription_payments`, `subscriptions`, `cancel_subscription`, `remove_subscription` |
+| Recurring payments | `create_subscription`, `subscription_status`, `subscription_payments`, `subscriptions` (all pages: `subscription_payments_stream`, `subscriptions_stream`), `cancel_subscription`, `remove_subscription` |
 | QR desk | `qr_list`, `qr_details`, `InvoiceRequest::qr_id`, `qr_reset_amount` |
 | Split payments | `split_receivers`, `BasketItem::split_receiver` |
 | Receipt, fiscal checks | `receipt`, `send_receipt`, `fiscal_checks` |
 | Compare with your records | `statement`, then `reconcile::reconcile` |
 | The merchant, terminals | `merchant_details`, `pubkey`, `submerchants`, `t2p_terminals`, `t2p_payment_status` |
 | monopay button | `monopay_import_key`, `monopay_keys`, `monopay_delete_key`, `MonopaySigningKey::sign_order` |
+
+Dates, codes and other details of an answer are `Option`: `None` means missing or
+unreadable, never zero. The id and status of a call that changes something, and the amount
+and currency of an invoice or statement row, are always there, or the call fails.
 
 ## Tokens and test mode
 
@@ -42,8 +46,8 @@ Amounts are `Money` in minor units (kopiykas). A `debit` or `hold` invoice of 0 
 refused before sending: the bank refuses such amounts. `create_invoice`,
 `finalize_invoice`, `cancel_invoice`, `wallet_payment` and the other calls that move money
 are sent once, never retried. `Error::Transport`, `Error::Decode`,
-`Error::ResponseTooLarge` and an `Error::Api` with 408 or 5xx leave the outcome
-unknown, not failed; a 429 is a refusal, nothing was done. Rules in full:
+`Error::ResponseTooLarge` and an `Error::Api` with 408, 5xx or 200 (an `errCode`
+in it) leave the outcome unknown, not failed; a 429 is a refusal, nothing was done. Rules in full:
 <https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt>
 (payments) and <https://monobank.ishawyha.dev/rust/en/guides/acquiring/refunds/> (refunds).
 
@@ -65,6 +69,8 @@ unknown, not failed; a 429 is a refusal, nothing was done. Rules in full:
   is sent again. Only a lost `create_invoice` without `qr_id` may simply be made anew, never
   `wallet_payment`, `payment_direct` or `sync_payment`: they charge at once.
 - `finalize_invoice`: read the invoice before trying again.
+- A decode error of these calls names what was made, if the answer had its id:
+  `DecodeError::id()`.
 - `cancel_subscription` with a refund: read `subscription_status`; no field shows the
   refund, so never resend the amount blindly.
 - `wallet_payment`, `payment_direct`, `sync_payment` give no invoice id when the answer is
@@ -185,7 +191,7 @@ fn router(
 The bank sends an `expired` webhook only for a hold not finalized in time and for an
 invoice made with `saveCardData`; for the other invoices only a status read shows they
 expired. `poll_invoice` reads until the invoice ends or the timeout passes, and keeps
-reading after 429, 5xx and transport errors.
+reading after 408, 429, 5xx and transport errors.
 
 <!-- example: monobank/acquiring_poll#poll -->
 ```rust
@@ -266,8 +272,9 @@ let request = WalletPaymentRequest::new(
 // webhook still says how the payment ended.
 .webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
 println!("charging {reference}");
-// Sent once: a repeat could charge twice. After a lost answer (no answer, 408 or
-// 5xx) wait for the webhook and look for `reference` in the statement (`find_order`).
+// Sent once: a repeat could charge twice. After a lost answer (no answer, 408,
+// 5xx or an error in a 200) wait for the webhook and look for `reference` in the
+// statement (`find_order`).
 let result = client.wallet_payment(&request).await?;
 match charge_result(&result) {
     Charge::Confirm(url) => {
@@ -278,12 +285,13 @@ match charge_result(&result) {
 ```
 
 A subscription charges on its interval by itself. `classify_charge` reads a charge with
-its card's state and `summary.total_paid` (zero if absent). Only a successful charge
+its card's state and `summary.total_paid`; if that is `None`, look for a paid charge. Only a successful charge
 starts access. A failed renewal can qualify for a grace period.
 
 - Check the subscription's status first: `classify_charge` does not see a cancelled one.
-- Read every page of `subscription_payments` (20 a page by default, no documented order) and
-  compare the dates. Charges do not show refunds.
+  `classify_subscription` reads the subscription itself, `Cancelled` included.
+- Read every charge with `subscription_payments_stream` (no documented order) and compare
+  the dates. Charges do not show refunds.
 - `summary.total_paid` counts all paid charges ever, not whether this interval is paid.
 - A card that could not be saved: cancel the subscription before making a new one.
 
@@ -302,7 +310,10 @@ println!(
 ## Reconciliation
 
 `reconcile` is a pure function over a statement and your records (`LocalPayment`); its
-report has `only_remote`, `only_local` and `mismatches`.
+report has `only_remote`, `only_local` and `mismatches` (`Amount`, `Status`, `Refunded`,
+`Extra`). Several rows of one invoice: a paid one explains failed ones and older holds;
+`Extra` is a second payment. A `Refunded` with equal sums is a refund on an explained row:
+a person looks at it.
 
 <!-- example: monobank/acquiring_reconcile#statement -->
 ```rust

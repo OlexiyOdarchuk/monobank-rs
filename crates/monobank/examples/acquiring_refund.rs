@@ -290,7 +290,7 @@ async fn refund_pos(client: &Client, rrn: &str, amount: i64) -> Result<(), Box<d
     // `pos_cancel_status` with the refund's `cancelRef`.
     println!(
         "POS refund started: {} (transaction {})",
-        started.status,
+        started.status.as_deref().unwrap_or("no status given"),
         started.tran_id.as_deref().unwrap_or("not given")
     );
     // endregion
@@ -477,7 +477,7 @@ mod tests {
         for refusal in [400, 401, 403, 404, 405, 422, 429] {
             assert_eq!(api(refusal), Failed, "{refusal}");
         }
-        for open in [302, 408, 500, 502, 504] {
+        for open in [200, 302, 408, 500, 502, 504] {
             assert_eq!(api(open), Unknown, "{open}");
         }
     }

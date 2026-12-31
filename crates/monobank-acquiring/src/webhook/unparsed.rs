@@ -10,7 +10,7 @@ use monobank_core::report::{self, Report};
 use monobank_core::webhook::DedupKey;
 use serde::{Deserialize, Serialize};
 
-use super::event::{BodyDigest, blank_field, read_invoice};
+use super::event::{BodyDigest, read_invoice, unread_reason};
 use crate::invoice::Invoice;
 
 /// The key of the SDK's form of an unparsed event.
@@ -165,13 +165,9 @@ impl UnparsedEvent {
     /// ```
     #[must_use]
     pub fn from_body(body: &[u8]) -> Self {
-        let reason = match blank_field(body) {
-            Some(field) => format!("{field}: empty"),
-            None => report::unread_reason::<Invoice>(body),
-        };
         Self {
             body: body.to_vec(),
-            reason,
+            reason: unread_reason(body),
         }
     }
 
@@ -262,7 +258,23 @@ mod tests {
                 "amount: expected an integer, got a number",
             ),
             (paid_but(r#","ccy":980"#, ""), "ccy: missing"),
-            // Two values for one key: neither is taken.
+            (
+                paid_but("980", "0"),
+                "ccy: a value of the right type that could not be read",
+            ),
+            (
+                paid_but(r#""i""#, "[]"),
+                "invoiceId: expected a string, got an array",
+            ),
+            // Two values for one key: neither is taken, also in a part that may be odd.
+            (
+                paid_but("980", r#"980,"paymentInfo":{"fee":1,"fee":2}"#),
+                "paymentInfo.fee: repeated",
+            ),
+            (
+                paid_but("980", r#"980,"new":{"x":1,"x":2}"#),
+                "the body could not be decoded",
+            ),
             (paid_but("4200", r#"4200,"amount":1"#), "amount: repeated"),
             (
                 paid_but(r#""success""#, r#""failure","status":"success""#),

@@ -318,6 +318,7 @@ const STRINGS: &[&str] = &[
     "00000000-0000-0000-0000-000000000000",
     "1234567890",
     "2024-01",
+    "980",
 ];
 
 /// `serde_json`'s name for a `RawValue`: it is read from a map of one entry whose value is

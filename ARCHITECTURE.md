@@ -580,10 +580,11 @@ size, and the limit also counts what a user's HTTP client decompresses.
   beside it. The rule is the default, so no new call can forget it: a model whose fields may
   all be missing would read `{"errCode":"X","message":"no"}` as an empty answer, such as an
   access without an end. Only a call whose answer has an `errCode` of its own opts out with
-  `Call::with_code_in_data`: acquiring's invoice (why its payment failed) and the answers to
-  a direct and a wallet payment, whose id must not be lost. There it is a refusal if no other
+  `Call::with_code_in_data`: acquiring's invoice (why its payment failed) and the answers
+  to its writes that make something or move money, whose id must not be lost. There it is a refusal if no other
   key holds something (`errText`, a trace id, `null`, an empty text, list or object hold
-  nothing; a number or a bool does) or if the model cannot read the answer. The strict rule is
+  nothing; a number or a bool does) or if the model cannot read the answer and its error
+  names no id of what was made (`DecodeError::id`; its text then has the code too). The strict rule is
   for success statuses: the 401 that `access_status` expects goes to its step. Each API
   crate's `tests/refusals.rs` gives that body to every pure call and finds the calls in the
   source, so a new one must join the table. A refusal is never repeated. The front-ends and
@@ -698,8 +699,14 @@ the rows it gave at that second (observed by the Go SDK and now in the personal 
 says to drop duplicates by id; transaction ids are unique, also across a client's accounts,
 monobank's support said on 2026-12-23). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
-`monobank-business` below). Salary contacts follow offsets and `hasMore`;
-subscriptions have their own cursors.
+`monobank-business` below). Salary contacts follow offsets and `hasMore`.
+Subscriptions and their charges (`monobank-acquiring`, `pages.rs`) follow `page` up to the
+last `totalPages` the bank gave: an empty page before it does not end the list, and the walk
+ends with `Error::Decode` after rows without any `totalPages`, three empty pages in a row
+with more promised (as go-monobank-sdk; #454), three times the same page, or another
+`currentPage` than the one asked for (a first page that says one less sets the count from 0
+for the walk). A subscription
+that comes on two pages is given once by its id, a charge by its `chargedAt` and all else.
 Corporate grants follow `nextCursor` and stop when a cursor repeats (see "Per-API notes").
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
@@ -2204,6 +2211,27 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   2026-12-23, the owner may overrule), basket
   builder with sum checks, statement reconciliation, subscription health
   classification.
+  What an answer must have (#454, the same rule in go-monobank-sdk): the answer to a write
+  its id and status, a row of money also amount and currency, none of them blank; without
+  one it is `Error::Decode`, whose text says that the operation may have been done and names
+  the id if the answer had one (`DecodeError::id`). Everything else is an `Option`, `None`
+  for missing, `null` and unreadable (dates among them: maintainer, 2026-12-30), and a code
+  sent as a number is read as text. An answer that is `[]` instead of an object is an error;
+  a nested part that is (`paymentInfo`, `summary`, `pagination`) is `None`, so an odd detail
+  does not lose the id of a payment. `src/answer.rs` has the readers.
+  An `errCode` in a 200 follows core's rule ("Failure behaviour"); the calls that read an
+  answer beside it are `invoice_status` and the writes with an id (`answer::of_write`, the
+  monoPay key import). For a write without an answer a 204 is a success too. An empty text
+  is no data, 0 is no currency, and a date in the year 1 is no date (a precaution: some
+  servers write "no date" so, the bank was not seen to; two such payments would be one for
+  `reconcile`).
+  Requests: a basket given without the builder is refused only for a line that
+  cannot be right (the bank does not say that it compares the lines with the amount), a `webHookUrl`,
+  `chargeUrl` or `statusUrl` goes through `ensure_url_as_written`, and an address the
+  browser opens (`redirectUrl`, `successUrl`, `failUrl`) too, but may have a fragment or an
+  application's own scheme.
+  `subscriptions_stream` and `subscription_payments_stream` read every page: see
+  "Pagination".
   Tips and employees (`EmployeeId`, `Employee`, `employees()`,
   `InvoiceRequest::tips_employee`, `TipsInfo`, `Invoice::tips_info` and `tips()`) are
   `#[deprecated]` and kept (owner, 2026-12-23, #201): they are gone from the bank's
@@ -2239,8 +2267,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   misses one (`modifiedDate` has whole seconds, and a refund may not change it). An
   invoice read any other way has no key (always new). That a redelivery is
   byte-identical is an assumption the bank does not document: one written in other bytes
-  is processed again, so handlers must tolerate a repeat. A `modifiedDate` or
-  `createdDate` that cannot be read is `None` and costs nothing else. An invoice
+  is processed again, so handlers must tolerate a repeat. The body is read by the rules
+  for every answer above ("What an answer must have"), and more strictly in one thing: a key
+  that comes twice at any depth makes it `Unparsed`. An invoice
   older than `max_age` (by `modifiedDate`) is answered 200, not recorded by the deduper, and
   comes out of `receive` as `Delivery::Stale` for the app to reconcile or ignore
   (`handle` does not run its handler for it); one without `modifiedDate` is let
@@ -2265,14 +2294,19 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
   through the client (limiter and retries count against it), a read still running at
   the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an
-  error; a 429 is waited out (`Retry-After`, or twice the interval), a transport error
+  error; a 408 or 429 is waited out (`Retry-After`, or twice the interval), a transport error
   or 5xx is read again after one interval, any other error ends the poll; a pause past
   the deadline (or past what `Instant` holds) ends it with `TimedOut(last)`. `Basket::build`
   computes totals in i128 from thousandths, fills a missing one half up, accepts a
   given one rounded either way, and compares the sum with the amount unless a
   discount is present. `reconcile` compares amount with currency, status (`reversed`
-  matches a fully refunded `success`) and the summed `cancelList`, using the latest
-  row by `date` when an invoice has several.
+  matches a fully refunded `success`) and the summed `cancelList`. Of several rows of one
+  invoice (#454) exact copies count once; a `success` explains every `failure` and each
+  `hold` or `processing` with an earlier `date`, which are then not compared; all other rows
+  are, the refunds of all of them summed; of several `success` rows the one that fits the
+  record best is compared and each other is `MismatchKind::Extra`. A refund that stands only
+  on an explained row is a `Refunded` mismatch even when the sums agree. The verdict does not
+  depend on the order of the rows: a property test compares it with a second implementation.
   Observed in monobank's developer chat (noted 2026-12-17) and written in the crate
   docs: EUR and USD invoices are settled, reported and refunded in UAH; split mode on
   a test token cannot be switched off; the bank answers 400 `VPN_BLOCKED` from hosts
@@ -2455,7 +2489,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
 | A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (next row). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
-| A 2xx whose body is a refusal: a non-empty `errCode`, whatever stands beside it; for an invoice or a payment (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
+| A 2xx whose body is a refusal: a non-empty `errCode`, whatever stands beside it; for an acquiring invoice and the writes with an id (`Call::with_code_in_data`) one beside no data, or in an answer the model cannot read and that has no id | `Error::Api` with that status, for reads and writes, whether the body came whole or broke off after it; not repeated. For a call that returns nothing (`Call::empty`) any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
 | The connection is reset, or TLS closed without `close_notify`, in a body | As a body that breaks off, in both clients, also when the body has no length. Except on Windows with `native-tls`: there both take TLS closed without `close_notify` for the end of a body without a length. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |

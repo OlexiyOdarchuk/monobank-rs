@@ -3,8 +3,6 @@
   of another type or twice). Such a body used to be answered 400, which the bank only repeats.
   `as_invoice()` is the invoice, if it is one. In `monobank-laravel`, `AcquiringWebhook` holds
   `event: WebhookEvent` instead of `invoice`.
-- An unreadable `modifiedDate` or `createdDate` of an acquiring invoice is `None` and no longer
-  fails the invoice.
 - `personal::webhook::WebhookEvent::Payment`: the final state of a payment made without a
   `callback_url`, which the bank sends to the token's webhook. It came as `Unparsed`.
 - A JSON key that comes twice in a signed body makes the event `Unparsed` in every receiver

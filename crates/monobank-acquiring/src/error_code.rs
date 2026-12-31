@@ -31,6 +31,12 @@ pub const TOKEN_NOT_FOUND: &str = "TOKEN_NOT_FOUND";
 /// 403: the token (`X-Token`) is wrong.
 pub const FORBIDDEN: &str = "FORBIDDEN";
 /// 404: nothing was found by a field of the request.
+///
+/// [`ApiError::is_not_found`](crate::ApiError::is_not_found) goes by the status 404 alone:
+/// a code without it, in a 400 or in a 200 answer, is not taken for "does not exist", since
+/// the docs give these two codes only with 404. Compare
+/// [`ApiError::code`](crate::ApiError::code) with this one and [`NOT_FOUND_1004`] if you
+/// want to count those too.
 pub const NOT_FOUND: &str = "NOT_FOUND";
 /// 404: the same as [`NOT_FOUND`].
 pub const NOT_FOUND_1004: &str = "1004";

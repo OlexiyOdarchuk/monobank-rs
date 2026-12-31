@@ -258,8 +258,9 @@ async fn charge(
     // webhook still says how the payment ended.
     .webhook_url("https://shop.example/webhooks/monobank/acquiring/your-secret-segment");
     println!("charging {reference}");
-    // Sent once: a repeat could charge twice. After a lost answer (no answer, 408 or
-    // 5xx) wait for the webhook and look for `reference` in the statement (`find_order`).
+    // Sent once: a repeat could charge twice. After a lost answer (no answer, 408,
+    // 5xx or an error in a 200) wait for the webhook and look for `reference` in the
+    // statement (`find_order`).
     let result = client.wallet_payment(&request).await?;
     match charge_result(&result) {
         Charge::Confirm(url) => {

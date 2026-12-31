@@ -4,8 +4,8 @@
   `errCode` that is not empty, the call is `Error::Api` with that status, in every API,
   whatever stands beside the code. It was a success with empty fields, or `Error::Decode`: an
   access status with an `errCode` in it is an error, and so is a refused POS refund. An
-  invoice, and the answer to a direct or a wallet payment, with data and an `errCode` of its
-  own (why the payment failed) is read as before. For a call that returns nothing (a delete, a
+  acquiring invoice, and the answer to an acquiring call that makes something or moves money,
+  with data and an `errCode` of its own (why the payment failed) is read as before. For a call that returns nothing (a delete, a
   cancel, a webhook setting) any other body is a success.
 - New `Call::with_code_in_data`, for a call of your own whose answer has an `errCode` beside
   its data.
