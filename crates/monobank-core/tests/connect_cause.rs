@@ -14,11 +14,15 @@
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use monobank_core::{
     ApiRequest, Call, Error, RetryPolicy, TokenAuth, Transport, TransportError, blocking,
 };
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
 
 /// A certificate authority and its PEM.
 struct Ca {
@@ -39,13 +43,26 @@ fn ca(name: &str) -> Ca {
     }
 }
 
+/// The time that many months of 30 days from now, back if negative.
+fn months_from_now(months: i64) -> SystemTime {
+    let span = Duration::from_secs(months.unsigned_abs() * 30 * 24 * 3600);
+    if months < 0 {
+        SystemTime::now() - span
+    } else {
+        SystemTime::now() + span
+    }
+}
+
 /// A TLS server whose certificate `ca` signed for `name`; answers `{}`. Its URL.
 fn server(ca: &Ca, name: &str, expired: bool) -> String {
     let key = KeyPair::generate().unwrap();
     let mut params = CertificateParams::new(vec![name.to_owned()]).unwrap();
     params.distinguished_name.push(DnType::CommonName, name);
-    params.not_before = rcgen::date_time_ymd(2024, 1, 1);
-    params.not_after = rcgen::date_time_ymd(if expired { 2025 } else { 2099 }, 1, 1);
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    // Months from now: macOS refuses a certificate that is valid for more than 825 days.
+    let (from, to) = if expired { (-8, -2) } else { (-2, 8) };
+    params.not_before = months_from_now(from).into();
+    params.not_after = months_from_now(to).into();
     let certificate = params.signed_by(&key, &ca.issuer).unwrap();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)

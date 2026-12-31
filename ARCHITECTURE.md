@@ -1400,6 +1400,8 @@ a known error format) and `new-field` (a key the model does not have).
   error format on a route whose list has no 4xx at all (the same rule in Go, #457): the
   spec says nothing there about mistakes in a request, and that is the ordinary answer
   to one.
+  Nor is a refusal of a webhook relay (an `errCode` of relay/1, `report::RELAY_CODES`) reported
+  when the application set the base URL: it says nothing of the bank.
   An empty or blank string (white space only) in an enum field (or in a statement event's
   `type`) is not reported: the bank documents empty fields. In a field the call can't do
   without (an id, a status, a link), a blank one did not come: the warn says it was

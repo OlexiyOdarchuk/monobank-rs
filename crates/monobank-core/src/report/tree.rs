@@ -60,6 +60,17 @@ impl Node {
         })
     }
 
+    /// Whether the body is a refusal of a relay that speaks relay/1.
+    pub(crate) fn is_relay_refusal(&self) -> bool {
+        let Self::Object(entries) = self else {
+            return false;
+        };
+        entries.iter().any(|(key, value)| {
+            key == "errCode"
+                && matches!(value, Self::Str(code) if super::RELAY_CODES.contains(&code.as_str()))
+        })
+    }
+
     /// The tree of `body`, or `None` when it is not JSON. An empty body is `null`, as
     /// the transport decodes it.
     pub(crate) fn read(body: &[u8]) -> Option<Self> {

@@ -24,3 +24,5 @@
 - One UTF-8 byte order mark at the start of a JSON answer is skipped, in successes and errors.
 - What the HTTP library of the blocking client logs during a call does not reach `tracing`. The
   docs say what to turn off for other loggers.
+- A client whose base URL is a webhook relay no longer reports the relay's refusals (`errCode`s
+  such as `TARGET_ADDRESS_FORBIDDEN`) as undocumented behaviour of the bank.

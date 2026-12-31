@@ -3,6 +3,7 @@
 //! these follow case by case.
 
 mod addresses;
+mod codes;
 mod failing;
 mod interop;
 mod parity;

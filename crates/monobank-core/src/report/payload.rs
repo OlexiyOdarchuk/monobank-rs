@@ -73,6 +73,13 @@ pub struct Via {
     pub(crate) held: Option<&'static str>,
 }
 
+/// Whether the application set the base URL: the answers may not be the bank's.
+pub(crate) fn own_base_url(options: &[&'static str]) -> bool {
+    options
+        .iter()
+        .any(|o| *o == "base-url" || *o == "insecure-base-url")
+}
+
 impl Via {
     /// No proxy, nothing held: a receiver without a client.
     pub const DIRECT: Self = Self {
@@ -94,10 +101,7 @@ impl Via {
 
     /// The way for a client set up with `options` and `proxy`.
     pub(crate) fn of(options: &[&'static str], proxy: Option<reqwest::Proxy>) -> Self {
-        let held = if options
-            .iter()
-            .any(|o| *o == "base-url" || *o == "insecure-base-url")
-        {
+        let held = if own_base_url(options) {
             Some("the client's base URL is overridden")
         } else if options.contains(&"http-client") {
             Some("the client's HTTP client is adjusted by the app")

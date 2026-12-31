@@ -55,7 +55,7 @@ pub use names::{
 };
 #[doc(hidden)]
 pub use payload::Via;
-use payload::{Behaviour, Env, What};
+use payload::{Behaviour, Env, What, own_base_url};
 pub(crate) use payload::{Place, Seen};
 pub(crate) use shape::Shape as BodyShape;
 #[doc(hidden)]
@@ -689,10 +689,35 @@ impl ModelCheck {
     }
 }
 
+/// The `errCode`s of relay/1 (`plans/webhook-relay.md`): what a relay that stands in for
+/// the bank's address answers on its own. monobank-personal's tests compare the list with
+/// the codes its relay uses.
+#[doc(hidden)]
+pub const RELAY_CODES: [&str; 17] = [
+    "BAD_FILTER",
+    "BAD_REQUEST",
+    "BANK_UNAVAILABLE",
+    "FORBIDDEN",
+    "INTERNAL_ERROR",
+    "KEY_FULL",
+    "METHOD_NOT_ALLOWED",
+    "NOT_FOUND",
+    "OUT_OF_SCOPE",
+    "PULL_IN_PROGRESS",
+    "RATE_LIMITED",
+    "SHUTTING_DOWN",
+    "TARGET_ADDRESS_FORBIDDEN",
+    "TARGET_CHECK_FAILED",
+    "TOO_MANY_KEYS",
+    "TOO_MANY_TARGETS",
+    "UNAUTHORIZED",
+];
+
 /// Reports an error answer whose status the spec does not list for the route, or whose
 /// body is in no format the SDK knows (`known_format` false). Not reported: 401, 403,
 /// 404 on a path with an id, 429, every 5xx, a body that is not JSON, routes the spec
-/// does not cover, and a 400 in a known format on a route whose spec lists no 4xx.
+/// does not cover, a 400 in a known format on a route whose spec lists no 4xx, and a
+/// refusal of a relay ([`RELAY_CODES`]) when the application set the base URL.
 pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
     state::guard(|| {
         let Place::Request { route, .. } = seen.place else {
@@ -717,6 +742,9 @@ pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
         let Some(tree) = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten() else {
             return;
         };
+        if own_base_url(seen.options) && tree.is_relay_refusal() {
+            return;
+        }
         let what = What::UnexpectedStatus(tree.json_type());
         let action = Action::ReturnedApiError;
         let draft = Behaviour::draft(Env::current(), what, action, seen);
