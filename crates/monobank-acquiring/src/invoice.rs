@@ -1164,6 +1164,14 @@ pub struct PaymentResult {
         skip_serializing_if = "Option::is_none"
     )]
     pub failure_reason: Option<String>,
+    /// The code of a payment error (`errCode`), as [`Invoice::err_code`]. Not in the spec's
+    /// answer to this call; read in case the bank sends it.
+    #[serde(
+        default,
+        deserialize_with = "crate::answer::text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub err_code: Option<String>,
     /// The amount in minor units (`amount`), `None` if missing or unreadable: the id and
     /// the status count more here. See [`amount()`](Self::amount).
     #[serde(
@@ -1202,6 +1210,7 @@ impl core::fmt::Debug for PaymentResult {
             .field("tds_url", &origin_opt(self.tds_url.as_ref()))
             .field("status", &self.status)
             .field("failure_reason", &self.failure_reason)
+            .field("err_code", &self.err_code)
             .field("amount", &self.amount)
             .field("ccy", &self.ccy)
             .field("created_date", &self.created_date)
@@ -1805,7 +1814,8 @@ monobank_core::endpoints! {
     /// `reference`, unless the request had a [`qr_id`](InvoiceRequest::qr_id): the buyer at
     /// the cash desk may be paying that one, so look for its `reference` in the
     /// [`statement`](Client::statement) first. An id in the error
-    /// ([`DecodeError::id`](crate::DecodeError::id)) names the invoice, to
+    /// ([`DecodeError::id`](crate::DecodeError::id), [`ApiError::id`](crate::ApiError::id))
+    /// names the invoice, to
     /// [remove](Client::remove_invoice) or read it. The guide has [the whole
     /// rule](https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt).
     ///
@@ -2046,7 +2056,8 @@ monobank_core::endpoints! {
     /// [`Error::Api`](crate::Error::Api) with 408, a 5xx or a 200 (an `errCode` in it),
     /// the card may have been charged: do not call it again. Look for the attempt by its
     /// `reference` in the [`statement`](Client::statement), and charge again only when it is
-    /// known to have failed. An id in the error ([`DecodeError::id`](crate::DecodeError::id))
+    /// known to have failed. An id in the error
+    /// ([`DecodeError::id`](crate::DecodeError::id), [`ApiError::id`](crate::ApiError::id))
     /// names the invoice to read instead. The guide has [the whole
     /// rule](https://monobank.ishawyha.dev/rust/en/guides/acquiring/accept-payment/#5-a-new-attempt).
     ///
@@ -2108,7 +2119,7 @@ monobank_core::endpoints! {
             redirect_url: request.redirect_url.as_deref(),
             initiation_kind: request.initiation_kind.as_ref(),
         };
-        answer::of_write(ApiRequest::post(PAYMENT_DIRECT).json(&body)?, MAY_BE_CHARGED, "invoiceId")
+        answer::of_payment(ApiRequest::post(PAYMENT_DIRECT).json(&body)?, MAY_BE_CHARGED)
     }
 
     /// Pays at once with card data, or Apple Pay or Google Pay data taken out of the
@@ -2134,7 +2145,8 @@ monobank_core::endpoints! {
     /// the card may have been charged: do not call it again. The request has no `reference`:
     /// look for the payment by its amount and time in the [`statement`](Client::statement),
     /// and let a person check before you charge again. An id in the error
-    /// ([`DecodeError::id`](crate::DecodeError::id)) names the invoice to read instead.
+    /// ([`DecodeError::id`](crate::DecodeError::id), [`ApiError::id`](crate::ApiError::id))
+    /// names the invoice to read instead.
     ///
     /// # Errors
     ///
@@ -2151,7 +2163,7 @@ monobank_core::endpoints! {
     #[doc(alias = "/api/merchant/invoice/sync-payment")]
     pub fn sync_payment(&self, request: &SyncPaymentRequest) -> Invoice {
         require_positive(request.amount.minor(), "the amount must be positive")?;
-        answer::of_write(ApiRequest::post(SYNC_PAYMENT).json(&request.body())?, MAY_BE_CHARGED, "invoiceId")
+        answer::of_payment(ApiRequest::post(SYNC_PAYMENT).json(&request.body())?, MAY_BE_CHARGED)
     }
 
     /// The receipt of a paid invoice, as a base64 PDF.

@@ -888,9 +888,9 @@ mod tests {
         let with = pager(Some("203.0.113.7"));
         for debug in [format!("{with:?}"), format!("{with:#?}")] {
             assert!(!debug.contains("203.0.113.7"), "{debug}");
-            // The account id is masked as everywhere; the consent's stays.
+            // Both ids are masked as everywhere.
             assert!(!debug.contains("acc-1"), "{debug}");
-            assert!(debug.contains("c1"), "{debug}");
+            assert!(!debug.contains("c1"), "{debug}");
         }
         assert!(format!("{with:?}").contains("psu_ip_address: Some(***)"));
         // Whether there is an address stays visible.
