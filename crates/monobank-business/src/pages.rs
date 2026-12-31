@@ -1921,7 +1921,7 @@ mod tests {
                         }
                     }
                     Some(Error::PageOverflow(_)) => {
-                        let mut crowds: std::collections::BTreeMap<i64, usize> = Default::default();
+                        let mut crowds: BTreeMap<i64, usize> = Default::default();
                         for row in &bank {
                             *crowds.entry(row.at).or_default() += 1;
                         }

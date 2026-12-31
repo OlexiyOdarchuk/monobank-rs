@@ -1073,7 +1073,9 @@ mod tests {
                 let at = rows.iter().position(|row| *row == bad).unwrap();
                 let mut walk = PageWalk::<SubscriptionListItem>::new("/list", 1);
                 let paging = r#"{"totalPages":2,"currentPage":1}"#;
-                let given = walk.take::<SubscriptionList>(subscriptions(&rows, paging)).unwrap();
+                let given = walk
+                    .take::<SubscriptionList>(subscriptions(&rows, paging))
+                    .unwrap();
                 assert_eq!(given.len(), 3, "{bad}");
                 let Err(Error::Row(row)) = &given[at] else {
                     panic!("{given:?}");

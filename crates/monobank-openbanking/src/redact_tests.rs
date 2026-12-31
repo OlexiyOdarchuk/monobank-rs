@@ -171,7 +171,7 @@ fn page_cursors_and_one_letter_names_stay_out() {
         r#"{"account":{},"transactions":{"_links":{"next":{"href":"/x?pageId=NEXT-CURSOR"}}}}"#,
     )
     .unwrap();
-    pager.take(page);
+    pager.take(page.into());
     check(&pager, &["SECRET-CURSOR", "NEXT-CURSOR"], &[]);
 
     let page: TransactionsPage = serde_json::from_str(

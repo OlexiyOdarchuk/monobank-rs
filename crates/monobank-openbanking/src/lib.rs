@@ -226,8 +226,8 @@ pub use monobank_core::BlockingRateLimiter;
 #[cfg(feature = "std")]
 pub use monobank_core::IntervalLimiter;
 pub use monobank_core::{
-    ApiError, DecodeError, Error, InvalidRequest, ResponseTooLarge, Result, RetryPolicy, Secret,
-    TransportError,
+    ApiError, DecodeError, Error, InvalidRequest, ResponseTooLarge, Result, RetryPolicy, RowError,
+    RowErrorKind, Rows, Secret, TransportError,
 };
 #[cfg(feature = "tokio")]
 pub use monobank_core::{BoxFuture, RateLimitContext, RateLimiter};

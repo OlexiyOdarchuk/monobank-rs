@@ -100,7 +100,8 @@ async fn overview(client: &Client) -> Result<(), Box<dyn Error>> {
     // endregion
 
     // region: contacts
-    // Every contact, 500 per call; an error is the stream's last item.
+    // Every contact, 500 per call. A contact that cannot be read ends this with its error,
+    // as an incomplete list would look like the whole one.
     let contacts: Vec<_> = client.salary_contacts_stream().try_collect().await?;
     println!("{} salary contacts", contacts.len());
     // endregion

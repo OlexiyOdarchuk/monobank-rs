@@ -222,14 +222,16 @@ impl Client {
     /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts~1{accountId}~1transactions/get).
     ///
     /// Each page is one call, made when the iterator needs it; dropping it stops. An
-    /// error ends it after the rows before it. A page whose next cursor was already
+    /// error ends it after the rows before it, but for a row that cannot be read. A page whose next cursor was already
     /// read (the bank looping), or whose next link has no `pageId`, ends it, after
     /// that page's rows, with [`Error::Decode`](crate::Error::Decode). Each page gets
     /// its own `X-Request-ID`.
     ///
     /// # Errors
     ///
-    /// An error is the iterator's last item; the rows before it are correct.
+    /// The rows given are correct. An error is the iterator's last item, but for
+    /// [`Error::Row`](crate::Error::Row): one row cannot be read, and the iterator goes on. The
+    /// other rows are then not the whole statement: do not reconcile them.
     #[doc(alias = "/v2/accounts/{accountId}/transactions")]
     pub fn transactions_stream(
         &self,
@@ -252,7 +254,7 @@ impl Client {
 struct TransactionRows {
     client: Client,
     pager: TransactionsPager,
-    rows: VecDeque<Transaction>,
+    rows: VecDeque<Result<Transaction>>,
 }
 
 impl Iterator for TransactionRows {
@@ -261,7 +263,7 @@ impl Iterator for TransactionRows {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if let Some(row) = self.rows.pop_front() {
-                return Some(Ok(row));
+                return Some(row);
             }
             let call = match self.pager.next_call()? {
                 Ok(call) => call,

@@ -21,7 +21,7 @@ use core::net::IpAddr;
 
 use jiff::Timestamp;
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, Call, DecodeError, Error, Result};
+use monobank_core::{ApiRequest, Call, DecodeError, Error, ListOf, Result, Rows, in_place};
 use monobank_core::{Method, StatusCode};
 use monobank_types::Mcc;
 use serde::{Deserialize, Serialize};
@@ -457,13 +457,16 @@ impl TransactionsPage {
             .iter()
             .flat_map(|report| report.booked.iter().chain(&report.pending))
     }
-
-    fn into_rows(self) -> impl Iterator<Item = Transaction> {
-        self.transactions
-            .into_iter()
-            .flat_map(|report| report.booked.into_iter().chain(report.pending))
-    }
 }
+
+const BOOKED: &str = "transactions.booked";
+const PENDING: &str = "transactions.pending";
+
+/// The lists of a statement page.
+const TRANSACTION_ROWS: [ListOf; 2] = [
+    ListOf::new::<Transaction>(BOOKED),
+    ListOf::new::<Transaction>(PENDING),
+];
 
 #[derive(Deserialize)]
 pub(crate) struct AccountsBody {
@@ -598,11 +601,8 @@ pub(crate) mod account_calls {
         psu_ip_address: Option<IpAddr>,
     ) -> Result<Call<Balances>> {
         let request = ApiRequest::get(BALANCES).param("accountId", account.as_str());
-        Ok(Call::json(account_request(
-            request,
-            consent,
-            psu_ip_address,
-        )?))
+        let request = account_request(request, consent, psu_ip_address)?;
+        Ok(Call::json(request).naming_rows([ListOf::new::<Balance>("balances")]))
     }
 
     /// One page of an account's statement.
@@ -626,13 +626,29 @@ pub(crate) mod account_calls {
         query: &TransactionsQuery,
         psu_ip_address: Option<IpAddr>,
     ) -> Result<Call<TransactionsPage>> {
-        let request =
-            query.apply(ApiRequest::get(TRANSACTIONS).param("accountId", account.as_str()));
-        Ok(Call::json(account_request(
-            request,
-            consent,
-            psu_ip_address,
-        )?))
+        let request = transactions_request(consent, account, query, psu_ip_address)?;
+        Ok(Call::json(request).naming_rows(TRANSACTION_ROWS))
+    }
+
+    /// [`transactions`] for the walk: the rows read one by one.
+    pub(super) fn transaction_rows(
+        consent: &ConsentId,
+        account: &AccountId,
+        query: &TransactionsQuery,
+        psu_ip_address: Option<IpAddr>,
+    ) -> Result<Call<Rows<TransactionsPage>>> {
+        let request = transactions_request(consent, account, query, psu_ip_address)?;
+        Ok(Call::json_rows(request, TRANSACTION_ROWS))
+    }
+
+    fn transactions_request(
+        consent: &ConsentId,
+        account: &AccountId,
+        query: &TransactionsQuery,
+        psu_ip_address: Option<IpAddr>,
+    ) -> Result<ApiRequest> {
+        let request = ApiRequest::get(TRANSACTIONS).param("accountId", account.as_str());
+        account_request(query.apply(request), consent, psu_ip_address)
     }
 
     fn account_list(
@@ -643,7 +659,9 @@ pub(crate) mod account_calls {
         let request =
             ApiRequest::get(ACCOUNTS).query_opt("withBalance", with_balance.then_some("true"));
         let request = account_request(request, consent, psu_ip_address)?;
-        Ok(Call::<AccountsBody>::json(request).map(|body| body.accounts))
+        let call: Call<AccountsBody> =
+            Call::json(request).naming_rows([ListOf::new::<AccountDetails>("accounts")]);
+        Ok(call.map(|body| body.accounts))
     }
 
     /// Adds `Consent-ID`, the customer's address if given, and the limiter key.
@@ -667,8 +685,9 @@ pub(crate) mod account_calls {
 /// `transactions_stream` of the clients, for a front-end of your own (a device).
 ///
 /// Ask [`next_call`](Self::next_call) for the next page's call, run it, and hand its
-/// answer to [`take`](Self::take), which gives the page's rows, booked then pending,
-/// and remembers the next cursor. The walk ends when `next_call` gives `None`. A next
+/// answer to [`take`](Self::take), which gives the page's rows, booked then pending, an
+/// [`Error::Row`] in the place of one that cannot be read, and remembers the next cursor.
+/// The walk ends when `next_call` gives `None`. A next
 /// cursor that was already followed (the bank looping), or a next link without a
 /// `pageId` (an empty `href` is the end instead), ends it with one [`Error::Decode`]
 /// from `next_call`, after that page's rows. If a call fails, stop: the pager has
@@ -689,9 +708,15 @@ pub(crate) mod account_calls {
 /// while let Some(call) = pager.next_call() {
 ///     let call = call?;
 ///     // Send `call.request()` (with an `X-Request-ID`), then:
-///     # let page = serde_json::from_str(r#"{"account":{}}"#).unwrap();
+///     # type Page = monobank_openbanking::account::TransactionsPage;
+///     # let page: Page = serde_json::from_str(r#"{"account":{}}"#).unwrap();
+///     # let page = page.into();
 ///     for row in pager.take(page) {
-///         println!("{:?}", row.transaction_amount);
+///         match row {
+///             Ok(row) => println!("{:?}", row.transaction_amount),
+///             // One row is missing, and the walk goes on.
+///             Err(error) => eprintln!("{error}"),
+///         }
 ///     }
 /// }
 /// # Ok(())
@@ -757,22 +782,28 @@ impl TransactionsPager {
     /// consent id, an IPv6 address); [`Error::Decode`] if the last page's next cursor
     /// was already followed, or it had a next link without a `pageId`. A blank account id is refused later, when the path of the
     /// call's request is built ([`ApiRequest::path`](monobank_core::ApiRequest::path)).
-    pub fn next_call(&mut self) -> Option<Result<Call<TransactionsPage>>> {
+    pub fn next_call(&mut self) -> Option<Result<Call<Rows<TransactionsPage>>>> {
         if let Some(why) = self.stuck.take() {
             return Some(Err(unfollowable(why)));
         }
         let query = self.query.take()?;
-        let call =
-            account_calls::transactions(&self.consent, &self.account, &query, self.psu_ip_address);
+        let call = account_calls::transaction_rows(
+            &self.consent,
+            &self.account,
+            &query,
+            self.psu_ip_address,
+        );
         if call.is_ok() {
             self.pending = Some(query);
         }
         Some(call)
     }
 
-    /// The rows of `page`, the answer to the last call, booked then pending; its next
-    /// cursor is the next call's.
-    pub fn take(&mut self, page: TransactionsPage) -> Vec<Transaction> {
+    /// The rows of `page`, the answer to the last call, booked then pending, with an
+    /// [`Error::Row`] in the place of each that cannot be read; its next cursor is the next
+    /// call's.
+    pub fn take(&mut self, page: Rows<TransactionsPage>) -> Vec<Result<Transaction>> {
+        let (page, lost) = page.into_parts();
         if let Some(query) = self.pending.take() {
             match page.next_page() {
                 Some(next) if self.seen.insert(next.clone()) => {
@@ -783,7 +814,16 @@ impl TransactionsPager {
                 None => {}
             }
         }
-        page.into_rows().collect()
+        let AccountReport {
+            booked, pending, ..
+        } = page.transactions.unwrap_or_default();
+        let (lost_pending, lost_booked): (Vec<_>, Vec<_>) = lost
+            .into_iter()
+            .partition(|row| row.list() == Some(PENDING));
+        in_place(booked, lost_booked)
+            .chain(in_place(pending, lost_pending))
+            .map(|row| row.map_err(Error::from))
+            .collect()
     }
 }
 
@@ -834,7 +874,7 @@ mod tests {
     }
 
     /// A page with one booked row (`row` as its `transactionId`) and the next cursor.
-    fn page_with(row: &str, next: Option<&str>) -> TransactionsPage {
+    fn page_with(row: &str, next: Option<&str>) -> Rows<TransactionsPage> {
         let links = next.map_or(String::new(), |next| {
             format!(
                 r#","_links":{{"next":{{"href":"/v2/accounts/a/transactions?pageId={next}"}}}}"#
@@ -843,6 +883,7 @@ mod tests {
         page(&format!(
             r#"{{"account":{{}},"transactions":{{"booked":[{{"transactionId":"{row}","transactionAmount":{{"amount":"1.00","currency":"UAH"}}}}]{links}}}}}"#
         ))
+        .into()
     }
 
     fn pager(start: Option<&str>) -> TransactionsPager {
@@ -904,10 +945,65 @@ mod tests {
         Some(call.request().path_and_query().unwrap())
     }
 
-    fn row_ids(rows: &[Transaction]) -> Vec<String> {
+    fn row_ids(rows: &[Result<Transaction>]) -> Vec<String> {
         rows.iter()
-            .map(|row| row.transaction_id.as_ref().unwrap().as_str().to_owned())
+            .map(|row| match row {
+                Ok(row) => row.transaction_id.as_ref().unwrap().as_str().to_owned(),
+                Err(Error::Row(row)) => format!("!{}", row.number()),
+                Err(error) => panic!("{error:?}"),
+            })
             .collect()
+    }
+
+    /// Both lists of a page read row by row, each row in its place, and the walk goes on.
+    #[test]
+    fn a_row_that_cannot_be_read_does_not_cost_the_others() {
+        let good = |id: &str| {
+            format!(
+                r#"{{"transactionId":"{id}","transactionAmount":{{"amount":"1.00","currency":"UAH"}}}}"#
+            )
+        };
+        for bad in [
+            "null",
+            "[]",
+            r#"{"transactionId":"x"}"#,
+            r#"{"transactionId":"x","transactionAmount":{"amount":"1.00","amount":"2.00","currency":"UAH"}}"#,
+        ] {
+            let body = format!(
+                r#"{{"account":{{}},"transactions":{{"pending":[{bad},{}],"booked":[{},{bad},{},{bad}],
+                "_links":{{"next":{{"href":"/x?pageId=p2"}}}}}}}}"#,
+                good("p"),
+                good("a"),
+                good("b"),
+            );
+            let headers = monobank_core::Headers::new();
+            let answer = monobank_core::Answer::new(StatusCode::OK, &headers, body.as_bytes());
+            let mut pager = pager(None);
+            let page = pager.next_call().unwrap().unwrap().finish(&answer, None);
+            let rows = pager.take(page.unwrap());
+            assert_eq!(row_ids(&rows), ["a", "!2", "b", "!4", "!1", "p"], "{bad}");
+            let list = |at: usize| match &rows[at] {
+                Err(Error::Row(row)) => row.list(),
+                _ => None,
+            };
+            assert_eq!((list(1), list(4)), (Some(BOOKED), Some(PENDING)));
+            // The bank gives the same page and cursor again: the end, with the reason.
+            let page = pager.next_call().unwrap().unwrap().finish(&answer, None);
+            assert_eq!(pager.take(page.unwrap()).len(), 6);
+            assert!(matches!(pager.next_call(), Some(Err(Error::Decode(_)))));
+            assert!(pager.next_call().is_none());
+            // One page by hand: all or nothing.
+            let page = account_calls::transactions(
+                &ConsentId::new("c1"),
+                &AccountId::new("a"),
+                &TransactionsQuery::new(BookingStatus::Booked),
+                None,
+            );
+            let Err(Error::Decode(error)) = page.unwrap().finish(&answer, None) else {
+                panic!("{bad}");
+            };
+            assert_eq!(error.row().map(|row| row.number()), Some(2));
+        }
     }
 
     #[test]

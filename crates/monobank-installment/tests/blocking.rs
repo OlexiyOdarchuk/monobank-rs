@@ -183,6 +183,9 @@ same_on_both!(guarantee_letter_v1: "/api/order/data/for/guarantee/letter" => 200
     |c| c.guarantee_letter_v1(&letter()));
 same_on_both!(daily_report: "/api/store/report" => 200 REPORT,
     |c| c.daily_report(date(2024, 1, 15)));
+same_on_both!(daily_report_rows: "/api/store/report" => 200
+    r#"{"orders":[null,{"order_id":"a","total_sum":1}]}"#,
+    |c| c.daily_report_rows(date(2024, 1, 15)));
 
 /// The PDF: `Bytes` from the async client, `Vec<u8>` from the blocking one, the same
 /// bytes and the same request.

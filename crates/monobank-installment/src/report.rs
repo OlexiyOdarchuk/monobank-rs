@@ -1,7 +1,7 @@
 //! The store's daily report of operations.
 
 use jiff::civil::{Date, DateTime};
-use monobank_core::ApiRequest;
+use monobank_core::{ApiRequest, Call, Error, ListOf, Result, Rows, in_place};
 use monobank_types::Money;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -16,7 +16,6 @@ use crate::client::Client;
 use crate::LinkClient as Client;
 use crate::common::{
     BankTime, OrderId, lenient_civil_time, lenient_date, lenient_number, lenient_text, not_blank,
-    with_rows,
 };
 use crate::money::{Percent, uah_option};
 use crate::order::read_only;
@@ -112,7 +111,7 @@ pub(crate) struct Report {
 struct Row(ReportOrder);
 
 impl<'de> Deserialize<'de> for Row {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
         let row = ReportOrder::deserialize(deserializer)?;
         if row.total_sum.is_some() || row.transferred_sum.is_some() || row.commission.is_some() {
             Ok(Self(row))
@@ -120,6 +119,16 @@ impl<'de> Deserialize<'de> for Row {
             Err(serde::de::Error::custom("an operation without a sum"))
         }
     }
+}
+
+const REPORT_ROWS: [ListOf; 1] = [ListOf::new::<Row>("orders")];
+
+const NO_LIST: &str = "the answer has no usable list of operations, which does not mean that \
+     the day had none";
+
+fn report_request(date: Date) -> Result<ApiRequest> {
+    let request = ApiRequest::post(REPORT).json(&ReportBody { date })?;
+    Ok(read_only(request).max_body(MAX_REPORT_BYTES))
 }
 
 monobank_core::endpoints! {
@@ -144,7 +153,9 @@ monobank_core::endpoints! {
     ///   be sent; nothing sent.
     /// - [`Error::Decode`](crate::Error::Decode): also an answer without `orders`, or an
     ///   operation without its `order_id`, without any sum or with a sum that cannot be
-    ///   read (the text names the row's number); the list is then unusable, which does
+    ///   read ([`DecodeError::row`](crate::DecodeError::row) says which, and
+    ///   [`daily_report_rows`](crate::LinkClient::daily_report_rows) gives the others); the
+    ///   list is then unusable, which does
     ///   not mean that the day had none. A day without operations is expected to come as
     ///   `"orders":[]`; the bank's real answer for such a day has not been seen.
     /// - [`Error::Transport`](crate::Error::Transport),
@@ -167,13 +178,53 @@ monobank_core::endpoints! {
     #[doc(alias = "/api/store/report")]
     #[doc(alias = "getDailyReport")]
     pub fn daily_report(&self, date: Date) -> Vec<ReportOrder> {
-        let api = read_only(ApiRequest::post(REPORT).json(&ReportBody { date })?)
-            .max_body(MAX_REPORT_BYTES);
-        with_rows::<Report, Row>(api, "orders")
-            .with_decode_note(
-                "the answer has no usable list of operations, which does not mean that \
-                 the day had none",
-            )
-            .map(|report| report.orders.into_iter().map(|Row(row)| row).collect())
+        Call::json(report_request(date)?)
+            .naming_rows(REPORT_ROWS)
+            .with_decode_note(NO_LIST)
+            .map(|report: Report| report.orders.into_iter().map(|Row(row)| row).collect())
+    }
+
+    /// Every operation of the store on `date` that can be read, in the bank's order, and an
+    /// [`Error::Row`](crate::Error::Row) in the place of each that cannot.
+    ///
+    /// `POST /api/store/report`.
+    /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zvitnist/post--api--store--report).
+    ///
+    /// [`daily_report`](crate::LinkClient::daily_report) fails as a whole then, as a report
+    /// for sums has to be complete. Take this one to see the other operations of such a day,
+    /// not to reconcile it: with an error among them the day is not complete. Reads as much,
+    /// and is repeated in the same cases.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`daily_report`](crate::LinkClient::daily_report), but for the operation that
+    /// cannot be read.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(client: monobank_installment::Client) -> monobank_installment::Result<()> {
+    /// use monobank_installment::Error;
+    ///
+    /// for order in client.daily_report_rows(jiff::civil::date(2024, 1, 15)).await? {
+    ///     match order {
+    ///         Ok(order) => println!("{:?} {:?}", order.order_id, order.total_sum),
+    ///         Err(Error::Row(row)) => eprintln!("operation {}: {row}", row.number()),
+    ///         Err(error) => return Err(error),
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/api/store/report")]
+    pub fn daily_report_rows(&self, date: Date) -> Vec<Result<ReportOrder>> {
+        Call::json_rows(report_request(date)?, REPORT_ROWS)
+            .with_decode_note(NO_LIST)
+            .map(|report: Rows<Report>| {
+                let (report, lost) = report.into_parts();
+                in_place(report.orders, lost)
+                    .map(|row| row.map(|Row(order)| order).map_err(Error::from))
+                    .collect()
+            })
     }
 }

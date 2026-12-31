@@ -53,6 +53,7 @@ fn every_call_tells_a_refusal_from_an_answer() {
         create_qr_cart(&cart),
         cancel_qr_cart(&QrId::new("P42U3Z")),
         daily_report(day),
+        daily_report_rows(day),
         validate_client(&phone),
         validate_client_v1(&phone),
         guarantee_letter(&letter),
