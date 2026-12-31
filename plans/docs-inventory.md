@@ -38,9 +38,11 @@ counts when it names the item as code or shows an example region that does.
 | `Client::create_subscription` | pure, async, blocking | `POST /api/merchant/subscription/create` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
 | `Client::cancel_subscription` | pure, async, blocking | `POST /api/merchant/subscription/edit` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
 | `Client::subscriptions` | pure, async, blocking | `GET /api/merchant/subscription/list` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | **none** | references/acquiring.md |
-| `Client::subscriptions_stream` | async, blocking | `GET /api/merchant/subscription/list` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
+| `Client::subscriptions_iter` | blocking | `GET /api/merchant/subscription/list` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | **none** | references/acquiring.md |
+| `Client::subscriptions_stream` | async | `GET /api/merchant/subscription/list` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
 | `Client::subscription_payments` | pure, async, blocking | `GET /api/merchant/subscription/payments` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | **none** | references/acquiring.md |
-| `Client::subscription_payments_stream` | async, blocking | `GET /api/merchant/subscription/payments` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
+| `Client::subscription_payments_iter` | blocking | `GET /api/merchant/subscription/payments` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | **none** | references/acquiring.md |
+| `Client::subscription_payments_stream` | async | `GET /api/merchant/subscription/payments` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
 | `Client::remove_subscription` | pure, async, blocking | `POST /api/merchant/subscription/remove` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
 | `Client::subscription_status` | pure, async, blocking | `GET /api/merchant/subscription/status` | guides/acquiring/subscriptions | guides/acquiring/subscriptions | acquiring_subscription | references/acquiring.md |
 | `Client::t2p_terminals` | pure, async, blocking | `GET /api/merchant/t2p/terminal/list` | guides/acquiring/merchant | guides/acquiring/merchant | acquiring_merchant | references/acquiring.md |
@@ -70,10 +72,12 @@ counts when it names the item as code or shows an example region that does.
 | `Client::payslip_pdf` | pure, async, blocking | `GET /ext/v1/payslips/pdf` | guides/business/payslips | guides/business/payslips | business_payslips | references/business.md |
 | `Client::create_salary_contact` | pure, async, blocking | `POST /ext/v1/salary-contacts` | guides/business/salary | guides/business/salary | business_salary | references/business.md |
 | `Client::salary_contacts` | pure, async, blocking | `GET /ext/v1/salary-contacts` | guides/business/salary | guides/business/salary | **none** | **none** |
-| `Client::salary_contacts_stream` | async, blocking | `GET /ext/v1/salary-contacts` | guides/business/salary | guides/business/salary | business_salary | references/business.md |
+| `Client::salary_contacts_iter` | blocking | `GET /ext/v1/salary-contacts` | guides/business/salary | guides/business/salary | **none** | references/business.md |
+| `Client::salary_contacts_stream` | async | `GET /ext/v1/salary-contacts` | guides/business/salary | guides/business/salary | business_salary | references/business.md |
 | `Client::delete_salary_contacts` | pure, async, blocking | `DELETE /ext/v1/salary-contacts/batch` | guides/business/salary | guides/business/salary | business_salary | references/business.md |
 | `Client::search_salary_contacts` | pure, async, blocking | `GET /ext/v1/salary-contacts/search` | guides/business/salary | guides/business/salary | business_salary | references/business.md |
-| `Client::search_salary_contacts_stream` | async, blocking | `GET /ext/v1/salary-contacts/search` | guides/business/salary | guides/business/salary | business_salary | **none** |
+| `Client::search_salary_contacts_iter` | blocking | `GET /ext/v1/salary-contacts/search` | guides/business/salary | guides/business/salary | **none** | **none** |
+| `Client::search_salary_contacts_stream` | async | `GET /ext/v1/salary-contacts/search` | guides/business/salary | guides/business/salary | business_salary | **none** |
 | `Client::delete_salary_contact` | pure, async, blocking | `DELETE /ext/v1/salary-contacts/{id}` | guides/business/salary | guides/business/salary | business_salary | references/business.md |
 | `Client::salary_contact` | pure, async, blocking | `GET /ext/v1/salary-contacts/{id}` | guides/business/salary | guides/business/salary | business_salary | references/business.md |
 | `Client::statement_payment` | pure, async, blocking | `GET /ext/v1/statement` | guides/business/payments, guides/business/statement | guides/business/payments, guides/business/statement | business_payment | references/business.md |
@@ -144,7 +148,8 @@ counts when it names the item as code or shows an example region that does.
 | `Client::accounts_with_balances` | pure, async, blocking | `GET /v2/accounts` | guides/laravel/corporate-and-openbanking, guides/openbanking/accounts | guides/laravel/corporate-and-openbanking, guides/openbanking/accounts | openbanking_accounts, providers_app | references/openbanking.md |
 | `Client::balances` | pure, async, blocking | `GET /v2/accounts/{accountId}/balances` | guides/laravel/corporate-and-openbanking, guides/openbanking/accounts | guides/laravel/corporate-and-openbanking, guides/openbanking/accounts | openbanking_accounts, providers_app | references/openbanking.md |
 | `Client::transactions` | pure, async, blocking | `GET /v2/accounts/{accountId}/transactions` | guides/openbanking/accounts | guides/openbanking/accounts | **none** | references/openbanking.md |
-| `Client::transactions_stream` | async, blocking | `GET /v2/accounts/{accountId}/transactions` | guides/openbanking/accounts | guides/openbanking/accounts | openbanking_accounts | references/openbanking.md |
+| `Client::transactions_iter` | blocking | `GET /v2/accounts/{accountId}/transactions` | guides/openbanking/accounts | guides/openbanking/accounts | **none** | references/openbanking.md |
+| `Client::transactions_stream` | async | `GET /v2/accounts/{accountId}/transactions` | guides/openbanking/accounts | guides/openbanking/accounts | openbanking_accounts | references/openbanking.md |
 | `Client::create_consent` | pure, async, blocking | `POST /v2/consents/account-access` | guides/openbanking/accounts | guides/openbanking/accounts | openbanking_accounts | SKILL.md, references/openbanking.md |
 | `Client::consent` | pure, async, blocking | `GET /v2/consents/account-access/{consentId}` | guides/openbanking/accounts | guides/openbanking/accounts | openbanking_accounts, openbanking_payment, providers_app | references/openbanking.md |
 | `Client::revoke_consent` | pure, async, blocking | `DELETE /v2/consents/account-access/{consentId}` | guides/openbanking/accounts | guides/openbanking/accounts | openbanking_accounts | references/openbanking.md |
@@ -168,7 +173,7 @@ counts when it names the item as code or shows an example region that does.
 | `Client::payment_status` | pure, async, blocking | `POST /personal/payment/status` | guides/personal/payments | guides/personal/payments | personal_payment | SKILL.md |
 | `Client::statement` | pure, async, blocking | `GET /personal/statement/{account}/{from}/{to}` | guides/personal/jar-payments, guides/personal/statements, guides/personal/webhook-relay | guides/personal/jar-payments, guides/personal/statements, guides/personal/webhook-relay | jar_payments, relay_pull | SKILL.md, references/personal.md, references/webhooks.md |
 | `Client::statement_iter` | blocking | `GET /personal/statement/{account}/{from}/{to}` | solutions/blocking | solutions/blocking | **none** | SKILL.md |
-| `Client::statement_stream` | async | `GET /personal/statement/{account}/{from}/{to}` | guides/personal/jar-payments, guides/personal/month-by-mcc, guides/personal/statements, guides/personal/webhook-relay | guides/personal/jar-payments, guides/personal/month-by-mcc, guides/personal/statements, guides/personal/webhook-relay | jar_payments, relay_pull, statement_by_mcc, statement_csv, statements | SKILL.md, references/personal.md, references/webhooks.md |
+| `Client::statement_stream` | async | `GET /personal/statement/{account}/{from}/{to}` | guides/personal/jar-payments, guides/personal/month-by-mcc, guides/personal/statements, guides/personal/webhook-relay, solutions/blocking | guides/personal/jar-payments, guides/personal/month-by-mcc, guides/personal/statements, guides/personal/webhook-relay, solutions/blocking | jar_payments, relay_pull, statement_by_mcc, statement_csv, statements | SKILL.md, references/personal.md, references/webhooks.md |
 | `Client::delete_webhook` | pure, async, blocking | `POST /personal/webhook` | guides/personal/client-info, guides/personal/webhooks | guides/personal/client-info, guides/personal/webhooks | **none** | references/personal.md, references/webhooks.md |
 | `Client::set_webhook` | pure, async, blocking | `POST /personal/webhook` | guides/personal/client-info, guides/personal/jar-payments, solutions/webhooks-in-production, start/choosing-an-api | guides/personal/client-info, guides/personal/jar-payments, solutions/webhooks-in-production, start/choosing-an-api | jar_payments | references/personal.md, references/webhooks.md |
 | `JarClient::by_short_id` | pure, async, blocking | `POST /api/handler` | guides/personal/jars | guides/personal/jars | jar_progress | references/personal.md |
@@ -182,11 +187,11 @@ counts when it names the item as code or shows an example region that does.
 
 | Crate | Calls | On a page | In an example |
 |---|---|---|---|
-| monobank-acquiring | 39 | 39 | 36 |
-| monobank-business | 31 | 30 | 29 |
+| monobank-acquiring | 41 | 41 | 36 |
+| monobank-business | 33 | 32 | 29 |
 | monobank-corporate | 23 | 22 | 20 |
 | monobank-installment | 16 | 13 | 13 |
-| monobank-openbanking | 19 | 19 | 14 |
+| monobank-openbanking | 20 | 20 | 14 |
 | monobank-personal | 15 | 15 | 13 |
 
 ## Public modules

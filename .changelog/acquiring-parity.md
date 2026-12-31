@@ -39,8 +39,8 @@
 
 ### Added
 
-- `subscriptions_stream` and `subscription_payments_stream` on both acquiring clients: every
-  page of the list.
+- `subscriptions_stream` and `subscription_payments_stream` of acquiring (`subscriptions_iter` and
+  `subscription_payments_iter` of its blocking client): every page of the list.
 - `classify_subscription` and `SubscriptionHealth::Cancelled`.
 - `DecodeError::id`: the id of what a call made, when the rest of the answer could not be
   read.

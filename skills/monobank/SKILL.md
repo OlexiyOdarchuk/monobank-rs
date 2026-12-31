@@ -18,8 +18,8 @@ cargo add monobank --features acquiring   # also acquiring
 
 The default `tokio` feature gives the async clients and the webhook receivers. For a program
 without tokio: `cargo add monobank --no-default-features --features personal,blocking,rustls`,
-then `monobank::personal::blocking::Client` (each API module has a `blocking` one; the
-statement iterator is `statement_iter` in `personal`, `corporate` and `business`). There are no ready receivers then: check the raw bytes with
+then `monobank::personal::blocking::Client` (each API module has a `blocking` one; an
+async `*_stream` call is an iterator named `*_iter` there, such as `statement_iter`). There are no ready receivers then: check the raw bytes with
 `monobank::personal::webhook::verify` before `parse`. With the defaults off, name `tokio` or
 `blocking`: a TLS or API feature alone builds no client, only `calls`.
 

@@ -76,13 +76,11 @@ fn every_call_tells_a_refusal_from_an_answer() {
         SalaryRegistryId::new(UUID).into(),
         Inn::new("3096889974").into(),
     );
-    let webhook = WebhookSettings::new(
-        "client-id",
-        Secret::new("token-secret"),
-        Secret::new("signing-secret"),
-        "https://api.company.example/webhooks/token",
-        "https://api.company.example/webhooks/payments",
-    );
+    let webhook = WebhookSettings::new("client-id")
+        .token_secret(Secret::new("token-secret"))
+        .signing_secret(Secret::new("signing-secret"))
+        .token_url("https://api.company.example/webhooks/token")
+        .hook_url("https://api.company.example/webhooks/payments");
     monobank_core::__every_call_refuses!(calls;
         accounts(),
         account(&iban),

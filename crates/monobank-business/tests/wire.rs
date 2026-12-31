@@ -174,13 +174,11 @@ async fn changes_and_reads(url: String) {
     };
     let reference = || RegistryReference::new("salary-2026-09-acme-001");
     let webhook = || {
-        WebhookSettings::new(
-            "monobusiness-client-id",
-            Secret::new("monobusiness-client-secret"),
-            Secret::new("signing-secret"),
-            "https://api.company.example/webhooks/token",
-            "https://api.company.example/webhooks/payments",
-        )
+        WebhookSettings::new("monobusiness-client-id")
+            .token_secret(Secret::new("monobusiness-client-secret"))
+            .signing_secret(Secret::new("signing-secret"))
+            .token_url("https://api.company.example/webhooks/token")
+            .hook_url("https://api.company.example/webhooks/payments")
     };
     let person = || [Identification::new("3262002039")];
     outcome_unknown(client.create_salary_contact(&contact()).await, true);

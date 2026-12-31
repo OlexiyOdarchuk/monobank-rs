@@ -60,13 +60,11 @@ pub async fn save_webhook(mono: Inject<monobank::business::Client>) -> laravel::
         .business_webhook_signing_secret
         .clone()
         .or_abort(500)?;
-    let settings = WebhookSettings::new(
-        login.expose_secret(),
-        token_secret,
-        signing_secret,
-        laravel::url::to(webhook::BUSINESS_TOKEN_PATH),
-        laravel::url::to(webhook::BUSINESS_PATH),
-    );
+    let settings = WebhookSettings::new(login.expose_secret())
+        .token_secret(token_secret)
+        .signing_secret(signing_secret)
+        .token_url(laravel::url::to(webhook::BUSINESS_TOKEN_PATH))
+        .hook_url(laravel::url::to(webhook::BUSINESS_PATH));
     mono.save_webhook(&settings).await?;
     Ok("saved".to_owned())
 }

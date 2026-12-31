@@ -14,7 +14,7 @@ the stage, `CertificateDesk` issues a test certificate (`request_certificate`, t
 | Send the customer to confirm | `Client::start_consent_authorisation`, then `links.sca_redirect` |
 | Is the consent in force | `Client::consent_status` (`ConsentStatus::Valid`); the whole consent: `Client::consent` |
 | Accounts, balances | `Client::accounts`, `Client::accounts_with_balances`, `Client::balances` |
-| Transactions | `Client::transactions` (one page, `account::TransactionsQuery`), `Client::transactions_stream` |
+| Transactions | `Client::transactions` (one page, `account::TransactionsQuery`), `Client::transactions_stream` (blocking: `transactions_iter`) |
 | End a consent | `Client::revoke_consent` |
 | Create a payment | `Client::create_payment` with `payment::PaymentProduct` and `payment::CreatePaymentRequest` (`Psu`, the payer's `AccountReference`, `payment::Payee::new(account, payment::Creditor)`, `Money`) |
 | Let the customer confirm it | `Client::start_payment_authorisation` (`links.sca_redirect`, or none for `ScaApproach::Decoupled`) |

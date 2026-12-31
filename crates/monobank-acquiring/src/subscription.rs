@@ -1149,7 +1149,8 @@ impl blocking::Client {
     /// times the same page without a `currentPage`, or ten pages in a row without a row not
     /// given before.
     #[doc(alias = "/api/merchant/subscription/list")]
-    pub fn subscriptions_stream(
+    #[doc(alias = "subscriptions_stream")]
+    pub fn subscriptions_iter(
         &self,
         query: &SubscriptionListQuery,
     ) -> impl Iterator<Item = Result<SubscriptionListItem>> + Send + 'static {
@@ -1163,7 +1164,7 @@ impl blocking::Client {
     /// Every charge of a subscription that matches `query`, one at a time: the blocking
     /// form of the async client's `subscription_payments_stream`. Calls
     /// `GET /api/merchant/subscription/payments?page=..` as
-    /// [`subscriptions_stream`](Self::subscriptions_stream) does. A charge that comes on
+    /// [`subscriptions_iter`](Self::subscriptions_iter) does. A charge that comes on
     /// two pages is given once if the instant of its `chargedAt` and all else are the
     /// same; one whose time is no instant is given every time it comes.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--payments).
@@ -1171,9 +1172,10 @@ impl blocking::Client {
     /// # Errors
     ///
     /// Those of [`subscription_payments`](Self::subscription_payments), and those of
-    /// [`subscriptions_stream`](Self::subscriptions_stream), as the last item.
+    /// [`subscriptions_iter`](Self::subscriptions_iter), as the last item.
     #[doc(alias = "/api/merchant/subscription/payments")]
-    pub fn subscription_payments_stream(
+    #[doc(alias = "subscription_payments_stream")]
+    pub fn subscription_payments_iter(
         &self,
         query: &SubscriptionPaymentsQuery,
     ) -> impl Iterator<Item = Result<SubscriptionPayment>> + Send + 'static {

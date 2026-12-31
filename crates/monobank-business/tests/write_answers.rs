@@ -63,13 +63,11 @@ async fn every_write_says_whether_it_may_have_been_done() {
         recipients.clone(),
     );
     let batch = SalaryRegistryBatch::new(reference.clone(), iban, salary, day, day, recipients);
-    let webhook = WebhookSettings::new(
-        "client-id",
-        Secret::new("token-secret"),
-        Secret::new("signing-secret"),
-        "https://api.company.example/webhooks/token",
-        "https://api.company.example/webhooks/payments",
-    );
+    let webhook = WebhookSettings::new("client-id")
+        .token_secret(Secret::new("token-secret"))
+        .signing_secret(Secret::new("signing-secret"))
+        .token_url("https://api.company.example/webhooks/token")
+        .hook_url("https://api.company.example/webhooks/payments");
     let mut table = Table::default();
     monobank_core::__every_write_answers!(table, bank, client, blocking;
         prepare_payment(&payment, &key) => Key(UUID), 200, r#"{"id":"p"}"#;

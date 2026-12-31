@@ -235,7 +235,8 @@ impl Client {
     ///
     /// The errors of [`salary_contacts`](Self::salary_contacts), as the last item.
     #[doc(alias = "/ext/v1/salary-contacts")]
-    pub fn salary_contacts_stream(
+    #[doc(alias = "salary_contacts_stream")]
+    pub fn salary_contacts_iter(
         &self,
     ) -> impl Iterator<Item = Result<SalaryContact>> + Send + 'static {
         let client = self.clone();
@@ -245,7 +246,7 @@ impl Client {
     /// The salary contacts that match `query`, one at a time: the blocking form of the
     /// async client's `search_salary_contacts_stream`. Calls
     /// `GET /ext/v1/salary-contacts/search` page by page, as
-    /// [`salary_contacts_stream`](Self::salary_contacts_stream) does.
+    /// [`salary_contacts_iter`](Self::salary_contacts_iter) does.
     ///
     /// `GET /ext/v1/salary-contacts/search?query=..&limit=500&offset=..`, as often as
     /// needed.
@@ -256,7 +257,8 @@ impl Client {
     /// The errors of [`search_salary_contacts`](Self::search_salary_contacts), as the
     /// last item.
     #[doc(alias = "/ext/v1/salary-contacts/search")]
-    pub fn search_salary_contacts_stream(
+    #[doc(alias = "search_salary_contacts_stream")]
+    pub fn search_salary_contacts_iter(
         &self,
         query: &str,
     ) -> impl Iterator<Item = Result<SalaryContact>> + Send + 'static {

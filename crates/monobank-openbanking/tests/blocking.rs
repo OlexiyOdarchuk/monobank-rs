@@ -236,7 +236,7 @@ async fn two_pages(first: String, second: String) -> MockServer {
 async fn drain(client: Client, query: TransactionsQuery) -> (Vec<String>, Vec<Error>) {
     off_runtime(move || {
         let (mut rows, mut errors) = (Vec::new(), Vec::new());
-        for item in client.transactions_stream(consent(), account(), query) {
+        for item in client.transactions_iter(consent(), account(), query) {
             match item {
                 Ok(row) => {
                     assert!(errors.is_empty(), "a row after an error");

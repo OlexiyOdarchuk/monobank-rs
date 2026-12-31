@@ -15,13 +15,13 @@ an acquiring token. Read it from the environment (`MONO_BUSINESS_TOKEN`). Exampl
 | One statement row | `statement_payment(&lookup)` | `GET /ext/v1/statement?id=` or `?externalReference=` |
 | Prepare a payment (a draft to sign) | `prepare_payment(&payment, &key)` | `POST /ext/v1/payment/prepare` |
 | A payment's state | `payment_state(&id)`, `payment_state_by_reference(&reference)` | `GET /ext/v1/payment/{id}/state`, `GET /ext/v1/payment/state` |
-| Salary contacts | `salary_contacts_stream()`, `search_salary_contacts(query, page)`, `salary_contact(&id)`, `create_salary_contact(&contact)`, `delete_salary_contact(&id)`, `delete_salary_contacts(&ids)` | `/ext/v1/salary-contacts…` |
+| Salary contacts | `salary_contacts_stream()` (blocking: `salary_contacts_iter()`), `search_salary_contacts(query, page)`, `salary_contact(&id)`, `create_salary_contact(&contact)`, `delete_salary_contact(&id)`, `delete_salary_contacts(&ids)` | `/ext/v1/salary-contacts…` |
 | Registry types | `salary_registry_types()` | `GET /ext/v1/payments/salary/registries/types` |
 | A registry in one call | `create_salary_registry(&registry, &key)`, then `salary_registry_status(&id)` | `POST /ext/v1/payments/salary/registries` |
 | A registry in batches of up to 1000 | `submit_salary_registry_batch(&batch, &key)` per batch, then `finalize_salary_registry(&reference)` | `POST /ext/v2/payments/salary/registries`, `…/finalize` |
 | Did a person get paid | `search_salary_registry_recipients(&search)` | `POST /ext/v2/payments/salary/registries/recipients/search` |
 | Payslips | `upload_payslips(&batch)`, `payslip_import_status(period)`, `send_payslips(period)`, `payslip_pdf(&identification, period)`, `delete_payslips(period, &ids)`, `delete_payslip_import(period)` | `/ext/v1/payslips…`, `/ext/v1/payslip-imports…` |
-| Payment webhook | `save_webhook(&settings)`; receive with `webhook::Receiver` | `POST /ext/v1/webhooks` |
+| Payment webhook | `save_webhook(&settings)`, with `WebhookSettings::new(login)` and every setter: `.token_secret(..)`, `.signing_secret(..)`, `.token_url(..)`, `.hook_url(..)`; receive with `webhook::Receiver` | `POST /ext/v1/webhooks` |
 
 ## Rules that bite
 

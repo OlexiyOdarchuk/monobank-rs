@@ -20,8 +20,9 @@ cargo add monobank --no-default-features --features personal,blocking,rustls
 Then neither Tokio nor reqwest is built: the blocking client runs on ureq and makes each
 call on the thread that asked for it. The clients are in the `blocking` module of each API
 (`monobank::personal::blocking::Client`, `monobank::acquiring::blocking::Client` and so
-on), with the same calls, retries and errors as the async ones. A statement stream is an
-iterator here (`statement_iter`).
+on), with the same calls, retries and errors as the async ones. Where an async
+client has a stream, `statement_stream` for example, there is an iterator here:
+`statement_iter`. The other names change the same way.
 
 Two connection settings differ ([HTTP client and TLS](/rust/en/solutions/http-and-tls/)):
 

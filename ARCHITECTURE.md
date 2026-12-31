@@ -543,10 +543,10 @@ Response structs are `#[non_exhaustive]` so new fields are not a breaking change
 Request types have a constructor that takes the required fields and chained setters
 for the optional ones, written by hand (no builder crate; maintainer, 2026-12-16).
 Required texts that stand side by side, where two in the wrong order would compile and move
-money or give a wrong document, are setters too, and the call refuses, before sending, a
+money, give a wrong document or save wrong settings, are setters too, and the call refuses, before sending, a
 request in which one was not called and names it: Open Banking's `CertificateRequest`,
-corporate's `Registration`, both names of business's `NewSalaryContact` and the value of its
-`PayslipAttribute`. Open Banking's payment takes the payee's account inside `Payee`, so it
+corporate's `Registration`, both names of business's `NewSalaryContact`, the value of its
+`PayslipAttribute` and the secrets and URLs of its `WebhookSettings`. Open Banking's payment takes the payee's account inside `Payee`, so it
 cannot stand in the payer's place. Two texts whose forms differ are checked instead (the
 code and the name of a business payment's receiver and of its real payer).
 
@@ -732,7 +732,9 @@ refreshes, and webhook handlers serving requests in parallel.
 ### Pagination
 
 Paginators return `impl Stream<Item = Result<T, Error>>` (lazy, stop on drop, no
-background task). Personal and corporate statements: 31-day windows, at most 500 rows per
+background task). In an async client their names end in `_stream`; in a blocking client the
+same walk is an `Iterator` and its name ends in `_iter` (`statement_stream`,
+`statement_iter`), in every crate (maintainer, 2026-12-31). Personal and corporate statements: 31-day windows, at most 500 rows per
 answer, newest first, no cursor; the stream re-anchors `to` at the oldest row and drops
 the rows it gave at that second (observed by the Go SDK and now in the personal spec, which
 says to drop duplicates by id; transaction ids are unique, also across a client's accounts,
@@ -2306,7 +2308,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   not build on riscv32imc, and setting webhook URLs is a server's job. The webhook
   receiver and the token endpoint need `tokio`, as core's webhook building blocks do.
   `blocking::Client` runs the same calls on ureq; its `statement_iter` and the two
-  contact streams are iterators over the same machines. It does not report undocumented
+  contact iterators run the same machines. It does not report undocumented
   behaviour (only the async transport does). `tests/blocking.rs` runs every
   endpoint and stream through both clients against one mock and compares the requests
   and results. Docs shared by every build link the client's methods through a private
@@ -2446,8 +2448,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `chargeUrl` or `statusUrl` goes through `ensure_url_as_written`, and an address the
   browser opens (`redirectUrl`, `successUrl`, `failUrl`) too, but may have a fragment or an
   application's own scheme.
-  `subscriptions_stream` and `subscription_payments_stream` read every page: see
-  "Pagination".
+  `subscriptions_stream` and `subscription_payments_stream` (`subscriptions_iter` and
+  `subscription_payments_iter` of the blocking client) read every page: see "Pagination".
   Tips and employees (`EmployeeId`, `Employee`, `employees()`,
   `InvoiceRequest::tips_employee`, `TipsInfo`, `Invoice::tips_info` and `tips()`) are
   `#[deprecated]` and kept (owner, 2026-12-23, #201): they are gone from the bank's

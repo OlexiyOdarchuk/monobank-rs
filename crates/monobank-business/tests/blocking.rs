@@ -261,13 +261,7 @@ same_on_both!(payslip_pdf: "GET" "/ext/v1/payslips/pdf" => "%PDF-1.7",
     |c| c.payslip_pdf(&Identification::new("3262002039"), january()));
 
 same_on_both!(save_webhook: "POST" "/ext/v1/webhooks" => "",
-|c| c.save_webhook(&WebhookSettings::new(
-    "client-id",
-    Secret::new("token-secret"),
-    Secret::new("signing-secret"),
-    "https://api.company.example/webhooks/token",
-    "https://api.company.example/webhooks/payments",
-)));
+|c| c.save_webhook(&WebhookSettings::new("client-id").token_secret(Secret::new("token-secret")).signing_secret(Secret::new("signing-secret")).token_url("https://api.company.example/webhooks/token").hook_url("https://api.company.example/webhooks/payments")));
 
 /// The statement walk: the same calls and rows from the async stream and the blocking
 /// iterator.
@@ -338,10 +332,10 @@ async fn contact_streams() {
         let blocking: Vec<_> = tokio::task::spawn_blocking(move || {
             let rows: monobank_business::Result<Vec<_>> = if search {
                 blocking_client
-                    .search_salary_contacts_stream("Петренко")
+                    .search_salary_contacts_iter("Петренко")
                     .collect()
             } else {
-                blocking_client.salary_contacts_stream().collect()
+                blocking_client.salary_contacts_iter().collect()
             };
             rows
         })
@@ -562,7 +556,7 @@ async fn contact_walk_over_two_pages_and_an_error_mid_walk() {
         mount_pages(&server, fail, &second_contact).await;
         let blocking_client = blocking_on(&server);
         let blocking = tokio::task::spawn_blocking(move || {
-            iterator_items(blocking_client.salary_contacts_stream())
+            iterator_items(blocking_client.salary_contacts_iter())
         })
         .await
         .unwrap();

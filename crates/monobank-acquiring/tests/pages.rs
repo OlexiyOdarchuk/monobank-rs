@@ -93,7 +93,7 @@ async fn both(server: &MockServer, query: SubscriptionListQuery) -> [(Vec<String
             .retry(RetryPolicy::none())
             .build()
             .unwrap();
-        client.subscriptions_stream(&query).collect::<Vec<_>>()
+        client.subscriptions_iter(&query).collect::<Vec<_>>()
     })
     .await
     .unwrap();
@@ -191,7 +191,7 @@ async fn every_charge_of_a_subscription() {
             .build()
             .unwrap();
         client
-            .subscription_payments_stream(&query)
+            .subscription_payments_iter(&query)
             .collect::<Result<Vec<_>>>()
     })
     .await

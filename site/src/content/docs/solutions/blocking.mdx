@@ -20,8 +20,9 @@ cargo add monobank --no-default-features --features personal,blocking,rustls
 Тоді ні Tokio, ні reqwest не збираються: блокувальний клієнт працює на ureq і виконує
 виклик у тому потоці, що його зробив. Клієнти лежать у модулі `blocking` кожного API
 (`monobank::personal::blocking::Client`, `monobank::acquiring::blocking::Client` тощо) і
-мають ті самі виклики, повтори та помилки, що й асинхронні. Замість потоку виписки є
-ітератор (`statement_iter`).
+мають ті самі виклики, повтори та помилки, що й асинхронні. Там, де
+асинхронний клієнт має потік, наприклад `statement_stream`, тут є ітератор:
+`statement_iter`. Інші назви змінюються так само.
 
 Дві відмінності в налаштуваннях з'єднання
 ([HTTP-клієнт і TLS](/rust/solutions/http-and-tls/)):

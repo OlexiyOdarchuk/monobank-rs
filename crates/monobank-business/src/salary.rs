@@ -1114,11 +1114,11 @@ endpoints! {
     ///
     #[doc(alias = "/ext/v1/salary-contacts")]
     #[cfg_attr(
-        any(feature = "tokio", feature = "blocking"),
+        feature = "tokio",
         doc = "[`salary_contacts_stream`]: crate::LinkClient::salary_contacts_stream"
     )]
     #[cfg_attr(
-        not(any(feature = "tokio", feature = "blocking")),
+        not(feature = "tokio"),
         doc = concat!(
             "[`salary_contacts_stream`]: https://docs.rs/monobank-business/",
             env!("CARGO_PKG_VERSION"),

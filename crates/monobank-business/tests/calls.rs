@@ -481,13 +481,11 @@ fn payslip_calls() {
 #[test]
 #[cfg(feature = "std")]
 fn save_webhook_call() {
-    let settings = WebhookSettings::new(
-        "client-id",
-        monobank_business::Secret::new("token-secret"),
-        monobank_business::Secret::new("signing-secret"),
-        "https://api.company.example/webhooks/token",
-        "https://api.company.example/webhooks/payments",
-    );
+    let settings = WebhookSettings::new("client-id")
+        .token_secret(monobank_business::Secret::new("token-secret"))
+        .signing_secret(monobank_business::Secret::new("signing-secret"))
+        .token_url("https://api.company.example/webhooks/token")
+        .hook_url("https://api.company.example/webhooks/payments");
     let call = calls::save_webhook(&settings).unwrap();
     assert_request(&call, Method::POST, "/ext/v1/webhooks", "/ext/v1/webhooks");
     assert_eq!(
@@ -578,13 +576,11 @@ fn the_calls_without_an_answer_take_200_and_204() {
         .first_name("Петро");
     let id = SalaryContactId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377");
     let period = Period::new(2026, 1).unwrap();
-    let webhook = WebhookSettings::new(
-        "login",
-        monobank_business::Secret::new("token-secret"),
-        monobank_business::Secret::new("signing-secret"),
-        "https://example.com/token",
-        "https://example.com/hook",
-    );
+    let webhook = WebhookSettings::new("login")
+        .token_secret(monobank_business::Secret::new("token-secret"))
+        .signing_secret(monobank_business::Secret::new("signing-secret"))
+        .token_url("https://example.com/token")
+        .hook_url("https://example.com/hook");
     for status in [StatusCode::OK, StatusCode::NO_CONTENT] {
         for call in [
             calls::create_salary_contact(&contact),

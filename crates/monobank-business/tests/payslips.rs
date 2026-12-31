@@ -268,13 +268,11 @@ async fn payslip_errors_never_carry_the_identification() {
 }
 
 fn settings() -> WebhookSettings {
-    WebhookSettings::new(
-        "monobusiness-client-id",
-        Secret::new("monobusiness-client-secret"),
-        Secret::new("signing-secret"),
-        "https://api.company.example/webhooks/token",
-        "https://api.company.example/webhooks/payments",
-    )
+    WebhookSettings::new("monobusiness-client-id")
+        .token_secret(Secret::new("monobusiness-client-secret"))
+        .signing_secret(Secret::new("signing-secret"))
+        .token_url("https://api.company.example/webhooks/token")
+        .hook_url("https://api.company.example/webhooks/payments")
 }
 
 #[tokio::test]
@@ -324,24 +322,20 @@ async fn save_webhook_reports_the_token_check() {
 #[tokio::test]
 async fn save_webhook_refuses_bad_settings_before_sending() {
     let (server, client) = setup().await;
-    let same = WebhookSettings::new(
-        "id",
-        Secret::new("one-secret"),
-        Secret::new("one-secret"),
-        "https://api.company.example/webhooks/token",
-        "https://api.company.example/webhooks/payments",
-    );
+    let same = WebhookSettings::new("id")
+        .token_secret(Secret::new("one-secret"))
+        .signing_secret(Secret::new("one-secret"))
+        .token_url("https://api.company.example/webhooks/token")
+        .hook_url("https://api.company.example/webhooks/payments");
     assert!(matches!(
         client.save_webhook(&same).await,
         Err(Error::InvalidRequest(_))
     ));
-    let plain = WebhookSettings::new(
-        "id",
-        Secret::new("a"),
-        Secret::new("b"),
-        "https://api.company.example/webhooks/token",
-        "http://api.company.example/webhooks/payments",
-    );
+    let plain = WebhookSettings::new("id")
+        .token_secret(Secret::new("a"))
+        .signing_secret(Secret::new("b"))
+        .token_url("https://api.company.example/webhooks/token")
+        .hook_url("http://api.company.example/webhooks/payments");
     assert!(matches!(
         client.save_webhook(&plain).await,
         Err(Error::InsecureUrl(_))

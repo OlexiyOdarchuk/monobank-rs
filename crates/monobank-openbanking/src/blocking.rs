@@ -194,7 +194,7 @@ impl Client {
     /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts~1{accountId}~1transactions/get).
     ///
     /// The blocking form of the async client's `transactions`;
-    /// [`transactions_stream`](Self::transactions_stream) walks the pages.
+    /// [`transactions_iter`](Self::transactions_iter) walks the pages.
     ///
     /// # Errors
     ///
@@ -231,7 +231,8 @@ impl Client {
     ///
     /// An error is the iterator's last item; the rows before it are correct.
     #[doc(alias = "/v2/accounts/{accountId}/transactions")]
-    pub fn transactions_stream(
+    #[doc(alias = "transactions_stream")]
+    pub fn transactions_iter(
         &self,
         consent: ConsentId,
         account: AccountId,
@@ -248,7 +249,7 @@ impl Client {
     }
 }
 
-/// The iterator of [`Client::transactions_stream`].
+/// The iterator of [`Client::transactions_iter`].
 struct TransactionRows {
     client: Client,
     pager: TransactionsPager,
