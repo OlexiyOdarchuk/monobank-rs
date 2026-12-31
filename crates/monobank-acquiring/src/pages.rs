@@ -587,6 +587,54 @@ mod tests {
         walk.take(page(None)).unwrap_err();
     }
 
+    #[test]
+    fn a_number_that_comes_late_settles_how_the_bank_counts() {
+        let pages = vec![
+            numbered(&["a"], None, 3),
+            numbered(&["b"], Some(1), 3),
+            numbered(&["c"], Some(2), 3),
+        ];
+        assert_eq!(
+            walk(1, pages),
+            (ids(&["a", "b", "c"]), false, vec![1, 2, 3])
+        );
+        // An answer without a total of its own goes by the last known one: 3 is on the list.
+        let mut silent = numbered(&["b"], Some(2), 0);
+        if let Some(pagination) = &mut silent.pagination {
+            pagination.total_pages = None;
+        }
+        let pages = vec![
+            numbered(&["a"], Some(1), 2),
+            numbered(&["b"], Some(2), 3),
+            silent,
+        ];
+        assert_eq!(walk(1, pages), (ids(&["a", "b"]), true, vec![1, 2, 3]));
+    }
+
+    /// A known limit, the same in go-monobank-sdk: without `currentPage`, a list that grows by
+    /// a whole page before each of two requests looks like a `page` that is not followed.
+    #[test]
+    fn without_a_number_two_pages_of_new_rows_look_like_the_same_page() {
+        let mut bank = Bank {
+            list: ids(&["a", "b", "c", "d"]),
+            size: 2,
+            base: 1,
+            clamps: false,
+            made: 0,
+        };
+        let mut walk = PageWalk::new("/list", 1);
+        let mut results = Vec::new();
+        while let Some(asked) = walk.next_page() {
+            let (_, mut answer) = bank.page(asked);
+            if let Some(pagination) = &mut answer.pagination {
+                pagination.current_page = None;
+            }
+            results.push(walk.take(answer).map(|new| new.len()).ok());
+            bank.edit(&Edit::Add(0, 2));
+        }
+        assert_eq!(results, [Some(2), Some(0), None]);
+    }
+
     /// What happens to the list between two pages: rows come or go at a place.
     #[derive(Debug, Clone)]
     enum Edit {

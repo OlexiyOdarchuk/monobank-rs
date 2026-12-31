@@ -710,7 +710,8 @@ given and the walk ends. The walk ends with `Error::Decode` after rows without a
 `totalPages`, another `currentPage`, and, while more pages are promised, three empty pages in
 a row, three times the same page without a `currentPage` (with one, equal charges are other
 charges), or ten pages in a row without a row not given before, which the caller could not
-stop (#454; the same rules in go-monobank-sdk). A row that cannot be read ends the walk with
+stop (#454; the same rules in go-monobank-sdk). A known limit: without a `currentPage`, two
+whole pages of new rows added between the requests look like the same page three times. A row that cannot be read ends the walk with
 an error, so an audit never misses it silently. A subscription
 that comes on two pages is given once by its id, a charge by the instant of its `chargedAt`
 and all else; a charge whose time is no instant is given every time it comes, as nothing
