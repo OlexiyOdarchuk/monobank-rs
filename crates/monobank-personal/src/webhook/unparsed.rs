@@ -727,6 +727,7 @@ fn find(root: &Node<'_>) -> Option<Mismatch> {
     }
     #[derive(Deserialize)]
     struct Other {
+        /// What `parse` reads it as, so what fails there fails here.
         #[allow(dead_code, reason = "only decoded, for its errors")]
         data: Option<serde_json::Value>,
     }
