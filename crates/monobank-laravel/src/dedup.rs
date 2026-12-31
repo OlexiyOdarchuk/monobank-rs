@@ -399,20 +399,23 @@ mod tests {
             .await;
     }
 
+    /// The cache keeps the app's time, which the test stops and moves.
     #[laravel::test]
     async fn a_done_key_is_forgotten_after_the_window() {
-        memory()
-            .await
-            .scope(async || {
-                let mut deduper = deduper();
-                deduper.window = Duration::from_millis(100);
-                deduper.confirm("tx").await.unwrap();
-                let claim = deduper.claim("tx", DEFAULT_LEASE).await.unwrap();
-                assert_eq!(claim, Claim::Done);
-                laravel::task::sleep(Duration::from_millis(300)).await;
-                let claim = deduper.claim("tx", DEFAULT_LEASE).await.unwrap();
-                assert!(matches!(claim, Claim::Claimed(_)), "{claim:?}");
-            })
-            .await;
+        const SECOND: Duration = Duration::from_secs(1);
+        let app = memory().await;
+        app.freeze_time();
+        app.scope(async || {
+            let window = CacheDeduper::MIN_WINDOW;
+            let deduper = deduper().window(window).unwrap();
+            deduper.confirm("tx").await.unwrap();
+            app.travel(window - SECOND);
+            let claim = deduper.claim("tx", DEFAULT_LEASE).await.unwrap();
+            assert_eq!(claim, Claim::Done);
+            app.travel(SECOND);
+            let claim = deduper.claim("tx", DEFAULT_LEASE).await.unwrap();
+            assert!(matches!(claim, Claim::Claimed(_)), "{claim:?}");
+        })
+        .await;
     }
 }
