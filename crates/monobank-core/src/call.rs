@@ -409,13 +409,16 @@ impl<T> Call<T> {
 
 impl Call<()> {
     /// A call that needs only the status: for an endpoint whose success has no body, or
-    /// one that says nothing. Whatever body a success has is not looked at.
+    /// one that says nothing.
+    ///
+    /// The body of a success is looked at only for a refusal, which some APIs send with a
+    /// success status: a JSON object with an `errCode` that is not empty is
+    /// [`Error::Api`](crate::Error::Api). Any other body is a success, whatever it is.
     ///
     /// If the body breaks off before one complete JSON value came, the call fails with
     /// [`Error::Transport`](crate::Error::Transport)
-    /// ([`is_body`](crate::TransportError::is_body)), although nothing would read it: some
-    /// APIs send a refusal with a success status, and what is lost may be one. An empty
-    /// body is a success.
+    /// ([`is_body`](crate::TransportError::is_body)): what is lost may be such a refusal. An
+    /// empty body is a success.
     ///
     /// ```
     /// use monobank_core::{Answer, ApiRequest, Call, Headers, StatusCode};
@@ -428,7 +431,14 @@ impl Call<()> {
     /// # }
     /// ```
     pub fn empty(request: ApiRequest) -> Self {
-        Self::new(request, |_| Ok(())).reads_no_answer()
+        let refused = request.error_reader();
+        Self::new_at(request, move |answer: &Answer<'_>, now| {
+            if ApiError::is_refusal(answer.body(), false) {
+                return Err(Error::Api(refused(answer, now)));
+            }
+            Ok(())
+        })
+        .reads_no_answer()
     }
 
     /// The same call for an endpoint whose success has no body, although its step looks at
@@ -1055,6 +1065,42 @@ mod tests {
         assert_eq!(e.path(), "/x/42");
         assert_eq!(e.route(), "/x/{id}");
         assert_eq!(e.retry_after(), Some(core::time::Duration::from_secs(7)));
+    }
+
+    // The bank says with a 200 that it refused; the same check as for a body that broke off.
+    #[test]
+    fn a_whole_refusal_fails_a_call_that_reads_no_answer() {
+        let h = Headers::new();
+        let finish = |body: &str| {
+            let call = Call::empty(ApiRequest::post("/x/{id}").param("id", "secret-id"));
+            call.finish(&answer(200, &h, body.as_bytes()), None)
+        };
+        for body in [
+            r#"{"errCode":"X","errText":"no"}"#,
+            r#"{"errCode":"X"}"#,
+            r#"{"errCode":1001,"status":"ok"}"#,
+        ] {
+            let error = finish(body).unwrap_err();
+            let api = error
+                .api_error()
+                .unwrap_or_else(|| panic!("{body}: {error:?}"));
+            assert_eq!(api.status(), 200);
+            assert!(matches!(api.code(), Some("X" | "1001")), "{api:?}");
+            let text = alloc::format!("{error}");
+            assert!(text.contains("may have been done"), "{text}");
+        }
+        for body in [
+            "",
+            "{}",
+            "<html>ok</html>",
+            "ok",
+            "null",
+            r#"{"status":"ok"}"#,
+            r#"{"errCode":null}"#,
+            r#"{"errCode":"","errText":""}"#,
+        ] {
+            assert!(finish(body).is_ok(), "{body}");
+        }
     }
 
     #[test]

@@ -1,5 +1,8 @@
 - **Changed behaviour:** once the bank's status is known, it is told although the body of the
   answer broke off or timed out: an error status is `Error::Api` (it was `Error::Transport`).
+- **Changed behaviour:** a call that returns nothing (a delete, a cancel, a webhook setting, in
+  every API) is `Error::Api` when the bank refuses with a success status, that is, sends an
+  `errCode` that is not empty. It was a success. Any other body still is.
 - New `Call::empty` makes a call that reads no answer. If the body of its success breaks off
   before a complete JSON value came, it is an error all the same: what is lost may be a refusal.
 - **Changed behaviour:** when a call that changes something was answered with success and the

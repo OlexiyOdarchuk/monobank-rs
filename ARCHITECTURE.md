@@ -560,7 +560,7 @@ size, and the limit also counts what a user's HTTP client decompresses.
   with `errText`, or alone), it is an `ApiError`. The same holds for a
   write that reads no answer (`Call::empty`): a complete value is a success, or an `ApiError`
   if it is an object with an `errCode` (any: no model has one here). `ApiError::is_refusal`
-  judges both kinds, and a crate's step can ask it about a whole body. Without a complete
+  judges both kinds, and `Call::empty` asks it about a whole body too. Without a complete
   value, also when nothing of an announced body came, it is the error: what is lost could
   have been an `errCode`. A body that is really empty (`Content-Length: 0`, a finished chunked
   one, 204) is a success. An answer past the size limit is not asked again; to a write its
@@ -2203,7 +2203,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 |---|---|
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
-| A success's body breaks off or times out | A call that needs no body succeeds, and so does a write whose answer came as one complete JSON value before the break. Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
+| A success's body breaks off or times out | A write succeeds if its answer came as one complete JSON value before the break, or is `Error::Api` if that value is a refusal (`errCode`). Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
+| A 2xx whose body is a refusal (`errCode`), to a call that returns nothing (`Call::empty`) | `Error::Api` with that status, whether the body came whole or broke off after it. Any other whole body is a success: empty, `{}`, HTML, an `errCode` that is `null` or empty. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |
 | 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. |

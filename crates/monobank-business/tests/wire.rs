@@ -203,11 +203,13 @@ async fn an_announced_body_that_never_comes_is_not_an_empty_one() {
         "200 OK\r\nContent-Length: 500\r\n\r\n",
         "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
     ];
+    // The server closes after one answer. Unsaid, the next request can go out on the pooled
+    // connection as it closes, and is reset. The lost ones end their connection anyway.
     const EMPTY: [&str; 4] = [
-        "200 OK\r\nContent-Length: 0\r\n\r\n",
-        "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-        "204 No Content\r\n\r\n",
-        "204 No Content\r\nContent-Length: 0\r\n\r\n",
+        "200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        "200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "204 No Content\r\nConnection: close\r\n\r\n",
+        "204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
     ];
     for (answers, fails) in [(&LOST[..], true), (&EMPTY[..], false)] {
         for answer in answers {
@@ -249,6 +251,37 @@ async fn an_announced_body_that_never_comes_is_not_an_empty_one() {
             .await
             .unwrap();
         }
+    }
+}
+
+/// The bank refuses with a 200: a call that returns nothing must not report success.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_with_a_success_status_is_an_error() {
+    let server = MockServer::start().await;
+    let refusal = r#"{"errCode":"FORBIDDEN","errText":"no"}"#;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_raw(refusal, "application/json"))
+        .mount(&server)
+        .await;
+    let client = Client::builder(TOKEN)
+        .base_url(server.uri())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let reference = RegistryReference::new("salary-2026-09-acme-001");
+    let in_async = client.finalize_salary_registry(&reference).await;
+    let url = server.uri();
+    let in_blocking =
+        tokio::task::spawn_blocking(move || blocking_on(url).finalize_salary_registry(&reference))
+            .await
+            .unwrap();
+    for result in [in_async, in_blocking] {
+        let error = result.unwrap_err();
+        let api = error.api_error().unwrap_or_else(|| panic!("{error:?}"));
+        assert_eq!(
+            (api.status().as_u16(), api.code()),
+            (200, Some("FORBIDDEN"))
+        );
     }
 }
 
